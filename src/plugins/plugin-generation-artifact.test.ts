@@ -10,7 +10,6 @@ import { gitRuntimeStagingPath } from "../infra/update-runtime-staging.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { inspectPluginSourceDependencies } from "./plugin-generation-source-inspection.js";
 
-// Artifact tests evaluate captured bytes independently; managed Node execution has binder suites.
 function createArtifactLoader(artifact: ReturnType<typeof capturePluginGenerationArtifact>) {
   return createJiti(artifact.rootDir, { fsCache: false, moduleCache: false, tryNative: false });
 }
@@ -182,7 +181,6 @@ it("keeps authored absolute references on the native source graph", async () => 
   const anchorUrl = pathToFileURL(anchor).href;
   const absoluteEsm = process.platform === "win32" ? pathToFileURL(esm).href : esm;
   fs.writeFileSync(anchor, "module.exports = {};");
-  // The anchor/dependency are separate inputs; local module ownership comes from literal imports.
   fs.writeFileSync(
     path.join(source, "common.cjs"),
     `
@@ -566,7 +564,8 @@ it("does not capture the discarded prefix of an absolute path.resolve asset", ()
   cleanups.push(() => fs.rmSync(source, { recursive: true, force: true }));
   const external = path.join(source, "external.txt");
   const pluginRoot = path.join(source, "plugin");
-  const misleading = path.join(pluginRoot, "discarded", external);
+  const absoluteAsset = path.sep + path.relative(path.parse(external).root, external);
+  const misleading = path.join(pluginRoot, "discarded", absoluteAsset);
   fs.mkdirSync(path.dirname(misleading), { recursive: true });
   fs.writeFileSync(misleading, "must not capture");
   fs.writeFileSync(external, "before");
@@ -574,7 +573,7 @@ it("does not capture the discarded prefix of an absolute path.resolve asset", ()
   fs.writeFileSync(
     entry,
     `const fs = require('node:fs'); const path = require('node:path');
-     exports.read = () => fs.readFileSync(path.resolve(__dirname, 'discarded', ${JSON.stringify(external)}), 'utf8');`,
+     exports.read = () => fs.readFileSync(path.resolve(__dirname, 'discarded', ${JSON.stringify(absoluteAsset)}), 'utf8');`,
   );
   const artifact = capturePluginGenerationArtifact(pluginRoot, entry);
   cleanups.push(artifact.dispose);
@@ -619,7 +618,7 @@ it("captures helpers, assets and npm packages with builtin names for each reload
     const plugin = host(artifact.resolve(path.join(source, "index.ts"))) as {
       read: () => Promise<string[]>;
     };
-    return { artifact, host, plugin };
+    return { artifact, plugin };
   };
   const a = load("A");
   const b = load("B");
@@ -666,7 +665,6 @@ it("keeps unrelated module preparation independent of captured dependency count"
   };
   const empty = countPathComparisons(0);
   const populated = countPathComparisons(24);
-  // Compare work growth instead of wall time: native resolver hooks run this per import.
   expect(populated).toBeLessThanOrEqual(empty + 1);
   expect(fs.readFileSync(foreign, "utf8")).toBe("export const value = 1;");
 });
@@ -698,7 +696,6 @@ it("resolves captured package files without walking each source path", () => {
   };
   const empty = countSourceRealpaths(0);
   const populated = countSourceRealpaths(24);
-  // Compare work growth: Windows realpathSync lstats every component of each path.
   expect(populated).toBeLessThanOrEqual(empty + 1);
 });
 

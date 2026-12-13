@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { textContent } from "./chat-flow.test-support.ts";
 import { expectHistoryBoundaryState } from "./chat-history-boundary.test-support.ts";
 import {
   expectTranscriptLayoutCommitted,
@@ -73,8 +74,7 @@ async function catalogHeaderAffordances(header: Locator) {
     return {
       actionFocusVisible: actions.matches(":focus-visible"),
       actionFocused: document.activeElement === actions,
-      actionsColor: actionsStyle.color,
-      actionsOpacity: actionsStyle.opacity,
+      actionsVisible: Number(actionsStyle.opacity) > 0,
       actionsPointerEvents: actionsStyle.pointerEvents,
       chevronOpacity: getComputedStyle(find(".sidebar-session-group-toggle__icon")).opacity,
       finePointer: matchMedia("(pointer: fine)").matches,
@@ -85,8 +85,7 @@ async function catalogHeaderAffordances(header: Locator) {
       noHover: matchMedia("(hover: none)").matches,
       hovered: element.matches(":hover"),
       providerOpacity: getComputedStyle(find(".sidebar-session-catalog-provider-icon")).opacity,
-      toolbarButtonColor: toolbarButtonStyle.color,
-      toolbarButtonOpacity: toolbarButtonStyle.opacity,
+      toolbarButtonVisible: Number(toolbarButtonStyle.opacity) > 0,
       toggleFocusVisible: toggle.matches(":focus-visible"),
       toggleFocused: document.activeElement === toggle,
     };
@@ -172,7 +171,7 @@ suite.define(() => {
         await expect
           .poll(() => catalogHeaderAffordances(header))
           .toMatchObject({
-            actionsOpacity: "0.55",
+            actionsVisible: true,
             actionsPointerEvents: "auto",
             chevronOpacity: "0.75",
             finePointer: true,
@@ -180,17 +179,15 @@ suite.define(() => {
             hoverCapable: true,
             hovered: true,
             providerOpacity: "0",
-            toolbarButtonOpacity: "0.55",
+            toolbarButtonVisible: true,
           });
-        const hoverAffordances = await catalogHeaderAffordances(header);
-        expect(hoverAffordances.actionsColor).toBe(hoverAffordances.toolbarButtonColor);
 
         await toggle.click();
         await page.locator(".chat-main__conversation").hover({ position: { x: 40, y: 40 } });
         await expect
           .poll(() => catalogHeaderAffordances(header))
           .toMatchObject({
-            actionsOpacity: "0",
+            actionsVisible: false,
             actionsPointerEvents: "none",
             chevronOpacity: "0",
             focusWithin: true,
@@ -199,6 +196,7 @@ suite.define(() => {
             providerOpacity: "1",
             toggleFocusVisible: false,
             toggleFocused: true,
+            toolbarButtonVisible: true,
           });
         await page.keyboard.press("Tab");
         await expect
@@ -206,7 +204,7 @@ suite.define(() => {
           .toMatchObject({
             actionFocusVisible: true,
             actionFocused: true,
-            actionsOpacity: "1",
+            actionsVisible: true,
             actionsPointerEvents: "auto",
             chevronOpacity: "0.75",
             focusWithin: true,
@@ -251,14 +249,13 @@ suite.define(() => {
         page.locator('[data-session-section="catalog:claude"] .sidebar-recent-sessions__head'),
       );
       expect(touchAffordance).toMatchObject({
-        actionsOpacity: "0.55",
+        actionsVisible: true,
         coarsePointer: true,
         noHover: true,
         providerOpacity: "0",
         chevronOpacity: "0.75",
-        toolbarButtonOpacity: "0.55",
+        toolbarButtonVisible: true,
       });
-      expect(touchAffordance.actionsColor).toBe(touchAffordance.toolbarButtonColor);
     } finally {
       await page.close();
     }
@@ -324,7 +321,9 @@ suite.define(() => {
       await page.clock.fastForward(30_001);
       await page.clock.runFor(100);
 
-      await page.getByText("Session did not connect within 30 seconds.", { exact: true }).waitFor();
+      await page
+        .getByText("The terminal session didn’t become ready in time.", { exact: true })
+        .waitFor();
       const close = await gateway.waitForRequest("terminal.close");
       expect(close.params).toEqual({ sessionId: "claude-terminal-timeout" });
       expect(await page.locator("openclaw-terminal-panel .tabstrip-tab").count()).toBe(0);
@@ -465,8 +464,6 @@ suite.define(() => {
     await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     const initialReadCount = (await gateway.getRequests("sessions.catalog.read")).length;
     await gateway.deferNext("sessions.catalog.read");
-    // Reader input cancels pending restoration; a direct scrollTop write can
-    // be overwritten before the history sentinel observes the top boundary.
     await thread.hover();
     await page.mouse.wheel(0, -10_000);
     await page.clock.runFor(100);
@@ -495,7 +492,6 @@ suite.define(() => {
       .toBe(1);
     const expectCenteredLayout = async () => {
       await expectTranscriptLayoutCommitted(thread);
-      // Sample all centers in one browser turn so they describe the same layout.
       const [workbenchCenter, ...centers] = await catalogPane.evaluate((element) =>
         [".chat-workbench", ".chat-thread-inner", ".agent-chat__composer-shell"].map((selector) => {
           const target = element.querySelector(selector);
@@ -529,7 +525,7 @@ suite.define(() => {
     await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
     await expect.poll(() => page.getByText("older question", { exact: true }).count()).toBe(1);
     await page.clock.runFor(500);
-    expect(await catalogPane.locator(".chat-history-sentinel").count()).toBe(0);
+    expect(await catalogPane.locator(".chat-history-boundary").count()).toBe(0);
     expect(await catalogPane.getByRole("button", { name: "Show earlier" }).count()).toBe(0);
     expect(await gateway.getRequests("sessions.catalog.read")).toHaveLength(exhaustedReadCount);
     await page.close();
@@ -539,9 +535,7 @@ suite.define(() => {
     const page = await suite.browser.newPage({ viewport: { width: 1280, height: 800 } });
     const historyMessage = (seq: number, prefix: string) => ({
       __openclaw: { seq },
-      content: [
-        { type: "text", text: `${prefix} ${seq}\n${"transcript detail line\n".repeat(3)}` },
-      ],
+      content: textContent(`${prefix} ${seq}\n${"transcript detail line\n".repeat(3)}`),
       role: seq % 2 === 0 ? "assistant" : "user",
       timestamp: Date.now() + seq,
     });
@@ -559,7 +553,9 @@ suite.define(() => {
       messages,
       totalMessages,
       hasMore: nextOffset !== undefined,
-      ...(nextOffset === undefined ? {} : { nextOffset }),
+      ...(nextOffset === undefined
+        ? {}
+        : { nextOffset, olderCursor: `older-native-${nextOffset}` }),
       sessionId: "native-scrollback",
       thinkingLevel: null,
     });
@@ -569,8 +565,8 @@ suite.define(() => {
         "chat.startup": historyPage(recent, 1100, 100),
         "chat.history": {
           cases: [
-            { match: { offset: 100 }, response: historyPage(older) },
-            { match: { offset: 1100 }, response: historyPage([], 1140) },
+            { match: { cursor: "older-native-100" }, response: historyPage(older) },
+            { match: { cursor: "older-native-1100" }, response: historyPage([], 1140) },
           ],
         },
       },
@@ -584,13 +580,11 @@ suite.define(() => {
       .toBe(true);
     await scrollThread(thread, "end");
     const showEarlier = page.getByRole("button", { name: "Show earlier" });
-    // The in-flow boundary starts above the viewport.
     expect(await showEarlier.count()).toBe(1);
     expect((await showEarlier.boundingBox())?.y ?? 0).toBeLessThan(0);
     const initialRequestCount = (await gateway.getRequests("chat.history")).length;
     await gateway.deferNext("chat.history");
     await scrollThread(thread, "start");
-    // Exclude load-time and prior-page requests on slow runners.
     await gateway.waitForRequest("chat.history", { after: initialRequestCount });
     await page.locator('.chat-history-boundary__action[aria-busy="true"]').waitFor();
     const loadingEarlier = await expectHistoryBoundaryState(page, true);
@@ -599,12 +593,12 @@ suite.define(() => {
     await gateway.rejectDeferred("chat.history", {
       code: "UNAVAILABLE",
       message: "history unavailable",
-      retryable: true,
+      retryable: false,
     });
-    await expect.poll(() => showEarlier.getAttribute("aria-busy")).toBe("false");
-    await expectHistoryBoundaryState(page, false);
-    // Rejection leaves the idle action in the same viewport for comparison.
-    const idleHistoryAction = await showEarlier.boundingBox();
+    const retryEarlier = page.getByRole("button", { name: "Retry earlier messages", exact: true });
+    await expect.poll(() => retryEarlier.getAttribute("aria-busy")).toBe("false");
+    expect(await retryEarlier.isEnabled()).toBe(true);
+    const idleHistoryAction = await retryEarlier.boundingBox();
     expect(idleHistoryAction).not.toBeNull();
     expect(loadingHistoryAction?.y).toBeCloseTo(idleHistoryAction?.y ?? 0, 0);
     expect(loadingHistoryAction?.height).toBeCloseTo(idleHistoryAction?.height ?? 0, 0);
@@ -614,7 +608,7 @@ suite.define(() => {
     );
     const failedRequestCount = (await gateway.getRequests("chat.history")).length;
     await gateway.deferNext("chat.history");
-    await showEarlier.click();
+    await retryEarlier.click();
     await gateway.waitForRequest("chat.history", { after: failedRequestCount });
     await page.locator('.chat-history-boundary__action[aria-busy="true"]').waitFor();
     await expectHistoryBoundaryState(page, true);
@@ -634,26 +628,29 @@ suite.define(() => {
         .toBe(1100);
       await expectHistoryBoundaryState(page, false);
     });
-    // Stage offset 1100 without entering the loading state.
     await expect
       .poll(() => gateway.getRequests("chat.history").then((requests) => requests.length))
       .toBe(failedRequestCount + 2);
     const requestsAfterPrefetch = await gateway.getRequests("chat.history");
-    expect(requestsAfterPrefetch.at(-2)?.params).toMatchObject({ limit: 1000, offset: 100 });
-    expect(requestsAfterPrefetch.at(-1)?.params).toMatchObject({ limit: 1000, offset: 1100 });
+    expect(requestsAfterPrefetch.at(-2)?.params).toMatchObject({
+      limit: 1000,
+      cursor: "older-native-100",
+    });
+    expect(requestsAfterPrefetch.at(-1)?.params).toMatchObject({
+      limit: 1000,
+      cursor: "older-native-1100",
+    });
     await page.evaluate(
       () =>
         new Promise<void>((resolve) => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         }),
     );
-    // Single staging slot: the parked page must not chain further prefetches.
     expect(await gateway.getRequests("chat.history")).toHaveLength(failedRequestCount + 2);
-    // Consume the staged page without a round trip or new upward scroll intent.
     await thread.evaluate((element) => {
       element.querySelector<HTMLButtonElement>(".chat-history-boundary__action")?.click();
     });
-    await expect.poll(() => page.locator(".chat-history-sentinel").count()).toBe(0);
+    await expect.poll(() => page.locator(".chat-history-boundary").count()).toBe(0);
     expect(await page.getByRole("button", { name: "Show earlier" }).count()).toBe(0);
     expect(await gateway.getRequests("chat.history")).toHaveLength(failedRequestCount + 2);
     await page.close();

@@ -1,4 +1,3 @@
-// Canonical Gateway-backed cron inventory and exact-ID/name lookup.
 import { randomUUID } from "node:crypto";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -7,6 +6,7 @@ import type {
   CronListPageResult,
 } from "../../cron/service/list-page-types.js";
 import type { CronDeliveryPreview, CronJob } from "../../cron/types.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { callGatewayFromCli } from "../gateway-rpc.js";
 import { createCronAmbiguousNameError } from "./shared.js";
@@ -21,7 +21,6 @@ type GatewayCronListPage = Partial<CronListPageResult> & {
 
 type GatewayCronJobInventory = GatewayCronListPage & { jobs: CronJob[] };
 
-/** Recognize the explicit protocol-v4 capability boundary, not transport failures. */
 export function isUnknownCronGetMethodError(error: unknown): error is Error {
   return (
     error instanceof Error &&
@@ -31,12 +30,12 @@ export function isUnknownCronGetMethodError(error: unknown): error is Error {
   );
 }
 
-/** Read every bounded Gateway page from one complete cron inventory revision. */
 export async function listCronJobsFromGateway(
   opts: GatewayRpcOpts,
   filters: Pick<CronListPageOptions, "includeDisabled" | "agentId" | "query">,
   options: { allowLegacyUnversionedPagination?: boolean } = {},
 ): Promise<GatewayCronJobInventory> {
+  const signal = getAsyncWorkSignal();
   let allowLegacyUnversionedPagination = options.allowLegacyUnversionedPagination === true;
   for (let restart = 0; restart <= CRON_LIST_MAX_SNAPSHOT_RESTARTS; restart += 1) {
     let offset = 0;
@@ -49,11 +48,17 @@ export async function listCronJobsFromGateway(
     const deliveryPreviews: Record<string, CronDeliveryPreview> = {};
 
     for (let pageNumber = 0; pageNumber < CRON_LIST_MAX_PAGES; pageNumber += 1) {
-      const page = (await callGatewayFromCli("cron.list", opts, {
-        ...filters,
-        limit: CRON_LIST_PAGE_SIZE,
-        offset,
-      })) as GatewayCronListPage | null;
+      signal?.throwIfAborted();
+      const page = (await callGatewayFromCli(
+        "cron.list",
+        opts,
+        {
+          ...filters,
+          limit: CRON_LIST_PAGE_SIZE,
+          offset,
+        },
+        { signal },
+      )) as GatewayCronListPage | null;
 
       const hasCanonicalMetadata =
         page !== null &&
@@ -89,8 +94,6 @@ export async function listCronJobsFromGateway(
 
       const currentMetadataMode = hasCanonicalMetadata ? "canonical" : "legacy";
       if (pageMetadataMode !== undefined && pageMetadataMode !== currentMetadataMode) {
-        // Mixed-version Gateway routes cannot prove legacy rows belong to a
-        // later canonical snapshot, even when the apparent job total matches.
         snapshotChanged = true;
         break;
       }
@@ -99,8 +102,6 @@ export async function listCronJobsFromGateway(
         (snapshotRevision !== undefined && page.snapshotRevision !== snapshotRevision) ||
         (total !== undefined && page.total !== total)
       ) {
-        // Offset pages are snapshots, not a live cursor. Discard the old rows
-        // and restart so scheduler churn cannot mix two different inventories.
         snapshotChanged = true;
         break;
       }
@@ -114,15 +115,11 @@ export async function listCronJobsFromGateway(
         if (probeJob && (typeof probeJob.id !== "string" || probeJob.id.length === 0)) {
           throw new Error("cron.list returned an invalid inventory page");
         }
-        // Empty legacy inventories still need an explicit capability proof;
-        // a fresh nonempty ID avoids colliding with actual scheduled jobs.
         const probeJobId = probeJob?.id ?? randomUUID();
         try {
-          await callGatewayFromCli("cron.get", opts, { id: probeJobId });
+          await callGatewayFromCli("cron.get", opts, { id: probeJobId }, { signal });
         } catch (error) {
           if (isUnknownCronGetMethodError(error)) {
-            // Only an explicitly unsupported cron.get identifies a shipped v4
-            // Gateway; malformed modern pages must keep revision checks.
             allowLegacyUnversionedPagination = true;
           } else if (!isMissingCronGetError(error, probeJobId)) {
             throw error;
@@ -182,22 +179,21 @@ function isMissingCronGetError(error: unknown, id: string): error is Error {
     (error instanceof Error &&
       error.name === "GatewayClientRequestError" &&
       (error as Error & { gatewayCode?: unknown }).gatewayCode === "INVALID_REQUEST" &&
-      // Gateways emit the stable "cron job not found" wire wording (kept for older
-      // shipped CLI matchers); also accept the renamed form in case it ever changes.
       (error.message.includes(`automation not found: ${id}`) ||
         error.message.includes(`cron job not found: ${id}`)))
   );
 }
 
-/** Resolve stable IDs before exact names without trusting page order. */
 export async function findCronJobByIdOrName(
   opts: GatewayRpcOpts,
   idOrName: string,
   options: { includeDeliveryPreview?: boolean } = {},
 ): Promise<{ job?: CronJob; deliveryPreview?: CronDeliveryPreview }> {
+  const signal = getAsyncWorkSignal();
   let allowLegacyUnversionedPagination = false;
   try {
-    const directJob = (await callGatewayFromCli("cron.get", opts, { id: idOrName })) as
+    signal?.throwIfAborted();
+    const directJob = (await callGatewayFromCli("cron.get", opts, { id: idOrName }, { signal })) as
       | CronJob
       | undefined;
     if (directJob?.id === idOrName) {
@@ -214,7 +210,6 @@ export async function findCronJobByIdOrName(
     if (!isMissingCronGetError(error, idOrName)) {
       throw error;
     }
-    // Only protocol-v4 Gateways lack both cron.get and revisioned pages.
     allowLegacyUnversionedPagination = isUnknownCronGetMethodError(error);
   }
 

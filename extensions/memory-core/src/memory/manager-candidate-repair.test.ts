@@ -39,6 +39,12 @@ describe("automatic candidates during provenance repair", () => {
         WHERE key = 'memory_index_meta_v1'`);
     }
     await initial.close();
+    if (resetVersions) {
+      await fs.writeFile(
+        path.join(paths.workspace, "MEMORY.md"),
+        `- Keep every release local. <!-- trigger: release local --> <!-- project: ${projectKey} -->\n`,
+      );
+    }
   }
   const lookups = (manager: MemoryIndexManager) => [
     manager.listCuratedProjectCandidates(projectOpts),
@@ -67,7 +73,6 @@ describe("automatic candidates during provenance repair", () => {
       const batchEntered = createDeferred<void>();
       provider.providerRuntimeBatchGate = gate.promise;
       provider.providerRuntimeBatchEntered = () => batchEntered.resolve();
-      // Native test cancellation must release both rendezvous before manager teardown.
       const abort = () => {
         batchEntered.resolve();
         gate.resolve();
@@ -76,9 +81,15 @@ describe("automatic candidates during provenance repair", () => {
       let candidates: ReturnType<typeof lookups> = [];
       try {
         signal.throwIfAborted();
+        if (startupCatchup) {
+          vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+        }
         const upgraded = await getFreshManager(cfg);
         if (startupCatchup) {
+          await (upgraded as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+          await vi.advanceTimersByTimeAsync(30_000);
           await batchEntered.promise;
+          vi.useRealTimers();
           signal.throwIfAborted();
         }
         candidates = lookups(upgraded);
@@ -129,7 +140,6 @@ describe("automatic candidates during provenance repair", () => {
         return pendingRetry;
       })
       .mockImplementationOnce(runSync);
-    // Fail startup after fallback so candidate repair must admit a separate retry.
     const startupFailure = new Error("startup progress callback failed");
     const startupOutcome = upgraded
       .sync({
@@ -145,19 +155,16 @@ describe("automatic candidates during provenance repair", () => {
       await vi.waitFor(() => expect(provider.providerCalls.at(-1)?.provider).toBe("local"));
       await expect(upgraded.listCuratedProjectCandidates(projectOpts)).resolves.toEqual([]);
       closing = upgraded.close().then(closed);
-      // Enter close's drain before the running sync fails.
       await Promise.resolve();
       initialization.resolve();
       await retryStarted.promise;
       expect(await startupOutcome).toBe(startupFailure);
       expect(retryGate).toHaveBeenCalledTimes(2);
-      // Give teardown a turn to finish while the admitted retry remains gated.
       await nextTurn();
       expect(closed).not.toHaveBeenCalled();
       retry.resolve();
       await closing;
 
-      // The retry must persist, not merely be cancelled by close.
       const reopened = await getFreshManager(ftsConfig, "cli");
       expect(await reopened.listCuratedProjectCandidates(projectOpts)).toEqual([expectedCandidate]);
     } finally {

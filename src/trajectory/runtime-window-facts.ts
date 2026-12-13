@@ -5,10 +5,10 @@ import {
 import type { AgentDatabaseExecutionFileIdentity } from "../state/openclaw-agent-execution-contract.js";
 import type { TrajectoryRuntimeWindowFacts } from "./runtime-store.contract.js";
 
-// One recent session per physical owner; switching sessions simply reloads the SQL window.
+const MAX_RETAINED_WINDOWS = 64;
 let windows = new WeakMap<
   AgentDatabaseExecutionFileIdentity,
-  { sessionId: string; facts: TrajectoryRuntimeWindowFacts }
+  Map<string, TrajectoryRuntimeWindowFacts>
 >();
 
 sessionChanges.subscribeFacts((change) => {
@@ -16,8 +16,6 @@ sessionChanges.subscribeFacts((change) => {
     return;
   }
   if ("sessionKey" in change && !change.factsInvalidated) {
-    // Transcript and metadata receipts do not remove trajectory rows. Reclamation
-    // publishes removal or unknown row facts before releasing the writer FIFO.
     if (!change.facts || change.scope === "transcript") {
       return;
     }
@@ -34,14 +32,14 @@ sessionChanges.subscribeFacts((change) => {
   windows = new WeakMap();
 });
 
-/** Consume before awaiting a write; an unknown append outcome must leave the next read cold. */
 export function takeTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
   sessionId: string,
 ): TrajectoryRuntimeWindowFacts | undefined {
-  const window = windows.get(identity);
-  windows.delete(identity);
-  return window?.sessionId === sessionId ? window.facts : undefined;
+  const retained = windows.get(identity);
+  const facts = retained?.get(sessionId);
+  retained?.delete(sessionId);
+  return facts;
 }
 
 export function publishTrajectoryRuntimeWindowFacts(
@@ -49,7 +47,15 @@ export function publishTrajectoryRuntimeWindowFacts(
   sessionId: string,
   facts: TrajectoryRuntimeWindowFacts,
 ): void {
-  windows.set(identity, { sessionId, facts });
+  let retained = windows.get(identity);
+  if (!retained) {
+    retained = new Map();
+    windows.set(identity, retained);
+  }
+  retained.set(sessionId, facts);
+  if (retained.size > MAX_RETAINED_WINDOWS) {
+    retained.delete(retained.keys().next().value!);
+  }
 }
 
 export function invalidateTrajectoryRuntimeWindowFacts(

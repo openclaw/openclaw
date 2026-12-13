@@ -1,7 +1,3 @@
--- Session storage doctrine: session_nodes.entry_json owns hot logical-session facts;
--- session_entry_snapshots owns keyed cold values. Promoted node columns are query
--- indexes; session_windows and their children own transcript generations.
--- Legacy ACP provenance is private import evidence carried with its logical session.
 
 CREATE TABLE IF NOT EXISTS schema_meta (
   meta_key TEXT NOT NULL PRIMARY KEY,
@@ -47,7 +43,8 @@ CREATE TABLE IF NOT EXISTS session_nodes (
   archived_at INTEGER,
   last_read_at INTEGER,
   last_interaction_at INTEGER,
-  last_activity_at INTEGER
+  last_activity_at INTEGER,
+  archive_undo_marker TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS session_entry_snapshots (
@@ -183,8 +180,6 @@ CREATE INDEX IF NOT EXISTS idx_agent_session_windows_conversation
   ON session_windows(primary_conversation_id)
   WHERE primary_conversation_id IS NOT NULL;
 
--- Offline imports and repairs queue explicit work; admission also settles keys
--- removed during repair, so the queue deliberately has no node foreign key.
 CREATE TABLE IF NOT EXISTS session_canonical_validation_pending (
   session_key TEXT NOT NULL PRIMARY KEY
 ) STRICT;
@@ -254,6 +249,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_conversation_deliveries_reply
 CREATE INDEX IF NOT EXISTS idx_agent_conversation_deliveries_updated
   ON conversation_deliveries(updated_at DESC, operation_id);
 
+CREATE INDEX IF NOT EXISTS idx_agent_conversation_deliveries_source_session
+  ON conversation_deliveries(source_session_key, operation_id);
+
 CREATE TABLE IF NOT EXISTS session_conversations (
   session_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
@@ -266,7 +264,6 @@ CREATE TABLE IF NOT EXISTS session_conversations (
   FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id) ON DELETE CASCADE
 ) STRICT;
 
--- Older same-version writers preserve the envelope while updating the association.
 CREATE TRIGGER IF NOT EXISTS session_conversations_route_context_invalidate_after_update
 AFTER UPDATE OF role, last_seen_at ON session_conversations
 WHEN NEW.route_context_json IS OLD.route_context_json
@@ -290,6 +287,7 @@ CREATE TABLE IF NOT EXISTS session_members (
   identity_id TEXT NOT NULL,
   added_by TEXT NOT NULL,
   added_at INTEGER NOT NULL,
+  access TEXT CHECK (access IS NULL OR access IN ('read', 'suggest', 'send')),
   PRIMARY KEY (session_key, identity_id),
   FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE
 ) STRICT;
@@ -420,8 +418,19 @@ CREATE TABLE IF NOT EXISTS message_tool_run_outcomes (
 CREATE INDEX IF NOT EXISTS idx_agent_message_tool_run_outcomes_occurred
   ON message_tool_run_outcomes(occurred_at DESC, id DESC);
 
--- Receipts outlive Goal clear and session reset so a delayed retry cannot recreate a Goal.
--- They intentionally have no session FK; bounded retention belongs to the operation owner.
+CREATE TABLE IF NOT EXISTS session_creation_operations (
+  operation_digest TEXT PRIMARY KEY,
+  request_fingerprint TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  lifecycle_revision TEXT,
+  role TEXT,
+  scopes_json TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_agent_session_creation_operations_expiry
+  ON session_creation_operations(expires_at);
+
 CREATE TABLE IF NOT EXISTS session_goal_operations (
   session_key TEXT NOT NULL,
   operation_id TEXT NOT NULL,
@@ -460,6 +469,12 @@ CREATE TABLE IF NOT EXISTS transcript_events (
       AND length(event_zstd) BETWEEN 1 AND 4194304
       AND navigation_json IS NOT NULL
     )
+    OR (
+      event_json IS NULL AND event_zstd IS NULL
+      AND event_utf8_bytes IS NOT NULL
+      AND event_utf8_bytes BETWEEN 1 AND 4194304
+      AND navigation_json IS NOT NULL
+    )
   ),
   CHECK (
     navigation_json IS NULL OR CASE WHEN json_valid(navigation_json) THEN coalesce(
@@ -481,8 +496,6 @@ CREATE TABLE IF NOT EXISTS transcript_events (
   )
 ) STRICT;
 
--- Canonical cold-tier owner for reclaimed transcript generations. The derived
--- .deleted/.reset file may be recreated from this row after a crash.
 CREATE TABLE IF NOT EXISTS session_transcript_archives (
   session_id TEXT NOT NULL,
   generation TEXT NOT NULL,
@@ -525,6 +538,22 @@ CREATE TABLE IF NOT EXISTS session_transcript_cold_archives (
   CHECK ((storage = 'file' AND archive_blob IS NULL) OR (storage = 'sqlite' AND archive_blob IS NOT NULL))
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS session_transcript_cold_archive_chunks (
+  session_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+  archive_name TEXT NOT NULL UNIQUE,
+  archive_sha256 TEXT NOT NULL CHECK (length(archive_sha256) = 64),
+  first_seq INTEGER NOT NULL,
+  last_seq INTEGER NOT NULL CHECK (last_seq >= first_seq),
+  event_count INTEGER NOT NULL CHECK (event_count >= 1),
+  raw_bytes INTEGER NOT NULL CHECK (raw_bytes >= 0),
+  archive_bytes INTEGER NOT NULL CHECK (archive_bytes >= 0),
+  archive_blob BLOB,
+  PRIMARY KEY (session_id, chunk_index),
+  FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE,
+  CHECK (length(archive_name) > 0 AND archive_name NOT IN ('.', '..') AND archive_name NOT LIKE '%/%' AND archive_name NOT LIKE '%\%')
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS transcript_rewrite_watermarks (
   session_id TEXT NOT NULL PRIMARY KEY,
   generation TEXT NOT NULL,
@@ -547,6 +576,36 @@ CREATE TABLE IF NOT EXISTS trajectory_runtime_events (
 
 CREATE INDEX IF NOT EXISTS idx_agent_trajectory_runtime_run
   ON trajectory_runtime_events(session_id, run_id, created_at, COALESCE(event_utf8_bytes, octet_length(event_json)));
+
+CREATE TABLE IF NOT EXISTS trajectory_archive_runs (
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  tail_seq INTEGER NOT NULL,
+  completed_at INTEGER,
+  ready_at INTEGER,
+  archive_cursor INTEGER,
+  PRIMARY KEY (session_id, run_id),
+  FOREIGN KEY (session_id, tail_seq) REFERENCES trajectory_runtime_events(session_id, seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_trajectory_archive_cursor
+  ON trajectory_archive_runs(archive_cursor) WHERE archive_cursor IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_trajectory_archive_ready
+  ON trajectory_archive_runs(ready_at, completed_at, session_id, run_id)
+  WHERE archive_cursor IS NULL AND ready_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_trajectory_archive_tail
+  ON trajectory_archive_runs(session_id, tail_seq);
+
+CREATE TABLE IF NOT EXISTS trajectory_archive_state (
+  singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+  acknowledged_through INTEGER NOT NULL DEFAULT 0,
+  registered_through INTEGER NOT NULL DEFAULT 0,
+  legacy_session_id TEXT,
+  legacy_seq INTEGER,
+  backfill_complete INTEGER NOT NULL DEFAULT 0 CHECK (backfill_complete IN (0, 1))
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS acp_parent_stream_events (
   session_id TEXT NOT NULL,
@@ -599,6 +658,12 @@ CREATE TABLE IF NOT EXISTS context_engine_turn_outbox (
 
 CREATE INDEX IF NOT EXISTS idx_agent_context_engine_turn_outbox_engine
   ON context_engine_turn_outbox(engine_id, created_at);
+
+CREATE TABLE IF NOT EXISTS agent_tool_usage (
+  tool_id TEXT PRIMARY KEY NOT NULL,
+  score REAL NOT NULL CHECK (score >= 0),
+  updated_at INTEGER NOT NULL
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS cache_entries (
   scope TEXT NOT NULL,
@@ -806,6 +871,16 @@ CREATE INDEX IF NOT EXISTS idx_agent_transcript_context_pending
   ON session_transcript_active_events(session_id)
   WHERE context_eligible IS NULL;
 
+CREATE TABLE IF NOT EXISTS session_transcript_active_event_facts (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  serialized_bytes INTEGER NOT NULL CHECK (serialized_bytes >= 1),
+  dependency_navigation_json TEXT NOT NULL,
+  PRIMARY KEY (session_id, seq),
+  FOREIGN KEY (session_id, seq)
+    REFERENCES session_transcript_active_events(session_id, event_seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
 CREATE VIRTUAL TABLE IF NOT EXISTS session_transcript_fts USING fts5(
   text,
   session_id UNINDEXED,
@@ -844,7 +919,6 @@ CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_path_source
 CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_source
   ON memory_index_chunks(source);
 
--- Accepted input stays outside the active transcript until its exact turn owns execution.
 CREATE TABLE IF NOT EXISTS session_pending_inputs (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   input_id TEXT NOT NULL UNIQUE,
@@ -858,6 +932,8 @@ CREATE TABLE IF NOT EXISTS session_pending_inputs (
   state TEXT NOT NULL CHECK (state IN ('queued', 'interrupted', 'cancelled')),
   accepted_at INTEGER NOT NULL,
   consumed_event_id TEXT,
+  end_cause TEXT,
+  origin_source_json TEXT,
   UNIQUE (session_id, idempotency_key),
   FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE,
   FOREIGN KEY (session_id) REFERENCES session_windows(session_id) ON DELETE CASCADE
@@ -866,7 +942,6 @@ CREATE TABLE IF NOT EXISTS session_pending_inputs (
 CREATE INDEX IF NOT EXISTS idx_agent_session_pending_inputs_session
   ON session_pending_inputs(session_key, session_id, seq DESC);
 
--- Processing completion is separate from input consumption; neither schedules replay.
 CREATE TABLE IF NOT EXISTS session_input_completions (
   session_key TEXT NOT NULL,
   session_id TEXT NOT NULL,
@@ -880,3 +955,6 @@ CREATE TABLE IF NOT EXISTS session_input_completions (
   FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE,
   FOREIGN KEY (session_id) REFERENCES session_windows(session_id) ON DELETE CASCADE
 ) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_agent_session_input_completions_session_key
+  ON session_input_completions(session_key);

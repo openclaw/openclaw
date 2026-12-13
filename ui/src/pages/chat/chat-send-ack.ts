@@ -1,10 +1,11 @@
-// Leaf contract for chat.send acknowledgment shapes.
-// Kept import-free of chat-page modules so lifecycle and history layers
-// can consume ack types without forming import cycles.
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+
+registerChatComposerEnglish();
 
 type ChatSendAckStatus = "started" | "in_flight" | "ok" | "timeout" | "error";
 
@@ -47,8 +48,6 @@ export function normalizeChatSendAck(payload: unknown, fallbackRunId: string): C
 
 export type TerminalFailureChatSendAck = ChatSendAck & { status: "timeout" | "error" };
 
-// ChatSendAck's status is a union field, not a discriminant across object
-// types; callers need this predicate to narrow the whole ack object.
 export function isTerminalFailureChatSendAck(
   ack: ChatSendAck | null,
 ): ack is TerminalFailureChatSendAck {
@@ -60,8 +59,8 @@ export function formatTerminalChatSendAckError(
   context: "chat" | "detached",
 ): string {
   return ack.status === "error"
-    ? "Chat failed before the run started; try again."
+    ? t("chat.sendErrors.sendFailed")
     : context === "detached"
-      ? "The active run ended before the detached message was accepted."
-      : "The run ended before the message was accepted.";
+      ? t("chat.sendErrors.detachedMessageNotAccepted")
+      : t("chat.sendErrors.messageNotAccepted");
 }

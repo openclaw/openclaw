@@ -1,3 +1,12 @@
+import type { Virtualizer } from "@tanstack/virtual-core";
+import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
+import { CONTROL_UI_BUILD_INFO } from "../../../build-info.ts";
+import { i18n } from "../../../i18n/index.ts";
+import { getExpandedToolCards, getExpandedUserMessages } from "../chat-thread.ts";
+import type { ChatWidgetLayout } from "../session-message-cache.ts";
+import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+import { measureTranscriptRow } from "./chat-transcript-geometry.ts";
+import { createTranscriptMemo } from "./chat-transcript-memo.ts";
 import {
   publishTranscriptScroll,
   readTranscriptViewport,
@@ -8,7 +17,9 @@ export type ComposerActivityLayout = {
   pills: ReadonlySet<HTMLElement>;
 };
 
-/** Match ResizeObserver's fractional border box without pane transition transforms. */
+type TranscriptRowGeometry = { key: string; revision?: string };
+const projectedRows = createTranscriptMemo<readonly TranscriptRowGeometry[]>();
+
 export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle(element)) {
   const borderBox = style.boxSizing === "border-box";
   const dimension = (size: "width" | "height", start: "Left" | "Top", end: "Right" | "Bottom") =>
@@ -25,8 +36,152 @@ export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle
   };
 }
 
-/** The native scroll range changes only at these viewport and content writes. */
 export class TranscriptLayoutOwner {
+  readonly rowHeights = new WeakMap<Element, number>();
+  ready = false;
+  private initialSubmission = false;
+  rowShift = 0;
+  private rowGeometry: readonly TranscriptRowGeometry[] = [];
+  rowLayout?: ChatWidgetLayout;
+  private rowPresentation = "";
+  rowWidth = 0;
+  paneWidth = 0;
+  rowGutter = 0;
+  private cancelRowWrite: (() => void) | null = null;
+
+  get rows(): readonly TranscriptRowGeometry[] {
+    return this.rowGeometry;
+  }
+
+  set rows(rows: readonly TranscriptRowGeometry[]) {
+    this.rowGeometry = projectedRows(rows, [], () =>
+      rows.map(({ key, revision }) => ({ key, revision })),
+    );
+  }
+
+  get canYieldInitialPlacement(): boolean {
+    return !this.initialSubmission && this.rows.length > 1;
+  }
+
+  configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
+    this.ready = !props.loading;
+    this.initialSubmission = props.initialSubmission === true;
+    this.rowLayout = transient ? undefined : props.widgetLayout;
+    const theme = props.applicationContext?.theme;
+    const font = theme?.settings;
+    const presentation = JSON.stringify([
+      CONTROL_UI_BUILD_INFO.buildId,
+      avatarPlacement,
+      props.chatBubbleMode,
+      i18n.getLocale(),
+      font?.fontChat,
+      font?.fontUi,
+      font?.terminalFontFamily,
+      font?.textScale,
+      font?.chatMessageMaxWidth,
+      theme?.resolvedMode,
+      font?.theme,
+      font?.customTheme,
+      props.showThinking,
+      props.showToolCalls,
+      props.inlineCommands,
+      props.persistCommentary,
+      typeof window === "undefined" ? 1 : window.devicePixelRatio,
+      ...getExpandedToolCards(props.sessionKey),
+      ...getExpandedUserMessages(props.sessionKey),
+    ]);
+    this.rowPresentation = `${presentation.length}:${fnv1aUtf16(presentation)}`;
+  }
+
+  private rowLayoutKey(index: number): string | undefined {
+    const row = this.rows[index];
+    return this.rowWidth > 0 && this.paneWidth > 0 && row?.revision
+      ? `row:v1:${this.rowWidth}:${this.paneWidth}:${window.innerHeight}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
+      : undefined;
+  }
+
+  readonly rowMinimum = (index: number, heights = this.rowLayout?.readRows()): number => {
+    const key = heights && this.rowLayoutKey(index);
+    return key ? (heights[key] ?? 0) : 0;
+  };
+
+  restoreRows(
+    instance: Virtualizer<HTMLDivElement, HTMLElement>,
+    width: number,
+    paneWidth: number,
+    gutter: number,
+  ): void {
+    this.rowWidth = width;
+    this.paneWidth = paneWidth;
+    this.rowGutter = gutter;
+    const heights = this.rowLayout?.readRows();
+    if (!heights) {
+      return;
+    }
+    this.rows.forEach((row, index) => {
+      const minimum = this.rowMinimum(index, heights);
+      if (minimum > (instance.itemSizeCache.get(row.key) ?? 0)) {
+        instance.resizeItem(index, minimum);
+      }
+    });
+  }
+
+  readonly measureRow: typeof measureTranscriptRow = (element, entry, instance) => {
+    const size = measureTranscriptRow(element, entry, instance, this.rowHeights);
+    return Math.max(size, this.rowMinimum(instance.indexFromElement(element)));
+  };
+
+  persistRows(instance: Virtualizer<HTMLDivElement, HTMLElement>, positionPending: boolean): void {
+    if (positionPending || !this.ready || this.cancelRowWrite || !this.rowLayout) {
+      return;
+    }
+    let idle: number | undefined;
+    const cancel = () =>
+      idle === undefined ? cancelAnimationFrame(frame) : globalThis.cancelIdleCallback(idle);
+    const write = () => {
+      if (this.cancelRowWrite !== cancel) {
+        return;
+      }
+      this.cancelRowWrite = null;
+      if (
+        !this.viewport?.isConnected ||
+        !this.ready ||
+        !this.rowLayout ||
+        instance.scrollElement !== this.viewport
+      ) {
+        return;
+      }
+      const heights: Record<string, number> = {};
+      for (const [id, element] of instance.elementsCache) {
+        const size = instance.itemSizeCache.get(id) ?? 0;
+        if (!element.isConnected || !(size > 0 && size <= 8000)) {
+          continue;
+        }
+        const key = this.rowLayoutKey(instance.indexFromElement(element));
+        if (
+          key &&
+          !element.matches(
+            ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
+          )
+        ) {
+          heights[key] = size;
+        }
+      }
+      this.rowLayout.writeRows(heights);
+    };
+    let frame = requestAnimationFrame(() => {
+      if (this.cancelRowWrite !== cancel) {
+        return;
+      }
+      if (globalThis.requestIdleCallback) {
+        idle = globalThis.requestIdleCallback(write);
+      } else {
+        frame = requestAnimationFrame(write);
+      }
+    });
+    this.cancelRowWrite = cancel;
+  }
+
   private viewport: HTMLDivElement | null = null;
   private observers: ResizeObserver[] = [];
   private composerFloat: HTMLElement | null = null;
@@ -86,12 +241,12 @@ export class TranscriptLayoutOwner {
         this.sync(entry?.borderBoxSize[0], true);
       }
     };
-    // Padding and viewport size can change independently; neither box covers both.
     this.observers = (["content-box", "border-box"] as const).map((box) => {
       const observer = new ResizeObserver(resize);
       observer.observe(slot, { box });
       return observer;
     });
+    this.sync();
   }
 
   sync(size?: ResizeObserverSize, refreshActivity = false): void {
@@ -181,8 +336,6 @@ export class TranscriptLayoutOwner {
     return { bounds, viewport, overlap: Math.max(0, viewport.bottom - bounds.top) };
   }
 
-  // The existing resize/strip-scroll notifications refresh this footprint.
-  // Transcript updates reuse it instead of measuring every activity button.
   private measureActivityFootprint(origin?: DOMRect): void {
     const activity = this.activityLayout;
     this.activityFootprint = null;
@@ -222,39 +375,45 @@ export class TranscriptLayoutOwner {
       : style.paddingBottom;
   }
 
-  commitRange(element: HTMLElement, height: number): void {
+  commitRange(element: HTMLElement, rangeHeight: number): boolean {
+    const height = rangeHeight - this.rowShift;
     const previous = this.rangeHeights.get(element);
     if (previous === height) {
-      return;
+      return false;
     }
     const shrinking =
-      element.parentElement === this.viewport && previous !== undefined && height < previous;
+      this.viewport?.contains(element) && previous !== undefined && height < previous;
     const before = shrinking ? this.viewport?.scrollTop : undefined;
+    const staysInRange =
+      before !== undefined && before >= 0 && height - this.viewport!.clientHeight > before + 1;
     this.rangeHeights.set(element, height);
     element.style.height = `${height}px`;
-    if (before !== undefined) {
-      this.publishResize(before);
+    if (before !== undefined && !staysInRange) {
+      return this.publishResize(before);
     }
+    return false;
   }
 
-  private publishResize(before: number): void {
+  private publishResize(before: number): boolean {
     const viewport = this.viewport;
     if (!viewport) {
-      return;
+      return false;
     }
-    // Publish the native clamp before another measurement can move the anchor.
     const measuredViewport = readTranscriptViewport(viewport);
     const after = measuredViewport.scrollTop;
-    // Padding can move the end without clamping the offset; its anchor still needs reconciliation.
     this.onLayoutChange(before, after);
     publishTranscriptScroll(viewport, {
       type: "resize",
       viewport: measuredViewport,
       ...(before !== after ? { scrollCorrection: { before, after } } : {}),
     });
+    return before !== after;
   }
 
   disconnect(): void {
+    const cancel = this.cancelRowWrite;
+    this.cancelRowWrite = null;
+    cancel?.();
     for (const observer of this.observers) {
       observer.disconnect();
     }

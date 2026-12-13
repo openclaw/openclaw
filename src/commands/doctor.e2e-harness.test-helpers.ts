@@ -9,9 +9,7 @@ export type DoctorConfigSnapshotFixtureParams = NonNullable<Parameters<typeof sn
 export function setDoctorStdinTty(value: boolean | undefined): void {
   try {
     Object.defineProperty(process.stdin, "isTTY", { value, configurable: true });
-  } catch {
-    // ignore
-  }
+  } catch {}
 }
 
 export function createCommandWithTimeoutResult(stdout = "") {
@@ -111,12 +109,11 @@ export async function arrangeLegacyStateMigrationFixture(deps: {
   deps.mockDoctorConfigSnapshot();
 
   const { doctorCommand } = await import("./doctor.js");
-  const runtime = createDoctorRuntime();
-
-  detectLegacyStateMigrations.mockClear();
-  detectLegacyStateMigrations.mockResolvedValue(
-    createDetection({ hasLegacySessions: true, preview: ["- Legacy sessions detected"] }),
-  );
+  detectLegacyStateMigrations
+    .mockClear()
+    .mockResolvedValue(
+      createDetection({ hasLegacySessions: true, preview: ["- Legacy sessions detected"] }),
+    );
   runLegacyStateMigrations.mockClear().mockResolvedValueOnce({
     changes: ["migrated"],
     warnings: [],
@@ -126,7 +123,7 @@ export async function arrangeLegacyStateMigrationFixture(deps: {
 
   return {
     doctorCommand,
-    runtime,
+    runtime: createDoctorRuntime(),
     detectLegacyStateMigrations,
     runLegacyStateMigrations,
   };

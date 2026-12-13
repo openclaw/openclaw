@@ -1,30 +1,25 @@
-// Reconciles configured plugin installs after the core package update has completed.
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
-import {
-  filterRecordsToActive,
-  runActivePluginPayloadSmokeCheck,
-} from "../../../plugins/active-payload-verification.js";
+import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
 import {
   resolveDefaultPluginExtensionsDir,
   resolveDefaultPluginNpmDir,
 } from "../../../plugins/install-paths.js";
+import { copyPluginInstallTransactionRequest } from "../../../plugins/install-transaction.js";
 import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/installed-plugin-npm-roots.js";
-import type { PluginPayloadSmokeFailure } from "../../../plugins/payload-verification.js";
-import { withPluginLifecycleLease } from "../../../plugins/plugin-lifecycle-lease.js";
 import {
-  reconcileRegisteredOpenClawHostLinks,
-  relinkOpenClawPeerDependenciesInManagedNpmRoot,
-} from "../../../plugins/plugin-peer-link.js";
+  runPluginPayloadSmokeCheck,
+  type PluginPayloadSmokeFailure,
+} from "../../../plugins/payload-verification.js";
+import { withPluginLifecycleLease } from "../../../plugins/plugin-lifecycle-lease.js";
+import { repairInstalledOpenClawHostLinks } from "../../../plugins/plugin-peer-link.js";
 import { detectPluginVersionDrift } from "../../../plugins/plugin-version-drift.js";
-import { pruneStaleLocalBundledPluginInstallRecords } from "../../../plugins/stale-local-bundled-plugin-install-records.js";
 import type { PluginUpdateOutcome } from "../../../plugins/update.js";
 import { resolveUserPath } from "../../../utils.js";
 import { resolveCompatibilityHostVersion } from "../../../version.js";
-// Link mandatory repairs before a package swap can remove this updater's old chunks.
 import { maybeRepairStaleManagedNpmBundledPlugins } from "../../doctor-plugin-registry.js";
 import {
   recoverInstalledPluginConfigIds,
@@ -52,7 +47,6 @@ type PostCoreConvergenceResult = {
   repairedPluginIds?: string[];
   errored: boolean;
   smokeFailures: PluginPayloadSmokeFailure[];
-  /** Persisted baseline plus repairs; subsequent commits must use this map to avoid lost updates. */
   installRecords: Record<string, PluginInstallRecord>;
 };
 
@@ -82,30 +76,13 @@ function formatPeerLinkPackageReadWarning(failure: { error: unknown }): PostCore
   return convergenceNotice(message, [REPAIR_GUIDANCE]);
 }
 
-/**
- * Mandatory post-core convergence pass. Runs AFTER the core package files
- * are swapped and the in-update doctor pass has already returned, but BEFORE
- * the gateway is restarted. Transient repair fetch failures stay nonblocking;
- * consent that prevents activation and payload smoke failures are errors.
- * Gateway startup quarantines known payload failures before any module import,
- * then boots with those plugins marked configured-unavailable.
- */
 export async function runPostCorePluginConvergence(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   compatibilityHostVersion?: string;
   timeoutMs?: number;
   workTimeoutMs?: number | null;
-  /**
-   * Optional in-memory install records from earlier post-core steps (e.g.
-   * `syncPluginsForUpdateChannel`, `updateNpmInstalledPlugins`) whose
-   * mutations have not been persisted to the installed-plugin index yet.
-   * When provided, repair layers its mutations on top of these records
-   * instead of reading the stale pre-update disk snapshot, and the merged
-   * map is what gets persisted and returned via `installRecords`.
-   */
   baselineInstallRecords?: Record<string, PluginInstallRecord>;
-  /** Only a config-writing caller may plan recovery before smoke-checking that candidate. */
   configPersistence?: "caller";
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   beforePersistentEffect?: () => void;
@@ -125,8 +102,6 @@ async function runPostCorePluginConvergenceWithLease(
 ): Promise<PostCoreConvergenceResult> {
   const env = resolvePostCoreConvergenceEnv(params.env, params.compatibilityHostVersion);
   const repairVersionDrift = isPostCoreConvergencePass(params.env);
-  // Retire obsolete managed shadows before relinking or smoke-checking them. A package that
-  // became bundled with the new core must not survive into the next startup's contract graph.
   params.beforePersistentEffect?.();
   const staleManagedNpmBundledPluginRepair = maybeRepairStaleManagedNpmBundledPlugins({
     config: params.cfg,
@@ -136,33 +111,28 @@ async function runPostCorePluginConvergenceWithLease(
   });
   const convergenceBaseline =
     staleManagedNpmBundledPluginRepair?.installRecords ?? params.baselineInstallRecords;
-  const prunedBaseline = convergenceBaseline
-    ? pruneStaleLocalBundledPluginInstallRecords({
-        installRecords: convergenceBaseline,
-        env,
-      })
-    : null;
 
   const warnings: PostCoreConvergenceWarning[] = [];
-  const repair = await repairMissingConfiguredPluginInstalls({
-    cfg: params.cfg,
-    // App-owned activation reaches this pass before plugin migrations, without CLI cohort sync.
-    repairVersionDrift,
-    timeoutMs: params.timeoutMs,
-    workTimeoutMs: params.workTimeoutMs,
-    env,
-    ...(prunedBaseline ? { baselineRecords: prunedBaseline.records } : {}),
-    onCapabilityConsent: params.onCapabilityConsent,
-    onWarning: ({ message, pluginId }) => {
-      warnings.push({
-        ...(pluginId ? { kind: "repair", pluginId } : {}),
-        reason: message,
-        message,
-        guidance: [REPAIR_GUIDANCE],
-      });
-    },
-    beforePersistentEffect: params.beforePersistentEffect,
-  });
+  const repair = await repairMissingConfiguredPluginInstalls(
+    copyPluginInstallTransactionRequest(params, {
+      cfg: params.cfg,
+      repairVersionDrift,
+      timeoutMs: params.timeoutMs,
+      workTimeoutMs: params.workTimeoutMs,
+      env,
+      ...(convergenceBaseline ? { baselineRecords: convergenceBaseline } : {}),
+      onCapabilityConsent: params.onCapabilityConsent,
+      onWarning: ({ message, pluginId }) => {
+        warnings.push({
+          ...(pluginId ? { kind: "repair", pluginId } : {}),
+          reason: message,
+          message,
+          guidance: [REPAIR_GUIDANCE],
+        });
+      },
+      beforePersistentEffect: params.beforePersistentEffect,
+    }),
+  );
   params.beforePersistentEffect?.();
 
   const hostLinkInstallRecords = repair.records;
@@ -193,44 +163,27 @@ async function runPostCorePluginConvergenceWithLease(
       installRecords: hostLinkInstallRecords,
       env,
     });
-    const results = await Promise.allSettled(
-      npmRoots.map((npmRoot) =>
-        relinkOpenClawPeerDependenciesInManagedNpmRoot({
-          npmRoot,
-          beforePersistentApply: beforePersistentEffect,
-          logger: {},
-          onPackageReadError,
-        }),
-      ),
-    );
-    // Join every admitted repair before rejecting; siblings must not keep
-    // mutating after convergence has reported authority loss.
-    if (effectFailure) {
-      throw effectFailure.error;
-    }
-    let repaired = 0;
-    for (const result of results) {
-      if (result.status === "rejected") {
-        throw result.reason;
-      }
-      repaired += result.value.repaired;
-    }
-    // Registered npm, ClawHub, and archive installs also live under extensions/, outside managed npm roots.
-    const registeredRepair = await reconcileRegisteredOpenClawHostLinks({
+    const { managedRepaired, registeredRepaired } = await repairInstalledOpenClawHostLinks({
+      managedNpmRoots: npmRoots,
       installRecords: hostLinkInstallRecords,
       extensionsDir: resolveDefaultPluginExtensionsDir(env),
       env,
-      mode: "repair",
       beforePersistentApply: beforePersistentEffect,
+      logger: {},
       onPackageReadError,
     });
+    if (effectFailure) {
+      throw effectFailure.error;
+    }
     peerLinkChanges = [
-      ...(repaired > 0
-        ? [`Repaired OpenClaw host peer link(s) for ${repaired} managed npm plugin package(s).`]
-        : []),
-      ...(registeredRepair.repaired > 0
+      ...(managedRepaired > 0
         ? [
-            `Repaired OpenClaw host peer link(s) for ${registeredRepair.repaired} registered plugin package(s).`,
+            `Repaired OpenClaw host peer link(s) for ${managedRepaired} managed npm plugin package(s).`,
+          ]
+        : []),
+      ...(registeredRepaired > 0
+        ? [
+            `Repaired OpenClaw host peer link(s) for ${registeredRepaired} registered plugin package(s).`,
           ]
         : []),
     ];
@@ -254,17 +207,8 @@ async function runPostCorePluginConvergenceWithLease(
   notices.push(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
-  // Filter the smoke-check input to active records ONLY: configured /
-  // enabled plugins, plus trusted-source-linked official sync targets
-  // selected by `filterRecordsToActive`. Without this filter, a stale install
-  // record for an inactive plugin could block the update even though the
-  // gateway will never load it.
-  const smoke = await runActivePluginPayloadSmokeCheck({
-    cfg: recovered.config,
-    records,
-    env,
-  });
   const smokeRecords = filterRecordsToActive({ cfg: recovered.config, records, env });
+  const smoke = await runPluginPayloadSmokeCheck({ records: smokeRecords, env });
   if (repairVersionDrift) {
     for (const drift of detectPluginVersionDrift({
       gatewayVersion: resolveCompatibilityHostVersion(env),
@@ -302,8 +246,6 @@ async function runPostCorePluginConvergenceWithLease(
   for (const failure of peerLinkPackageReadFailures.toSorted((left, right) =>
     left.packageDir.localeCompare(right.packageDir),
   )) {
-    // A typed smoke failure owns this exact package and startup quarantines it.
-    // Keep the typed diagnostic instead of duplicating it as an unowned warning.
     const packageDir = path.resolve(failure.packageDir);
     const hasTypedFailure = smokeFailureInstallPaths.has(packageDir);
     const belongsToInactivePlugin =
@@ -329,9 +271,6 @@ async function runPostCorePluginConvergenceWithLease(
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(
         (pluginId) => `Removed stale managed install record for bundled plugin "${pluginId}".`,
-      ) ?? []),
-      ...(prunedBaseline?.stale.map(
-        (record) => `Removed stale local bundled plugin install record "${record.pluginId}".`,
       ) ?? []),
       ...repair.changes,
       ...peerLinkChanges,

@@ -19,7 +19,7 @@ import {
   readTranscriptContextVersionInTransaction as readVersion,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { runTranscriptWriteSnapshotSync as writeSnapshot } from "./session-accessor.sqlite-transcript-write-snapshot.js";
-import { appendTranscriptMessageSnapshotSync as appendSnapshot } from "./session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessageSnapshotSync as appendSnapshot } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { readSessionPendingInputAuthorityFacts as readAuthorityFacts } from "./session-pending-input-authority.kernel.js";
 import { readTranscriptAppendPostimage as readPostimage } from "./session-transcript-append-postimage.js";
@@ -160,7 +160,6 @@ it.each([false, true])(
       return [first.result, second.result];
     }, f.scope);
     await rememberSequences(f.scope, messages);
-    // An explicit branch change invalidates the projection until its owner rebuilds it.
     expect(messages.map(readSequence)).toEqual(replaceBranch ? [undefined, undefined] : [1, 2]);
   },
 );

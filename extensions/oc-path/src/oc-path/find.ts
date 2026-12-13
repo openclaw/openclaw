@@ -1,19 +1,12 @@
-/**
- * `findOcPaths` — multi-match verb. `*` matches one sub-segment;
- * `**` matches zero or more (recursive). Returns concrete OcPaths
- * preserving the input pattern's slot shape, so each result is
- * pipeable into `resolveOcPath` / `setOcPath`.
- *
- * @module @openclaw/oc-path/find
- */
-
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import { isMap, isScalar, isSeq, type Node, type Pair } from "yaml";
+import { isMap, isScalar, isSeq, type Document, type Node, type Pair } from "yaml";
 import type { AstBlock, AstItem, MdAst } from "./ast.js";
+import { walkMdFrontmatter } from "./find-md-frontmatter.js";
+import type { OnMatch, Slot, SlotSub, WalkContext } from "./find-types.js";
 import type { JsoncValue } from "./jsonc/ast.js";
 import { resolveJsoncPositionalSegment } from "./jsonc/resolve-value.js";
 import type { JsonlAst, JsonlLine } from "./jsonl/ast.js";
-import { pickJsonlLine } from "./jsonl/line.js";
+import { keepOnlyLineAddressInSection, pickJsonlLine } from "./jsonl/line.js";
 import type { OcPath, PredicateSpec } from "./oc-path.js";
 import {
   MAX_SUB_SEGMENTS_PER_SLOT,
@@ -38,30 +31,15 @@ import {
 } from "./oc-path.js";
 import type { OcAst, OcMatch } from "./universal.js";
 import { resolveOcPath } from "./universal.js";
-import { resolveYamlPositionalSegment } from "./yaml/resolve.js";
+import { derefYamlNode, resolveYamlPositionalSegment } from "./yaml/resolve.js";
 
 interface OcPathMatch {
   readonly path: OcPath;
   readonly match: OcMatch;
 }
 
-type Slot = "section" | "item" | "field";
-interface SlotSub {
-  readonly slot: Slot;
-  readonly value: string;
-}
-
-type OnMatch = (subs: readonly SlotSub[]) => void;
-
-interface WalkContext {
-  onMatch: OnMatch;
-  visited: WeakMap<object, Set<string>>;
-  kind: OcAst["kind"];
-}
-
 export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[] {
   const subs = patternSubs(pattern);
-  // Fast-path: no expansion needed — pure literals just resolve.
   const needsExpansion = subs.some(
     (s) =>
       s.value === WILDCARD_SINGLE ||
@@ -107,7 +85,12 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
       break;
     case "yaml":
       if (ast.doc.contents !== null) {
-        yamlOps.walk(ast.doc.contents, subs, 0, [], context);
+        yamlDoc = ast.doc;
+        try {
+          yamlOps.walk(ast.doc.contents, subs, 0, [], context);
+        } finally {
+          yamlDoc = undefined;
+        }
       }
       break;
   }
@@ -124,8 +107,6 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
 
 function patternSubs(pattern: OcPath): readonly SlotSub[] {
   const out: SlotSub[] = [];
-  // Bracket-aware split so dots inside `[k=1.0]` or `{a.b,c}` aren't
-  // treated as sub-segment delimiters.
   for (const slot of ["section", "item", "field"] as const) {
     const value = pattern[slot];
     if (value !== undefined) {
@@ -142,9 +123,6 @@ function repackSlotSubs(
   slotSubs: readonly SlotSub[],
   kind: OcAst["kind"],
 ): OcPath {
-  // Subs arrive in slot order, but a mid-path `**` matching zero
-  // segments skips a slot boundary; compact sub-runs into the first
-  // available slots so emitted paths keep the nesting contract.
   let runs: string[][] = [];
   let runSlot: Slot | undefined;
   for (const { slot, value } of slotSubs) {
@@ -154,6 +132,7 @@ function repackSlotSubs(
     }
     runs[runs.length - 1]?.push(value);
   }
+  runs = kind === "jsonl" ? keepOnlyLineAddressInSection(runs) : runs;
   if (kind !== "md") {
     const firstValueRun = kind === "jsonl" ? 1 : 0;
     const valueRuns = runs.slice(firstValueRun);
@@ -162,7 +141,6 @@ function repackSlotSubs(
       runs = runs.slice(0, firstValueRun);
       for (let start = 0; start < values.length; start += MAX_SUB_SEGMENTS_PER_SLOT) {
         const lastSlot = runs.length === 2;
-        // Keep excess tokens in the last slot; traversal limits remain independent.
         runs.push(values.slice(start, lastSlot ? undefined : start + MAX_SUB_SEGMENTS_PER_SLOT));
         if (lastSlot) {
           break;
@@ -180,8 +158,6 @@ function repackSlotSubs(
   };
 }
 
-// Per-kind ops the dispatcher uses to drive recursion. Each kind's
-// walker fills these in; the dispatcher handles every segment shape.
 interface WalkOps<T extends object, Child extends object = T> {
   enumerate(
     node: T,
@@ -221,7 +197,6 @@ function dispatchSeg<T extends object, Child extends object>(
     context.onMatch(walked);
     return;
   }
-  // Different recursive routes can reach the same node and remaining pattern.
   const remaining = subs.slice(i);
   let key: string;
   if (context.kind === "jsonc" || context.kind === "yaml") {
@@ -230,7 +205,6 @@ function dispatchSeg<T extends object, Child extends object>(
       walked.map(({ value }) => unquoteSeg(value)),
     ]);
   } else if (context.kind === "jsonl") {
-    // Preserve the complete physical-line slot; later slots share value-path semantics.
     const firstSlot = walked[0]?.slot;
     const firstChange = walked.findIndex(({ slot }) => slot !== firstSlot);
     const boundary = firstChange < 0 ? walked.length : firstChange;
@@ -242,15 +216,12 @@ function dispatchSeg<T extends object, Child extends object>(
   } else {
     key = JSON.stringify([remaining, walked]);
   }
-  let visited = context.visited.get(memoIdentity);
-  if (visited?.has(key)) {
+  const cycleKey = JSON.stringify(["active", remaining.map(({ value }) => value)]);
+  const visited = context.visited.get(memoIdentity) ?? new Set<string>();
+  if (visited.has(key) || visited.has(cycleKey)) {
     return;
   }
-  if (!visited) {
-    visited = new Set();
-    context.visited.set(memoIdentity, visited);
-  }
-  visited.add(key);
+  context.visited.set(memoIdentity, visited.add(key));
   const cur = expectDefined(subs[i], "dispatch index checked by walker");
 
   if (isUnionSeg(cur.value)) {
@@ -278,13 +249,14 @@ function dispatchSeg<T extends object, Child extends object>(
   }
 
   if (cur.value === WILDCARD_RECURSIVE) {
-    // Terminal Markdown item walkers also need the consumed-child match.
     ops.walk(node, subs, i + 1, walked, context);
+    visited.add(cycleKey);
     for (const m of ops.enumerate(node)) {
       const nextWalked: readonly SlotSub[] = [...walked, { slot: cur.slot, value: m.keySub }];
       ops.walk(m.child, subs, i + 1, nextWalked, context);
       ops.walk(m.child, subs, i, nextWalked, context);
     }
+    visited.delete(cycleKey);
     return;
   }
 
@@ -307,8 +279,10 @@ function dispatchSeg<T extends object, Child extends object>(
 const jsoncOps: WalkOps<JsoncValue> = {
   *enumerate(node, matches) {
     if (node.kind === "object") {
-      for (const e of node.entries) {
-        if (!matches || matches(e.value)) {
+      const entries = node.entries;
+      const lastIndex = new Map(entries.map((e, idx) => [e.key, idx]));
+      for (const [idx, e] of entries.entries()) {
+        if (lastIndex.get(e.key) === idx && (!matches || matches(e.value))) {
           yield { keySub: quoteSeg(e.key), child: e.value };
         }
       }
@@ -322,10 +296,8 @@ const jsoncOps: WalkOps<JsoncValue> = {
   },
   lookup(node, key) {
     if (node.kind === "object") {
-      // Entry keys are unquoted in the AST; strip quotes from a quoted
-      // path key so the walker matches the resolver's behavior.
       const lookupKey = unquoteSeg(key);
-      const e = node.entries.find((entry) => entry.key === lookupKey);
+      const e = node.entries.findLast((entry) => entry.key === lookupKey);
       return e === undefined
         ? null
         : { keySub: key === lookupKey ? quoteSeg(e.key) : key, child: e.value };
@@ -360,7 +332,6 @@ const jsoncOps: WalkOps<JsoncValue> = {
   },
 };
 
-// First slot is a line address; subsequent slots descend into its JSONC value.
 function walkJsonl(
   ast: JsonlAst,
   subs: readonly SlotSub[],
@@ -398,7 +369,6 @@ const jsonlOps: WalkOps<JsonlAst, JsonlLine> = {
     return jsonlOps.lookup(ast, seg);
   },
   *predicate(ast, pred) {
-    // JSONL line predicates treat null as absent; JSONC child predicates stringify it.
     yield* jsonlOps.enumerate(
       ast,
       (line) =>
@@ -406,7 +376,6 @@ const jsonlOps: WalkOps<JsonlAst, JsonlLine> = {
         evaluatePredicate(jsoncChildFieldText(line.value, pred.key, null), pred),
     );
   },
-  // Union alternatives revisit the file; consumed line slots descend into JSONC.
   walk(child, subs, i, walked, context) {
     if (child.kind === "jsonl") {
       walkJsonl(child, subs, i, walked, context);
@@ -423,20 +392,23 @@ const jsonlOps: WalkOps<JsonlAst, JsonlLine> = {
   },
 };
 
+let yamlDoc: Document | undefined;
+
 const yamlOps: WalkOps<Node> = {
   *enumerate(node, matches) {
     if (isMap(node)) {
       for (const p of (node as { items: readonly Pair[] }).items) {
         const k = isScalar(p.key) ? p.key.value : p.key;
-        if (p.value !== null && (!matches || matches(p.value as Node))) {
-          yield { keySub: quoteSeg(String(k)), child: p.value as Node };
+        const child = derefYamlNode(yamlDoc, p.value);
+        if (child !== null && (!matches || matches(child))) {
+          yield { keySub: quoteSeg(String(k)), child };
         }
       }
     } else if (isSeq(node)) {
       for (let idx = 0; idx < node.items.length; idx++) {
-        const child = node.items[idx];
-        if (child !== null && (!matches || matches(child as Node))) {
-          yield { keySub: String(idx), child: child as Node };
+        const child = derefYamlNode(yamlDoc, node.items[idx]);
+        if (child !== null && (!matches || matches(child))) {
+          yield { keySub: String(idx), child };
         }
       }
     }
@@ -448,20 +420,18 @@ const yamlOps: WalkOps<Node> = {
         const k = isScalar(p.key) ? p.key.value : p.key;
         return String(k) === lookupKey;
       });
-      return pair?.value === undefined || pair.value === null
+      const child = derefYamlNode(yamlDoc, pair?.value);
+      return child === null
         ? null
-        : { keySub: key === lookupKey ? quoteSeg(lookupKey) : key, child: pair.value as Node };
+        : { keySub: key === lookupKey ? quoteSeg(lookupKey) : key, child };
     }
     if (isSeq(node)) {
       const idx = parseArrayIndexSegment(unquoteSeg(key), node.items.length);
       if (idx === null) {
         return null;
       }
-      const child = node.items[idx];
-      if (child === null) {
-        return null;
-      }
-      return { keySub: key, child: child as Node };
+      const child = derefYamlNode(yamlDoc, node.items[idx]);
+      return child === null ? null : { keySub: key, child };
     }
     return null;
   },
@@ -491,10 +461,7 @@ function yamlChildFieldText(node: Node, key: string): string | null {
     const k = isScalar(p.key) ? p.key.value : p.key;
     return String(k) === key;
   });
-  if (pair === undefined || pair.value === null) {
-    return null;
-  }
-  return yamlScalarToText(pair.value);
+  return pair === undefined ? null : yamlScalarToText(derefYamlNode(yamlDoc, pair.value));
 }
 
 function yamlScalarToText(value: unknown): string | null {
@@ -538,37 +505,13 @@ function walkMd(
   }
   const cur = expectDefined(subs[i], "Markdown walk index checked above");
 
-  // Frontmatter sentinel short-circuits regular dispatch.
   if (level.kind === "root" && walked.length === 0 && cur.value === "[frontmatter]") {
-    const next = subs[i + 1];
-    if (next === undefined) {
-      context.onMatch([{ slot: cur.slot, value: cur.value }]);
-      return;
-    }
-    if (next.value === WILDCARD_SINGLE || next.value === WILDCARD_RECURSIVE) {
-      for (const fm of level.ast.frontmatter) {
-        context.onMatch([
-          { slot: cur.slot, value: cur.value },
-          { slot: next.slot, value: fm.key },
-        ]);
-      }
-      return;
-    }
-    const fmKey = unquoteSeg(next.value);
-    const entry = level.ast.frontmatter.find((e) => e.key === fmKey);
-    if (entry === undefined) {
-      return;
-    }
-    context.onMatch([
-      { slot: cur.slot, value: cur.value },
-      { slot: next.slot, value: next.value },
-    ]);
+    walkMdFrontmatter(level.ast, subs, i, context);
     return;
   }
 
-  // Item-level field slot is terminal — descending would loop.
   if (level.kind === "item") {
-    walkMdItemField(level.item, cur, walked, context);
+    walkMdItemField(level.item, subs, i, walked, context);
     return;
   }
 
@@ -585,7 +528,8 @@ function walkMd(
 
 function walkMdItemField(
   item: AstItem,
-  cur: SlotSub,
+  subs: readonly SlotSub[],
+  i: number,
   walked: readonly SlotSub[],
   context: WalkContext,
 ): void {
@@ -593,34 +537,41 @@ function walkMdItemField(
     return;
   }
   const key = item.kv.key;
-  const emit = (): void => {
-    context.onMatch([...walked, { slot: cur.slot, value: quoteSeg(key) }]);
-  };
-  if (isUnionSeg(cur.value)) {
-    const alts = parseUnionSeg(cur.value);
-    if (alts === null) {
-      return;
-    }
-    for (const alt of alts) {
-      if (unquoteSeg(alt).toLowerCase() === key.toLowerCase()) {
-        emit();
+  let field: SlotSub | undefined;
+  let recursive: SlotSub | undefined;
+  const alternatives: string[] = [];
+  for (let j = i; j < subs.length; j++) {
+    const sub = expectDefined(subs[j], "Markdown field index checked above");
+    alternatives.length = 0;
+    alternatives.push(sub.value);
+    let canSkip = false;
+    let matches = false;
+    for (const alternative of alternatives) {
+      if (isUnionSeg(alternative)) {
+        alternatives.push(...(parseUnionSeg(alternative) ?? []));
+      } else if (alternative === WILDCARD_RECURSIVE) {
+        canSkip = true;
+      } else if (alternative === WILDCARD_SINGLE) {
+        matches = true;
+      } else if (isPredicateSeg(alternative)) {
+        const pred = parsePredicateSeg(alternative);
+        matches ||= pred !== null && mdItemMatchesPredicate(item, pred);
+      } else {
+        matches ||= key.toLowerCase() === unquoteSeg(alternative).toLowerCase();
       }
     }
-    return;
-  }
-  if (isPredicateSeg(cur.value)) {
-    const pred = parsePredicateSeg(cur.value);
-    if (pred !== null && mdItemMatchesPredicate(item, pred)) {
-      emit();
+    if (canSkip) {
+      recursive ??= sub;
+    } else {
+      if (field || !matches) {
+        return;
+      }
+      field = sub;
     }
-    return;
   }
-  if (cur.value === WILDCARD_SINGLE || cur.value === WILDCARD_RECURSIVE) {
-    emit();
-    return;
-  }
-  if (key.toLowerCase() === unquoteSeg(cur.value).toLowerCase()) {
-    emit();
+  const selected = field ?? recursive;
+  if (selected) {
+    context.onMatch([...walked, { slot: selected.slot, value: quoteSeg(key) }]);
   }
 }
 
@@ -632,8 +583,6 @@ function blockSlugCounts(items: readonly AstItem[]): Map<string, number> {
   return counts;
 }
 
-// `mdOps` only handles root / block levels. Item-level dispatch is
-// terminal and runs inline in `walkMd` (see `walkMdItemField`).
 const mdOps: WalkOps<MdLevel> = {
   *enumerate(level, matches) {
     if (level.kind === "root") {
@@ -646,8 +595,6 @@ const mdOps: WalkOps<MdLevel> = {
       return;
     }
     if (level.kind === "block") {
-      // Disambiguate duplicate slugs via `#N` ordinal so each emitted
-      // path round-trips through resolveOcPath to its own item.
       const counts = blockSlugCounts(level.block.items);
       for (const [idx, item] of level.block.items.entries()) {
         const child = { kind: "item" as const, item };
@@ -699,8 +646,6 @@ const mdOps: WalkOps<MdLevel> = {
     if (concrete === null) {
       return null;
     }
-    // Preserve the positional token in keySub so the resolver
-    // re-evaluates positionally on round-trip.
     const item = expectDefined(
       level.block.items[Number(concrete)],
       "resolved Markdown position is in bounds",
@@ -735,7 +680,7 @@ function jsoncChildFieldText(
   if (node.kind !== "object") {
     return null;
   }
-  const e = node.entries.find((entry) => entry.key === key);
+  const e = node.entries.findLast((entry) => entry.key === key);
   if (e === undefined) {
     return null;
   }
@@ -746,8 +691,5 @@ function jsoncChildFieldText(
   if (v.kind === "number" || v.kind === "boolean") {
     return String(v.value);
   }
-  if (v.kind === "null") {
-    return nullText;
-  }
-  return null;
+  return v.kind === "null" ? nullText : null;
 }

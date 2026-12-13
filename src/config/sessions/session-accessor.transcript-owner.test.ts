@@ -3,6 +3,7 @@ import path from "node:path";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
+import { captureThrown } from "../../../test/helpers/capture-thrown.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -100,7 +101,6 @@ it.each([
           messages: [
             {
               ...append,
-              // Keep the async selection boundary distinct from the transaction guard.
               shouldAppend: async () => revokeAt("selection"),
               shouldAppendInTransaction: () => revokeAt("transaction"),
             },
@@ -128,7 +128,6 @@ it("completes committed custody before a queued cancellation can interrupt the r
         {
           ...message("notice", "committed", "assistant"),
           shouldAppendInTransaction: () => {
-            // Cancellation runs at the first async boundary after SQLite commit.
             queueMicrotask(() => controller.abort(new Error("cancelled after commit")));
             return true;
           },
@@ -304,12 +303,7 @@ it.each(["writer", "lifecycle"] as const)(
             true,
           );
           const captureClaimError = (run: () => unknown): unknown => {
-            try {
-              run();
-            } catch (error) {
-              return error;
-            }
-            throw new Error("expected the writer claim to reject transcript persistence");
+            return captureThrown(run, "expected the writer claim to reject transcript persistence");
           };
           const [replacementError, eventError, messageError] = [
             () => replaceTranscriptEventsSync(scope, []),

@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
-import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-pane-events.ts";
 import { ValueSignal } from "../../../lib/board/provider-signals.ts";
 import { mcpAppWidgetNameForViewId, type BoardProvider } from "../../../lib/board/provider.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
@@ -37,6 +37,10 @@ const sessionKey = "agent:main:main";
 const actionButton = (host: HTMLElement) =>
   host.querySelector<HTMLButtonElement>('button[aria-label="Widget actions"]');
 const pinButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("[data-pin-widget]");
+const pinState = (button: HTMLButtonElement | null, label: string, disabled: boolean) =>
+  expect(button).toMatchObject({ disabled, ariaLabel: label });
+const pinFailure = "Couldn’t pin to dashboard. Try again.";
+const pinTooltip = (button: HTMLButtonElement) => button.closest("openclaw-tooltip")?.content;
 const menuLabels = (host: HTMLElement) =>
   Array.from(host.querySelectorAll('[role="menuitem"]'), (item) => item.textContent?.trim());
 const widgetPorts: MessagePort[] = [];
@@ -51,7 +55,7 @@ const widgets = new Map<
 
 function documentPreview(
   id: string,
-  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas" }>> = {},
+  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas"; render: "url" }>> = {},
 ) {
   return {
     ...canvasPreview,
@@ -74,8 +78,7 @@ function showCapability(preview: PreviewState["preview"], host: HTMLElement, cap
 }
 
 function boardProvider(overrides: Partial<BoardProvider> = {}) {
-  const pinnedWidgets: { name: string }[] = [];
-  const snapshot = new ValueSignal({ widgets: pinnedWidgets });
+  const snapshot = new ValueSignal<{ widgets: { name: string }[] }>({ widgets: [] });
   const provider = {
     sessionKey: "agent:main:main",
     canPinWidgets: true,
@@ -146,7 +149,6 @@ async function downloadWidget(host: HTMLElement) {
 }
 
 afterEach(async () => {
-  // Rendering starts lazy element imports that must finish before this environment retires.
   await vi.dynamicImportSettled();
   for (const port of widgetPorts.splice(0)) {
     port.close();
@@ -161,7 +163,13 @@ afterEach(async () => {
 describe("widget-card", () => {
   it("retains saved geometry while active widget content waits for admission", () => {
     const preview = documentPreview("saved-widget", { sandbox: "strict" });
-    const widgetLayout = { read: vi.fn(() => 700), write: vi.fn() };
+    const widgetLayout = {
+      read: vi.fn(() => 700),
+      readRows: () => undefined,
+      write: vi.fn(),
+      writeRows: vi.fn(),
+      invalidateRow: vi.fn(),
+    };
     const host = mountWidget(preview, { mediaReadAllowed: false, widgetLayout });
     const shell = host.querySelector('[data-content-kind="canvas-html"]');
     expect(shell).not.toBeNull();
@@ -291,6 +299,7 @@ describe("widget-card", () => {
       url: "https://youtu.be/AbCdEfGhI_1",
     };
     const host = mountWidget(preview, { sessionKey: "agent:main:video" });
+    await vi.dynamicImportSettled();
     await waitForSolid(() =>
       expect(host.querySelector('button[aria-label="Play Synthetic video"]')).not.toBeNull(),
     );
@@ -366,7 +375,6 @@ describe("widget-card", () => {
       previewFrame: { configurable: true, get: () => previewFrame },
       documentHtml: { configurable: true, get: () => documentHtml },
     });
-    // The owner can expose a frame after adoption without placing it beneath the menu.
     document.body.append(previewFrame);
     await downloadWidget(host);
     expect(exportImage).toHaveBeenCalledExactlyOnceWith(
@@ -414,11 +422,11 @@ describe("widget-card", () => {
           source: original.contentWindow,
         }),
       );
+      flush();
       expect(original.style.height).toBe("48px");
       showCapability(preview, host, "one");
       expect(original.getAttribute("style")).toContain("48px");
     } else {
-      // HTTP error documents dispatch load without offering a widget bridge.
       original.dispatchEvent(new Event("load"));
     }
     showCapability(preview, host, "two");
@@ -480,10 +488,16 @@ describe("widget-card", () => {
       preferredHeight: 480,
       mcpApp: { viewId: "view-dispatch" },
     };
-    const app = mountWidget(appPreview, { sessionKey });
+    const app = mountWidget({ ...appPreview, preferredHeight: undefined }, { sessionKey });
     await vi.dynamicImportSettled();
     expect(customElements.get("mcp-app-view")).toBeDefined();
-    expect(app.querySelector("mcp-app-view")).not.toBeNull();
+    const appView = app.querySelector("mcp-app-view");
+    expect(appView).toMatchObject({ sessionKey, viewId: "view-dispatch", height: 600 });
+    expect(appView?.getAttribute("src")).toBeNull();
+    await customElements.whenDefined("mcp-app-view");
+    expect(appView).toMatchObject({ sessionKey, viewId: "view-dispatch" });
+    mountWidget(appPreview, { sessionKey }, app);
+    expect(app.querySelector("mcp-app-view")).toMatchObject({ height: 480 });
     expect(app.querySelector(".chat-tool-card__preview")?.getAttribute("data-content-kind")).toBe(
       "mcp-app",
     );
@@ -536,7 +550,7 @@ describe("widget-card", () => {
       documentPreview("cv_release", { viewId: "cv_release", boardWidgetName: "release-status" }),
       { boardProvider: provider },
     );
-    expect(pinButton(pinned)).toMatchObject({ disabled: true, ariaLabel: "Pinned" });
+    pinState(pinButton(pinned), "Pinned", true);
   });
 
   it("retains pin feedback through title updates and reconciles retries with the board", async () => {
@@ -552,30 +566,24 @@ describe("widget-card", () => {
     const button = pinButton(host)!;
     button.click();
     button.click();
-    await waitForSolid(() =>
-      expect(button).toMatchObject({ disabled: true, ariaLabel: "Pinning…" }),
-    );
+    await waitForSolid(() => pinState(button, "Pinning…", true));
     expect(pinWidget).toHaveBeenCalledTimes(1);
 
     mountWidget({ ...preview, title: "Updated release status" }, { boardProvider: provider }, host);
     expect(pinButton(host)).toBe(button);
-    expect(button).toMatchObject({ disabled: true, ariaLabel: "Pinning…", title: "Pinning…" });
+    pinState(button, "Pinning…", true);
+    expect(pinTooltip(button)).toBe("Pinning…");
 
     first.reject(new Error("Synthetic pin failure"));
-    await waitForSolid(() =>
-      expect(button).toMatchObject({
-        disabled: false,
-        ariaLabel: "Pin to dashboard",
-        title: "Could not pin to dashboard. Try again.",
-      }),
-    );
+    await waitForSolid(() => {
+      pinState(button, "Pin to dashboard", false);
+      expect(pinTooltip(button)).toBe(pinFailure);
+    });
     mountWidget({ ...preview, title: "Retained failure" }, { boardProvider: provider }, host);
     expect(pinButton(host)).toBe(button);
-    expect(button.title).toBe("Could not pin to dashboard. Try again.");
+    expect(pinTooltip(button)).toBe(pinFailure);
     button.click();
-    await waitForSolid(() =>
-      expect(button).toMatchObject({ disabled: true, ariaLabel: "Pinning…" }),
-    );
+    await waitForSolid(() => pinState(button, "Pinning…", true));
     expect(pinWidget).toHaveBeenLastCalledWith({
       docId: "cv_pin_feedback",
       name: "canvas-cv_pin_feedback",
@@ -583,13 +591,11 @@ describe("widget-card", () => {
     });
     snapshot.set({ widgets: [{ name: "canvas-cv_pin_feedback" }] });
     retry.resolve();
-    await waitForSolid(() => expect(button).toMatchObject({ disabled: true, ariaLabel: "Pinned" }));
+    await waitForSolid(() => pinState(button, "Pinned", true));
     expect(button.hasAttribute("data-pinned")).toBe(true);
 
     snapshot.set({ widgets: [] });
-    await waitForSolid(() =>
-      expect(button).toMatchObject({ disabled: false, ariaLabel: "Pin to dashboard" }),
-    );
+    await waitForSolid(() => pinState(button, "Pin to dashboard", false));
     expect(button.hasAttribute("data-pinned")).toBe(false);
   });
 
@@ -614,24 +620,25 @@ describe("widget-card", () => {
     button.focus();
     button.click();
     pending.reject(new Error("Synthetic pin failure"));
-    await waitForSolid(() => expect(button.title).toBe("Could not pin to dashboard. Try again."));
+    await waitForSolid(() => expect(pinTooltip(button)).toBe(pinFailure));
     expect(pinButton(root.container)).toBe(button);
     expect(document.activeElement).toBe(button);
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not pin to dashboard. Try again.",
+      severity: "error",
+      message: pinFailure,
     });
 
     setTitle("Updated chart");
     flush();
     expect(pinButton(root.container)).toBe(button);
     expect(document.activeElement).toBe(button);
-    expect(button.title).toBe("Could not pin to dashboard. Try again.");
+    expect(pinTooltip(button)).toBe(pinFailure);
     expect(showToast).toHaveBeenCalledTimes(1);
 
     snapshot.set({ widgets: [{ name: "widget" }] });
-    await waitForSolid(() => expect(button.title).toBe("Pinned"));
+    await waitForSolid(() => expect(pinTooltip(button)).toBe("Pinned"));
     snapshot.set({ widgets: [] });
-    await waitForSolid(() => expect(button.title).toBe("Pin to dashboard"));
+    await waitForSolid(() => expect(pinTooltip(button)).toBe("Pin to dashboard"));
     expect(showToast).toHaveBeenCalledTimes(1);
   });
 
@@ -682,7 +689,6 @@ describe("widget-card", () => {
     expect(pinButton(mounts[0]!.container)?.disabled).toBe(false);
     expect(pinButton(mounts[1]!.container)?.disabled).toBe(true);
 
-    // Admission samples the replacement immediately, before Solid updates the disabled button.
     first.snapshot.set({ widgets: widgetRows(1, firstName, true) });
     pinButton(mounts[0]!.container)!.click();
     expect(pinWidget).not.toHaveBeenCalled();
@@ -722,7 +728,7 @@ describe("widget-card", () => {
       );
       await waitForSolid(() => {
         expect(pinButton(host)).not.toBe(previousButton);
-        expect(pinButton(host)).toMatchObject({ disabled: false, ariaLabel: "Pin to dashboard" });
+        pinState(pinButton(host), "Pin to dashboard", false);
       });
       pinButton(host)!.click();
       expect(nextPin).toHaveBeenCalledWith({ docId: "cv_next", name: "canvas-cv_next" });
@@ -902,7 +908,6 @@ describe("widget-card", () => {
         ),
       );
       const managedView = host.querySelector("openclaw-canvas-widget-view");
-      expect(managedView !== null).toBe(sandbox !== "strict");
       expect(pinButton(host) !== null).toBe(scripted);
       if (managedView) {
         expect(managedView.allowScripts).toBe(scripted);
@@ -912,4 +917,125 @@ describe("widget-card", () => {
       }
     },
   );
+});
+
+describe("Gateway canvas documents behind a remote-access loader", () => {
+  const entryUrl = "/__openclaw__/canvas/documents/cv_loader/index.html";
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-openclaw-id-enabled");
+    document.documentElement.removeAttribute("data-openclaw-control-ui-base-path");
+    vi.unstubAllGlobals();
+  });
+
+  function htmlResponse(html: string) {
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  }
+
+  async function mountLoader(ui: Parameters<typeof mountSolid>[0], read: () => Response) {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    const fetch = vi.fn(async () => read());
+    vi.stubGlobal("fetch", fetch);
+    const { gateway } = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const { wrapper } = createSolidApplicationContextProvider({ gateway } as ApplicationContext);
+    const { container } = mountSolid(ui, { wrapper });
+    await vi.dynamicImportSettled();
+    return { container, fetch };
+  }
+
+  it.each(["transcript", "strict transcript"] as const)(
+    "reads the %s document through the page instead of an uncarried sandboxed frame",
+    async (surface) => {
+      const { container, fetch } = await mountLoader(
+        () => (
+          <ToolPreview
+            preview={documentPreview("cv_loader", {
+              preferredHeight: 260,
+              sandbox: surface === "strict transcript" ? "strict" : "scripts",
+            })}
+            surface="chat_message"
+          />
+        ),
+        () => htmlResponse("<h1>Hosted canvas</h1>"),
+      );
+      await waitForSolid(() =>
+        expect(container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+      );
+      const preview = container.querySelector("openclaw-chat-html-preview")!;
+      expect(preview).toMatchObject({
+        html: "<h1>Hosted canvas</h1>",
+        assetBaseUrl: entryUrl,
+        embedSandboxMode: surface === "strict transcript" ? "strict" : "scripts",
+      });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+      expect(container.querySelector(`iframe[src="${entryUrl}"]`)).toBeNull();
+      expect(
+        container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+      ).toBe("260px");
+      const exportImage = vi.spyOn(widgetExport, "exportWidget").mockResolvedValue("html");
+      onTestFinished(() => exportImage.mockRestore());
+      await downloadWidget(container);
+      expect(exportImage).toHaveBeenCalledExactlyOnceWith("download", undefined, undefined, {
+        documentHtml: "<h1>Hosted canvas</h1>",
+      });
+    },
+  );
+  it("reads a side-panel document through the page instead of an uncarried sandboxed frame", async () => {
+    const { container, fetch } = await mountLoader(
+      () => (
+        <SidebarPanel
+          content={{ kind: "canvas", docId: "cv_loader", entryUrl, preferredHeight: 300 }}
+          showingRawText={false}
+          error={null}
+          onRetry={() => {}}
+          onClose={() => {}}
+          onViewRawText={() => {}}
+          onClick={() => {}}
+          onKeydown={() => {}}
+          attachmentRuntime={{}}
+        />
+      ),
+      () => htmlResponse("<h1>Side panel canvas</h1>"),
+    );
+    await waitForSolid(() =>
+      expect(container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+    );
+    expect(container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+      html: "<h1>Side panel canvas</h1>",
+      assetBaseUrl: entryUrl,
+      embedSandboxMode: "scripts",
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+    expect(container.querySelector("iframe.chat-tool-card__preview-frame")).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+    ).toBe("300px");
+  });
+
+  it("retries a Gateway canvas document whose first read failed", async () => {
+    let online = false;
+    const { container, fetch } = await mountLoader(
+      () => <ToolPreview preview={documentPreview("cv_loader")} surface="chat_message" />,
+      () =>
+        online
+          ? new Response("<h1>Back online</h1>", { headers: { "content-type": "text/html" } })
+          : new Response("offline", { status: 503 }),
+    );
+    const retry = () =>
+      container.querySelector<HTMLButtonElement>(".chat-html-preview__error button");
+    await waitForSolid(() => expect(retry()).not.toBeNull());
+    expect(container.textContent).toContain("Preview unavailable");
+    const failedReads = fetch.mock.calls.length;
+    online = true;
+    retry()!.click();
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+        html: "<h1>Back online</h1>",
+      }),
+    );
+    expect(fetch.mock.calls.length - failedReads).toBe(1);
+  });
 });

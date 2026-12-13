@@ -1,11 +1,15 @@
-// Codex helper module selects an app-server connection from private binding ownership.
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { CodexCatalogHome } from "../session-catalog-types.js";
 import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
 import type { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
+
+const loadBindingConnectionRuntime = createLazyRuntimeModule(
+  () => import("./binding-connection.runtime.js"),
+);
 
 export type CodexCatalogHomeDiscovery = (agentDir: string) => Promise<readonly CodexCatalogHome[]>;
 
@@ -25,7 +29,6 @@ export type CodexBindingAppServerConnection = {
   clientAuthProfileId: string | null | undefined;
 };
 
-/** Connection selection excludes independently updated thread bookkeeping. */
 export function codexBindingConnectionSelection(binding: CodexAppServerThreadBinding | undefined) {
   return binding
     ? ([
@@ -40,7 +43,6 @@ export function codexBindingConnectionSelection(binding: CodexAppServerThreadBin
     : undefined;
 }
 
-/** Prevents a prepared native session from becoming a fresh thread after its binding changes. */
 export function assertCodexSessionRuntimeOwnership(
   binding:
     | Pick<
@@ -66,7 +68,6 @@ export function assertCodexSessionRuntimeOwnership(
   }
 }
 
-/** Requires the native model pair after a supervised pending branch has materialized. */
 export function requireCodexSupervisionModelSelection(
   binding: Pick<CodexAppServerThreadBinding, "connectionScope" | "model" | "modelProvider">,
 ) {
@@ -90,10 +91,9 @@ export type CodexBindingAppServerConnectionParams = CodexAppServerRuntimeOptions
   assertCurrentAsync?: () => Promise<void>;
 };
 
-/** Registration publishes the resolver; connection policy loads only for an actual request. */
 export async function resolveCodexBindingAppServerConnection(
   params: CodexBindingAppServerConnectionParams,
 ): Promise<CodexBindingAppServerConnection> {
-  const runtime = await import("./binding-connection.runtime.js");
+  const runtime = await loadBindingConnectionRuntime();
   return runtime.resolveCodexBindingAppServerConnection(params, catalogHomes.tryGetRuntime());
 }

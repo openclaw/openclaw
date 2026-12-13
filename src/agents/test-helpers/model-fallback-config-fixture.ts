@@ -1,4 +1,3 @@
-/** Model-selection config fixtures for fallback and off-catalog routes. */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 export function createFixtureRouteModels(): OpenClawConfig["models"] {
@@ -35,4 +34,8 @@ export function createModelFallbackConfig(primary: string, fallbacks: string[]):
       },
     },
   };
+}
+
+export function createFixtureProviderModels(baseUrl: string): OpenClawConfig["models"] {
+  return { providers: { fixture: { api: "openai-completions", baseUrl, models: [] } } };
 }

@@ -10,6 +10,7 @@ import {
   validateConfigObjectRaw,
   validateConfigObjectRawWithPlugins,
 } from "../config/validation.js";
+import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   projectRetiredHeartbeatConfig,
@@ -60,8 +61,7 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
   };
 }
 
-/** Admission may inspect Doctor's result, but cannot receive its writable repair plan. */
-export async function projectHeartbeatConfigForUpdateAdmission(
+export async function projectLegacyConfigForUpdateAdmission(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
   pluginContracts: boolean,
@@ -77,7 +77,7 @@ export async function projectHeartbeatConfigForUpdateAdmission(
   }
   if (
     resolveIsConfigReadOnly(env) ||
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -94,7 +94,6 @@ export async function projectHeartbeatConfigForUpdateAdmission(
   );
 }
 
-/** Published updater fallback invocations omit --fix but advertise config-write support. */
 export async function prepareAutomaticHeartbeatRepair(
   options: DoctorOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -112,7 +111,7 @@ export async function prepareAutomaticHeartbeatRepair(
   }
   const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   if (
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -125,23 +124,32 @@ export async function prepareAutomaticHeartbeatRepair(
   if (isDeepStrictEqual(config, snapshot.sourceConfig)) {
     const { hasPendingHeartbeatCadenceMigration } =
       await import("./doctor-heartbeat-cadence-migration.js");
-    if (!hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env)) {
-      return undefined;
+    try {
+      if (!(await hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env))) {
+        return undefined;
+      }
+    } catch (error) {
+      if (!(error instanceof CronStoreSelectionRequiredError)) {
+        throw error;
+      }
     }
   }
   if (
-    !(await planAutomaticConfigRepair(snapshot, {
-      config,
-      changes: migrated.changes,
-      pendingStateMigration: true,
-    }))
+    !(await planAutomaticConfigRepair(
+      snapshot,
+      {
+        config,
+        changes: migrated.changes,
+        pendingStateMigration: true,
+      },
+      env,
+    ))
   ) {
     return undefined;
   }
   return { snapshot };
 }
 
-/** Run only after maintenance and verified database backups, within the normal config writer. */
 export async function commitAutomaticHeartbeatRepair(
   admission: AutomaticHeartbeatRepairAdmission,
   snapshot: ConfigFileSnapshot,

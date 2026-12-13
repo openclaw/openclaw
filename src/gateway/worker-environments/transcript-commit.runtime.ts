@@ -19,7 +19,6 @@ import {
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
 } from "../../config/sessions/transcript-write-context.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Base64Url, sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -30,7 +29,7 @@ import {
   attachSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "../../sessions/transcript-events.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import { readTranscriptMessageIdempotencyKey } from "../session-transcript-entry-message.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -41,10 +40,7 @@ import type {
   WorkerTranscriptCommitStore,
 } from "./transcript-commit-ledger.js";
 import { isCommittedAgentMessage } from "./transcript-commit-policy.js";
-import type {
-  WorkerTranscriptCommitApplication,
-  WorkerTranscriptCommitterOptions,
-} from "./transcript-commit.js";
+import type { WorkerTranscriptCommitApplication } from "./transcript-commit.js";
 import type {
   ApplyTranscriptCommitResult,
   CommittedAgentMessage,
@@ -58,7 +54,6 @@ const moduleUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerTransc
 async function applyWorkerTranscriptCommit(params: {
   assertCurrent: () => undefined;
   assertOwned: ReturnType<typeof captureOwnedTranscriptWriteAssertion>;
-  config: OpenClawConfig;
   identity: WorkerConnectionIdentity;
   messages: readonly CommittedAgentMessage[];
   assistantItemIds: ReadonlyMap<string, string>;
@@ -138,7 +133,7 @@ async function applyWorkerTranscriptCommit(params: {
     const options = toDatabaseOptions(resolveSqliteTranscriptScope(target));
     await restoreSessionColdTranscript(target, assertCurrent);
     assertCurrent();
-    const execution = captureOpenClawAgentDatabaseExecution(options);
+    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
     let worker:
       | Awaited<ReturnType<typeof openOpenClawAgentSqliteWorkerStore<WorkerTranscriptOperations>>>
       | undefined;
@@ -211,9 +206,7 @@ async function applyWorkerTranscriptCommit(params: {
         log.warn(
           `Worker transcript completed before cleanup failed: ${formatErrorMessage(cleanupError)}`,
         );
-      } catch {
-        // A diagnostic failure cannot erase the committed batch receipt.
-      }
+      } catch {}
     }
     if (!outcome.ok) {
       throw outcome.error;
@@ -238,8 +231,6 @@ async function publishWorkerTranscriptCommit(
       message.message.role === "assistant"
         ? params.assistantItemIds.get(readTranscriptMessageIdempotencyKey(message.message) ?? "")
         : undefined;
-    // Pending recovery can find a committed row whose original publication was lost.
-    // A recovered sequence certifies active-branch membership; abandoned rows stay silent.
     if (!message.appended && (!itemId || message.messageSeq === undefined)) {
       continue;
     }
@@ -258,7 +249,6 @@ async function publishWorkerTranscriptCommit(
 }
 
 export async function commitWorkerTranscript(
-  options: WorkerTranscriptCommitterOptions,
   store: WorkerTranscriptCommitStore | undefined,
   sessionId: string,
   params: Parameters<WorkerTranscriptCommitApplication>[0],
@@ -272,7 +262,6 @@ export async function commitWorkerTranscript(
       stableStringify({ baseLeafId: params.request.baseLeafId, messages: params.request.messages }),
     ),
   };
-  const config = options.getConfig();
   const target = withOwnedSessionTranscriptWriterFence({
     ...captureSessionTranscriptTargetBinding(params.sessionTarget),
     expectedLifecycleRevision: params.sessionTarget.expectedLifecycleRevision,
@@ -280,7 +269,6 @@ export async function commitWorkerTranscript(
   });
   const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assistantItemIds = new Map<string, string>();
-  // Correlation belongs to the commit receipt, never stored or provider-visible content.
   const messages = params.request.messages.map((message, index) => {
     const idempotencyKey = `worker-commit-${sha256Base64Url(
       [sessionId, params.request.runEpoch, params.request.seq, index].join("\0"),
@@ -297,7 +285,6 @@ export async function commitWorkerTranscript(
   const application = {
     assertCurrent: params.assertCurrent,
     assertOwned,
-    config,
     identity: params.identity,
     messages,
     assistantItemIds,
@@ -357,8 +344,6 @@ export async function commitWorkerTranscript(
       recoverPersistedBatch: started.kind === "recover",
     });
   } catch (error) {
-    // A callback refusal has rolled back the agent transaction. Free only
-    // this invocation's fresh reservation; unknown commit outcomes must recover.
     if (started.kind === "claimed" && authorityFailure && authorityFailure.error === error) {
       await store.discardUncommitted(input);
     }
@@ -375,7 +360,6 @@ export async function commitWorkerTranscript(
     }
     return await complete({ ok: true, result: { entryIds, newLeafId } });
   } finally {
-    // Publication can replace the claim, and still runs if replay bookkeeping fails.
     await publishWorkerTranscriptCommit(applied, application);
   }
 }

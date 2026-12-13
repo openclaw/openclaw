@@ -39,13 +39,17 @@ export function holdReclamationAdmission(databasePath: string) {
             }
             return execute({
               ...params,
-              withWriteAdmission: async (performWrite, diagnostics) => {
-                return params.withWriteAdmission(async (...admissionArgs) => {
-                  if (!admissionArgs[0]) {
-                    await pause();
-                  }
-                  return performWrite(...admissionArgs);
-                }, diagnostics);
+              withWriteAdmission: async (performWrite, diagnostics, operation) => {
+                return params.withWriteAdmission(
+                  async (...admissionArgs) => {
+                    if (!admissionArgs[0]) {
+                      await pause();
+                    }
+                    return performWrite(...admissionArgs);
+                  },
+                  diagnostics,
+                  operation,
+                );
               },
             });
           });
@@ -246,7 +250,6 @@ export function observePreparedWorkerAdmission({
     if (phase === "checking") {
       checking[owner] += 1;
       if (held) {
-        // The atomic claimant, not cross-worker message order, identifies the held check.
         heldWorker = worker;
         entered.resolve(owner);
       }

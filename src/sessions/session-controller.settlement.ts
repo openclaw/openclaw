@@ -6,7 +6,6 @@ import { REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS } from "./session-controller.contracts
 import { resolveReplyRunForCurrentSessionId } from "./session-controller.identity.js";
 import { producerCompletionByOperation } from "./session-controller.storage.js";
 
-/** Source release follows producer completion or the owner's terminal fencing receipt. */
 export function waitForReplyOperationSourceRelease(operation: ReplyOperation): Promise<unknown> {
   const producerCompletion = producerCompletionByOperation.get(operation);
   return producerCompletion
@@ -18,7 +17,6 @@ export function waitForReplyBarrierSettlement(
   barrier: PromiseLike<unknown>,
   timeout: number | ReplyFollowupAdmissionBarrierTimeoutPolicy = REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
 ): Promise<void> {
-  // Owners may extend this for bounded retry envelopes; all barriers retain a failsafe.
   return new Promise<void>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -37,7 +35,7 @@ export function waitForReplyBarrierSettlement(
     if (typeof timeout === "number") {
       schedule(resolveTimerTimeoutMs(timeout, REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS), finish);
     } else {
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const maxTimeoutMs = resolveTimerTimeoutMs(
         timeout.maxTimeoutMs,
         REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -50,7 +48,7 @@ export function waitForReplyBarrierSettlement(
         }
       };
       const checkOwnerActivity = () => {
-        const remainingMs = maxTimeoutMs - (Date.now() - startedAt);
+        const remainingMs = maxTimeoutMs - (performance.now() - startedAt);
         if (remainingMs <= 0 || !shouldExtend()) {
           finish();
           return;

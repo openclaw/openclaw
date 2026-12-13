@@ -6,7 +6,7 @@ import { createRouter, definePage } from "@openclaw/uirouter";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import type { RouteId } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -19,6 +19,7 @@ import {
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
 import type { ChatHistoryResponse } from "./chat-history-snapshot.ts";
@@ -26,11 +27,7 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
-import {
-  createInitializationContext,
-  createRenderTestChatPane,
-  nativeHistoryMessage,
-} from "./chat-pane.test-support.ts";
+import { createRenderTestChatPane, nativeHistoryMessage } from "./chat-pane.test-support.ts";
 import { createPageState } from "./chat-state-page.ts";
 import {
   refreshChatMetadata,
@@ -50,6 +47,7 @@ import {
   cacheChatSessionSnapshot,
   observeChatCache,
   resolveChatSnapshotKey,
+  type ChatMessageCache,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
@@ -565,24 +563,37 @@ it.each([false, true])(
   },
 );
 
+function observeSnapshotBroadcasts(cache: ChatMessageCache) {
+  const store = new SessionSnapshotStore(cache);
+  store.connect();
+  observeChatCache(cache, store);
+  onTestFinished(async () => {
+    store.disconnect();
+    await store.whenIdle();
+    await clearStoredChatSnapshots();
+  });
+
+  const writes = vi.spyOn(localStorage, "setItem");
+  function replayInvalidation() {
+    const storageKey = "openclaw.control.chatSnapshots.invalidate.v1";
+    const newValue = expectDefined(
+      writes.mock.calls.findLast(([name]) => name === storageKey)?.[1],
+      "Snapshot invalidation broadcast",
+    );
+    window.dispatchEvent(new StorageEvent("storage", { key: storageKey, newValue }));
+  }
+  return { store, replayInvalidation };
+}
+
 it("keeps an authoritative empty startup committed when its cache entry is evicted", async () => {
   vi.useRealTimers();
   vi.stubGlobal("indexedDB", new IDBFactory());
   const h = await fixture(initial, false);
   const state = h.makeState();
   state.sessionKey = "agent:main:empty";
-  const store = new SessionSnapshotStore(state.chatMessagesBySession);
-  store.connect();
-  observeChatCache(state.chatMessagesBySession, store);
-  const stop = subscribeChatPaneSnapshotInvalidation(() => state);
-  onTestFinished(async () => {
-    stop();
-    store.disconnect();
-    await store.whenIdle();
-    await clearStoredChatSnapshots();
-  });
+  const { store, replayInvalidation } = observeSnapshotBroadcasts(state.chatMessagesBySession);
+  onTestFinished(subscribeChatPaneSnapshotInvalidation(() => state));
 
-  const broadcasts = vi.spyOn(localStorage, "setItem");
   const loading = h.begin(state, true);
   expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
   expectDefined(h.reads[0], "Startup request").pending.resolve({ messages: [] });
@@ -593,18 +604,7 @@ it("keeps an authoritative empty startup committed when its cache entry is evict
   expect(state.currentSessionId).toBeNull();
   const snapshotKey = resolveChatSnapshotKey(state, { sessionKey: state.sessionKey });
   expect(await store.read(snapshotKey)).toBeNull();
-  const eviction = expectDefined(
-    broadcasts.mock.calls.findLast(
-      ([name]) => name === "openclaw.control.chatSnapshots.invalidate.v1",
-    )?.[1],
-    "Cache eviction broadcast",
-  );
-  window.dispatchEvent(
-    new StorageEvent("storage", {
-      key: "openclaw.control.chatSnapshots.invalidate.v1",
-      newValue: eviction,
-    }),
-  );
+  replayInvalidation();
   expect(getChatHistoryLoadState(state).phase).toBe("committed");
   await store.delete(snapshotKey);
   expect(getChatHistoryLoadState(state).phase).toBe("idle");
@@ -654,9 +654,13 @@ it.each([
         };
       }
       return {
-        messages: (params.offset ? [1, 2, 3, 4] : [5, 6]).map((seq) => nativeHistoryMessage(seq)),
-        hasMore: !params.offset,
-        ...(params.offset ? {} : { nextOffset: 2, deltaCursor: "old-cursor" }),
+        messages: (params.cursor === "older-page" ? [1, 2, 3, 4] : [5, 6]).map((seq) =>
+          nativeHistoryMessage(seq),
+        ),
+        hasMore: params.cursor !== "older-page",
+        ...(params.cursor === "older-page"
+          ? {}
+          : { nextOffset: 2, olderCursor: "older-page", deltaCursor: "old-cursor" }),
         totalMessages: 6,
         sessionInfo: row,
       };
@@ -675,17 +679,8 @@ it.each([
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
     writer.state.chatMessagesBySession = new Map();
-    const store = new SessionSnapshotStore(writer.state.chatMessagesBySession);
-    store.connect();
-    observeChatCache(writer.state.chatMessagesBySession, store);
-    onTestFinished(async () => {
-      store.disconnect();
-      await store.whenIdle();
-      await clearStoredChatSnapshots();
-    });
-    const broadcast = vi.spyOn(localStorage, "setItem");
+    const { replayInvalidation } = observeSnapshotBroadcasts(writer.state.chatMessagesBySession);
     const emitChange = async () => {
-      // Canonical list admission establishes the replacement physical session.
       await mounted.sessions.refresh({ agentId: "main", force: true });
       mounted.emitGatewayEvent("sessions.changed", {
         sessionKey: row.key,
@@ -719,18 +714,7 @@ it.each([
         ),
       ).not.toBeNull();
     }
-    const invalidation = expectDefined(
-      broadcast.mock.calls.findLast(
-        ([name]) => name === "openclaw.control.chatSnapshots.invalidate.v1",
-      )?.[1],
-      "History invalidation broadcast",
-    );
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: "openclaw.control.chatSnapshots.invalidate.v1",
-        newValue: invalidation,
-      }),
-    );
+    replayInvalidation();
     if (eventOrder === "after") {
       await emitChange();
     }

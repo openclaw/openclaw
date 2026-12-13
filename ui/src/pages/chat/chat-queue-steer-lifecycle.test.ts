@@ -15,6 +15,7 @@ import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-suppo
 import { buildPendingInputQueueItems, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { retryQueuedChatMessage, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
@@ -37,12 +38,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const sessionKey = "agent:main:queue-steer";
-    const original = {
-      role: "user",
-      content: "Original prompt",
-      timestamp: 1,
-      __openclaw: { id: "original", seq: 1, idempotencyKey: "active-run:user" },
-    };
+    const original = nativeMessage("user", "Original prompt", 1, {
+      id: "original",
+      seq: 1,
+      idempotencyKey: "active-run:user",
+    });
     const queued = {
       id: "queued-steer",
       text: "Take over the other work too",
@@ -85,8 +85,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         },
       },
     });
-    // Queue actions return after admission. Observe the pane's transport owner
-    // releasing the request so ACK assertions cannot race its async continuation.
     let transport = createDeferred();
     let chatSending = host.chatSending;
     Object.defineProperty(host, "chatSending", {
@@ -281,16 +279,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       await loadChatHistory(host);
       expect.soft(snapshot(), "history before persisted copy").toEqual(expected());
       if (ackMode === "remount" || ackMode === "deferred-remount") {
-        // The producer has persisted the prefix; an older page still omits the
-        // submitted steer when the pane is recreated from its actual cache.
         history.messages = [
           original,
-          {
-            role: "assistant",
-            content: "Already visible output.",
-            timestamp: 5_000,
-            __openclaw: { id: "pre-steer", seq: 2, runId: "active-run" },
-          },
+          nativeMessage("assistant", "Already visible output.", 5_000, {
+            id: "pre-steer",
+            seq: 2,
+            runId: "active-run",
+          }),
         ];
         prefixPersisted = true;
         history.inFlightRun!.text = "";
@@ -327,17 +322,12 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         continueOutput();
       }
       expect.soft(snapshot(), "continued output").toEqual(expected());
-      const steer = {
-        role: "user",
-        content: queued.text,
-        timestamp: 10_000,
-        __openclaw: {
-          id: "persisted-steer",
-          seq: 3,
-          idempotencyKey: `${queued.sendRunId}:user`,
-          steerTargetRunId: "active-run",
-        },
-      };
+      const steer = nativeMessage("user", queued.text, 10_000, {
+        id: "persisted-steer",
+        seq: 3,
+        idempotencyKey: `${queued.sendRunId}:user`,
+        steerTargetRunId: "active-run",
+      });
       deferred = false;
       applySessionMessagePayload(host, { message: steer }, true, {
         kind: "live",
@@ -352,19 +342,17 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       expect.soft(snapshot(), "persisted copy replaces optimistic").toEqual(expected());
       history.messages = [
         original,
-        {
-          role: "assistant",
-          content: "Already visible output.",
-          timestamp: 5_000,
-          __openclaw: { id: "pre-steer", seq: 2, runId: "active-run" },
-        },
+        nativeMessage("assistant", "Already visible output.", 5_000, {
+          id: "pre-steer",
+          seq: 2,
+          runId: "active-run",
+        }),
         steer,
-        {
-          role: "assistant",
-          content: "Later output.",
-          timestamp: 11_000,
-          __openclaw: { id: "post-steer", seq: 4, runId: "active-run" },
-        },
+        nativeMessage("assistant", "Later output.", 11_000, {
+          id: "post-steer",
+          seq: 4,
+          runId: "active-run",
+        }),
       ];
       history.inFlightRun = undefined;
       history.sessionInfo = {

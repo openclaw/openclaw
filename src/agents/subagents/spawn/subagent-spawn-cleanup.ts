@@ -1,6 +1,7 @@
 import { asNullableRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import type { SessionEntry } from "../../../config/sessions/types.js";
+import { bindGatewayLifecycleRequest } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
-import { bindGatewayLifecycleRequest } from "../../../gateway/server-recovery-runtime-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   getRpcSourceForGateway,
@@ -23,7 +24,13 @@ type AcceptedRunAbortParams = {
 };
 type AcceptedRunTerminationResult = { status: "settled" } | { status: "failed"; error: unknown };
 
-/** Binds rollback to the session this spawn created, independently of its operator's lifetime. */
+export function captureSubagentSessionCleanupIdentity(entry?: SessionEntry) {
+  return {
+    expectedSessionId: entry?.sessionId,
+    expectedLifecycleRevision: entry?.lifecycleRevision,
+  };
+}
+
 export function bindSubagentSpawnCleanup(params: {
   childSessionKey: string;
   target: SessionTarget;
@@ -109,7 +116,7 @@ export function bindSubagentSpawnCleanup(params: {
     ) {
       return { aborted: false, runIds: [] };
     }
-    if (!context?.recoveryRuntime) {
+    if (!context?.lifecycleRuntime) {
       throw new Error("Subagent cleanup Gateway is unavailable");
     }
     return await dispatchCleanup({
@@ -142,7 +149,6 @@ export function bindSubagentSpawnCleanup(params: {
             }
             return { status: "settled" };
           } catch (error) {
-            // Keep uncertain children discoverable; their Gateway still owns execution and shutdown.
             return { status: "failed", error };
           }
         }
@@ -259,8 +265,6 @@ export async function terminateFailedRegistrationRun(params: {
   isAbortCurrent: () => boolean;
   cleanupOwner?: ReturnType<typeof bindSubagentSpawnCleanup>;
 }): Promise<string | undefined> {
-  // A failed required registration stops its accepted run while uncertain
-  // or retained registry data still forbids deleting the session.
   const deleteSessionOnMiss = params.isCleanupCurrent();
   if (!deleteSessionOnMiss && params.cleanupOwner?.terminateAcceptedRun) {
     const termination = await params.cleanupOwner.terminateAcceptedRun();
@@ -326,7 +330,6 @@ export async function terminateAcceptedCollectorRun(params: {
     if (params.sessionCleanup === "preserve") {
       throw error;
     }
-    // Exact-session deletion can still stop a provisional child after an RPC failure.
   }
   const cleanup = await requestProvisionalSessionCleanup(params.childSessionKey, {
     isCurrent: params.isCurrent,

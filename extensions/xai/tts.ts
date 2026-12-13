@@ -11,7 +11,7 @@ import {
   normalizeXaiLanguageCode,
   normalizeXaiTtsBaseUrl,
   type XaiSpeechResponseFormat,
-} from "./speech-provider-metadata.js";
+} from "./speech-provider-metadata-factory.js";
 import { xaiUserAgentHeaderFor } from "./src/xai-user-agent.js";
 import { WebSocket } from "./ws-runtime.js";
 
@@ -130,11 +130,8 @@ export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
     url.searchParams.set("speed", String(params.speed));
   }
   const wsUrl = url.toString();
-  // Bound the encoded JSON frame before ws buffers it. Base64 expands audio by
-  // roughly 4/3; the fixed allowance covers the event envelope and metadata.
   const maxPayload = Math.ceil(params.maxBytes / 3) * 4 + 1024;
 
-  // Wire the socket before the first yield; deferred imports can miss immediate transport events.
   return await new Promise((resolve, reject) => {
     let connectSettled = false;
     let released = false;
@@ -193,7 +190,6 @@ export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
       void release();
     };
 
-    // Refresh the watchdog while xAI is sending audio so it measures idle time.
     const refreshSynthesisTimer = () => {
       if (synthesisTimer) {
         clearTimeout(synthesisTimer);

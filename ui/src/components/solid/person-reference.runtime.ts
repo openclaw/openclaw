@@ -1,5 +1,9 @@
+import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/gateway-protocol";
+import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import type { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { createPresenceActivityLifecycle } from "../../lib/presence-activity-lifecycle.ts";
 import {
@@ -9,6 +13,7 @@ import {
 } from "../../lib/presence-users.ts";
 import { profileAvatarUrl, profileDirectory } from "../../lib/profile-directory.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,
@@ -24,7 +29,53 @@ import { observePersonActivityData } from "../person-activity-data.ts";
 import { personActivityRouting } from "../person-activity-link.ts";
 import type { createPortaledHovercardOwner } from "../portaled-hovercard.ts";
 
-/** The trigger owns the portal; an opened card owns its directory and activity reads. */
+const SESSION_PEOPLE_FRESH_MS = 5 * 60_000;
+const SESSION_PEOPLE_RETRY_MS = 30_000;
+const SESSION_PEOPLE_TIMEOUT_MS = 15_000;
+const MAX_SESSION_PEOPLE_READS = 16;
+type SessionPeopleRead = { expiresAt: number; read: Promise<UsersMentionableResult | null> };
+const sessionPeople = new WeakMap<object, Map<string, SessionPeopleRead>>();
+
+function readMentionablePeople(
+  hello: object,
+  client: GatewayBrowserClient,
+  params: UsersMentionableParams,
+) {
+  let reads = sessionPeople.get(hello);
+  if (!reads) {
+    reads = new Map();
+    sessionPeople.set(hello, reads);
+  }
+  const key = JSON.stringify(params);
+  const cached = reads.get(key);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.read;
+  }
+  reads.delete(key);
+  if (reads.size >= MAX_SESSION_PEOPLE_READS) {
+    reads.delete(reads.keys().next().value!);
+  }
+  const entry: SessionPeopleRead = {
+    expiresAt: Number.POSITIVE_INFINITY,
+    read: client
+      .request<UsersMentionableResult>("users.mentionable", params, {
+        timeoutMs: SESSION_PEOPLE_TIMEOUT_MS,
+      })
+      .then(
+        (result) => {
+          entry.expiresAt = Date.now() + SESSION_PEOPLE_FRESH_MS;
+          return result;
+        },
+        () => {
+          entry.expiresAt = Date.now() + SESSION_PEOPLE_RETRY_MS;
+          return null;
+        },
+      ),
+  };
+  reads.set(key, entry);
+  return entry.read;
+}
+
 export function createPersonReferenceCard(options: {
   host: HTMLElement;
   card: HTMLDivElement;
@@ -37,10 +88,14 @@ export function createPersonReferenceCard(options: {
 }) {
   const { host, card, context, profileId, label, connection, portal, close } = options;
   let activity: ReturnType<typeof observePersonActivityData> | undefined;
+  let fallbackIdentity: PresenceViewer["identity"];
   const activityExpiry = createPresenceActivityLifecycle(() => {
     const profile = context ? profileDirectory(context.gateway).get(profileId()) : undefined;
     return projectPresencePayload(activity?.data?.presencePayload).users.filter((user) =>
-      presenceMatchesProfile(user, profile && { type: "profile", id: profile.id }),
+      presenceMatchesProfile(
+        user,
+        profile ? { type: "profile", id: profile.id } : fallbackIdentity,
+      ),
     );
   }, renderCard);
 
@@ -60,21 +115,63 @@ export function createPersonReferenceCard(options: {
           id: profile.id,
           identity: { type: "profile", id: profile.id },
           name:
-            profile.displayName?.trim() ||
-            profile.githubIdentity?.login ||
-            t("presence.card.person"),
+            userProfileDisplayName(
+              profile.id,
+              profile.displayName,
+              profile.githubIdentity?.login,
+            ) || t("presence.card.person"),
           avatarUrl: profileAvatarUrl(profile),
+          isGuest: profile.isGuest,
           watchedSessions: [],
         };
+      } else if (!directory.result) {
+        resolved = await resolveSessionPerson(context, scope.client, requestedId);
       }
-    } catch {
-      // An unavailable or unauthorized profile remains an explicit, unresolved reference.
-    }
+    } catch {}
     if (portal.card !== card || profileId() !== requestedId || !connection.isCurrent(scope)) {
       return null;
     }
     activityExpiry.sync();
     return resolved;
+  }
+
+  async function resolveSessionPerson(
+    app: ApplicationContext,
+    client: GatewayBrowserClient,
+    requestedId: string,
+  ): Promise<PresenceViewer | null> {
+    const sessionKey = host.closest<HTMLElement>("[data-chat-session-key]")?.dataset.chatSessionKey;
+    const { snapshot } = app.gateway;
+    const { hello, selfUser } = snapshot;
+    if (!hello || (!sessionKey && hasOperatorReadAccess(hello.auth ?? null))) {
+      return null;
+    }
+    const name = label().replace(/^@/u, "").trim();
+    const query = name.slice(0, 128);
+    const params: UsersMentionableParams | undefined = sessionKey
+      ? { sessionKey, query }
+      : readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true }).allowed
+        ? {
+            agentId:
+              app.agentSelection.state.selectedId ??
+              resolveUiDefaultAgentId({ agentsList: app.agents.state.agentsList, hello }),
+            query,
+          }
+        : undefined;
+    const user =
+      selfUser?.identity?.id === requestedId || !params
+        ? undefined
+        : (await readMentionablePeople(hello, client, params))?.users.find(
+            (candidate) => candidate.profileId === requestedId,
+          );
+    fallbackIdentity = { type: "profile", id: requestedId };
+    return {
+      id: requestedId,
+      identity: fallbackIdentity,
+      name: user?.displayName || name || t("presence.card.person"),
+      avatarUrl: user?.avatarUrl,
+      watchedSessions: [],
+    };
   }
 
   const personRead = connection.capture() ? loadPerson() : null;
@@ -111,6 +208,7 @@ export function createPersonReferenceCard(options: {
                       ...person,
                       name: presence?.name ?? person.name,
                       avatarUrl: presence?.avatarUrl ?? person.avatarUrl,
+                      isGuest: presence?.isGuest ?? person.isGuest,
                       watchedSessions: presence?.watchedSessions ?? [],
                       entries: presence?.entries ?? (data?.presencePayload ? [] : undefined),
                     },
@@ -124,7 +222,6 @@ export function createPersonReferenceCard(options: {
                       if (!scope || !connection.isCurrent(scope)) {
                         return;
                       }
-                      // Closing retires card reads; a deferred navigation keeps Gateway-owned authority.
                       const { client, hello } = context.gateway.snapshot;
                       const face = resolveSessionPreferredFace(row);
                       close();

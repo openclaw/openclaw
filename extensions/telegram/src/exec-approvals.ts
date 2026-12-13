@@ -11,6 +11,7 @@ import type {
   PluginApprovalRequest,
   SystemAgentApprovalRequest,
 } from "openclaw/plugin-sdk/approval-runtime";
+import { resolveCommandOwnerEntries } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   OpenClawConfig,
   TelegramExecApprovalConfig,
@@ -43,9 +44,11 @@ export function getTelegramExecApprovalApprovers(params: {
 }): string[] {
   return resolveApprovalApprovers({
     explicit: resolveTelegramExecApprovalConfig(params)?.approvers,
-    allowFrom: Array.isArray(params.cfg.commands?.ownerAllowFrom)
-      ? params.cfg.commands.ownerAllowFrom
-      : [],
+    allowFrom: resolveCommandOwnerEntries({
+      ...params,
+      channelId: "telegram",
+      accountId: params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
+    }),
     normalizeApprover: normalizeTelegramDirectApproverId,
   });
 }
@@ -110,7 +113,6 @@ const telegramExecApprovalProfile = createChannelExecApprovalProfileAsync({
   resolveApprovers: getTelegramExecApprovalApprovers,
   isTargetRecipient: isTelegramExecApprovalTargetRecipient,
   matchesRequestAccount: matchesTelegramRequestAccount,
-  // Telegram session keys often carry the only stable agent ID for approval routing.
   fallbackAgentIdFromSessionKey: true,
   requireClientEnabledForLocalPromptSuppression: false,
 });

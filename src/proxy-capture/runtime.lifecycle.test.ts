@@ -129,7 +129,6 @@ function runRuntimeScript(
   );
 }
 
-// Self-contained so native exit probes use the same stream/read barrier fixture.
 function pendingResponse(chunks: Buffer[]) {
   const pending = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<void>();
@@ -138,9 +137,7 @@ function pendingResponse(chunks: Buffer[]) {
     new ReadableStream<Uint8Array>({
       start(value) {
         controller = value;
-        for (const chunk of chunks) {
-          controller.enqueue(chunk);
-        }
+        chunks.forEach((chunk) => controller.enqueue(chunk));
       },
     }),
     { status: 200, headers: { "content-type": "text/plain" } },
@@ -152,15 +149,11 @@ function pendingResponse(chunks: Buffer[]) {
     const read = reader.read.bind(reader);
     let reads = 0;
     reader.read = () => {
-      const last = ++reads === chunks.length + 1;
-      if (last) {
-        pending.resolve();
+      if (++reads !== chunks.length + 1) {
+        return read();
       }
-      return read().finally(() => {
-        if (last) {
-          settled.resolve();
-        }
-      });
+      pending.resolve();
+      return read().finally(settled.resolve);
     };
     Object.defineProperty(captured.body, "getReader", { value: () => reader });
     return captured;
@@ -465,11 +458,7 @@ it.skipIf(process.platform === "win32")(
     const persisted = readCapture(root, settings);
     expect(persisted?.session?.endedAt).toBeTypeOf("number");
     expect(persisted?.rows).toEqual([
-      expect.objectContaining({
-        kind: "ws-frame",
-        flowId: "queued-at-signal",
-        dataText: payload,
-      }),
+      expect.objectContaining({ kind: "ws-frame", flowId: "queued-at-signal", dataText: payload }),
     ]);
     expect(persisted?.payload).toBe(payload);
   },
@@ -504,11 +493,7 @@ it.each(["host-only", "legacy-first", "async-first"])(
     const wsBytes = Buffer.from("websocket original");
     const wsMeta = { provider: "fixture", detail: { phase: "accepted" } };
     const wsWriting = captureWsEventAsync(
-      {
-        ...frame(wsBytes, "ws-before-admission"),
-        direction: "outbound",
-        meta: wsMeta,
-      },
+      { ...frame(wsBytes, "ws-before-admission"), direction: "outbound", meta: wsMeta },
       settings,
       deps,
     );
@@ -530,7 +515,6 @@ it.each(["host-only", "legacy-first", "async-first"])(
       );
       request.fill(0);
       meta.detail.phase = "mutated";
-      // Taking the caller reader immediately would break any clone delayed until after admission.
       caller = stream.response.body!.getReader();
       for (const chunk of chunks) {
         expect(await caller.read()).toEqual({ done: false, value: chunk });
@@ -565,7 +549,6 @@ it.each(["host-only", "legacy-first", "async-first"])(
         expect(reopenedStore.isClosed).toBe(true);
       }
 
-      // Finalization must settle with the source and caller tee branch still open.
       stream.controller.enqueue(Buffer.from("-later"));
       stream.controller.close();
       expect(await caller.read()).toEqual({ done: false, value: Buffer.from("-later") });

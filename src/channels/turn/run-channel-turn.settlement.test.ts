@@ -1,12 +1,14 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import * as deliveryCompletion from "../../infra/outbound/delivery-completion.js";
+import { registerGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime-context.js";
+import { createMockGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime.test-support.js";
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { runPreparedChannelTurn } from "./execution.js";
 import { dispatchAssembledChannelTurn } from "./lifecycle.js";
 import {
   createCtx,
@@ -15,7 +17,6 @@ import {
 } from "./run-channel-turn.delivery.test-helpers.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-channel-settlement-");
-afterEach(() => vi.restoreAllMocks());
 
 it.each([
   { label: "successful observer", observerThrows: false, sibling: false },
@@ -25,10 +26,9 @@ it.each([
   const storePath = path.join(sessionDirs.make(), "sessions.json");
   const sessionKey = "agent:main:telegram:direct:chat-1";
   const scope = { sessionKey, storePath };
-  const noticeContext = { channel: "telegram", to: "chat-1", accountId: "default" };
   const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
     text: "the final answer",
-    context: noticeContext,
+    context: { channel: "telegram", to: "chat-1", accountId: "default" },
   });
   if (sibling) {
     entry.pendingFinalDelivery.deliveries.push({ id: "delivery-2", state: "prepared" });
@@ -53,15 +53,9 @@ it.each([
   const deliver = vi.fn(async () => {
     admittedEntry = await readEntry();
     expect(admittedEntry?.pendingFinalDelivery?.deliveries).toEqual(deliveries("unknown"));
-    expect(admittedEntry?.pendingDeliveryNotice).toMatchObject({
-      intentId: completion.intentId,
-      state: "owed",
-      context: noticeContext,
-    });
     return { visibleReplySent: true, messageIds: ["message-1"] };
   });
   const onError = vi.fn();
-  const settlement = vi.spyOn(deliveryCompletion, "settlePendingFinalDelivery");
   const once = () => [deliver, onDelivered].forEach((fn) => expect(fn).toHaveBeenCalledOnce());
   const createMetadata = () => ({
     pendingFinalDeliveryCompletion: { ...completion },
@@ -84,7 +78,6 @@ it.each([
       dispatchReplyWithBufferedBlockDispatcher: dispatch,
       delivery: { deliver, onDelivered, onError },
     });
-
   const first = await run();
   expectDispatched(first);
   expect(first.dispatchResult.settledReceipt).toMatchObject({
@@ -92,34 +85,70 @@ it.each([
     counts: { final: observerThrows ? { failedAfterSend: 1 } : { delivered: 1 } },
   });
   once();
-  expect(settlement.mock.calls.some(([, state]) => state === "queued")).toBe(false);
   expect((await readEntry())?.pendingFinalDelivery).toEqual(expectedPending);
   expect(onError.mock.calls).toEqual(observerThrows ? [[observerError, { kind: "final" }]] : []);
   if (observerThrows) {
     expect(observerError).toMatchObject({ sentBeforeError: true, visibleReplySent: true });
   }
-  expect(settlement.mock.calls.filter(([, state]) => state === "delivered")).toEqual([
-    [
-      completion,
-      "delivered",
-      undefined,
-      { preserveActivity: true, clearAfterSettled: { recoveryRunId: undefined } },
-    ],
-  ]);
-
-  // A fresh payload identity consults durable custody rather than the retained receipt.
   await run();
   once();
   expect((await readEntry())?.pendingFinalDelivery).toEqual(expectedPending);
   expect((await readEntry())?.updatedAt).toBe(1);
 
-  // Replaying a crash-ambiguous attempt must not restore it to sendable custody.
   const admitted = expectDefined(admittedEntry, "expected persisted pre-send custody");
   await replaceSessionEntry(scope, admitted);
   await run();
   await run();
   once();
-  const afterReplay = await readEntry();
-  expect(afterReplay?.pendingFinalDelivery).toEqual(admitted.pendingFinalDelivery);
-  expect(afterReplay?.pendingDeliveryNotice).toEqual(admitted.pendingDeliveryNotice);
+  expect((await readEntry())?.pendingFinalDelivery).toEqual(admitted.pendingFinalDelivery);
+});
+
+it("starts the next turn without a stored delivery notice from an older version", async () => {
+  const storePath = path.join(sessionDirs.make(), "sessions.json");
+  const sessionKey = "agent:main:telegram:direct:chat-1";
+  const context = { channel: "telegram", to: "chat-1", accountId: "default" };
+  const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
+    text: "the final answer",
+    context,
+  });
+  const olderVersionRow = {
+    ...entry,
+    status: "done" as const,
+    delivery: {
+      kind: "external" as const,
+      route: { channel: "telegram", accountId: "default" },
+      context,
+      origin: {},
+    },
+    pendingDeliveryNotice: {
+      createdAt: entry.pendingFinalDelivery.createdAt,
+      context,
+      intentId: completion.intentId,
+      state: "owed" as const,
+    },
+  };
+  await replaceSessionEntry({ sessionKey, storePath }, olderVersionRow);
+  const sendNotice = vi.fn(async () => ({ suppressed: false }));
+  const restore = registerGatewayLifecycleRuntime(
+    createMockGatewayLifecycleRuntime({ sendNotice }),
+  );
+  try {
+    const runDispatch = vi.fn(async () => ({
+      queuedFinal: true,
+      counts: { tool: 0, block: 0, final: 1 },
+    }));
+    await runPreparedChannelTurn({
+      channel: "telegram",
+      accountId: "default",
+      storePath,
+      routeSessionKey: sessionKey,
+      ctxPayload: createCtx({ SessionKey: sessionKey, Provider: "telegram", Surface: "telegram" }),
+      recordInboundSession: async () => undefined,
+      runDispatch,
+    });
+    expect(runDispatch).toHaveBeenCalledOnce();
+    expect(sendNotice).not.toHaveBeenCalled();
+  } finally {
+    restore();
+  }
 });

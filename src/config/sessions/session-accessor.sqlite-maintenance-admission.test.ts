@@ -22,7 +22,6 @@ const options = {
   env: { OPENCLAW_STATE_DIR: "/synthetic/maintenance-admission" },
 };
 
-// Only storage boundaries are substituted; both FIFOs and request context restoration are real.
 vi.mock("../../infra/node-sqlite.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/node-sqlite.js")>()),
   openNodeSqliteDatabase: () => {
@@ -54,10 +53,21 @@ vi.mock("../../state/openclaw-agent-db.js", async (importOriginal) => {
         : actual.getOpenClawAgentDatabaseIfOpen(request),
   };
 });
-vi.mock("../../state/openclaw-agent-db-identity.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../state/openclaw-agent-db-identity.js")>()),
-  readOpenClawAgentDatabaseIdentity: () => ({ filename: options.path }),
-}));
+vi.mock("../../state/openclaw-agent-db-identity.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/openclaw-agent-db-identity.js")>();
+  return {
+    ...actual,
+    readOpenClawAgentDatabaseIdentity: (): ReturnType<
+      typeof actual.readOpenClawAgentDatabaseIdentity
+    > => ({
+      identity: "synthetic-file",
+      birthtime: undefined,
+      incarnation: "synthetic-connection",
+      filename: options.path,
+      canonicalPath: options.path,
+    }),
+  };
+});
 vi.mock("../../state/openclaw-agent-db-validation-cache.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/openclaw-agent-db-validation-cache.js")>()),
   getOpenClawAgentDatabaseValidation: () => undefined,
@@ -139,9 +149,9 @@ test("maintenance preparation yields to foreground writes and retains commit adm
       transport: { kind: "dedicated", channel: worker },
       operationId: 1,
       completion: "exit",
-      withWriteAdmission: async (run, admission) => {
+      withWriteAdmission: async (run, admission, operation) => {
         admissions.push(admission.admissionId);
-        await params.withWriteAdmission(run, admission);
+        await params.withWriteAdmission(run, admission, operation);
       },
       dispatch: () => worker.postMessage({ type: "start" }, []),
     }),
@@ -166,12 +176,10 @@ test("maintenance preparation yields to foreground writes and retains commit adm
   const settledFinalization = finalization.then(() => {
     throw new Error("Finalization settled before its protocol checkpoint");
   });
-  // Observe early failure while any protocol checkpoint is pending.
   void settledFinalization.catch(() => {});
   const waitFor = (checkpoint: string) =>
     Promise.race([checkpoints.get(checkpoint)!.promise, settledFinalization]);
   try {
-    // A preceding archive request can still acquire this store's writer.
     await write("preceding-writer");
     releaseArchive.resolve();
     await earlierArchive;

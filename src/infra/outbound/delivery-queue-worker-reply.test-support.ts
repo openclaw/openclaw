@@ -5,7 +5,6 @@ import { vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { SqliteWorkerRequest } from "../sqlite-worker-contract.js";
 
-/** Hold one exact committed response without changing its database operation. */
 export function holdDeliveryQueueReply<T>(
   type:
     | "deliveryQueue.ack"
@@ -58,9 +57,7 @@ export function holdDeliveryQueueReply<T>(
       const result = readResult(deserialize(reply.value));
       if (result !== undefined) {
         captured = true;
-        publish = () => {
-          Reflect.apply(emit, this, [event, ...args]);
-        };
+        publish = emit.bind(this, event, ...args);
         held.resolve(result);
         return true;
       }
@@ -101,8 +98,10 @@ export function holdEnqueueReply() {
 
 export function holdAcknowledgementReply(id: string) {
   return holdDeliveryQueueReply("deliveryQueue.ack", id, (value) =>
-    Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string")
-      ? value
+    isRecord(value) &&
+    Array.isArray(value.spoolPaths) &&
+    value.spoolPaths.every((entry): entry is string => typeof entry === "string")
+      ? value.spoolPaths
       : undefined,
   );
 }

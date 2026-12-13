@@ -1,6 +1,15 @@
 import { isBlockedHostnameOrIp } from "../api.js";
 
-type VoiceCallWebhookExposureConfig = {
+export function providerRequiresPublicWebhook(providerName: string | undefined): boolean {
+  return providerName === "twilio" || providerName === "telnyx" || providerName === "plivo";
+}
+
+export function isProviderUnreachableWebhookUrl(webhookUrl: string): boolean {
+  const parsed = URL.parse(webhookUrl);
+  return parsed ? isBlockedHostnameOrIp(parsed.hostname) : false;
+}
+
+export function resolveWebhookExposureStatus(config: {
   provider?: string;
   publicUrl?: string;
   tunnel?: {
@@ -9,20 +18,7 @@ type VoiceCallWebhookExposureConfig = {
   tailscale?: {
     mode?: string;
   };
-};
-
-export function providerRequiresPublicWebhook(providerName: string | undefined): boolean {
-  return providerName === "twilio" || providerName === "telnyx" || providerName === "plivo";
-}
-
-/** Return true when a webhook URL parses to a local/private host. */
-export function isProviderUnreachableWebhookUrl(webhookUrl: string): boolean {
-  const parsed = URL.parse(webhookUrl);
-  return parsed ? isBlockedHostnameOrIp(parsed.hostname) : false;
-}
-
-/** Resolve a human-readable webhook exposure status for doctor/setup surfaces. */
-export function resolveWebhookExposureStatus(config: VoiceCallWebhookExposureConfig) {
+}) {
   if (config.provider === "mock") {
     return {
       ok: true,

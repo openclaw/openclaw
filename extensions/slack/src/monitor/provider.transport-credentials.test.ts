@@ -19,6 +19,7 @@ import {
   installSlackHttpTestRegistry,
 } from "../http/route.test-helpers.js";
 import { setSlackRuntime } from "../runtime.js";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { monitorSlackProvider } from "./provider.js";
 
 const inactiveSecret = { source: "env", provider: "default", id: "SLACK_UNUSED_SECRET" } as const;
@@ -29,6 +30,7 @@ async function withMonitor(config: OpenClawConfig, use: () => Promise<void>, acc
   const controller = new AbortController();
   const run = monitorSlackProvider({
     scheduler: createTestPluginServiceScheduler(),
+    channelRuntime: createSlackTestChannelRuntime(),
     config,
     accountId,
     abortSignal: controller.signal,
@@ -154,6 +156,12 @@ describe("Slack transport credential activation", () => {
                 authorization: "Bearer loopback-relay-token",
               });
             } else {
+              expect(loopback.registry.httpRoutes[0]).toMatchObject({
+                path: "/slack/events",
+                auth: "plugin",
+                pluginId: "slack",
+                source: "slack-webhook",
+              });
               const body = JSON.stringify({ type: "url_verification", challenge: "connected" });
               const timestamp = String(Math.floor(Date.now() / 1_000));
               const sign = (secret: string) =>

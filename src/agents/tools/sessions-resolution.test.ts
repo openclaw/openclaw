@@ -272,7 +272,7 @@ describe("resolveSessionReference", () => {
       method: "sessions.resolve",
       params: {
         key: "agent:main:main",
-        agentId: "main",
+        agentId: undefined,
         spawnedBy: undefined,
         allowMissing: true,
       },

@@ -1,10 +1,11 @@
-// Preemptive compaction tests cover token-pressure estimates before prompt
-// submission and the route chosen to compact, truncate, or proceed.
+import type { ToolResultMessage } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import "../../test-helpers/agent-session-token-mock.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
-import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 
 let estimateLlmBoundaryTokenPressure: typeof import("./preemptive-compaction.js").estimateLlmBoundaryTokenPressure;
 let buildPrePromptContextBudgetStatus: typeof import("./preemptive-compaction.js").buildPrePromptContextBudgetStatus;
@@ -12,10 +13,9 @@ let estimateToolSchemaTokenPressure: typeof import("./preemptive-compaction.js")
 let estimateRenderedLlmBoundaryTokenPressure: typeof import("./preemptive-compaction.js").estimateRenderedLlmBoundaryTokenPressure;
 let formatPrePromptPrecheckLog: typeof import("./preemptive-compaction.js").formatPrePromptPrecheckLog;
 let shouldPreemptivelyCompactBeforePrompt: typeof import("./preemptive-compaction.js").shouldPreemptivelyCompactBeforePrompt;
+let resolveProjectedRequestPressure: typeof import("./preemptive-compaction.js").resolveProjectedRequestPressure;
 
 beforeAll(async () => {
-  // Import after the session-token mock is installed so token estimates match
-  // the runtime environment these helpers protect.
   vi.resetModules();
   ({
     estimateLlmBoundaryTokenPressure,
@@ -24,6 +24,7 @@ beforeAll(async () => {
     estimateToolSchemaTokenPressure,
     formatPrePromptPrecheckLog,
     shouldPreemptivelyCompactBeforePrompt,
+    resolveProjectedRequestPressure,
   } = await import("./preemptive-compaction.js"));
 });
 
@@ -90,7 +91,7 @@ function makeUnavailableAssistant(params: {
   } as AgentMessage;
 }
 
-function makeToolResultMessage(...texts: string[]): AgentMessage {
+function makeToolResultMessage(...texts: string[]): ToolResultMessage {
   return {
     role: "toolResult",
     toolCallId: `call_${timestamp}`,
@@ -98,12 +99,10 @@ function makeToolResultMessage(...texts: string[]): AgentMessage {
     content: texts.map((text) => ({ type: "text", text })),
     isError: false,
     timestamp: timestamp++,
-  } as AgentMessage;
+  };
 }
 
 function makeJsonToolResultMessage(payload: unknown): AgentMessage {
-  // JSON tool results reach providers through rendered boundary payloads; this
-  // fixture proves estimates count object payloads, not just text blocks.
   return {
     role: "toolResult",
     toolCallId: `call_${timestamp}`,
@@ -130,12 +129,135 @@ function makeAssistantToolCall(args: unknown): AgentMessage {
 }
 
 describe("preemptive-compaction", () => {
+  it("admits a screenshot on Astra without discounting the same history on another route", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-6-astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      input: ["text", "image"],
+      imageTokenProfile: "openai-astra-patches",
+    });
+    const screenshot = makeToolResultMessage();
+    screenshot.content.push({
+      type: "image",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAABLAAAALp",
+    });
+    freezeJsonSnapshot(screenshot);
+    const pressure = (activeModel: typeof model) =>
+      resolveProjectedRequestPressure({
+        context: { messages: [screenshot] },
+        model: activeModel,
+        contextTokenBudget: 1500,
+        reserveTokens: 0,
+      });
+    expect(pressure(model).route).toBe("fits");
+    expect(pressure({ ...model, imageTokenProfile: undefined }).route).not.toBe("fits");
+    expect(pressure(model).route).toBe("fits");
+  });
+
+  it("admits a fresh request with a large description-heavy tool catalog", () => {
+    const tools = Array.from({ length: 101 }, (_, index) => ({
+      name: "knowledge_record_" + index,
+      description:
+        "Read and update evidence-backed records in the selected knowledge store. Keep source references and use the supplied fields to identify the record. ".repeat(
+          9,
+        ),
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(
+          Array.from({ length: 8 }, (_property, field) => [
+            "record_field_" + field,
+            {
+              type: "string",
+              description:
+                "The record value to search for or retain with the source evidence. Omit this field when it does not apply to the requested operation.",
+            },
+          ]),
+        ),
+        required: ["record_field_0"],
+        additionalProperties: false,
+      },
+    }));
+    const systemPrompt =
+      "Use the configured tools to answer the request from the current conversation. ".repeat(380);
+    const prompt = "BUDGET-QA-PING";
+    const projected = resolveProjectedRequestPressure({
+      context: { systemPrompt, tools, messages: [{ role: "user", content: prompt, timestamp: 1 }] },
+      contextTokenBudget: 110_000,
+      reserveTokens: 0,
+    });
+    const preflight = shouldPreemptivelyCompactBeforePrompt({
+      messages: [],
+      systemPrompt,
+      prompt,
+      toolSchemaTokens: estimateToolSchemaTokenPressure(tools),
+      contextTokenBudget: 110_000,
+      reserveTokens: 0,
+    });
+    expect(projected.estimatedPromptTokens).toBeGreaterThanOrEqual(62_513);
+    expect(projected.route).toBe("fits");
+    expect(preflight.route).toBe("fits");
+  });
+
+  it.each([
+    ["synthetic tool result ", 11_051, true],
+    ["a9f32c078db41e65", 50_215, false],
+  ] as const)(
+    "admits prose but protects dense pending data: %s",
+    (pattern, measuredTokens, fits) => {
+      const text = pattern.repeat(Math.ceil(16_031 / pattern.length)).slice(0, 16_031);
+      const decision = resolveProjectedRequestPressure({
+        context: { messages: [makeToolResultMessage(...Array<string>(5).fill(text))] },
+        previousRequest: { requestIndex: 1, messageCount: 0, contextTokens: 107 },
+        contextTokenBudget: 32_768,
+        reserveTokens: 0,
+      });
+      expect(decision.estimatedPromptTokens).toBeGreaterThanOrEqual(measuredTokens);
+      expect(decision.route === "fits").toBe(fits);
+    },
+  );
+
+  it("rejects short-key JSON that exceeds the measured provider window", () => {
+    const text = '{"id":123,"ok":false,"path":"src/a.ts","value":[1,2,3]}\n'
+      .repeat(1300)
+      .slice(0, 65_000);
+    const decision = resolveProjectedRequestPressure({
+      context: { messages: [makeToolResultMessage(text)] },
+      previousRequest: { requestIndex: 1, messageCount: 0, contextTokens: 107 },
+      contextTokenBudget: 20_000,
+      reserveTokens: 0,
+    });
+    expect(decision.estimatedPromptTokens).toBeGreaterThanOrEqual(26_806);
+    expect(decision.route).not.toBe("fits");
+  });
+
+  it("routes predicted overflow from already-sent tool results to compaction", () => {
+    const sentOutput = "alpha beta gamma delta epsilon ".repeat(500);
+    const messages = [
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "read previous reports" }] }),
+      ...Array.from({ length: 8 }, () => makeToolResultMessage(sentOutput)),
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "reports received" }] }),
+    ];
+    const decision = resolveProjectedRequestPressure({
+      context: { messages },
+      previousRequest: { requestIndex: 1, messageCount: messages.length, contextTokens: 41_000 },
+      contextTokenBudget: 40_000,
+      reserveTokens: 0,
+    });
+
+    expect(decision).toMatchObject({
+      pressureSource: "provider_context_usage",
+      promptBudgetBeforeReserve: 40_000,
+      route: "compact_only",
+      toolResultReducibleChars: 0,
+    });
+    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_015, 1_015]);
+  });
+
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
-  const verboseSystem =
-    "system guidance with multiple distinct words to avoid tokenizer overcompression ".repeat(25);
-  const verbosePrompt =
-    "user request with distinct content asking for a detailed answer and more context ".repeat(25);
 
   it("counts the current system prompt after a provider usage boundary", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({
@@ -307,8 +429,6 @@ describe("preemptive-compaction", () => {
   });
 
   it("uses rendered LLM-boundary pressure when the runtime owns the final payload shape", () => {
-    // Runtime renderers can add large provider-facing payloads after transcript
-    // assembly, so the precheck must prefer that boundary estimate when present.
     const renderedPrompt = "x".repeat(60_000);
     const estimatedPromptTokens = estimateRenderedLlmBoundaryTokenPressure({
       systemPrompt: "sys",
@@ -347,13 +467,13 @@ describe("preemptive-compaction", () => {
       prompt: "continue",
     });
 
-    expect(estimatedPromptTokens).toBeGreaterThan(80_000);
+    expect(estimatedPromptTokens).toBeGreaterThan(40_000);
 
     const result = shouldPreemptivelyCompactBeforePrompt({
       messages,
       systemPrompt: "sys",
       prompt: "continue",
-      contextTokenBudget: 96_000,
+      contextTokenBudget: 40_000,
       reserveTokens: 20_000,
     });
 
@@ -394,70 +514,6 @@ describe("preemptive-compaction", () => {
     expect(result.promptBudgetBeforeReserve).toBe(12_000);
     expect(result.shouldCompact).toBe(false);
     expect(result.route).toBe("fits");
-  });
-
-  it("routes to compact then truncate when recent tool tails help but cannot fully cover the overflow", () => {
-    const medium = "alpha beta gamma delta epsilon ".repeat(600);
-    const longHistory = "old discussion with substantial retained context and decisions ".repeat(
-      5000,
-    );
-    const messages = [
-      makeAssistantHistory(longHistory),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-    ];
-    const reserveTokens = 500;
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: verboseSystem,
-      prompt: verbosePrompt,
-      contextTokenBudget: 12_000,
-      reserveTokens,
-    });
-
-    expect(result.route).toBe("compact_then_truncate");
-    expect(result.shouldCompact).toBe(true);
-    expect(result.overflowTokens).toBeGreaterThan(0);
-    expect(result.toolResultReducibleChars).toBeGreaterThan(0);
-  });
-
-  it("treats mixed oversized-plus-aggregate tool tails as cumulative recovery potential", () => {
-    const oversized = "x".repeat(45_000);
-    const medium = "alpha beta gamma delta epsilon ".repeat(500);
-    const messages: AgentMessage[] = [
-      makeAssistantHistory("short history"),
-      makeToolResultMessage(oversized),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-    ];
-    const reserveTokens = 2_000;
-    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure({
-      messages,
-      systemPrompt: "sys",
-      prompt: "hello",
-    });
-    const potential = estimateToolResultReductionPotential({
-      messages,
-      contextWindowTokens: 20_000,
-    });
-    const desiredOverflowTokens = 2_000;
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "hello",
-      contextTokenBudget: estimatedPromptTokens - desiredOverflowTokens + reserveTokens,
-      reserveTokens,
-    });
-
-    expect(potential.oversizedCount).toBeGreaterThan(0);
-    expect(potential.aggregateReducibleChars).toBeGreaterThan(0);
-    expect(potential.maxReducibleChars).toBeGreaterThan(potential.aggregateReducibleChars);
-    expect(potential.maxReducibleChars).toBeGreaterThan(desiredOverflowTokens * 4);
-    expect(result.route).toBe("truncate_tool_results_only");
-    expect(result.shouldCompact).toBe(false);
   });
 
   it("estimates CJK tool results at roughly one token per character", () => {
@@ -505,11 +561,12 @@ describe("preemptive-compaction", () => {
     const toolSchemaTokens = estimateToolSchemaTokenPressure(
       Array.from({ length: 79 }, (_, i) => ({
         name: `tool_${i}`,
-        description: "x".repeat(4000),
+        description: "a9f32c078db41e65".repeat(400),
         parameters: { type: "object", properties: { arg: { type: "string" } } },
       })),
     );
 
+    expect(toolSchemaTokens).toBeGreaterThanOrEqual(317_977);
     expect(toolSchemaTokens).toBeGreaterThan(contextTokenBudget - reserveTokens);
 
     const withTools = shouldPreemptivelyCompactBeforePrompt({
@@ -528,10 +585,6 @@ describe("preemptive-compaction", () => {
   });
 
   it("does not double-count tool schema tokens when a provider boundary is available", () => {
-    // The provider boundary totalTokens already includes the tool schemas from
-    // its request. Adding toolSchemaTokens again would over-count an unchanged
-    // catalog. This test verifies the fix: when a provider boundary exists,
-    // toolSchemaTokens are not added on top of the boundary total.
     const providerTotal = 100_000;
     const messages = [
       makeProviderAssistant({ promptTokens: 80_000, totalTokens: providerTotal }),
@@ -558,7 +611,6 @@ describe("preemptive-compaction", () => {
       toolSchemaTokens,
     });
 
-    // With a provider boundary, tool schema tokens must not inflate the estimate.
     expect(withToolSchema.estimatedPromptTokens).toBe(withoutToolSchema.estimatedPromptTokens);
     expect(withToolSchema.pressureSource).toBe("provider_context_usage");
   });

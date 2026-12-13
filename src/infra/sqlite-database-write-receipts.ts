@@ -2,8 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { toUSVString } from "node:util";
 import { threadId } from "node:worker_threads";
+import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
+import {
+  sqliteWatchedRowScope,
+  type OpenClawStateWatchedRow,
+} from "../state/openclaw-state-row-watch.js";
 import { sqlPublicationAnchor, type EngineConnection } from "./sql-connection.js";
 import {
   isSqliteDatabaseAdmissionRetired as isRetired,
@@ -11,11 +16,13 @@ import {
   advanceSqliteDatabaseGeneration,
   retainSqliteDatabaseWriteScope,
   pruneSqliteDatabaseWriteScopes,
+  SqliteDatabaseGenerationSlot,
   type Admission,
   type ScopedWriteRevision,
 } from "./sqlite-database-admission-record.js";
 import { isPreparingSqliteNativeMutation } from "./sqlite-native-observer.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
+import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseWriteScopes"), () => ({
   writeScopes: new WeakMap<DatabaseSync, readonly string[]>(),
@@ -26,24 +33,26 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseWriteSco
 
 type SqliteDatabaseWriteScope = string | { sessionId: string; partition?: string };
 
-/** Shared windows and transcripts can affect several logical keys for one session ID. */
 export function sqliteSessionIdWriteScope(sessionId: string): { sessionId: string } {
   return { sessionId };
 }
 
-/** Scoped revisions borrow physical admission and publication from their existing owner. */
 export function createSqliteDatabaseWriteReceipts(owner: {
   admission(this: void, database: DatabaseSync): Admission | undefined;
-  pathAdmission(this: void, location: string): Admission | undefined;
+  pathAdmission(
+    this: void,
+    location: string,
+    preparedIdentity?: DatabasePathIdentity,
+  ): Admission | undefined;
   retain(this: void, record: Admission): void;
   release(this: void, record: Admission): void;
   writeListeners: WeakMap<Admission, Set<() => void>>;
   readRevision(this: void, database: DatabaseSync): number | undefined;
   writer(this: void, database: DatabaseSync): Admission | undefined;
   suspended(this: void, database: DatabaseSync): boolean;
+  hasPendingSchemaMutation(this: void, database: DatabaseSync): boolean;
   publish(this: void, record: Admission, keys: readonly string[]): void;
 }) {
-  /** Local sibling writers notify maintenance after publishing their shared write revision. */
   function onSqliteDatabaseWriteSettled(
     connection: EngineConnection,
     listener: () => void,
@@ -61,19 +70,18 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return registerListener(listeners, listener);
   }
 
-  /** An interrupted native write may have committed before its receipt was published. */
   function settleWorker(record: Admission, worker: number): void {
     const references = worker > 0 ? record.references.get(worker) : undefined;
     if (references && Atomics.exchange(new Int32Array(references), 1, 0) > 0) {
       advanceSqliteDatabaseGeneration(record, "writeRevision");
       advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
+      advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
       const listeners = owner.writeListeners.get(record);
       if (listeners) {
         notifyListeners(listeners, undefined);
       }
     }
   }
-  /** A typed owner certifies all session keys affected by this synchronous kernel. */
   function withSqliteDatabaseWriteScope<T>(
     connection: EngineConnection,
     scope: readonly SqliteDatabaseWriteScope[],
@@ -86,7 +94,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       : state.localScopeRevisions.has(database);
     if (!tracked) {
       const value = run();
-      if (value instanceof Promise) {
+      if (isPromiseLike(value)) {
         throw new Error("SQLite write scopes cannot await work");
       }
       return value;
@@ -96,7 +104,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     state.writeScopes.set(database, keys);
     try {
       const value = run();
-      if (value instanceof Promise) {
+      if (isPromiseLike(value)) {
         throw new Error("SQLite write scopes cannot await work");
       }
       return value;
@@ -109,7 +117,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     }
   }
 
-  /** Authority and user callbacks cannot borrow their caller's certified mutation scope. */
   function withoutSqliteDatabaseWriteScope<T>(connection: EngineConnection, run: () => T): T {
     const database = sqlPublicationAnchor(connection);
     const previous = state.writeScopes.get(database);
@@ -151,7 +158,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       retainSqliteDatabaseWriteScope(record, key, revision);
     }
     if (changed) {
-      // Scope discovery is cold metadata, shared through the existing admission exchange.
       advanceSqliteDatabaseGeneration(record, "publicationRevision");
       owner.publish(record, keys);
     }
@@ -169,14 +175,22 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return false;
   }
 
+  let scopeStates: SharedArrayBuffer | undefined;
+  let scopeStateOffset = 0;
+
   function createScopeRevision(): ScopedWriteRevision {
+    if (!scopeStates || scopeStateOffset === scopeStates.byteLength) {
+      scopeStates = new SharedArrayBuffer(16 * 3 * Int32Array.BYTES_PER_ELEMENT);
+      scopeStateOffset = 0;
+    }
+    const scopeState = new Int32Array(scopeStates, scopeStateOffset, 3);
+    scopeStateOffset += scopeState.byteLength;
     return {
       identity: randomUUID(),
-      state: new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT)),
+      state: scopeState,
     };
   }
 
-  /** Keep exact receipts through asynchronous source preparation and its final effect. */
   function retainSqliteDatabaseWriteScopesForPath(
     location: string,
     scope: readonly SqliteDatabaseWriteScope[],
@@ -214,7 +228,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     }
   }
 
-  /** Deletion owners retire only scopes whose stored identity has actually been removed. */
   function retireSqliteDatabaseWriteScopes(
     connection: EngineConnection,
     scope: readonly SqliteDatabaseWriteScope[],
@@ -229,7 +242,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
           ? [normalizedWriteScopes([key])[0]!.slice(0, -1) + ","]
           : [],
       );
-      // Session deletion also retires navigation pages from earlier, longer transcripts.
       for (const key of revisions?.keys() ?? []) {
         if (families.some((prefix) => key.startsWith(prefix))) {
           keys.push(key);
@@ -268,21 +280,95 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     }
   }
 
+  function prepareSqliteDatabaseScopedWriteRevisionForPath(
+    location: string,
+    scope: readonly SqliteDatabaseWriteScope[],
+  ) {
+    const releaseScopes = retainSqliteDatabaseWriteScopesForPath(location, scope);
+    if (!releaseScopes) {
+      return undefined;
+    }
+    const record = owner.pathAdmission(location);
+    if (!record) {
+      releaseScopes();
+      return undefined;
+    }
+    const keys = normalizedWriteScopes(scope);
+    const revisions = keys.map((key) => record.writeScopes.get(key)!);
+    const observed = revisions.map((revision) => Atomics.load(revision.state, 0));
+    const references = new WeakMap<SharedArrayBuffer, Int32Array<SharedArrayBuffer>>();
+    const generation = new Int32Array(record.generation);
+    let pending = false;
+    const inspectReference = (buffer: SharedArrayBuffer) => {
+      let cells = references.get(buffer);
+      if (!cells) {
+        cells = new Int32Array(buffer);
+        references.set(buffer, cells);
+      }
+      pending ||= Atomics.load(cells, 1) > 0;
+    };
+    let schema = Atomics.load(generation, SqliteDatabaseGenerationSlot.schemaRevision);
+    let unscoped = Atomics.load(generation, SqliteDatabaseGenerationSlot.unscopedWriteRevision);
+    let epoch = 0;
+    let released = false;
+    return {
+      read(): number | undefined {
+        if (released || isRetired(record, generation)) {
+          return undefined;
+        }
+        pending = false;
+        record.references.forEach(inspectReference);
+        if (pending) {
+          return undefined;
+        }
+        const nextSchema = Atomics.load(generation, SqliteDatabaseGenerationSlot.schemaRevision);
+        const nextUnscoped = Atomics.load(
+          generation,
+          SqliteDatabaseGenerationSlot.unscopedWriteRevision,
+        );
+        let changed = schema !== nextSchema || unscoped !== nextUnscoped;
+        schema = nextSchema;
+        unscoped = nextUnscoped;
+        for (let index = 0; index < revisions.length; index++) {
+          const revision = revisions[index]!;
+          if (Atomics.load(revision.state, 1) !== 0) {
+            return undefined;
+          }
+          const value = Atomics.load(revision.state, 0);
+          changed ||= observed[index] !== value;
+          observed[index] = value;
+        }
+        if (changed) {
+          epoch++;
+        }
+        return epoch;
+      },
+      release() {
+        if (!released) {
+          released = true;
+          releaseScopes();
+        }
+      },
+    };
+  }
+
   function scopedWriteToken(
     record: Admission,
     keys: readonly string[],
     pending?: Set<string> | null,
+    schemaRevisionDelta = 0,
+    wildcard: "unscopedWriteRevision" | "unknownRowRevision" = "unscopedWriteRevision",
   ): string {
+    const schemaRevision =
+      (readSqliteDatabaseGeneration(record, "schemaRevision") + schemaRevisionDelta) | 0;
     const scopes: Array<[string, string, number]> = [];
     for (const key of keys) {
       const revision = record.writeScopes.get(key);
-      // Capacity cannot revoke an active writer's receipt. Fall back to the database
-      // revision, which invalidates on every write and needs no retained scope cell.
       if (!revision || Atomics.load(revision.state, 1) !== 0) {
         return JSON.stringify([
           record.identity,
           record.generationId,
-          readSqliteDatabaseGeneration(record, "schemaRevision"),
+          schemaRevision,
           "database",
           (readSqliteDatabaseGeneration(record, "writeRevision") +
             (pending !== undefined ? 1 : 0)) |
@@ -299,9 +385,8 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return JSON.stringify([
       record.identity,
       record.generationId,
-      readSqliteDatabaseGeneration(record, "schemaRevision"),
-      (readSqliteDatabaseGeneration(record, "unscopedWriteRevision") + (pending === null ? 1 : 0)) |
-        0,
+      schemaRevision,
+      (readSqliteDatabaseGeneration(record, wildcard) + (pending === null ? 1 : 0)) | 0,
       scopes,
     ]);
   }
@@ -356,6 +441,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     database: DatabaseSync,
     scope: string | readonly SqliteDatabaseWriteScope[],
     pending?: Set<string> | null,
+    schemaRevisionDelta = 0,
   ): string | undefined {
     const keys = normalizedWriteScopes(scope);
     const record = owner.admission(database);
@@ -368,11 +454,10 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       return undefined;
     }
     return record
-      ? scopedWriteToken(record, keys, pending)
+      ? scopedWriteToken(record, keys, pending, schemaRevisionDelta)
       : localScopedWriteToken(database, keys, pending);
   }
 
-  /** Per-key receipts survive unrelated committed writes. */
   function readSqliteDatabaseScopedWriteToken(
     connection: EngineConnection,
     scope: string | readonly SqliteDatabaseWriteScope[],
@@ -383,9 +468,10 @@ export function createSqliteDatabaseWriteReceipts(owner: {
   function readSqliteDatabaseScopedWriteTokenForPath(
     location: string,
     scope: string | readonly SqliteDatabaseWriteScope[],
+    preparedIdentity?: DatabasePathIdentity,
   ): string | undefined {
     const keys = normalizedWriteScopes(scope);
-    const record = owner.pathAdmission(location);
+    const record = owner.pathAdmission(location, preparedIdentity);
     if (!record || isRetired(record)) {
       return undefined;
     }
@@ -393,7 +479,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return scopedWriteToken(record, keys);
   }
 
-  /** A cohort discovers all dependency scopes in one admission publication. */
   function readSqliteDatabaseScopedWriteTokensForPath(
     location: string,
     scopes: readonly (string | readonly SqliteDatabaseWriteScope[])[],
@@ -407,16 +492,19 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return groups.map((keys) => scopedWriteToken(record, keys));
   }
 
-  /** Capture the exact post-commit token before any fallible publication executes. */
   function readSqliteDatabasePendingScopedWriteToken(
     connection: EngineConnection,
     scope: string | readonly SqliteDatabaseWriteScope[],
   ): string | undefined {
     const database = sqlPublicationAnchor(connection);
-    return readScopedWriteToken(database, scope, state.pendingWriteScopes.get(database));
+    return readScopedWriteToken(
+      database,
+      scope,
+      state.pendingWriteScopes.get(database),
+      owner.hasPendingSchemaMutation(database) ? 1 : 0,
+    );
   }
 
-  /** Host row caches retain a physical identity and receipt without opening SQLite. */
   function readSqliteDatabaseWriteTokenForPath(location: string): string | undefined {
     const record = owner.pathAdmission(location);
     if (!record || isRetired(record)) {
@@ -425,7 +513,24 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return `${record.identity}:${record.generationId}:${readSqliteDatabaseGeneration(record, "writeRevision")}`;
   }
 
-  /** Predict the token published when the current native mutation settles. */
+  function readSqliteDatabaseRowTokenForPath(
+    location: string,
+    rows: readonly OpenClawStateWatchedRow[],
+  ): string | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    const keys = rows.map(([table, key]) => sqliteWatchedRowScope(table, key));
+    ensureWriteScopes(record, keys);
+    for (const references of record.references.values()) {
+      if (Atomics.load(new Int32Array(references), 1) > 0) {
+        return undefined;
+      }
+    }
+    return scopedWriteToken(record, keys, undefined, 0, "unknownRowRevision");
+  }
+
   function readSqliteDatabasePendingWriteToken(connection: EngineConnection): string | undefined {
     const database = sqlPublicationAnchor(connection);
     if (
@@ -451,7 +556,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       const scope = unscoped ? undefined : state.writeScopes.get(database);
       const pending = state.pendingWriteScopes.get(database);
       if (!scope || pending === null) {
-        // Unscoped native DML, schema work, and reentrant callbacks explicitly fence the database.
         state.pendingWriteScopes.set(database, null);
       } else {
         const keys = pending ?? new Set<string>();
@@ -481,7 +585,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
               record.writeScopeRevision !==
                 readSqliteDatabaseGeneration(record, "writeScopeRevision"))
           ) {
-            // Another isolate may have registered or retired the key during this write.
             unscoped = true;
           }
         }
@@ -500,6 +603,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     onSqliteDatabaseWriteSettled,
     retireSqliteDatabaseWriteScopes,
     retainSqliteDatabaseWriteScopesForPath,
+    prepareSqliteDatabaseScopedWriteRevisionForPath,
     withSqliteDatabaseWriteScope,
     withoutSqliteDatabaseWriteScope,
     readSqliteDatabaseScopedWriteToken,
@@ -507,6 +611,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,
+    readSqliteDatabaseRowTokenForPath,
     readSqliteDatabasePendingWriteToken,
   };
 }

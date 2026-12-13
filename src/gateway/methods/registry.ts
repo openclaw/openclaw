@@ -24,8 +24,6 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
   if (!name) {
     throw new Error("gateway method descriptor name must not be empty");
   }
-  // Plugin-owned methods pass through the plugin namespace policy so plugins cannot weaken
-  // protected core-looking method names by declaring a permissive scope.
   const normalizedScope =
     input.scope === NODE_GATEWAY_METHOD_SCOPE || input.scope === DYNAMIC_GATEWAY_METHOD_SCOPE
       ? input.scope
@@ -77,8 +75,6 @@ export function createGatewayMethodRegistry(
   const descriptors = inputs.map(normalizeDescriptor);
   const byName = new Map<string, GatewayMethodDescriptor>();
   for (const descriptor of descriptors) {
-    // Duplicate method names would make authorization and handler dispatch disagree about the
-    // owner/scope, so reject them before exposing any registry view.
     if (byName.has(descriptor.name)) {
       throw new Error(`gateway method already registered: ${descriptor.name}`);
     }
@@ -86,6 +82,7 @@ export function createGatewayMethodRegistry(
   }
   return {
     ...(pluginRegistry ? { pluginRegistry } : {}),
+    getDescriptor: (name) => byName.get(name),
     getHandler: (name) => byName.get(name)?.handler,
     listMethods: () => descriptors.map((descriptor) => descriptor.name),
     listAdvertisedMethods: () =>

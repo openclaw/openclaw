@@ -25,9 +25,6 @@ const BROWSER_IMAGE_TYPES = ["png", "jpeg"] as const;
 
 const TAB_REFERENCE_DESCRIPTION = "Prefer suggestedTargetId/tabId/label; raw CDP targetId.";
 
-// NOTE: Using a flattened object schema instead of Type.Union([Type.Object(...), ...])
-// because Claude API on Vertex AI rejects nested anyOf schemas as invalid JSON Schema.
-// The discriminator (kind) determines which properties are relevant; runtime validates.
 export type BrowserToolCapabilities = {
   actions: readonly (typeof BROWSER_TOOL_ACTIONS)[number][];
   actKinds: readonly (typeof BROWSER_MODEL_ACT_KINDS)[number][];
@@ -36,6 +33,7 @@ export type BrowserToolCapabilities = {
 };
 
 export function resolveBrowserToolCapabilities(params?: {
+  canJudge?: boolean;
   tabBound?: boolean;
   evaluateEnabled?: boolean;
   profileCapabilities?: Pick<
@@ -49,6 +47,9 @@ export function resolveBrowserToolCapabilities(params?: {
   const actions = params?.tabBound ? BROWSER_TAB_BOUND_ACTIONS : BROWSER_TOOL_ACTIONS;
   return {
     actions: actions.filter((action) => {
+      if (action === "judge" && params?.canJudge !== true) {
+        return false;
+      }
       const capability = BROWSER_TOOL_ACTION_FACTS[action].capability;
       return !capability || profileCapabilities?.[capability] !== false;
     }),
@@ -69,7 +70,6 @@ function createBrowserActProperties(capabilities: BrowserToolCapabilities) {
   return {
     targetId: Type.Optional(Type.String({ description: TAB_REFERENCE_DESCRIPTION })),
     ref: Type.Optional(Type.String({ description: "snapshot ref." })),
-    // batch - permissive children keep the provider schema flat; runtime validates each action.
     actions: Type.Optional(
       Type.Array(
         Type.Object({}, { additionalProperties: true }),
@@ -117,16 +117,12 @@ function createBrowserActProperties(capabilities: BrowserToolCapabilities) {
   };
 }
 
-// Legacy input repair accepts the full contract, even when this run hides a capability.
 export const BROWSER_ACT_REQUEST_KEYS = [
   "kind",
   ...Object.keys(createBrowserActProperties(resolveBrowserToolCapabilities())),
 ];
 
-// IMPORTANT: OpenAI function tool schemas must have a top-level `type: "object"`.
-// A root-level `Type.Union([...])` compiles to `{ anyOf: [...] }` (no `type`),
-// which OpenAI rejects ("Invalid schema ... type: None"). Keep this schema an object.
-export function createBrowserToolSchema(capabilities: BrowserToolCapabilities) {
+function buildBrowserToolSchema(capabilities: BrowserToolCapabilities) {
   const actProperties = createBrowserActProperties(capabilities);
   const actKindDescription = capabilities.actKinds.includes("batch")
     ? "batch uses actions."
@@ -212,11 +208,27 @@ export function createBrowserToolSchema(capabilities: BrowserToolCapabilities) {
           promptText: Type.Optional(Type.String()),
         }
       : {}),
-    // Legacy flattened act params (preferred: request={...})
     kind: Type.Optional(stringEnum(capabilities.actKinds, { description: actKindDescription })),
     ...actProperties,
     request: Type.Optional(BrowserActSchema),
   });
+}
+
+const browserToolSchemas = new Map<string, ReturnType<typeof buildBrowserToolSchema>>();
+
+export function createBrowserToolSchema(capabilities: BrowserToolCapabilities) {
+  const key = JSON.stringify([
+    capabilities.actions,
+    capabilities.actKinds,
+    capabilities.tabBound,
+    capabilities.supportsNativeSnapshots !== false,
+  ]);
+  let schema = browserToolSchemas.get(key);
+  if (!schema) {
+    schema = buildBrowserToolSchema(capabilities);
+    browserToolSchemas.set(key, schema);
+  }
+  return schema;
 }
 
 const BrowserSnapshotStatsSchema = Type.Object(
@@ -252,6 +264,29 @@ export const BrowserToolOutputSchema = Type.Object(
     refs: Type.Optional(Type.Union([Type.Number(), Type.Record(Type.String(), Type.Unknown())])),
     stats: Type.Optional(BrowserSnapshotStatsSchema),
     truncated: Type.Optional(Type.Boolean()),
+    observation: Type.Optional(Type.Object({ chars: Type.Number(), truncated: Type.Boolean() })),
+    judgment: Type.Optional(
+      Type.Object(
+        {
+          status: stringEnum(["ok", "unavailable"] as const),
+          reason: Type.Optional(Type.String()),
+          result: Type.Optional(
+            Type.Object(
+              {
+                model: Type.String(),
+                answers: Type.Record(Type.String(), Type.Unknown()),
+              },
+              { additionalProperties: true },
+            ),
+          ),
+        },
+        {
+          additionalProperties: true,
+          description:
+            "Selected Decision provider outcome; missing/error/null answers remain unknown. Not a page-usability verdict.",
+        },
+      ),
+    ),
     newElements: Type.Optional(Type.Number()),
     tabs: Type.Optional(
       Type.Array(

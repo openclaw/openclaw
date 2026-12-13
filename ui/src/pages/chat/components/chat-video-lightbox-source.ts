@@ -9,23 +9,18 @@ import {
   type AttachmentItem,
 } from "./chat-message-media.ts";
 
-type VideoSource =
-  | {
-      status: "available";
-      source: { src: string; playback: ChatMediaPlaybackMode; authToken: string | null };
-    }
-  | { status: "checking" | "unavailable"; onRetry?: () => void };
-
-/** The gallery owns selection; existing attachment/source owners own authorization and playback. */
 export function videoLightboxItem(
   attachment: AttachmentItem["attachment"],
-  resolveSource: (update: () => void) => VideoSource,
+  resolveSource: (update: () => void) =>
+    | {
+        status: "available";
+        source: { src: string; playback: ChatMediaPlaybackMode; authToken: string | null };
+      }
+    | { status: "checking" | "unavailable"; onRetry?: () => void },
   mediaOwner?: object,
 ): ImageLightboxItem {
   return {
     kind: "video",
-    // Never put an unchecked local path or expired ticket into the player. The
-    // selected item's connection resolves its live source before assigning src.
     src: "",
     title: attachment.label,
     connectVideo: (media, notify, retryFailed = false) => {
@@ -34,7 +29,8 @@ export function videoLightboxItem(
       let retryPending = retryFailed;
       const report = () => {
         if (active) {
-          notify(controller.readiness === "idle" ? "preparing" : controller.readiness);
+          const readiness = controller.readiness;
+          notify(readiness === "idle" || readiness === "checking" ? "preparing" : readiness);
         }
       };
       const refresh = () => {
@@ -48,7 +44,6 @@ export function videoLightboxItem(
             resolved.onRetry();
             return;
           }
-          // Expired/revoked authority cannot keep an old player resource alive.
           controller.cancel();
           controller.reset(media);
           notify(
@@ -85,7 +80,6 @@ export function videoLightboxItem(
       const adopt = reportAfter(() => controller.applyPendingSource(media));
       const ended = reportAfter(() => controller.handleEnded(media));
       const error = reportAfter(() => controller.handleError(media));
-      // The selected lightbox media island owns native playback listeners until disconnect.
       const stopListeners = [
         listen(media, "loadedmetadata", metadata),
         listen(media, "play", adopt),

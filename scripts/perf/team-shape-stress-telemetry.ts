@@ -1,4 +1,4 @@
-// Private benchmark preload: timing runs never request GC or enable an inspector sampler.
+import { createWriteStream } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -13,10 +13,16 @@ import {
   type PerformanceEntry,
   type RecordableHistogram,
 } from "node:perf_hooks";
-import { getHeapSpaceStatistics } from "node:v8";
+import { pipeline } from "node:stream/promises";
+import { getHeapSnapshot, getHeapSpaceStatistics } from "node:v8";
 import { isMainThread } from "node:worker_threads";
 
-type Options = { output: string; allocations: boolean; intervalMs?: number };
+type Options = {
+  output: string;
+  allocations: boolean;
+  retention?: boolean;
+  intervalMs?: number;
+};
 type GcMetric = { count: number; totalMs: number; maxMs: number; pauses: RecordableHistogram };
 type StallMetric = { count: number; totalMs: number; maxMs: number };
 
@@ -69,7 +75,49 @@ function allocationBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
   return node.selfSize + node.children.reduce((sum, child) => sum + allocationBytes(child), 0);
 }
 
-/** CPU is the main OS thread; memory is main-isolate heap plus process-wide RSS. */
+async function saveSamplingProfile(inspector: Session, output: string, retention: boolean) {
+  const { profile } = await inspector.post("HeapProfiler.stopSampling");
+  await writeFile(
+    path.join(output, retention ? "stress-retention.heapprofile" : "stress-allocation.heapprofile"),
+    JSON.stringify(profile),
+    { flag: "wx", mode: 0o600 },
+  );
+  return allocationBytes(profile.head);
+}
+
+async function captureRetainedHeap(inspector: Session, output: string, measuredEnd: number) {
+  const checkpoint = () => ({
+    atEpochMs: performance.timeOrigin + performance.now(),
+    memory: process.memoryUsage(),
+    heapSpaces: getHeapSpaceStatistics(),
+  });
+  const beforeCollection = checkpoint();
+  await inspector.post("HeapProfiler.collectGarbage");
+  const afterCollection = checkpoint();
+  const heapSnapshot = "stress-retained.heapsnapshot";
+  await pipeline(
+    getHeapSnapshot(),
+    createWriteStream(path.join(output, heapSnapshot), { flags: "wx", mode: 0o600 }),
+  );
+  await writeFile(
+    path.join(output, "stress-retention.json"),
+    JSON.stringify(
+      {
+        measuredWindowEndedAtEpochMs: measuredEnd,
+        beforeCollection,
+        afterCollection,
+        afterSnapshot: checkpoint(),
+        heapSnapshot,
+        scope:
+          "Main isolate; explicit full GC and heap snapshot after the measured window. Snapshot generation can itself collect garbage; its cost is excluded from timing.",
+      },
+      null,
+      2,
+    ),
+    { flag: "wx", mode: 0o600 },
+  );
+}
+
 export async function startTeamStressTelemetry(options: Options) {
   if (!isMainThread) {
     throw new Error("Team stress telemetry must run in the Gateway main isolate");
@@ -78,20 +126,29 @@ export async function startTeamStressTelemetry(options: Options) {
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 100) {
     throw new Error("Telemetry interval must be an integer >= 100 ms");
   }
+  if (options.retention && !options.allocations) {
+    throw new Error("Retention diagnostics require allocation sampling");
+  }
   await mkdir(options.output, { recursive: true });
   const minutePath = path.join(options.output, "stress-minutes.jsonl");
   await writeFile(minutePath, "", { flag: "wx", mode: 0o600 });
   const inspector = options.allocations ? new Session() : undefined;
+  const samplingOptions = {
+    samplingInterval: 512 * 1024,
+    includeObjectsCollectedByMajorGC: true,
+    includeObjectsCollectedByMinorGC: !options.retention,
+  };
   if (inspector) {
     inspector.connect();
-    const samplingOptions = {
-      samplingInterval: 512 * 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    };
     await inspector.post("HeapProfiler.startSampling", samplingOptions);
   }
-  const mode = inspector ? "allocation-diagnostic" : "untraced-timing";
+  const mode = options.retention
+    ? "retention-diagnostic"
+    : inspector
+      ? "allocation-diagnostic"
+      : "untraced-timing";
+  const initialMemory = process.memoryUsage();
+  const initialHeapSpaces = getHeapSpaceStatistics();
   const started = performance.now();
   let windowStarted = started;
   const initialCpu = process.threadCpuUsage();
@@ -156,6 +213,7 @@ export async function startTeamStressTelemetry(options: Options) {
         count: loop.count,
         p95Ms: loop.count ? loop.percentile(95) / 1e6 : null,
         p99Ms: loop.count ? loop.percentile(99) / 1e6 : null,
+        p999Ms: loop.count ? loop.percentile(99.9) / 1e6 : null,
         maxMs: loop.count ? loop.max / 1e6 : null,
         resolutionMs: 20,
       },
@@ -164,14 +222,14 @@ export async function startTeamStressTelemetry(options: Options) {
       heapSpaces: getHeapSpaceStatistics(),
       sampledAllocatedBytes: null as number | null,
       sampledAllocatedBytesPerSecond: null as number | null,
+      sampledSurvivorBytes: null as number | null,
     };
     loop.reset();
     windowGc = new Map();
     windowStalls = { count: 0, totalMs: 0, maxMs: 0 };
     windowStarted = now;
     previousCpu = cpu;
-    if (inspector) {
-      // Materializing a sampling profile can force GC; only diagnostic passes enable this.
+    if (inspector && !options.retention) {
       const { profile } = await inspector.post("HeapProfiler.getSamplingProfile");
       const cumulative = allocationBytes(profile.head);
       result.sampledAllocatedBytes = cumulative - previousAllocatedBytes;
@@ -190,14 +248,23 @@ export async function startTeamStressTelemetry(options: Options) {
         clearInterval(timer);
       });
   }, intervalMs).unref();
+  const stopObserving = () => {
+    clearInterval(stallTimer);
+    loop.disable();
+    allLoop.disable();
+    observer.disconnect();
+  };
   async function finish() {
     clearInterval(timer);
     await pending;
+    let measuredEnd: number | undefined;
+    let samplingStopped = false;
     try {
       if (failure) {
         throw failure;
       }
       await sample(true);
+      stopObserving();
       const ended = windowStarted;
       const durationMs = ended - started;
       const mainThreadCpuMs =
@@ -211,16 +278,23 @@ export async function startTeamStressTelemetry(options: Options) {
         windows,
         mainThreadCpuMs,
         mainThreadCpuPercent: (mainThreadCpuMs / durationMs) * 100,
+        initialMemory,
+        initialHeapSpaces,
+        samplingOptions: inspector ? samplingOptions : null,
         gc: summarizeGc(totalGc, durationMs),
         eventLoop: {
           count: allLoop.count,
           p95Ms: allLoop.count ? allLoop.percentile(95) / 1e6 : null,
           p99Ms: allLoop.count ? allLoop.percentile(99) / 1e6 : null,
+          p999Ms: allLoop.count ? allLoop.percentile(99.9) / 1e6 : null,
           maxMs: allLoop.count ? allLoop.max / 1e6 : null,
         },
         stalls: totalStalls,
-        sampledAllocatedBytes: inspector ? previousAllocatedBytes : null,
-        sampledAllocatedBytesPerSecond: inspector
+        sampledAllocatedBytes: inspector && !options.retention ? previousAllocatedBytes : null,
+        sampledAllocatedBytesPerSecond:
+          inspector && !options.retention ? previousAllocatedBytes / (durationMs / 1_000) : null,
+        sampledSurvivorBytes: options.retention ? previousAllocatedBytes : null,
+        sampledSurvivorBytesPerSecond: options.retention
           ? previousAllocatedBytes / (durationMs / 1_000)
           : null,
         lastSample: lastSample!,
@@ -228,29 +302,34 @@ export async function startTeamStressTelemetry(options: Options) {
           timing: "Only untraced-timing is suitable for latency/GC comparisons.",
           allocation:
             "V8 estimated sampled JS allocations including collected objects; excludes external/native allocations.",
+          retention:
+            "Retention sampling excludes minor-collected objects but includes live young objects and major-collected samples. It estimates survivors, not exact promoted bytes; heap snapshots report retained ownership separately.",
           oldGeneration:
             "Native post-major-GC old generation is read from captured Prometheus scrapes, not sampled by this collector.",
         },
       };
+      if (inspector && options.retention) {
+        samplingStopped = true;
+        summary.sampledSurvivorBytes = await saveSamplingProfile(inspector, options.output, true);
+        summary.sampledSurvivorBytesPerSecond = summary.sampledSurvivorBytes / (durationMs / 1_000);
+      }
       await writeFile(
         path.join(options.output, "stress-telemetry.json"),
         JSON.stringify(summary, null, 2),
         { flag: "wx", mode: 0o600 },
       );
+      measuredEnd = summary.endedAtEpochMs;
       return summary;
     } finally {
-      clearInterval(stallTimer);
-      loop.disable();
-      allLoop.disable();
-      observer.disconnect();
+      stopObserving();
       if (inspector) {
         try {
-          const { profile } = await inspector.post("HeapProfiler.stopSampling");
-          await writeFile(
-            path.join(options.output, "stress-allocation.heapprofile"),
-            JSON.stringify(profile),
-            { flag: "wx", mode: 0o600 },
-          );
+          if (!samplingStopped) {
+            await saveSamplingProfile(inspector, options.output, options.retention === true);
+          }
+          if (options.retention && measuredEnd !== undefined) {
+            await captureRetainedHeap(inspector, options.output, measuredEnd);
+          }
         } finally {
           inspector.disconnect();
         }
@@ -260,13 +339,18 @@ export async function startTeamStressTelemetry(options: Options) {
   return () => (stopped ??= finish());
 }
 
-/** Installed only by the stress child preload; no public Gateway method is added. */
 export function installTeamStressTelemetryIpc() {
   if (!isMainThread || !process.send) {
     throw new Error("Team stress telemetry requires main-isolate private IPC");
   }
   let stop: Awaited<ReturnType<typeof startTeamStressTelemetry>> | undefined;
   let pending = Promise.resolve();
+  let pendingReplies = 0;
+  const replied = () => {
+    if (--pendingReplies === 0) {
+      process.channel?.unref();
+    }
+  };
   process.on("message", (message: unknown) => {
     if (
       !message ||
@@ -278,6 +362,8 @@ export function installTeamStressTelemetryIpc() {
       return;
     }
     const action = message.action;
+    pendingReplies++;
+    process.channel?.ref();
     pending = pending
       .then(async () => {
         if (
@@ -286,23 +372,29 @@ export function installTeamStressTelemetryIpc() {
           "output" in message &&
           typeof message.output === "string" &&
           "allocations" in message &&
-          typeof message.allocations === "boolean"
+          typeof message.allocations === "boolean" &&
+          (!("retention" in message) || typeof message.retention === "boolean")
         ) {
           stop = await startTeamStressTelemetry({
             output: message.output,
             allocations: message.allocations,
+            retention: "retention" in message && message.retention === true,
           });
         } else if (action === "stop" && stop) {
           await stop();
         } else {
           throw new Error("Invalid Team stress telemetry command or lifecycle");
         }
-        process.send?.({ channel: "team-shape-stress", action, ok: true });
+        process.send?.({ channel: "team-shape-stress", action, ok: true }, replied);
       })
       .catch((error: unknown) => {
-        process.send?.({ channel: "team-shape-stress", action, ok: false, error: String(error) });
+        process.send?.(
+          { channel: "team-shape-stress", action, ok: false, error: String(error) },
+          replied,
+        );
       });
   });
+  process.channel?.unref();
   process.once("disconnect", () => {
     void pending.then(() => stop?.()).catch(() => {});
   });

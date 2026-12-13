@@ -44,6 +44,7 @@ import {
 } from "../gateway/client-bootstrap.js";
 import { GatewayClient } from "../gateway/client.js";
 import {
+  GATEWAY_PAIRING_APPROVAL_HINT,
   resolveGatewayDeviceAuthRoute,
   type GatewaySshRoute,
 } from "../gateway/connection-details.js";
@@ -54,14 +55,18 @@ import {
   resolveEdgeAuthHeaders,
 } from "../gateway/edge-auth.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { loadOriginDeviceToken } from "../infra/device-auth-store.js";
-import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readActiveGatewayLockPort } from "../infra/gateway-lock.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { VERSION } from "../version.js";
+import {
+  loadStoredOriginDeviceAuth,
+  narrowTuiScopesToGrant,
+  resolveTuiOperatorScopes,
+} from "./gateway-chat-auth.js";
 import { GatewayChatRequests, isLegacyParameterError } from "./gateway-chat-requests.js";
 import type {
   ChatSendOptions,
@@ -77,6 +82,7 @@ import type {
   TuiSessionMutationResult,
   TuiChatSendResult,
   TuiImageRequest,
+  TuiHistoryRequest,
   TuiImageData,
   TuiRequestScope,
 } from "./tui-backend.js";
@@ -92,6 +98,7 @@ type ResolvedGatewayConnection = {
   edgeAuthHeaders?: Readonly<Record<string, string>>;
   tlsFingerprint?: string;
   preauthHandshakeTimeoutMs?: number;
+  scopes?: string[];
 };
 
 function throwGatewayAuthResolutionError(reason: string): never {
@@ -102,24 +109,6 @@ function throwGatewayAuthResolutionError(reason: string): never {
       "or resolve the configured secret provider for this credential.",
     ].join("\n"),
   );
-}
-
-async function hasStoredOriginDeviceAuth(deviceAuthScope: string): Promise<boolean> {
-  try {
-    const identity = await loadDeviceIdentityIfPresentAsync();
-    return Boolean(
-      identity &&
-      (
-        await loadOriginDeviceToken({
-          gatewayScope: deviceAuthScope,
-          deviceId: identity.deviceId,
-          role: "operator",
-        })
-      )?.token,
-    );
-  } catch {
-    return false;
-  }
 }
 
 type HandoffSessionResolveParams = Required<
@@ -182,10 +171,15 @@ export class GatewayChatClient implements TuiBackend {
       clientDisplayName: "openclaw-tui",
       clientVersion: VERSION,
       mode: GATEWAY_CLIENT_MODES.UI,
-      scopes: ["operator.admin", "operator.read", "operator.write", "operator.approvals"],
+      scopes: connection.scopes ?? resolveTuiOperatorScopes(),
+      ...(connection.token || connection.password
+        ? {}
+        : { fitScopesToApprovedGrant: narrowTuiScopesToGrant }),
       caps: [
         GATEWAY_CLIENT_CAPS.AGENT_KIND,
+        GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
         GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS,
+        GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
         GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
         GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
         GATEWAY_CLIENT_CAPS.ULTRAFAST,
@@ -212,13 +206,8 @@ export class GatewayChatClient implements TuiBackend {
       onClose: (_code, reason) => {
         this.chatStream.clear();
         this.modelCatalogs.clear();
-        // Reset so waitForReady() blocks again until the next successful reconnect.
         this.ready = createDeferredCore();
         if (this.pendingConnectError && this.onConnectError) {
-          // Dedupe is per close-cycle: clearing here lets the next reconnect
-          // attempt report its own failure cause. Holding the guard until a
-          // successful hello froze the TUI on the first error forever (e.g. a
-          // later pairing-required failure and its approval hint never showed).
           this.pendingConnectError = undefined;
           return;
         }
@@ -233,11 +222,9 @@ export class GatewayChatClient implements TuiBackend {
   }
 
   static async connect(opts: TuiGatewayConnectionOptions): Promise<GatewayChatClient> {
-    const connection = await resolveGatewayConnection(opts);
-    return new GatewayChatClient(connection);
+    return new GatewayChatClient(await resolveGatewayConnection(opts));
   }
 
-  /** Connect to a target already selected and authenticated by a preceding Gateway probe. */
   static async connectBound(
     opts: TuiBoundGateway & { config: OpenClawConfig },
   ): Promise<GatewayChatClient> {
@@ -268,11 +255,9 @@ export class GatewayChatClient implements TuiBackend {
         ConnectErrorDetailCodes.PAIRING_REQUIRED &&
       !error.message.includes("Pairing request sent.")
     ) {
-      error.message = [
-        error.message,
-        "Pairing request sent. Approve it in that gateway's Control UI (Settings -> Devices), or run `openclaw devices approve --latest` on the gateway host, then retry.",
-      ].join("\n");
+      error.message = `${error.message}\nPairing request sent. ${GATEWAY_PAIRING_APPROVAL_HINT}`;
     }
+    materializeErrorStack(error);
     this.pendingConnectError = error;
     this.onConnectError?.(error);
   }
@@ -289,8 +274,6 @@ export class GatewayChatClient implements TuiBackend {
     this.requests.stop();
     this.chatStream.clear();
     this.modelCatalogs.clear();
-    // Keep TUI teardown ordered after the transport closes. Otherwise the
-    // late close callback can re-arm UI timers after shutdown cleared them.
     return this.client.stopAndWait();
   }
 
@@ -331,7 +314,11 @@ export class GatewayChatClient implements TuiBackend {
     return await this.requests.abortChat(opts);
   }
 
-  async loadHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
+  async abortSession(opts: { sessionKey: string; agentId?: string }) {
+    return await this.requests.abortSession(opts);
+  }
+
+  async loadHistory(opts: TuiHistoryRequest) {
     return await this.requests.loadHistory(opts);
   }
 
@@ -448,8 +435,6 @@ export class GatewayChatClient implements TuiBackend {
         }
         const { succeedsParent: _succeedsParent, ...legacyParams } = params;
         if (!opts.succeedsParent) {
-          // Older Gateways cannot express a linked parallel child. Preserve the
-          // parent's lifecycle by retrying as an unlinked child, never a rollover.
           const {
             parentSessionKey: _parentSessionKey,
             emitCommandHooks: _emitCommandHooks,
@@ -457,7 +442,6 @@ export class GatewayChatClient implements TuiBackend {
           } = legacyParams;
           return await request<TuiSessionMutationResult>("sessions.create", parallelParams);
         }
-        // Legacy rollover is equivalent to an explicit successor request.
         return await request<TuiSessionMutationResult>("sessions.create", legacyParams);
       }
     });
@@ -512,7 +496,6 @@ export class GatewayChatClient implements TuiBackend {
           return this.modelCatalogs.get(key)?.models ?? [];
         }
         const models: TuiModelChoice[] = Array.isArray(res?.models) ? res.models : [];
-        // Released Gateways reject includeDetails and collapse unknown availability to false.
         owner.models = published
           ? models
           : models.map(({ available: _available, unavailableReason: _reason, ...model }) => model);
@@ -554,7 +537,6 @@ export class GatewayChatClient implements TuiBackend {
       ) {
         continue;
       }
-      // An invalidation must not wait behind, or be overwritten by, an older held request.
       entry.pending = undefined;
       if (clear) {
         entry.models = undefined;
@@ -652,11 +634,6 @@ function resolveTuiEdgeAuthHeaders(
   });
 }
 
-/**
- * Preserve a pre-probed Gateway route across an in-process handoff. This path
- * deliberately ignores global config and Gateway env overrides, including
- * credentials, while still applying the normal remote URL safety policy.
- */
 async function resolveBoundGatewayConnection(
   opts: TuiBoundGateway & { config: OpenClawConfig },
 ): Promise<ResolvedGatewayConnection> {
@@ -729,20 +706,22 @@ async function resolveGatewayConnection(
     suppressEnvAuthFallback: opts.suppressEnvAuthFallback,
     ...(activeLocalGatewayPort ? { localPortOverride: activeLocalGatewayPort } : {}),
     explicitTlsFingerprint: opts.tlsFingerprint,
-    allowStoredOriginAuth: hasStoredOriginDeviceAuth,
+    allowStoredOriginAuth: async (scope) =>
+      Boolean((await loadStoredOriginDeviceAuth(scope))?.token),
     overrideAuthErrorHint:
       "Fix: pass --token or --password once to request pairing, approve it in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
     buildConnectionDetails: buildGatewayConnectionDetails,
   });
-  const hasStoredOriginAuth = Boolean(
-    bootstrap.deviceAuthScope && (await hasStoredOriginDeviceAuth(bootstrap.deviceAuthScope)),
-  );
+  const edgeAuthHeaders = await resolveTuiEdgeAuthHeaders(config, bootstrap.url, env);
+  const storedOriginAuth = bootstrap.deviceAuthScope
+    ? await loadStoredOriginDeviceAuth(bootstrap.deviceAuthScope)
+    : null;
+  const canConnectWithoutSharedAuth = Boolean(edgeAuthHeaders || storedOriginAuth?.token);
   const missingSharedAuth =
     bootstrap.authFailureReason === "Missing gateway auth credentials." ||
     bootstrap.authFailureReason === "Missing gateway auth token." ||
     bootstrap.authFailureReason === "Missing gateway auth password.";
-  if (bootstrap.authFailureReason && (!missingSharedAuth || !hasStoredOriginAuth)) {
-    // A local Gateway pairs this CLI at startup; without one, a token hint misdirects.
+  if (bootstrap.authFailureReason && (!missingSharedAuth || !canConnectWithoutSharedAuth)) {
     if (missingSharedAuth && !hasExplicitGatewayTarget && activeLocalGatewayPort === undefined) {
       throw new Error(
         [
@@ -754,7 +733,6 @@ async function resolveGatewayConnection(
     }
     throwGatewayAuthResolutionError(bootstrap.authFailureReason);
   }
-  const edgeAuthHeaders = await resolveTuiEdgeAuthHeaders(config, bootstrap.url, env);
   return {
     url: bootstrap.url,
     deviceAuthScope: bootstrap.deviceAuthScope,
@@ -763,5 +741,8 @@ async function resolveGatewayConnection(
     password: bootstrap.auth.password,
     ...(edgeAuthHeaders ? { edgeAuthHeaders } : {}),
     ...(bootstrap.tlsFingerprint ? { tlsFingerprint: bootstrap.tlsFingerprint } : {}),
+    scopes: resolveTuiOperatorScopes(
+      bootstrap.auth.token || bootstrap.auth.password ? undefined : storedOriginAuth?.scopes,
+    ),
   };
 }

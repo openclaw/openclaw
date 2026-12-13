@@ -49,7 +49,6 @@ const MODEL_CATALOG_API_SET = new Set<string>(MODEL_CATALOG_APIS);
 const DEFAULT_MODEL_INPUT: ModelCatalogInput[] = ["text"];
 const DEFAULT_MODEL_STATUS: ModelCatalogStatus = "available";
 
-/** Reject object keys that can mutate prototypes when copied into records. */
 function isBlockedObjectKey(key: string): boolean {
   return key === "__proto__" || key === "prototype" || key === "constructor";
 }
@@ -280,7 +279,9 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     "supportsDeveloperRole",
     "supportsReasoningEffort",
     "supportsTemperature",
+    "supportsTopP",
     "supportsInstructions",
+    "cachesInstructions",
     "supportsUsageInStreaming",
     "supportsTools",
     "supportsStrictMode",
@@ -298,6 +299,13 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     "supportsLongCacheRetention",
     "supportsResponsesContinuation",
     "requiresOpenAiAnthropicToolPayload",
+    "adaptiveThinking",
+    "thinkingRequired",
+    "emitsDsmlToolCalls",
+    "requiresTypedUnionBranches",
+    "requiresNonEmptyUserOrAssistantMessage",
+    "cacheControlSystemOnly",
+    "cacheControlSharedSystem",
   ] as const;
   for (const field of booleanFields) {
     if (typeof value[field] === "boolean") {
@@ -306,7 +314,7 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
   }
 
   normalizeCatalogFields(
-    ["toolSchemaProfile", "toolCallArgumentsEncoding"],
+    ["toolSchemaProfile", "toolCallArgumentsEncoding", "defaultThinkingLevel"],
     (field) => normalizeOptionalString(value[field]),
     compat,
   );
@@ -314,13 +322,16 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
   const stringListFields = [
     "visibleReasoningDetailTypes",
     "supportedReasoningEfforts",
+    "supportedServiceTiers",
     "unsupportedToolSchemaKeywords",
+    "thinkingLevels",
   ] as const;
   for (const field of stringListFields) {
     const normalized = normalizeTrimmedStringList(value[field]);
     if (
       normalized.length > 0 ||
-      (field === "supportedReasoningEfforts" && Array.isArray(value[field]))
+      ((field === "supportedReasoningEfforts" || field === "supportedServiceTiers") &&
+        Array.isArray(value[field]))
     ) {
       compat[field] = normalized;
     }
@@ -339,6 +350,17 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     }
   }
 
+  if (isRecord(value.thinkingLevelLabels)) {
+    const labels = Object.fromEntries(
+      Object.entries(value.thinkingLevelLabels).flatMap(([level, label]) =>
+        typeof label === "string" && label.trim() ? [[level.trim(), label.trim()]] : [],
+      ),
+    );
+    if (Object.keys(labels).length > 0) {
+      compat.thinkingLevelLabels = labels;
+    }
+  }
+
   const codeMode = normalizeOptionalString(value.codeMode) ?? "";
   if (codeMode === "preferred" || codeMode === "capable") {
     compat.codeMode = codeMode;
@@ -347,6 +369,9 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
   const maxTokensField = normalizeOptionalString(value.maxTokensField) ?? "";
   if (maxTokensField === "max_completion_tokens" || maxTokensField === "max_tokens") {
     compat.maxTokensField = maxTokensField;
+  }
+  if (value.seedField === "seed" || value.seedField === "random_seed") {
+    compat.seedField = value.seedField;
   }
 
   const thinkingFormat = normalizeOptionalString(value.thinkingFormat) ?? "";
@@ -401,7 +426,6 @@ function normalizeModelCatalogModel(value: unknown): ModelCatalogModel | undefin
     value.inference === undefined
       ? undefined
       : ModelInferenceCapabilitiesSchema.safeParse(value.inference);
-  // Dropping an invalid task declaration could turn a classifier into a legacy chat row.
   if (inference && !inference.success) {
     return undefined;
   }
@@ -417,9 +441,6 @@ function normalizeModelCatalogModel(value: unknown): ModelCatalogModel | undefin
   const contextWindow = normalizePositiveNumber(value.contextWindow);
   const contextWindows = normalizeModelCatalogContextWindows(value.contextWindows);
   const contextWindowDefault = normalizeOptionalString(value.contextWindowDefault);
-  // Options and default are one atomic tuple: options without a valid default
-  // would advertise a capability the picker cannot render a selection for, so
-  // a missing or invalid default drops the option list with it.
   const contextWindowSelection =
     contextWindowDefault && contextWindows?.some((option) => option.id === contextWindowDefault)
       ? { contextWindows, contextWindowDefault }
@@ -502,6 +523,14 @@ function normalizeModelCatalogProvider(value: unknown): ModelCatalogProvider | u
   const headers = normalizeStringMap(value.headers);
   const defaultModel = normalizeOptionalString(value.defaultModel) ?? "";
   const defaultUtilityModel = normalizeOptionalString(value.defaultUtilityModel) ?? "";
+  const defaultUtilityModels = normalizeCatalogRecords(
+    value.defaultUtilityModels,
+    (vendor, modelId) => {
+      const id = normalizeOptionalString(modelId) ?? "";
+      return vendor && !isBlockedObjectKey(vendor) && id ? id : undefined;
+    },
+    (vendor) => normalizeOptionalString(vendor)?.toLowerCase() ?? "",
+  );
   const family = normalizeModelFamily(value.family);
   return {
     ...(authScope ? { authScope } : {}),
@@ -511,6 +540,7 @@ function normalizeModelCatalogProvider(value: unknown): ModelCatalogProvider | u
     ...(family ? { family } : {}),
     ...(defaultModel ? { defaultModel } : {}),
     ...(defaultUtilityModel ? { defaultUtilityModel } : {}),
+    ...(defaultUtilityModels ? { defaultUtilityModels } : {}),
     models,
   };
 }
@@ -572,7 +602,6 @@ function normalizeModelCatalogSuppressions(value: unknown): ModelCatalogSuppress
             ...(providerConfigApiIn.length > 0 ? { providerConfigApiIn } : {}),
           }
         : undefined;
-    // A malformed retirement scope must never broaden a persistent model repair.
     if (
       retirement &&
       entry.when !== undefined &&
@@ -594,7 +623,6 @@ function normalizeModelCatalogSuppressions(value: unknown): ModelCatalogSuppress
   return suppressions.length > 0 ? suppressions : undefined;
 }
 
-/** Normalize a raw model catalog object for the set of providers owned by a plugin/manifest. */
 export function normalizeModelCatalog(
   value: unknown,
   params: { ownedProviders: ReadonlySet<string> },
@@ -644,18 +672,25 @@ export function normalizeModelCatalog(
       : undefined;
   });
   const runtimeAugment = value.runtimeAugment === true;
+  const configuredEndpointDiscovery = [
+    ...new Set(
+      normalizeTrimmedStringList(value.configuredEndpointDiscovery)
+        .map(normalizeProviderId)
+        .filter((provider) => discovery?.[provider] === "runtime"),
+    ),
+  ];
   const catalog = {
     ...(Object.keys(modelsDev).length > 0 ? { modelsDev } : {}),
     ...(providers ? { providers } : {}),
     ...(aliases ? { aliases } : {}),
     ...(suppressions ? { suppressions } : {}),
     ...(discovery ? { discovery } : {}),
+    ...(configuredEndpointDiscovery.length > 0 ? { configuredEndpointDiscovery } : {}),
     ...(runtimeAugment ? { runtimeAugment } : {}),
   } satisfies ModelCatalog;
   return Object.keys(catalog).length > 0 ? catalog : undefined;
 }
 
-/** Normalize one provider catalog into sorted runtime rows. */
 export function normalizeModelCatalogProviderRows(params: {
   provider: string;
   providerCatalog: ModelCatalogProvider;

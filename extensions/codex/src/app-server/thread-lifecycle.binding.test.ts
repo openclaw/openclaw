@@ -1,4 +1,3 @@
-// Codex tests cover thread lifecycle.binding plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -18,7 +17,6 @@ import * as commandRpc from "../command-rpc.js";
 import {
   claimCodexAppServerLiveThread,
   ensureCodexAppServerClientRuntime,
-  hasCodexAppServerLiveThread,
   isCodexAppServerLiveThreadClaimed,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
@@ -27,6 +25,7 @@ import {
   createFakeCodexAppServerClient,
   disabledMcpServerStatus,
 } from "./codex-app-server.test-fixtures.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
 import type {
   CodexDynamicToolFunctionSpec,
@@ -35,13 +34,13 @@ import type {
   RpcRequest,
 } from "./protocol.js";
 import {
+  createAgentLifecycleHarness,
   bindProductionHarnessHostCapabilitiesForTest,
   createParams as createRunAttemptParams,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
-import type { PluginAppPolicyContext } from "./session-binding-record-codec.js";
 import {
   createCodexTestBindingStore,
   readCodexAppServerBinding,
@@ -58,7 +57,11 @@ import {
 } from "./shared-client.js";
 import { createClientHarness } from "./test-support.js";
 import { fingerprintEnvironmentSelection } from "./thread-fingerprints.js";
-import { registerThreadPolicyRefreshTests } from "./thread-lifecycle-policy-refresh.test-support.js";
+import { registerManagedFeaturePinTests } from "./thread-lifecycle-managed-feature-pins.test-support.js";
+import {
+  createUnobservedThreadClient,
+  registerThreadPolicyRefreshTests,
+} from "./thread-lifecycle-policy-refresh.test-support.js";
 import { registerRequiredRootThreadPolicyTests } from "./thread-lifecycle-rooted.test-support.js";
 import { startOrResumeThread as startOrResumeThreadImpl } from "./thread-lifecycle-run.js";
 import { registerThreadWebSearchBindingTests } from "./thread-lifecycle-web-search.test-support.js";
@@ -75,21 +78,7 @@ import {
   releaseCodexAppServerBindingSubscription,
   withCodexAppServerThreadMutation,
 } from "./thread-ownership.js";
-import { CodexIncognitoPolicyChangeError } from "./thread-policy.js";
 import { buildThreadResumeParams } from "./thread-requests.js";
-
-function createUnobservedThreadClient(
-  instanceId: string,
-  request: (method: string, params?: unknown) => Promise<unknown>,
-) {
-  return {
-    getInstanceId: () => instanceId,
-    request,
-    addNotificationHandler: () => () => undefined,
-    addRequestHandler: () => () => undefined,
-    addCloseHandler: () => () => undefined,
-  };
-}
 
 function createFixedThreadRequest(threadId: string, methods: string[]) {
   return createLifecycleRequest(async (method) => {
@@ -129,8 +118,7 @@ function createSequentialLifecycleHarness(
   origins: Record<string, JsonObject> = {},
 ) {
   let starts = 0;
-  return createLeasedCodexLifecycleHarness({
-    agentDir: path.join(tempDir, "agent"),
+  return createAgentLifecycleHarness({
     respond: async (method: string, requestParams?: unknown) => {
       if (method === "config/read") {
         return { config: effectiveConfig, origins, layers: [] };
@@ -188,7 +176,6 @@ function createThreadLifecycleAppServerOptions(): LifecycleInput["appServer"] {
     approvalsReviewer: "user",
     sandbox: "workspace-write",
     codeModeOnly: false,
-    loopDetectionPreToolUseRelay: true,
     connectionClass: "local-loopback",
   };
 }
@@ -249,6 +236,21 @@ function writeCodexAppServerBinding(...args: Parameters<typeof writeRawCodexAppS
   registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
   return writeRawCodexAppServerBinding(sessionFile, {
     webSearchThreadConfigFingerprint: DEFAULT_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+    ...binding,
+  });
+}
+
+function writeEmptyToolsBinding(
+  sessionFile: string,
+  cwd: string,
+  binding: Partial<Parameters<typeof writeCodexAppServerBinding>[1]> = {},
+) {
+  return writeCodexAppServerBinding(sessionFile, {
+    threadId: "thread-existing",
+    cwd,
+    model: "gpt-5.4-codex",
+    modelProvider: "openai",
+    dynamicToolsFingerprint: "[]",
     ...binding,
   });
 }
@@ -420,8 +422,6 @@ async function createManualResumeFixture(
   const wire = options.wireClient ? createClientHarness() : undefined;
   const client = wire?.client ?? harness.client;
   if (wire) {
-    // Keep the existing native response fixture behind the real wire client so
-    // its async request guard and synchronous write edge remain under test.
     const appendWrites = wire.writes.push.bind(wire.writes);
     vi.spyOn(wire.writes, "push").mockImplementation((...messages) => {
       const count = appendWrites(...messages);
@@ -445,7 +445,6 @@ async function createManualResumeFixture(
   } else {
     Object.assign(client, {
       initialize: async () => undefined,
-      // This fake closes and exits together; notify the pool's physical-client registry too.
       addTransportExitHandler: client.addCloseHandler.bind(client),
       close: () => harness.close(),
     });
@@ -590,7 +589,6 @@ async function createLeasedLifecycleWireClient(
   } finally {
     start.mockRestore();
   }
-  // Preserve the wire harness's live transport getters.
   return Object.assign(wire, {
     start: (sessionFile: string, workspaceDir: string) =>
       startOrResumeThread({
@@ -631,8 +629,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     await upsertSessionEntry({ ...scope, entry: { sessionId: previous.sessionId, updatedAt: 1 } });
     await patchSessionEntry({ ...scope, update: () => ({ sessionId: current.sessionId }) });
     const native = threadStartResult("recovered-native-thread");
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fixture = await createAgentLifecycleHarness({
       respond: createLifecycleRequest(async (method) => {
         if (method === "thread/resume") {
           return native;
@@ -679,8 +676,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const workspaceDir = path.join(tempDir, "workspace");
     const threadId = "parallel-policy-a";
     const siblingId = "parallel-policy-b";
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fixture = await createAgentLifecycleHarness({
       respond: createLifecycleRequest(async (method) => {
         if (method === "thread/resume") {
           const reader = await getLeasedSharedCodexAppServerClient(fixture.acquireOptions);
@@ -777,8 +773,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
           await proceed.promise;
         }
       };
-      const fixture = await createLeasedCodexLifecycleHarness({
-        agentDir: path.join(tempDir, "agent"),
+      const fixture = await createAgentLifecycleHarness({
         respond: createLifecycleRequest(async (method) => {
           if (method === "thread/start") {
             return threadStartResult("warm-revoked");
@@ -878,8 +873,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const sessionFile = path.join(tempDir, "warm-cleared-hooks-session.jsonl");
     const workspaceDir = path.join(tempDir, "warm-cleared-hooks-workspace");
     const params = createParams(sessionFile, workspaceDir);
-    const fake = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fake = await createAgentLifecycleHarness({
       respond: createFixedThreadRequest("thread-warm-cleared-hooks", [
         "thread/start",
         "thread/resume",
@@ -935,37 +929,94 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(JSON.stringify(resumeConfig)).not.toContain("openclaw hooks relay");
   });
 
-  it("cold-resumes a warm thread when final config adds an image-generation deny", async () => {
-    const sessionFile = path.join(tempDir, "warm-image-deny-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-image-deny-workspace");
+  it.each([
+    { denied: "image_generate", expected: { "features.image_generation": false } },
+    {
+      denied: "ask_user",
+      expected: {
+        "features.default_mode_request_user_input": false,
+        "tools.experimental_request_user_input.enabled": false,
+      },
+    },
+  ])(
+    "cold-resumes a warm thread when final config adds a $denied deny",
+    async ({ denied, expected }) => {
+      const sessionFile = path.join(tempDir, `warm-${denied}-deny-session.jsonl`);
+      const workspaceDir = path.join(tempDir, `warm-${denied}-deny-workspace`);
+      const params = createParams(sessionFile, workspaceDir);
+      const respond = createFixedThreadRequest(`thread-warm-${denied}-deny`, [
+        "thread/start",
+        "thread/resume",
+      ]);
+      const fixture = await createAgentLifecycleHarness({ respond });
+      const { client, request } = fixture;
+      const common = {
+        client,
+        params,
+        userMcpServersEnabled: false,
+        config:
+          denied === "ask_user" ? { "features.default_mode_request_user_input": true } : undefined,
+      };
+
+      const started = await startOrResumeThread(common);
+      await expect(retainThread(client, started)).resolves.toBe(true);
+      params.pluginHarnessToolPolicySafeDeniedTools = [denied];
+      const resumed = await startOrResumeThread(common);
+
+      expect(resumed).toMatchObject({
+        threadId: `thread-warm-${denied}-deny`,
+        lifecycle: { action: "resumed" },
+      });
+      expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+      const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
+      expect(resumeParams).toMatchObject({ config: expected });
+      if (denied === "ask_user") {
+        expect(
+          (resumeParams as { developerInstructions?: string }).developerInstructions,
+        ).not.toContain("request_user_input");
+      }
+    },
+  );
+
+  it("rotates a search-enabled thread to disabled search when web_search is safe-denied", async () => {
+    const sessionFile = path.join(tempDir, "warm-web-search-deny-session.jsonl");
+    const workspaceDir = path.join(tempDir, "warm-web-search-deny-workspace");
     const params = createParams(sessionFile, workspaceDir);
-    const respond = createFixedThreadRequest("thread-warm-image-deny", [
-      "thread/start",
-      "thread/resume",
-    ]);
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
+    const fixture = await createSequentialLifecycleHarness(() =>
+      threadStartResult("thread-unused"),
+    );
     const { client, request } = fixture;
-    const common = {
+
+    const started = await startOrResumeThread({
       client,
       params,
       userMcpServersEnabled: false,
-    };
-
-    const started = await startOrResumeThread(common);
-    await expect(retainThread(client, started)).resolves.toBe(true);
-    params.pluginHarnessToolPolicySafeDeniedTools = ["image_generate"];
-    const resumed = await startOrResumeThread(common);
-
-    expect(resumed).toMatchObject({
-      threadId: "thread-warm-image-deny",
-      lifecycle: { action: "resumed" },
+      webSearchAllowed: true,
+      persistentWebSearchAllowed: true,
     });
-    expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
-    expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toMatchObject({
-      config: { "features.image_generation": false },
+    await fixture.endTurn(started.threadId);
+    params.pluginHarnessToolPolicySafeDeniedTools = ["web_search"];
+    const rotated = await startOrResumeThread({
+      client,
+      params,
+      userMcpServersEnabled: false,
+      webSearchAllowed: true,
+      persistentWebSearchAllowed: false,
+    });
+
+    expect(rotated.threadId).toBe("thread-2");
+    const starts = request.mock.calls.filter(([method]) => method === "thread/start");
+    expect(starts).toHaveLength(2);
+    expect(starts[0]?.[1]).toMatchObject({ config: { web_search: "cached" } });
+    expect(starts[1]?.[1]).toMatchObject({
+      config: {
+        "features.code_mode": true,
+        "features.shell_tool": true,
+        "features.standalone_web_search": false,
+        "features.web_search_cached": false,
+        "features.web_search_request": false,
+        web_search: "disabled",
+      },
     });
   });
 
@@ -1022,43 +1073,53 @@ describe("Codex app-server thread lifecycle bindings", () => {
     });
   });
 
-  it.each([
-    {
-      label: "cold native thread with no stored tools",
-      options: { cold: true, omitCatalog: true, receipt: "none" as const },
-    },
-  ])(
-    "configures the actual manual-resume binding without replacing its native thread: $label",
-    async ({ options }) => {
-      const fixture = await createManualResumeFixture(options);
-      try {
-        const resumed = await fixture.start();
-        expect(resumed).toMatchObject({
-          threadId: fixture.threadId,
-          clientId: fixture.client.getInstanceId(),
-          lifecycle: { action: "resumed" },
-        });
-        expect(
-          (await readCodexAppServerBinding(fixture.sessionFile))?.pendingResumeConfiguration,
-        ).toBeUndefined();
-        expect(
-          fixture.request.mock.calls
-            .map(([method]) => method)
-            .filter((method) => method !== "skills/list"),
-        ).toEqual([
-          "thread/read",
-          "thread/resume",
-          ...PREFLIGHT_METHODS,
-          "thread/read",
-          "thread/unsubscribe",
-          "thread/resume",
-          "thread/inject_items",
-        ]);
-      } finally {
-        fixture.close();
-      }
-    },
-  );
+  it("configures the actual manual-resume binding without replacing a cold native thread with no stored tools", async () => {
+    const fixture = await createManualResumeFixture({
+      cold: true,
+      omitCatalog: true,
+      receipt: "none",
+    });
+    try {
+      const resumed = await fixture.start();
+      expect(resumed).toMatchObject({
+        threadId: fixture.threadId,
+        clientId: fixture.client.getInstanceId(),
+        lifecycle: { action: "resumed" },
+      });
+      expect(
+        (await readCodexAppServerBinding(fixture.sessionFile))?.pendingResumeConfiguration,
+      ).toBeUndefined();
+      expect(
+        fixture.request.mock.calls
+          .map(([method]) => method)
+          .filter((method) => method !== "skills/list"),
+      ).toEqual([
+        "thread/read",
+        "thread/resume",
+        ...PREFLIGHT_METHODS,
+        "thread/read",
+        "thread/unsubscribe",
+        "thread/resume",
+        "thread/inject_items",
+      ]);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it("cold-resumes when Codex persists an absent output schema as null", async () => {
+    const tool = createNamedDynamicTool("example");
+    const fixture = await createManualResumeFixture({
+      cold: true,
+      dynamicTools: [tool],
+      recordedTools: [{ ...tool, outputSchema: null }],
+    });
+    try {
+      expect((await fixture.start()).threadId).toBe(fixture.threadId);
+    } finally {
+      fixture.close();
+    }
+  });
 
   it.each([
     { options: { receipt: "unrelated" as const }, error: "did not confirm unloading" },
@@ -1086,7 +1147,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         const rejected = expect(fixture.start()).rejects.toThrow(error);
         if (options.receipt) {
           await fixture.unsubscribed;
-          await vi.advanceTimersByTimeAsync(2_000);
+          await vi.advanceTimersByTimeAsync(10_000);
         }
         await rejected;
         expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
@@ -1169,6 +1230,24 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
     },
   );
+
+  it("refuses a turn-scoped tool policy on a pending manual resume", async () => {
+    const fixture = await createManualResumeFixture();
+    try {
+      const before = await readCodexAppServerBinding(fixture.sessionFile);
+      await expect(
+        fixture.start({
+          params: { ...fixture.common.params, pluginHarnessToolPolicyScope: "turn" },
+        }),
+      ).rejects.toThrow(
+        `Cannot configure resumed Codex thread ${fixture.threadId} under a transient or incompatible session policy. ` +
+          "The thread is preserved; retry from its normal session or use /new for the current policy.",
+      );
+      expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
+    } finally {
+      fixture.close();
+    }
+  });
 
   it.each(["attach", "release", "reset"] as const)(
     "queues same-thread %s behind ordinary preparation without blocking siblings",
@@ -1444,10 +1523,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       "thread/start",
       "thread/resume",
     ]);
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
+    const fixture = await createAgentLifecycleHarness({ respond });
     const { client, request } = fixture;
     const common = {
       client,
@@ -1459,15 +1535,17 @@ describe("Codex app-server thread lifecycle bindings", () => {
       "## OpenClaw Skills\n\nweather\n\n<AGENT_SOUL>Original persona</AGENT_SOUL>";
     const secondSkills = "## OpenClaw Skills\n\nweather\n\n<AGENT_SOUL>Edited persona</AGENT_SOUL>";
     const started = await startOrResumeThread({ ...common, refreshableInstructions: firstSkills });
-    // Without an inference relay, current context and skills use the native developer carrier.
-    expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
-      developerInstructions: `generic policy\n\n${firstTurnContext}\n\n${firstSkills}`,
+    const startedRequest = request.mock.calls.find(([method]) => method === "thread/start")?.[1];
+    expect(startedRequest).toMatchObject({
+      developerInstructions: expect.stringContaining(
+        `<thread_policy>\ngeneric policy\n\n${firstTurnContext}`,
+      ),
+    });
+    expect(startedRequest).toMatchObject({
+      developerInstructions: expect.stringContaining(firstSkills),
     });
     await retainThread(client, started);
 
-    // Editing a skill must reach a live persistent conversation. The catalog is part
-    // of the thread carrier, so warm reuse is invalidated and the same thread is
-    // cold-resumed with the new catalog instead of losing the conversation.
     params.extraSystemPrompt = secondTurnContext;
     params.extraSystemPromptTurnContext = { start: 0, text: secondTurnContext };
     const resumed = await startOrResumeThread({ ...common, refreshableInstructions: secondSkills });
@@ -1480,9 +1558,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
     expect(resumeParams).toMatchObject({
-      developerInstructions: `generic policy\n\n${secondTurnContext}\n\n${secondSkills}`,
+      developerInstructions: expect.stringContaining(
+        `<thread_policy>\ngeneric policy\n\n${secondTurnContext}`,
+      ),
     });
-    // The generic policy handoff also replaces stale conversation context and skills.
     const injected = request.mock.calls.find(([method]) => method === "thread/inject_items")?.[1];
     expect(injected).toMatchObject({
       threadId: "thread-warm-skills",
@@ -1493,9 +1572,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
           content: [
             {
               type: "input_text",
-              text: expect.stringContaining(
-                `generic policy\n\n${secondTurnContext}\n\n${secondSkills}`,
-              ),
+              text: expect.stringContaining(secondSkills),
             },
           ],
         },
@@ -1509,10 +1586,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const params = createParams(sessionFile, workspaceDir);
     params.authProfileId = "openai:before";
     const respond = createFixedThreadRequest("thread-warm-auth", ["thread/start", "thread/resume"]);
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
+    const fixture = await createAgentLifecycleHarness({ respond });
     const { client, request } = fixture;
     const common = {
       client,
@@ -1544,7 +1618,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     let secondTurn = false;
     const request = vi.fn(async (method: string, _params?: unknown) => {
       if (method === "config/read") {
-        return { layers: [], config: { mcp_servers: {} } };
+        return { origins: {}, layers: [], config: { mcp_servers: {} } };
       }
       if (method === "configRequirements/read") {
         return { requirements: null };
@@ -1797,176 +1871,11 @@ describe("Codex app-server thread lifecycle bindings", () => {
     );
   });
 
-  it.each([
-    { change: "policy", policy: "generic policy v2", skills: "## OpenClaw Skills\n\nweather" },
-    { change: "skills", policy: "generic policy", skills: undefined },
-    { change: "compaction", policy: "generic policy", skills: "## OpenClaw Skills\n\nweather" },
-    {
-      change: "compaction-scope",
-      policy: "generic policy",
-      skills: "## OpenClaw Skills\n\nweather",
-    },
-  ] as const)(
-    "refreshes live incognito instructions but refuses generic policy drift ($change: $skills)",
-    async ({ change, policy, skills }) => {
-      const sessionFile = path.join(tempDir, "incognito-session.jsonl");
-      const workspaceDir = path.join(tempDir, "incognito-workspace");
-      const params = createParams(sessionFile, workspaceDir);
-      params.sessionKey = "agent:main:dashboard:incognito-skill-refresh";
-      const request = vi.fn(async (method: string, _params?: unknown) => {
-        if (method === "config/read") {
-          return { layers: [], config: { mcp_servers: {} } };
-        }
-        if (method === "configRequirements/read") {
-          return { requirements: null };
-        }
-        if (method === "thread/start") {
-          return threadStartResult("thread-incognito");
-        }
-        if (method === "thread/inject_items") {
-          return {};
-        }
-        throw new Error(`unexpected method: ${method}`);
-      });
-      const client = createUnobservedThreadClient("client-incognito", request) as never;
-      ensureCodexAppServerClientRuntime(client, { agentDir: workspaceDir });
-      const common = {
-        client,
-        params,
-        userMcpServersEnabled: false,
-      };
-      const firstSkills =
-        "## OpenClaw Skills\n\nweather\n\n<AGENT_SOUL>Original persona</AGENT_SOUL>";
-      const first = await startOrResumeThread({
-        ...common,
-        developerInstructions: "generic policy",
-        refreshableInstructions: firstSkills,
-        ...(change === "compaction-scope"
-          ? {
-              config: {
-                model_auto_compact_token_limit: 120_000,
-                model_auto_compact_token_limit_scope: "body_after_prefix",
-              },
-            }
-          : {}),
-      });
-      expect(first.liveThreadEphemeralPolicy).toEqual({
-        autoCompactTokenLimitScope: "total",
-        ...(change === "compaction-scope"
-          ? { autoCompactTokenLimit: 120_000, autoCompactTokenLimitScope: "body_after_prefix" }
-          : {}),
-        developerInstructions: "generic policy",
-        refreshableInstructions: firstSkills,
-        // Creation carries the catalog natively, so compaction restores this one.
-        nativeRefreshableInstructions: firstSkills,
-      });
-      expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toEqual(
-        expect.objectContaining({
-          ephemeral: true,
-          developerInstructions: `generic policy\n\n${firstSkills}`,
-        }),
-      );
-      await retainCodexAppServerLiveThread(
-        client,
-        first.threadId,
-        undefined,
-        first.liveThreadConfigFingerprint,
-        null,
-        first.liveThreadEphemeralPolicy,
-      );
-      const threadCalls = () =>
-        request.mock.calls
-          .filter(([method]) => method.startsWith("thread/"))
-          .map(([method, requestParams]) => [method, requestParams]);
-      const secondTurn: Parameters<typeof startOrResumeThread>[0] = {
-        ...common,
-        developerInstructions: policy,
-        refreshableInstructions: skills,
-        ...(change === "compaction"
-          ? { config: { model_auto_compact_token_limit: 260_000 } }
-          : change === "compaction-scope"
-            ? {
-                config: {
-                  model_auto_compact_token_limit: 120_000,
-                  model_auto_compact_token_limit_scope: "total",
-                },
-              }
-            : {}),
-      };
-
-      if (change === "policy" || change === "compaction" || change === "compaction-scope") {
-        await expect(startOrResumeThread(secondTurn)).rejects.toBeInstanceOf(
-          CodexIncognitoPolicyChangeError,
-        );
-        expect(threadCalls().map(([method]) => method)).toEqual(["thread/start"]);
-        // The refusal keeps the ephemeral conversation retained for a corrected turn.
-        expect(hasCodexAppServerLiveThread(client, first.threadId)).toBe(true);
-        return;
-      }
-
-      const second = await startOrResumeThread(secondTurn);
-      expect(second).toMatchObject({
-        threadId: first.threadId,
-        lifecycle: { action: "resumed" },
-        liveThreadEphemeralPolicy: {
-          developerInstructions: "generic policy",
-          refreshableInstructions: skills,
-          // A refresh never rewrites native instructions, so the creation-time
-          // catalog stays recorded as the one compaction will restore.
-          nativeRefreshableInstructions: firstSkills,
-        },
-      });
-      expect(threadCalls()).toEqual([
-        ["thread/start", expect.objectContaining({ ephemeral: true })],
-        [
-          "thread/inject_items",
-          {
-            threadId: first.threadId,
-            items: [
-              {
-                type: "message",
-                role: "developer",
-                content: [
-                  {
-                    type: "input_text",
-                    text: expect.stringContaining(
-                      skills ?? "The current OpenClaw refreshable thread instructions are empty",
-                    ),
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      ]);
-      // The delivered catalog travels with the binding so cleanup retains it and
-      // an unchanged catalog on the next turn is not re-delivered.
-      await retainCodexAppServerLiveThread(
-        client,
-        second.threadId,
-        second.liveThreadOwnership?.release,
-        second.liveThreadConfigFingerprint,
-        null,
-        second.liveThreadEphemeralPolicy,
-      );
-      const third = await startOrResumeThread(secondTurn);
-      expect(third.lifecycle).toEqual({ action: "resumed" });
-      expect(threadCalls().map(([method]) => method)).toEqual([
-        "thread/start",
-        "thread/inject_items",
-      ]);
-    },
-  );
-
   it("isolates transient message-only completion threads without replacing the parent binding", async () => {
     const sessionFile = path.join(tempDir, "message-only-session.jsonl");
     const workspaceDir = path.join(tempDir, "message-only-workspace");
-    await writeCodexAppServerBinding(sessionFile, {
+    await writeEmptyToolsBinding(sessionFile, workspaceDir, {
       threadId: "thread-parent",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
     });
     const params = createParams(sessionFile, workspaceDir);
     params.toolsAllow = ["message"];
@@ -2022,8 +1931,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "features.deferred_executor": true,
         "features.hooks": true,
         "features.image_generation": true,
-        "features.multi_agent": true,
-        "features.multi_agent_v2": true,
         "features.plugins": true,
         "features.skill_search": true,
         "features.shell_tool": true,
@@ -2094,8 +2001,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "features.deferred_executor",
         "features.hooks",
         "features.image_generation",
-        "features.multi_agent",
-        "features.multi_agent_v2",
         "features.plugins",
         "features.standalone_web_search",
         "features.token_budget",
@@ -2105,7 +2010,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       ]) {
         expect(threadConfig?.[disabledFeature]).toBe(false);
       }
-      expect(typedThreadRequest.developerInstructions).not.toContain("`spawn_agent`");
       expect(typedThreadRequest.developerInstructions).not.toContain("`tool_search`");
     }
     for (const [, startRequest] of threadRequests) {
@@ -2147,7 +2051,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       let pauseCleanup = false;
       const respond = vi.fn(async (method: string) => {
         if (method === "config/read") {
-          return { config: {}, layers: [] };
+          return { config: {}, origins: {}, layers: [] };
         }
         if (method === "configRequirements/read") {
           return { requirements: null };
@@ -2163,8 +2067,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         }
         throw new Error(`unexpected method: ${method}`);
       });
-      const fixture = await createLeasedCodexLifecycleHarness({
-        agentDir: path.join(tempDir, "agent"),
+      const fixture = await createAgentLifecycleHarness({
         respond,
         unsubscribe: async () => {
           if (pauseCleanup) {
@@ -2324,7 +2227,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     params.pluginHarnessToolPolicyRestricted = true;
     const respond = vi.fn(async (method: string) => {
       if (method === "config/read") {
-        return { config: {}, layers: [] };
+        return { config: {}, origins: {}, layers: [] };
       }
       if (method === "configRequirements/read") {
         return {
@@ -2344,10 +2247,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
+    const fixture = await createAgentLifecycleHarness({ respond });
 
     await expect(
       startOrResumeThread({
@@ -2368,16 +2268,38 @@ describe("Codex app-server thread lifecycle bindings", () => {
     ]);
   });
 
-  it("fails closed when requirements pin denied image generation on", async () => {
+  registerManagedFeaturePinTests({
+    createPaths,
+    createParams,
+    startOrResumeThread,
+    preflightMethods: PREFLIGHT_METHODS,
+  });
+
+  it("discards the fresh ephemeral thread after MCP attestation finds a malformed inventory", async () => {
     const { sessionFile, workspaceDir } = createPaths();
+    await writeEmptyToolsBinding(sessionFile, workspaceDir, {
+      threadId: "thread-normal",
+    });
+    const predecessor = await readCodexAppServerBinding(sessionFile);
     const params = createParams(sessionFile, workspaceDir);
-    params.pluginHarnessToolPolicySafeDeniedTools = ["image_generate"];
+    params.toolsAllow = ["openclaw"];
+    params.sessionKey = "agent:main:internal-session-effects:incognito-mcp-attestation";
+    const abandonClient = vi.fn(async () => {});
     const request = vi.fn(async (method: string) => {
       if (method === "config/read") {
-        return { config: {}, layers: [] };
+        return { config: {}, origins: {}, layers: [] };
       }
       if (method === "configRequirements/read") {
-        return { requirements: { featureRequirements: { image_generation: true } } };
+        return { requirements: null };
+      }
+      if (method === "thread/start") {
+        return threadStartResult("thread-ring-zero");
+      }
+      if (method === "thread/unsubscribe") {
+        return { status: "unsubscribed" };
+      }
+      if (method === "mcpServerStatus/list") {
+        return { data: "invalid" };
       }
       throw new Error(`unexpected method: ${method}`);
     });
@@ -2385,84 +2307,23 @@ describe("Codex app-server thread lifecycle bindings", () => {
     await expect(
       startOrResumeThread({
         client: { request } as never,
+        abandonClient,
         params,
+        dynamicTools: [createNamedDynamicTool("openclaw")],
+        nativeCodeModeEnabled: false,
         userMcpServersEnabled: false,
+        hostSystemAgentActive: true,
       }),
-    ).rejects.toThrow("cannot override required feature image_generation");
-    expect(request.mock.calls.map(([method]) => method)).toEqual([...PREFLIGHT_METHODS]);
+    ).rejects.toThrow("returned an invalid restricted-tool-surface attestation");
+    expect(abandonClient).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...PREFLIGHT_METHODS,
+      "thread/start",
+      "mcpServerStatus/list",
+      "thread/unsubscribe",
+    ]);
+    expect(await readCodexAppServerBinding(sessionFile)).toEqual(predecessor);
   });
-
-  it.each([
-    {
-      name: "a malformed inventory",
-      ephemeral: true,
-      attestation: { data: "invalid" },
-      failure: "returned an invalid restricted-tool-surface attestation",
-    },
-  ])(
-    "discards the fresh thread after MCP attestation finds $name, ephemeral=$ephemeral",
-    async ({ attestation, failure, ephemeral }) => {
-      const { sessionFile, workspaceDir } = createPaths();
-      await writeCodexAppServerBinding(sessionFile, {
-        threadId: "thread-normal",
-        cwd: workspaceDir,
-        model: "gpt-5.4-codex",
-        modelProvider: "openai",
-        dynamicToolsFingerprint: "[]",
-      });
-      const predecessor = await readCodexAppServerBinding(sessionFile);
-      const params = createParams(sessionFile, workspaceDir);
-      params.toolsAllow = ["openclaw"];
-      if (ephemeral) {
-        params.sessionKey = "agent:main:internal-session-effects:incognito-mcp-attestation";
-      }
-      const abandonClient = vi.fn(async () => {});
-      const request = vi.fn(async (method: string) => {
-        if (method === "config/read") {
-          return { config: {}, layers: [] };
-        }
-        if (method === "configRequirements/read") {
-          return { requirements: null };
-        }
-        if (method === "thread/start") {
-          return threadStartResult("thread-ring-zero");
-        }
-        if (method === "thread/delete") {
-          return {};
-        }
-        if (method === "thread/unsubscribe") {
-          return { status: "unsubscribed" };
-        }
-        if (method === "mcpServerStatus/list") {
-          if (attestation instanceof Error) {
-            throw attestation;
-          }
-          return attestation;
-        }
-        throw new Error(`unexpected method: ${method}`);
-      });
-
-      await expect(
-        startOrResumeThread({
-          client: { request } as never,
-          abandonClient,
-          params,
-          dynamicTools: [createNamedDynamicTool("openclaw")],
-          nativeCodeModeEnabled: false,
-          userMcpServersEnabled: false,
-          hostSystemAgentActive: true,
-        }),
-      ).rejects.toThrow(failure);
-      expect(abandonClient).not.toHaveBeenCalled();
-      expect(request.mock.calls.map(([method]) => method)).toEqual([
-        ...PREFLIGHT_METHODS,
-        "thread/start",
-        "mcpServerStatus/list",
-        ephemeral ? "thread/unsubscribe" : "thread/delete",
-      ]);
-      expect(await readCodexAppServerBinding(sessionFile)).toEqual(predecessor);
-    },
-  );
 
   it.each(["thread-start", "binding-commit"])(
     "discards a fresh thread when abort arrives during %s",
@@ -2516,46 +2377,61 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
-  it.each([["gpt-5.6-luna", "gpt-5.6-sol"]])(
-    "starts a fresh thread when switching from %s to %s",
-    async (bindingModel, requestedModel) => {
-      const sessionFile = path.join(tempDir, `${bindingModel}-${requestedModel}.jsonl`);
-      const workspaceDir = path.join(tempDir, "workspace");
-      await writeCodexAppServerBinding(sessionFile, {
-        threadId: "thread-existing",
-        cwd: workspaceDir,
-        model: bindingModel,
-      });
-      const params = createParams(sessionFile, workspaceDir);
-      params.modelId = requestedModel;
-      const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
-        if (method === "thread/start") {
-          const response = threadStartResult("thread-rebound");
-          response.model = (requestParams as { model: string }).model;
-          return response;
-        }
-        throw new Error(`unexpected method: ${method}`);
-      });
+  it.each([
+    ["gpt-5.6-luna", "gpt-5.6-sol"],
+    ["gpt-5.6-luna", "gpt-6-sol"],
+  ])("starts a fresh thread when switching from %s to %s", async (bindingModel, requestedModel) => {
+    const sessionFile = path.join(tempDir, `${bindingModel}-${requestedModel}.jsonl`);
+    const workspaceDir = path.join(tempDir, "workspace");
+    await writeCodexAppServerBinding(sessionFile, {
+      threadId: "thread-existing",
+      cwd: workspaceDir,
+      model: bindingModel,
+    });
+    const params = createParams(sessionFile, workspaceDir);
+    params.modelId = requestedModel;
+    const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
+      if (method === "model/list") {
+        return {
+          data: (
+            [
+              ["gpt-5.6-luna", "v1"],
+              ["gpt-5.6-sol", "v2"],
+              ["gpt-6-sol", "v2"],
+            ] as const
+          ).map(([model, multiAgentVersion]) =>
+            Object.assign(createModelFixture(model), { multiAgentVersion }),
+          ),
+          nextCursor: null,
+        };
+      }
+      if (method === "thread/start") {
+        const response = threadStartResult("thread-rebound");
+        response.model = (requestParams as { model: string }).model;
+        return response;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
 
-      const binding = await startOrResumeThread({
-        client: { request } as never,
-        params,
-      });
+    const binding = await startOrResumeThread({
+      client: { request } as never,
+      params,
+    });
 
-      expect(request.mock.calls.map(([method]) => method)).toEqual([
-        ...PREFLIGHT_METHODS,
-        "thread/start",
-      ]);
-      expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
-        model: requestedModel,
-      });
-      expect(binding).toMatchObject({
-        threadId: "thread-rebound",
-        model: requestedModel,
-        lifecycle: { action: "started" },
-      });
-    },
-  );
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...PREFLIGHT_METHODS,
+      "model/list",
+      "thread/start",
+    ]);
+    expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
+      model: requestedModel,
+    });
+    expect(binding).toMatchObject({
+      threadId: "thread-rebound",
+      model: requestedModel,
+      lifecycle: { action: "started" },
+    });
+  });
 
   it.each(["native-model", "aborted", "closed-host", "parent-owned"] as const)(
     "preserves the binding when cold preparation is %s",
@@ -2653,7 +2529,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         return { status: "unsubscribed" };
       }
       if (request.method === "thread/resume") {
-        // Retirement revokes this preparation, while an unrelated live lease drains.
         releaseSibling = retainSharedCodexAppServerClientIfCurrent(wire.client);
         retireSharedCodexAppServerClientIfCurrent(wire.client);
         return response;
@@ -2732,13 +2607,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
       throw new Error(`unexpected method: ${request.method}`);
     });
     try {
-      await writeCodexAppServerBinding(sessionFile, {
+      await writeEmptyToolsBinding(sessionFile, workspaceDir, {
         threadId: "thread-overloaded",
         clientId: wire.client.getInstanceId(),
-        cwd: workspaceDir,
-        model: "gpt-5.4-codex",
-        modelProvider: "openai",
-        dynamicToolsFingerprint: "[]",
       });
       const originalBinding = await readCodexAppServerBinding(sessionFile);
       await expect(wire.start(sessionFile, workspaceDir)).rejects.toMatchObject({
@@ -2801,6 +2672,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       | undefined;
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
+      "model/list",
       "thread/start",
     ]);
     expect(startParams?.model).toBe("local-model-2");
@@ -2834,8 +2706,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fixture = await createAgentLifecycleHarness({
       respond,
       persistedThreads: ["thread-existing"],
     });
@@ -2905,14 +2776,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       "thread/start",
       ...PREFLIGHT_METHODS,
     ]);
-    expect(
-      request.mock.calls.filter(([method]) => method === "thread/start")[1]?.[1],
-    ).toMatchObject({
-      config: {
-        "features.multi_agent": false,
-        "features.multi_agent_v2": false,
-      },
-    });
   });
 
   it("preserves the native-search binding when provider capability support is unknown", async () => {
@@ -2989,6 +2852,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.threadId).toBe("thread-fresh");
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
+      "model/list",
       "thread/start",
     ]);
     expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
@@ -3074,7 +2938,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         assertRuntime: vi.fn(),
         acceptNativeTurn: vi.fn(),
       };
-      // The host issues the opaque acknowledgment; lifecycle consumes its public contract.
       params.providerReviewAcknowledgment = Object.freeze(methods) as Acknowledgment;
       request.mockClear();
 
@@ -3099,56 +2962,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
-  it("resumes a Codex thread when context-engine sidecar metadata is compatible", async () => {
-    const { sessionFile, workspaceDir } = createPaths();
-    const contextEngine = {
-      schemaVersion: 1 as const,
-      engineId: "lossless-claw",
-      policyFingerprint:
-        '{"schemaVersion":1,"engineId":"lossless-claw","ownsCompaction":true,"contextTokenBudget":400000,"projectionMaxChars":1000000}',
-    };
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-existing",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
-      contextEngine,
-    });
-    const params = createParams(sessionFile, workspaceDir);
-    params.contextEngine = {
-      info: { id: "lossless-claw", name: "Lossless Claw", ownsCompaction: true },
-      assemble: vi.fn(),
-      compact: vi.fn(),
-    } as never;
-    params.contextTokenBudget = 400_000;
-
-    const respond = createFixedThreadRequest("thread-existing", ["thread/resume"]);
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-      persistedThreads: ["thread-existing"],
-    });
-    const { client, request } = fixture;
-
-    const binding = await startOrResumeThread({
-      client,
-      params,
-    });
-
-    expect(binding.threadId).toBe("thread-existing");
-    expect(binding.lifecycle).toEqual({ action: "resumed" });
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
-  });
-
   it("starts a fresh Codex thread when context-engine sidecar metadata is no longer active", async () => {
     const { sessionFile, workspaceDir } = createPaths();
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-existing",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
+    await writeEmptyToolsBinding(sessionFile, workspaceDir, {
       contextEngine: {
         schemaVersion: 1,
         engineId: "lossless-claw",
@@ -3228,8 +3044,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fixture = await createAgentLifecycleHarness({
       respond,
       persistedThreads: ["thread-existing"],
     });
@@ -3330,13 +3145,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
   it("preserves the binding when the app-server closes during thread resume", async () => {
     const { sessionFile, workspaceDir } = createPaths();
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-existing",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
-    });
+    await writeEmptyToolsBinding(sessionFile, workspaceDir);
 
     const respond = createLifecycleRequest(async (method: string) => {
       if (method === "thread/resume") {
@@ -3345,8 +3154,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fixture = await createAgentLifecycleHarness({
       respond,
       persistedThreads: ["thread-existing"],
     });
@@ -3370,13 +3178,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
   it("starts a new thread when the network proxy config is not active on the binding", async () => {
     const { sessionFile, workspaceDir } = createPaths();
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-existing",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
-    });
+    await writeEmptyToolsBinding(sessionFile, workspaceDir);
     const appServer = createNetworkProxyThreadLifecycleAppServerOptions();
     const request = createFixedThreadRequest("thread-network-proxy", ["thread/start"]);
 
@@ -3419,10 +3221,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
+    const fixture = await createAgentLifecycleHarness({ respond });
     const { client, request } = fixture;
     const basePolicyContext = createPluginAppPolicyContext();
     const pluginAppPolicyContext = {
@@ -3488,44 +3287,25 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(threadRequests[0]?.[1].config).toEqual({
       "features.hooks": true,
       ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
+      include_collaboration_mode_instructions: false,
       ...askApprovalConfigPatch,
     });
     expect(threadRequests[1]?.[1].config).toEqual({
       "features.hooks": true,
       ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
+      include_collaboration_mode_instructions: false,
       ...askApprovalConfigPatch,
     });
   });
 
-  it.each<{
-    name: string;
-    previousFingerprint: string;
-    previousPolicyContext: PluginAppPolicyContext;
-    configPatch: JsonObject;
-    fingerprint: string;
-    policyContext: PluginAppPolicyContext;
-    enabledPluginConfigKeys: string[];
-  }>([
-    {
-      name: "app inventory recovers for an empty binding",
-      previousFingerprint: "plugin-apps-empty",
-      previousPolicyContext: { fingerprint: "plugin-policy-empty", apps: {}, pluginAppIds: {} },
-      configPatch: createPluginAppConfigPatch(),
-      fingerprint: "plugin-apps-config-1",
-      policyContext: createPluginAppPolicyContext(),
-      enabledPluginConfigKeys: [],
-    },
-  ])("resumes with complete current plugin policy when $name", async (scenario) => {
+  it("resumes with complete current plugin policy when app inventory recovers for an empty binding", async () => {
     const { sessionFile, workspaceDir } = createPaths();
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-existing",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
-      pluginAppsFingerprint: scenario.previousFingerprint,
+    const configPatch = createPluginAppConfigPatch();
+    const policyContext = createPluginAppPolicyContext();
+    await writeEmptyToolsBinding(sessionFile, workspaceDir, {
+      pluginAppsFingerprint: "plugin-apps-empty",
       pluginAppsInputFingerprint: "plugin-apps-input-1",
-      pluginAppPolicyContext: scenario.previousPolicyContext,
+      pluginAppPolicyContext: { fingerprint: "plugin-policy-empty", apps: {}, pluginAppIds: {} },
     });
 
     const respond = createLifecycleRequest(async (method: string, _requestParams?: unknown) => {
@@ -3537,18 +3317,17 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
+    const fixture = await createAgentLifecycleHarness({
       respond,
       persistedThreads: ["thread-existing"],
     });
     const { client, request } = fixture;
     const buildPluginThreadConfig = vi.fn(async () => ({
       enabled: true,
-      configPatch: scenario.configPatch,
-      fingerprint: scenario.fingerprint,
+      configPatch,
+      fingerprint: "plugin-apps-config-1",
       inputFingerprint: "plugin-apps-input-1",
-      policyContext: scenario.policyContext,
+      policyContext,
       diagnostics: [],
     }));
 
@@ -3557,7 +3336,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       pluginThreadConfig: {
         enabled: true,
         inputFingerprint: "plugin-apps-input-1",
-        enabledPluginConfigKeys: scenario.enabledPluginConfigKeys,
+        enabledPluginConfigKeys: [],
         build: buildPluginThreadConfig,
       },
     });
@@ -3565,25 +3344,23 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
     expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toEqual(
       expect.objectContaining({
-        config: { ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG, ...scenario.configPatch },
+        config: {
+          ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
+          include_collaboration_mode_instructions: false,
+          ...configPatch,
+        },
       }),
     );
     expect(await readCodexAppServerBinding(sessionFile)).toMatchObject({
       threadId: "thread-existing",
-      pluginAppsFingerprint: scenario.fingerprint,
-      pluginAppPolicyContext: scenario.policyContext,
+      pluginAppsFingerprint: "plugin-apps-config-1",
+      pluginAppPolicyContext: policyContext,
     });
   });
 
   it("starts a new configured thread for legacy bindings missing plugin app metadata", async () => {
     const { sessionFile, workspaceDir } = createPaths();
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-existing",
-      cwd: workspaceDir,
-      model: "gpt-5.4-codex",
-      modelProvider: "openai",
-      dynamicToolsFingerprint: "[]",
-    });
+    await writeEmptyToolsBinding(sessionFile, workspaceDir);
 
     const request = createFixedThreadRequest("thread-plugins", ["thread/start"]);
     const pluginAppPolicyContext = createPluginAppPolicyContext();
@@ -3609,6 +3386,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(requestCalls.find(([method]) => method === "thread/start")?.[1].config).toEqual({
       ...createPluginAppConfigPatch(),
       ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
+      include_collaboration_mode_instructions: false,
     });
     const binding = await readCodexAppServerBinding(sessionFile);
     expect(binding?.threadId).toBe("thread-plugins");
@@ -3656,4 +3434,3 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.modelProvider).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

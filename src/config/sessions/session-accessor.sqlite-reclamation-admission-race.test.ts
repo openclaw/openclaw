@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -91,7 +92,6 @@ it.runIf(process.platform !== "win32")(
     const replacementPath = path.join(directory, "replacement.sqlite");
     const alias = path.join(directory, "alias.sqlite");
     await replaceSessionEntry(scope(originalPath), { sessionId, updatedAt: 1 });
-    // Close/checkpoint before copying so both files start with the same durable row and revision.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     fs.copyFileSync(originalPath, replacementPath);
@@ -171,9 +171,7 @@ it("fences new historical-generation work through the Worker commit", async () =
       admissionSettled = true;
     });
 
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
+  await setImmediate();
   expect(admissionSettled).toBe(false);
   materializationGate.resolve();
 

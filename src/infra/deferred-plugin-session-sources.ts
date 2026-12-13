@@ -24,14 +24,15 @@ import type {
 } from "./deferred-plugin-session-import-schema.js";
 import {
   DEFERRED_PLUGIN_SESSION_IMPORT_RECEIPT_KIND,
+  databaseIdentity,
   resolveDeferredPluginSessionSourceKey,
   readDeferredPluginSessionImportBindingReceipt,
   readDeferredPluginSessionImportReceipt,
 } from "./deferred-plugin-session-source-read.js";
-import { databaseIdentity, sameSourceContent } from "./deferred-plugin-session-verification.js";
 import {
   readMigrationArtifactIdentity,
   sameMigrationArtifact,
+  sameSourceContent,
   statMigrationPath,
   type MigrationArtifactIdentity,
 } from "./session-sqlite-migration-artifact.js";
@@ -52,7 +53,6 @@ export type {
   DeferredPluginSessionImport,
   SessionImportSource,
 } from "./deferred-plugin-session-import-schema.js";
-/** Transient reuse within one synchronous receipt verification and counting phase. */
 export type SessionSourceVerification = Map<
   string,
   {
@@ -67,11 +67,9 @@ export function deferredPluginSessionStoreIds(params: {
   if (params.target.storePath.endsWith(".sqlite")) {
     return [];
   }
-  // The session owner selected this target. An unavailable plugin cannot yet narrow its inputs.
   return params.pending.map((pending) => pending.pluginId);
 }
 
-/** File-era repair must not rewrite an original that a deferred owner still needs. */
 export function preserveDeferredPluginSessionSource(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -92,7 +90,6 @@ export function preserveDeferredPluginSessionSource(params: {
   });
 }
 
-/** Receipt verification and retained counting share one synchronous phase; publication revalidates. */
 export function prepareSessionSourceVerification(params: SessionImportSource) {
   const verification: SessionSourceVerification = new Map();
   return {
@@ -109,12 +106,11 @@ export function prepareSessionSourceVerification(params: SessionImportSource) {
   };
 }
 
-export function resolveVerifiedSessionSource(
-  source: DeferredPluginSessionImport["sources"][number],
+function sessionSourceVerificationTarget(
   target: SessionImportTarget,
   env: NodeJS.ProcessEnv,
   verification: SessionSourceVerification,
-): string | undefined {
+) {
   const targetKey = JSON.stringify([
     resolveDeferredPluginSessionSourceKey(target),
     resolveSessionSqliteMigrationRunsDir(env),
@@ -124,6 +120,26 @@ export function resolveVerifiedSessionSource(
     cachedTarget = { resolved: new Map() };
     verification.set(targetKey, cachedTarget);
   }
+  return cachedTarget;
+}
+
+export function sessionSourceArchives(
+  target: SessionImportTarget,
+  env: NodeJS.ProcessEnv,
+  verification: SessionSourceVerification,
+): ArchivedSessionSources {
+  const prepared = sessionSourceVerificationTarget(target, env, verification);
+  return (prepared.archives ??= collectArchivedSources(target, env));
+}
+
+export function resolveVerifiedSessionSource(
+  source: DeferredPluginSessionImport["sources"][number],
+  target: SessionImportTarget,
+  env: NodeJS.ProcessEnv,
+  verification: SessionSourceVerification,
+  archives?: ArchivedSessionSources,
+): string | undefined {
+  const cachedTarget = sessionSourceVerificationTarget(target, env, verification);
   const resolutions = cachedTarget.resolved.get(source.path) ?? [];
   const cached = resolutions.find(({ identity }) =>
     sameMigrationArtifact(identity, source.identity),
@@ -135,7 +151,7 @@ export function resolveVerifiedSessionSource(
     ? sameSourceContent(readMigrationArtifactIdentity(source.path), source.identity)
       ? source.path
       : undefined
-    : (cachedTarget.archives ??= collectArchivedSources(target, env))
+    : (archives ?? sessionSourceArchives(target, env, verification))
         .get(source.path)
         ?.find(
           ({ identity, path: archivePath }) =>
@@ -156,7 +172,6 @@ function assertVerifiedSessionSources(
 ): void {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const verifiedPaths = new Map<string, string>();
-  let conflictArchives: ArchivedSessionSources | undefined;
   for (const source of receipt.sources) {
     let verifiedPath: string | undefined;
     try {
@@ -171,9 +186,7 @@ function assertVerifiedSessionSources(
         onSourceConflict(source.path);
         for (const artifactPath of existingSessionSourcePaths(
           source.path,
-          target,
-          params.env,
-          (conflictArchives ??= collectArchivedSources(target, params.env)),
+          sessionSourceArchives(target, params.env, verification),
         )) {
           if (artifactPath !== source.path) {
             onSourceConflict(source.path, artifactPath);
@@ -194,8 +207,6 @@ function assertVerifiedSessionSources(
   if (!index && statMigrationPath(params.target.storePath) && onSourceConflict) {
     onSourceConflict(path.resolve(params.target.storePath));
   }
-  // Doctor can replace an unavailable legacy index with the receipt's hash-bound source list.
-  // A later index is new input and cannot inherit the completed import's authority.
   if (
     (onSourceConflict && (!index || !sourcePath)) ||
     (!index && !statMigrationPath(params.target.storePath))
@@ -227,7 +238,6 @@ function assertVerifiedSessionSources(
       continue;
     }
     const { transcriptCandidates } = resolveLegacyTranscriptPaths(params.target, entry);
-    // Archival must not switch a verified local source to an older foreign fallback.
     if (
       transcriptCandidates.some(
         (candidate) =>
@@ -254,7 +264,6 @@ function assertVerifiedSessionSources(
   }
 }
 
-/** A completed core import remains authoritative after canonical sessions change or are deleted. */
 export function readDeferredPluginSessionImport(
   params: SessionImportSource & {
     database?: EngineConnection;
@@ -276,7 +285,6 @@ export function readDeferredPluginSessionImport(
     return undefined;
   }
   let recorded = { ...binding.recorded, databaseIdentity: binding.currentDatabaseIdentity };
-  // Readiness and canonical mutations use the database binding; Doctor verifies source bytes.
   if (params.purpose) {
     return recorded;
   }
@@ -295,8 +303,11 @@ export function readDeferredPluginSessionImport(
           ) ||
           existingSessionSourcePaths(
             source.path,
-            { ...params.target, sqlitePath: params.sqlitePath },
-            params.env,
+            sessionSourceArchives(
+              { ...params.target, sqlitePath: params.sqlitePath },
+              params.env,
+              verification,
+            ),
           ).length > 0,
       ),
     };
@@ -321,7 +332,6 @@ export function readStaleDeferredPluginSessionImport(
   return binding?.stale ? binding.recorded : undefined;
 }
 
-/** Resolve the verified live or archived legacy index whose canonical import is still bound. */
 export function resolveDeferredPluginSessionStoreSource(params: {
   target: LegacySessionStoreTarget;
   env: NodeJS.ProcessEnv;
@@ -348,7 +358,6 @@ type PreparedSessionImport =
   | { kind: "stale" }
   | { kind: "canonical"; target: SessionImportTarget };
 
-/** Reuse verified source bytes only within one uninterrupted synchronous migration loop. */
 export function prepareDeferredPluginSessionImportReader(
   params: Pick<SessionImportSource, "target" | "env">,
 ) {
@@ -372,7 +381,6 @@ export function prepareDeferredPluginSessionImportReader(
     if (!prepared || !isDeepStrictEqual(prepared.receipt, receipt)) {
       prepared = {
         receipt,
-        // Retired source custody still certifies the canonical import's no-replay binding.
         binding: receipt ? parseSessionImportReceipt(target, receipt) : undefined,
       };
       verified.set(key, prepared);
@@ -390,7 +398,6 @@ export function prepareDeferredPluginSessionImportReader(
   };
 }
 
-/** Called after full core import validation, before any original can be retired. */
 export function recordDeferredPluginSessionImport(
   params: SessionImportSource & {
     pluginIds: string[];

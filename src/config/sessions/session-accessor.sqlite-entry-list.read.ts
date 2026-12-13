@@ -59,11 +59,6 @@ function captureListingSource(
   );
 }
 
-/**
- * Lists session entries without opening the agent database writable.
- * Transient lock errors propagate: only the caller knows whether "empty" is an
- * acceptable degradation (health snapshots) or hides real state (migration detection).
- */
 export function listSessionEntriesReadOnly(
   scope: SessionEntryListScope = {},
   options: {
@@ -73,30 +68,6 @@ export function listSessionEntriesReadOnly(
 ): SessionEntrySummary[] {
   const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
-    if (scope.sessionKeys && !scope.cronRetention && !scope.expiredCronRuns) {
-      captureListingSource(database, scope);
-      const sessionKeys = scope.sessionKeys;
-      const readSelected = () =>
-        runSqliteReadOperationSync(database.db, () => {
-          const entries = readSelectedSessionEntriesInDatabase(
-            database,
-            sessionKeys,
-            scope.projection === "list" ? {} : { fullEntryKeys: sessionKeys },
-          );
-          if (options.deferParticipants || scope.includeParticipants === false) {
-            return entries;
-          }
-          return [
-            ...projectSqliteSessionParticipantsBatch(
-              database.db,
-              new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
-            ),
-          ].map(([sessionKey, entry]) => ({ sessionKey, entry }));
-        });
-      return options.continuation
-        ? readWithCanonicalSessionReaderContinuation(database, options.continuation, readSelected)
-        : readSelected();
-    }
     const read = () => listSqliteSessionEntriesFromDatabase(database, resolved, scope, options);
     return options.continuation
       ? readWithCanonicalSessionReaderContinuation(database, options.continuation, read)
@@ -118,15 +89,33 @@ export function listSqliteSessionEntriesFromDatabase(
   captureListingSource(database, scope);
   const deferParticipants =
     options.deferParticipants || scope.includeParticipants === false ? true : undefined;
+  if (scope.sessionKeys && !scope.cronRetention && !scope.expiredCronRuns) {
+    const sessionKeys = scope.sessionKeys;
+    return runSqliteReadOperationSync(database.db, () => {
+      const entries = readSelectedSessionEntriesInDatabase(
+        database,
+        sessionKeys,
+        scope.projection === "list" ? {} : { fullEntryKeys: sessionKeys },
+      );
+      if (deferParticipants) {
+        return entries;
+      }
+      return [
+        ...projectSqliteSessionParticipantsBatch(
+          database.db,
+          new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
+        ),
+      ].map(([sessionKey, entry]) => ({ sessionKey, entry }));
+    });
+  }
   if (scope.cronRetention || scope.expiredCronRuns) {
     const expired = scope.expiredCronRuns;
     const requestedOwner = expired ? normalizeAgentId(expired.agentId) : undefined;
     const captured = withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
       runSqliteReadSnapshotSync(database.db, () => {
-        let entries: SessionEntrySummary[];
+        const keys: string[] = [];
         if (scope.cronRetention) {
           const page = scope.cronRetention;
-          const keys: string[] = [];
           for (const row of iterateSqliteQuerySync(
             database.db,
             getNodeSqliteKysely<DB>(database.db)
@@ -143,15 +132,24 @@ export function listSqliteSessionEntriesFromDatabase(
             }
           }
           options.captureCronRunSessionKey?.(keys.length === page.limit ? keys.at(-1)! : null);
-          entries = readSelectedSessionEntriesInDatabase(database, keys);
         } else {
-          const snapshot = readSessionEntryCache(database, {
-            cache: false,
-            projection: "list",
-            deferParticipants: true,
-          });
-          entries = Array.from(iterateSessionEntriesForListing(snapshot));
+          for (const row of iterateSqliteQuerySync(
+            database.db,
+            getNodeSqliteKysely<DB>(database.db)
+              .selectFrom("session_nodes")
+              .select("session_key")
+              .orderBy("session_key"),
+          )) {
+            if (
+              !isCronRunSessionKey(row.session_key) ||
+              normalizeAgentId(parseAgentSessionKey(row.session_key)!.agentId) !== requestedOwner
+            ) {
+              continue;
+            }
+            keys.push(row.session_key);
+          }
         }
+        const entries = readSelectedSessionEntriesInDatabase(database, keys);
         let oldestUpdatedAt: number | null = null;
         let selected = entries.filter(({ sessionKey, entry }) => {
           if (
@@ -174,7 +172,6 @@ export function listSqliteSessionEntriesFromDatabase(
             ),
           ].map(([sessionKey, entry]) => ({ sessionKey, entry }));
         }
-        // Capture only deletion candidates' payloads, in the same snapshot as their metadata.
         const rows = selected.length
           ? executeSqliteQuerySync(
               database.db,
@@ -190,7 +187,6 @@ export function listSqliteSessionEntriesFromDatabase(
         return { entries: selected, rows };
       }),
     );
-    // Cold JSON decoding must not extend the worker's deferred read transaction.
     const fullRows = new Map(captured.rows.map((row) => [row.session_key, row]));
     for (const summary of captured.entries) {
       const row = fullRows.get(summary.sessionKey);
@@ -211,20 +207,13 @@ export function listSqliteSessionEntriesFromDatabase(
     projection,
     deferParticipants,
   });
-  return Array.from(
-    iterateSessionEntriesForListing(
-      snapshot,
-      projection === "list" && scope.clone !== false,
-      scope.sessionKeys ? new Set(scope.sessionKeys) : undefined,
-    ),
-  );
+  const cloneEntries = projection === "list" && scope.clone !== false && !deferParticipants;
+  return Array.from(iterateSessionEntriesForListing(snapshot, cloneEntries));
 }
 
-/** Applies the listing visibility and canonical-key contract to an owned snapshot. */
 function* iterateSessionEntriesForListing(
   snapshot: SessionEntryCacheSnapshot,
   cloneEntries = false,
-  sessionKeys?: ReadonlySet<string>,
 ): IterableIterator<SessionEntrySummary> {
   for (const sessionKey of snapshot.keys) {
     if (isInternalSessionEffectsKey(sessionKey)) {
@@ -240,11 +229,6 @@ function* iterateSessionEntriesForListing(
         `non-canonical persisted row resolves to session key ${deliveryCanonicalKey}`,
       );
     }
-    // Selection cannot hide a non-canonical row elsewhere in the same snapshot.
-    if (sessionKeys && !sessionKeys.has(sessionKey)) {
-      continue;
-    }
-    // Full snapshots own their nested values; list snapshots may share cached entries.
     yield {
       sessionKey,
       entry: cloneEntries ? structuredClone(entry) : entry,

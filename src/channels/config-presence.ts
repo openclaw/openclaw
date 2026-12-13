@@ -12,6 +12,7 @@ import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { isRecord } from "../utils.js";
 import { isChannelConfigMetadataKey } from "./config-metadata.js";
+import type { AmbientEnvTriggerPolicy } from "./config-presence.types.js";
 import { listBundledChannelIds } from "./plugins/bundled-ids.js";
 import {
   hasBundledChannelPackageState,
@@ -21,18 +22,16 @@ import {
 
 export { hasMeaningfulChannelConfig } from "../config/channel-config-activation.js";
 
-export type AmbientEnvTriggerPolicy = "allow" | "suppress";
+export type { AmbientEnvTriggerPolicy } from "./config-presence.types.js";
 
 type ChannelPresenceOptions = {
   channelIds?: readonly string[];
-  /** Canonical channel ids whose persisted credentials may be probed. */
   persistedAuthChannelIds?: ReadonlySet<string>;
   discovery?: PluginDiscoveryResult;
   includePersistedAuthState?: boolean;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
 };
 
-/** Source that made a channel look potentially configured. */
 export type ChannelPresenceSignalSource = "config" | "env" | "persisted-auth";
 
 export type ChannelPresenceSignal = {
@@ -40,7 +39,6 @@ export type ChannelPresenceSignal = {
   source: ChannelPresenceSignalSource;
 };
 
-/** Lists channels explicitly disabled in config so activation logic can suppress auto-detection. */
 export function listExplicitlyDisabledChannelIdsForConfig(cfg: OpenClawConfig): string[] {
   const channels = isRecord(cfg.channels) ? cfg.channels : null;
   if (!channels) {
@@ -57,14 +55,12 @@ export function listExplicitlyDisabledChannelIdsForConfig(cfg: OpenClawConfig): 
 function listChannelEnvPrefixes(
   channelIds: readonly string[],
 ): Array<[prefix: string, channelId: string]> {
-  // Match channel-owned env namespaces such as MATRIX_* without hardcoding bundled ids here.
   return channelIds.map((channelId) => [
     `${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`,
     channelId,
   ]);
 }
 
-/** Lists channel ids detected from config, env vars, or persisted auth state. */
 export function listPotentialConfiguredChannelIds(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -77,7 +73,6 @@ export function listPotentialConfiguredChannelIds(
   );
 }
 
-/** Lists deduplicated channel presence signals with their detection source. */
 export function listPotentialConfiguredChannelPresenceSignals(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -94,27 +89,12 @@ export function listPotentialConfiguredChannelPresenceSignals(
       signals.set(key, { channelId, source });
     }
   };
-  const scopedChannelIds = options.channelIds
-    ? new Set(
-        options.channelIds
-          .map((channelId) => normalizeOptionalLowercaseString(channelId))
-          .filter((channelId): channelId is string => Boolean(channelId)),
-      )
-    : undefined;
-  const channelEnvPrefixes = listChannelEnvPrefixes(
-    options.channelIds ?? listBundledChannelIds(env, options.discovery),
-  );
-  const officialExternalChannelEnvVars = listOfficialExternalChannelEnvVars().filter(
-    ({ channelId }) => !scopedChannelIds || scopedChannelIds.has(channelId),
-  );
   const channels = isRecord(cfg.channels) ? cfg.channels : null;
   if (channels) {
     for (const [key, value] of Object.entries(channels)) {
       if (isChannelConfigMetadataKey(key)) {
         continue;
       }
-      // Shared channel defaults are not concrete channel configuration; only per-channel entries
-      // with meaningful settings should produce presence signals.
       if (hasMeaningfulChannelConfig(value, key)) {
         addSignal(key, "config");
       }
@@ -122,6 +102,19 @@ export function listPotentialConfiguredChannelPresenceSignals(
   }
 
   if (options.ambientEnvTriggers !== "suppress") {
+    const scopedChannelIds = options.channelIds
+      ? new Set(
+          options.channelIds
+            .map((channelId) => normalizeOptionalLowercaseString(channelId))
+            .filter((channelId): channelId is string => Boolean(channelId)),
+        )
+      : undefined;
+    const channelEnvPrefixes = listChannelEnvPrefixes(
+      options.channelIds ?? listBundledChannelIds(env, options.discovery),
+    );
+    const officialExternalChannelEnvVars = listOfficialExternalChannelEnvVars().filter(
+      ({ channelId }) => !scopedChannelIds || scopedChannelIds.has(channelId),
+    );
     for (const [key, value] of Object.entries(env)) {
       if (!hasNonEmptyString(value)) {
         continue;
@@ -143,8 +136,6 @@ export function listPotentialConfiguredChannelPresenceSignals(
     options.includePersistedAuthState !== false &&
     fs.existsSync(resolveStateDir(env, os.homedir))
   ) {
-    // Persisted auth can make a channel usable even when config/env is empty, but only probe it
-    // when the state directory exists to keep startup/status checks cheap.
     for (const channelId of listBundledChannelIdsForPackageState(
       "persistedAuthState",
       options.discovery,
@@ -172,7 +163,6 @@ export function listPotentialConfiguredChannelPresenceSignals(
   return [...signals.values()];
 }
 
-/** Reads persisted credential presence off-thread before publishing channel signals. */
 export async function listPotentialConfiguredChannelPresenceSignalsAsync(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -185,6 +175,7 @@ export async function listPotentialConfiguredChannelPresenceSignalsAsync(
   const persistedChannelIds = new Set<string>();
   if (
     options.includePersistedAuthState === false ||
+    options.persistedAuthChannelIds?.size === 0 ||
     !fs.existsSync(resolveStateDir(env, os.homedir))
   ) {
     return signals;

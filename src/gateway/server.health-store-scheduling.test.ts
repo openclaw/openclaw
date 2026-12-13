@@ -8,6 +8,7 @@ import { expect, test, vi } from "vitest";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { spyOnSessionStoreSummaries } from "../config/sessions/session-store-summary.test-support.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../state/openclaw-agent-db.js";
 import type { StatusSummary } from "../status/summary.js";
@@ -78,6 +79,9 @@ test.each(["separate", "shared"] as const)(
         rpcReq<StatusSummary>(ws, "status", { includeChannelSummary: false });
       await health();
       await requestHealth();
+      await Promise.all(
+        vi.mocked(collector.collectGatewayHealthSnapshot).mock.results.map(({ value }) => value),
+      );
       sqliteSummaries.mockClear();
       const projection = expectDefined(
         vi.mocked(collector.collectGatewayHealthSnapshot).mock.calls.at(-1)?.[0]
@@ -85,15 +89,13 @@ test.each(["separate", "shared"] as const)(
         "registered Gateway resident session projection",
       );
       const originalRead = projection.selectEntries;
-      let updatedAt = 300;
-      const changeResidentSession = async () => {
-        // These scenarios exercise fresh selection; unchanged health reads reuse preparation.
-        writeSession("fleet0", "session0", updatedAt++);
+      const resetResidentSummaries = async () => {
+        sessionChanges.emit({ all: true, scope: "config" });
         await projection.prepareSelection();
       };
       let inserted = false;
       for (const method of ["health", "status"] as const) {
-        await changeResidentSession();
+        await resetResidentSummaries();
         let reads = 0;
         let httpAtRead: number | undefined;
         let traffic: Promise<void> | undefined;
@@ -101,7 +103,6 @@ test.each(["separate", "shared"] as const)(
         const completedReads: number[] = [];
         const read = vi.spyOn(projection, "selectEntries").mockImplementation((...args) => {
           const result = originalRead(...args);
-          // Exercise costly resident selection independently of fixture size.
           readWorkMs += 20;
           reads += 1;
           setImmediate(() => completedReads.push(reads));
@@ -149,7 +150,6 @@ test.each(["separate", "shared"] as const)(
         }
       }
       if (layout === "shared") {
-        // Busy-health recovery is covered by collector.session-store-path.test.ts.
         using read = vi.spyOn(projection, "selectEntries");
         const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
         for (const [request, error, ok] of [
@@ -157,7 +157,7 @@ test.each(["separate", "shared"] as const)(
           [health, new Error("invalid session state"), false],
           [statusSummary, busy, false],
         ] as const) {
-          await changeResidentSession();
+          await resetResidentSummaries();
           read.mockImplementationOnce(() => {
             throw error;
           });
@@ -166,7 +166,7 @@ test.each(["separate", "shared"] as const)(
         expect((await statusSummary()).payload?.sessions.count).toBe(146);
       }
       if (layout === "separate") {
-        await changeResidentSession();
+        await resetResidentSummaries();
         const read = vi.spyOn(projection, "selectEntries").mockImplementation((...args) => {
           const rows = originalRead(...args);
           readWorkMs += 20;
@@ -193,6 +193,7 @@ test.each(["separate", "shared"] as const)(
           expect((await health()).payload?.agents.at(-1)?.sessions.count).toBe(0);
           expect(read).toHaveBeenCalledTimes(12);
           read.mockClear();
+          await resetResidentSummaries();
           const statusResponse = await statusSummary();
           expect(statusResponse.payload?.sessions.count).toBe(132);
           expect(

@@ -21,8 +21,6 @@ import { normalizeOpenRouterBaseUrl } from "./provider-catalog.js";
 const DEFAULT_MODEL = "google/gemini-3.1-flash-image-preview";
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
-// Chat responses for Gemini image models carry an encrypted reasoning blob next to each image,
-// measured at 0.47-0.70x the image's base64 size.
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
 const SUPPORTED_MODELS = [
   DEFAULT_MODEL,
@@ -161,36 +159,6 @@ function extractOpenRouterImagesFromResponse(body: unknown): GeneratedImageAsset
   return images;
 }
 
-function isGeminiImageModel(model: string): boolean {
-  return model.startsWith("google/gemini-");
-}
-
-function buildInputReferences(req: ImageGenerationRequest) {
-  return (req.inputImages ?? []).map((image) => ({
-    type: "image_url" as const,
-    image_url: { url: toImageDataUrl(image) },
-  }));
-}
-
-function buildDedicatedImageBody(
-  req: ImageGenerationRequest,
-  model: string,
-  imageConfig: Record<string, string>,
-): Record<string, unknown> {
-  const body: Record<string, unknown> = {
-    model,
-    prompt: req.prompt,
-    n: 1,
-    ...(imageConfig.aspect_ratio ? { aspect_ratio: imageConfig.aspect_ratio } : {}),
-    ...(imageConfig.image_size ? { resolution: imageConfig.image_size } : {}),
-  };
-  const inputReferences = buildInputReferences(req);
-  if (inputReferences.length > 0) {
-    body.input_references = inputReferences;
-  }
-  return body;
-}
-
 function normalizeDedicatedImageResponse(payload: unknown): unknown {
   if (!isRecord(payload) || !Array.isArray(payload.data)) {
     return payload;
@@ -206,20 +174,8 @@ function normalizeDedicatedImageResponse(payload: unknown): unknown {
   };
 }
 
-function buildMessageContent(
-  req: ImageGenerationRequest,
-):
-  | string
-  | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }> {
-  const references = buildInputReferences(req);
-  if (references.length === 0) {
-    return req.prompt;
-  }
-  return [{ type: "text", text: req.prompt }, ...references];
-}
-
 function buildImageConfig(req: ImageGenerationRequest, model: string): Record<string, string> {
-  if (!isGeminiImageModel(model)) {
+  if (!model.startsWith("google/gemini-")) {
     return {};
   }
   const imageConfig: Record<string, string> = {};
@@ -268,31 +224,49 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
           agentDir: req.agentDir,
           authStore: req.authStore,
           capability: "image",
-          // Preserve the existing resolved header contract; postJsonRequest supplies
-          // the JSON content type for both chat-completion and dedicated image requests.
           jsonContentType: false,
         });
 
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
       const imageConfig = buildImageConfig(req, model);
+      const aspectRatio = normalizeOptionalString(req.aspectRatio);
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: MAX_IMAGE_RESULTS });
       const canonicalBaseUrl = normalizeOpenRouterBaseUrl(baseUrl);
-      // Dedicated image requests return one image; legacy chat endpoints accept
-      // the whole count. Either route fails the batch if any request fails.
+      const inputReferences = (req.inputImages ?? []).map((image) => ({
+        type: "image_url",
+        image_url: { url: toImageDataUrl(image) },
+      }));
+      const body = canonicalBaseUrl
+        ? {
+            model,
+            prompt: req.prompt,
+            n: 1,
+            ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+            ...(imageConfig.image_size ? { resolution: imageConfig.image_size } : {}),
+            ...(inputReferences.length > 0 ? { input_references: inputReferences } : {}),
+          }
+        : {
+            model,
+            messages: [
+              {
+                role: "user",
+                content:
+                  inputReferences.length > 0
+                    ? [{ type: "text", text: req.prompt }, ...inputReferences]
+                    : req.prompt,
+              },
+            ],
+            modalities: ["image", "text"],
+            n: count,
+            ...(Object.keys(imageConfig).length > 0 ? { image_config: imageConfig } : {}),
+          };
       const generated = await Promise.all(
         Array.from({ length: canonicalBaseUrl ? count : 1 }, async () => {
           const payload = await postJsonResponse<unknown>({
             url: canonicalBaseUrl ? `${canonicalBaseUrl}/images` : `${baseUrl}/chat/completions`,
             headers,
-            body: canonicalBaseUrl
-              ? buildDedicatedImageBody(req, model, imageConfig)
-              : {
-                  model,
-                  messages: [{ role: "user", content: buildMessageContent(req) }],
-                  modalities: ["image", "text"],
-                  n: count,
-                  ...(Object.keys(imageConfig).length > 0 ? { image_config: imageConfig } : {}),
-                },
+            body,
+            signal: req.signal,
             timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
             fetchFn: fetch,
             allowPrivateNetwork,

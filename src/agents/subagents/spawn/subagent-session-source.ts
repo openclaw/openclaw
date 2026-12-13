@@ -1,11 +1,10 @@
+import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import {
-  acquireSessionActorStorage,
   runWithSessionActorStorage,
   type SessionActorStorageBinding,
 } from "../../../config/sessions/session-actor-storage-binding.js";
 import { defaultRuntime } from "../../../runtime.js";
 
-/** Retain the selected logical session; absence never creates a replacement owner. */
 export async function withSubagentSessionSource<T>(
   input: {
     agentId: string;

@@ -4,7 +4,7 @@ import type {
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../../packages/gateway-protocol/src/schema/session-github-publication.ts";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
+import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
 import type { GitHubPublicationOptions } from "../lib/sessions/github-publication-owner.ts";
 import {
   controlUiSessionUrl,
@@ -48,7 +48,6 @@ async function installGuestGateway(
     workspace: "/synthetic/visitor-publication",
     communityInvite: false,
     operatorScopes: ["operator.sessions.write"],
-    // Guests do not receive the broad PR watcher; publication must work without its branch event.
     featureMethods: publicationMethods.filter(
       (method) => method !== SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     ),
@@ -178,17 +177,19 @@ suite.define(() => {
         const gateway = await installGuestGateway(page, hasWorkspace, null);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await page.getByText(historyText, { exact: true }).waitFor();
-        const details = await openChatDetails(page);
         await gateway.waitForRequest("sessions.github.options");
-        await expect
-          .poll(() => details.locator('[data-details-group="pull-requests"]').count())
-          .toBe(0);
+        if (hasWorkspace) {
+          const details = await openChatDetails(page);
+          await details.locator('[data-details-group="environment"]').waitFor();
+          expect(await details.locator('[data-details-group="pull-requests"]').count()).toBe(0);
+        } else {
+          expect(await page.getByRole("button", { name: "Details", exact: true }).count()).toBe(0);
+        }
         expect(await publicationAction(page, "Create PR").count()).toBe(0);
         await expectNoPersonalActions(page);
         expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
         if (hasWorkspace) {
-          // The Gateway has qualified the supported worktree rebind before rediscovery.
           await gateway.setMethodResponse("sessions.github.options", options);
           const previousOptions = (await gateway.getRequests("sessions.github.options")).length;
           await reconnectMockGateway(page, gateway);

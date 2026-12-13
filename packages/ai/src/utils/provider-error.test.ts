@@ -55,7 +55,6 @@ describe("projectProviderError", () => {
     expect(JSON.stringify(projection)).not.toContain("synthetic-credential");
   });
   it.each([
-    // An explicit retry instruction outranks the bucket's full-refill time.
     { status: 429, remaining: "0", retryAfter: "7", retryAfterMs: 7_000 },
     { status: 429, remaining: "0", retryAfter: undefined, retryAfterMs: 62_500 },
     { status: 429, remaining: "1", retryAfter: "7", retryAfterMs: 7_000 },
@@ -192,7 +191,6 @@ describe("projectProviderError", () => {
         },
       });
     }
-    expect(() => projectProviderError(error)).not.toThrow();
     expect(projectProviderError(error).errorMessage).toContain("connection failed");
   });
   it("never throws when a proxy revokes itself after descriptor collection", () => {
@@ -224,8 +222,6 @@ describe("projectProviderError", () => {
       },
     );
     expect(projectProviderError(error).stopReason).toBe("error");
-    // Fixed timing-metadata probes (headers plus the RetryInfo body shape) precede the
-    // bounded diagnostic walk.
     expect(descriptorReads).toBe(64 + 10);
   });
   it("caps descriptor reads across a branching hostile graph", () => {
@@ -243,7 +239,6 @@ describe("projectProviderError", () => {
         },
       );
     expect(projectProviderError(createNode()).stopReason).toBe("error");
-    // Status, response and RetryInfo shape probes are a fixed cost, not another graph walk.
     expect(descriptorReads).toBe(64 * 64 + 33);
   });
   it.each([

@@ -16,11 +16,11 @@ import {
 import { crabboxState, openWarmImageStore } from "./crabbox-state.test-support.js";
 import { warmAllocation, warmImage, warmRecord } from "./crabbox-warm-scenarios.test-support.js";
 import type { CrabboxSnapshotActions } from "./crabbox-worker-snapshot-actions.js";
+import type { WarmProfileRecord } from "./crabbox-worker-warm-image-records.js";
 import {
   CrabboxWarmImageRequestError,
   listCrabboxWarmImages,
   listCrabboxLegacyWarmLeases,
-  type WarmProfileRecord,
 } from "./crabbox-worker-warm-image-store.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -218,7 +218,6 @@ describe("Crabbox snapshots Gateway methods", () => {
     for (let index = 0; index < 21; index++) {
       current.allocations[`cbx_${String(index).padStart(2, "0")}`] = allocation;
     }
-    // The only holder is beyond the output limit; truncation cannot change held status.
     current.allocations.cbx_20 = {
       ...allocation,
       choice: { kind: "checkpoint", checkpointId: "chk_fixture" },

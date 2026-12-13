@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import { filterVisibleSessionRows } from "../lib/sessions/navigation.ts";
 import {
   projectSidebarHomeSession,
   type SidebarHomeSession,
@@ -22,20 +23,27 @@ import type {
 } from "./app-sidebar-session-projection.ts";
 import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import {
+  canWriteSidebarGroups,
+  type SidebarSavedPinTime,
   isListedInPinnedSection,
+  sidebarPinnedSessionRows,
+  type SidebarPinZone,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
   type SidebarSessionSortMode,
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import type {
-  SidebarProjectionMemo,
-  SidebarSessionRowProjection,
+import {
+  sidebarInitialChildLoading,
+  type SidebarProjectionMemo,
+  type SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
 
-export type SidebarProjectionHost = {
+export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] & {
   readonly sessionData: SessionDataOwner;
+  readonly gatewayPinTime?: number;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sessionDataContext: ApplicationContext | undefined;
   readonly sessionProjection: SidebarSessionProjection;
   readonly sidebarAgentsMode: "chip" | "roster";
@@ -48,6 +56,7 @@ export type SidebarProjectionHost = {
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
@@ -56,6 +65,11 @@ export type SidebarProjectionHost = {
   readonly sidebarNarrationLines: ReadonlyMap<string, string>;
   readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
+  readonly sessionOwnershipVisibility: { readonly filters: boolean };
+  readonly sessionOrganizer: {
+    readonly draggingSession: SidebarRecentSession | null;
+    readonly draggingPinToOther: boolean;
+  };
   readonly hiddenSessionCatalogIds: ReadonlySet<string>;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionOwnerFilterActive: boolean;
@@ -72,11 +86,15 @@ export type SidebarProjectionHost = {
   knownSessionGroups(): string[];
   knownSectionOrder(): string[];
   visibleSessionCatalogs(): SessionDataOwner["sessionCatalogs"];
+  reconciledSidebarZone(rows: SidebarRecentSession[]): SidebarPinZone;
+  catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
 };
 
 export function sidebarNavigationInputs(
   host: SidebarProjectionHost,
   result: SessionsListResult | null,
+  navigation?: SidebarSessionNavigationState,
+  stableSelection = false,
 ) {
   const data = host.sessionData;
   const context = host.sessionDataContext;
@@ -87,14 +105,18 @@ export function sidebarNavigationInputs(
     Boolean(host.sidebarAgentsMode === "roster" && host.rosterSessionSource),
     data.sessionsAgentId,
     data.sessionResultsByAgent,
-    data.activeSessionLineageRoot,
-    data.activeSessionLineageSelectedRow,
+    stableSelection ? null : data.activeSessionLineageRoot,
+    stableSelection
+      ? null
+      : navigation
+        ? navigation.activeRowKey
+        : data.activeSessionLineageSelectedRow,
     data.childSessionRowsByParent,
-    data.loadingChildSessionKeys,
-    host.getRouteSessionKey(),
+    sidebarInitialChildLoading(data),
+    stableSelection ? null : navigation ? navigation.routeSessionKey : host.getRouteSessionKey(),
     pending?.creation,
     pending?.creation.admitted,
-    context?.gateway.snapshot.sessionKey,
+    navigation ? navigation.selectedAgentId : context?.gateway.snapshot.sessionKey,
     isSessionRouteId(host.activeRouteId),
     context?.agentSelection.state.selectedId,
     context?.gateway.snapshot.assistantAgentId,
@@ -104,6 +126,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,
@@ -123,17 +146,33 @@ export function memoizedSidebarSections(
 ): SidebarVisibleSections {
   const context = host.sessionDataContext;
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
+  const catalogRows = host.catalogSessionRows();
+  const dragged = host.sessionOrganizer.draggingSession;
+  const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
+  const showEmptyOther =
+    host.sessionData.sessionsResult?.hasMore === true ||
+    host.sessionOwnershipVisibility.filters ||
+    host.sessionsStatusFilter !== "active" ||
+    (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
   return memo.read(
     () => [
       rows,
+      isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
       catalogs,
+      catalogRows,
       roster,
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
+      host.sessionsNestProjectGroups,
+      showEmptyOther,
+      draggingPinToOther,
       rosterLimits,
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
+      host.sessionOwnerFilterId,
+      host.sessionData.sessionsResult,
+      host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
       host.sidebarLiveActivity,
@@ -145,11 +184,12 @@ export function memoizedSidebarSections(
     () => {
       const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
+      const pinTime = host.gatewayPinTime ?? Date.now();
       const sections = roster?.agentIds.map((agentId) => ({
         id: `agent:${agentId}:recent` as const,
         rows: rows.filter(
           (row) =>
-            !isListedInPinnedSection(row, pinnedKeys) &&
+            !isListedInPinnedSection(row, pinnedKeys, pinTime) &&
             host.sessionNavigationAgentId(row) === agentId,
         ),
       }));
@@ -157,23 +197,38 @@ export function memoizedSidebarSections(
       for (const agentId of roster?.collapsedAgentIds ?? []) {
         collapsedSections.add(`agent:${agentId}:recent`);
       }
+      const personalPins = pinnedKeys.size
+        ? sidebarPinnedSessionRows(
+            host.reconciledSidebarZone(rows),
+            context?.sessions.archiveVisibility,
+            pinTime,
+          )
+        : [];
       return host.sessionProjection.project({
         rows,
+        selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
+        referencedRows: [...catalogRows.values(), ...personalPins],
+        personalPins,
         sections,
         pinnedKeys,
+        pinTime,
         grouping,
         knownGroups: grouping === "category" ? host.knownSessionGroups() : [],
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
-        // Normalize gateway order without dropping catalog-lagging categories.
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
+        showEmptyOther,
+        draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
           ? "owner"
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
+        roster: host.sessionData.sessionsResult,
+        ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,
@@ -200,6 +255,7 @@ export function projectSidebarNavigation(
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number,
   rowProjection: SidebarSessionRowProjection,
   resolveAgentStatusNote: (row: GatewaySessionRow) => string | undefined,
+  filteredRows: SidebarProjectionMemo<GatewaySessionRow[]>,
 ) {
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const routeSessionKey = host.getRouteSessionKey();
@@ -207,7 +263,6 @@ export function projectSidebarNavigation(
   const pending = context?.chatSubmissions?.readCreate();
   const creating =
     pending?.creation.admitted === false && pending.creation.sessionKey === routeSessionKey;
-  // The provisional row is rendered separately, without synthesizing an actionable session.
   const admittedKey = creating ? (context?.gateway.snapshot.sessionKey ?? "") : routeSessionKey;
   const navigation = buildSidebarSessionNavigationState({
     context: host.sessionDataContext,
@@ -219,9 +274,23 @@ export function projectSidebarNavigation(
     showSystem: host.sessionsShowSystem,
     statusFilter: host.sessionsStatusFilter,
     compareSessions,
+    projectRows: (rows, options) =>
+      filteredRows.read(
+        () => [
+          rows,
+          options.currentSessionKey,
+          options.agentId,
+          options.defaultAgentId,
+          options.filterByAgent,
+          options.showCron,
+          options.showSystem,
+          options.archivedFilter,
+        ],
+        () => filterVisibleSessionRows(rows, options),
+      ),
     highlightCurrentSession: isSessionRouteId(host.activeRouteId) && !creating,
     rowProjection,
-    loadingChildSessionKeys: host.sessionData.loadingChildSessionKeys,
+    loadingChildSessionKeys: sidebarInitialChildLoading(host.sessionData),
     outboxAttentionCountForSessionKey: (key) =>
       host.storedOutboxes?.attentionCountForSession(key) ?? 0,
     hasSessionDraft: (key) => host.storedOutboxes?.hasSessionDraft(key) ?? false,
@@ -253,6 +322,8 @@ export function memoizedSidebarCatalogs(
       host.sessionData.sessionCatalogs,
       host.sessionData.pendingCatalogArchives,
       host.hiddenSessionCatalogIds,
+      host.sidebarEntries,
+      host.gatewayPinTime,
       host.sessionsStatusFilter,
       ownerId,
       host.sessionInvolvingMeFilterActive,
@@ -266,14 +337,14 @@ export function memoizedSidebarCatalogs(
 export function sidebarRowsInputs(
   host: SidebarProjectionHost,
   navigationState: SidebarSessionNavigationState,
+  stableSelection = false,
 ) {
   const data = host.sessionData;
-  // List only inputs not already keyed by the upstream stage value.
   return [
-    navigationState,
+    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState, stableSelection),
+    host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),
-    data.sessionsResult,
     data.loadedChildSessionKeys,
     data.childSessionErrorsByParent,
     data.sessionCatalogs,
@@ -282,6 +353,8 @@ export function sidebarRowsInputs(
     host.sessionOwnerFilterId,
     host.sessionInvolvingMeFilterActive,
     host.sessionDataContext?.gateway.snapshot.selfUser,
+    stableSelection ? null : navigationState.visibleSessionRows[0],
+    stableSelection ? null : navigationState.visibleSessionRows.at(-1),
   ];
 }
 
@@ -299,6 +372,8 @@ export function memoizedSidebarHome(
       agentId,
       result,
       navigationState,
+      host.sidebarEntries,
+      host.gatewayPinTime,
       host.sessionOwnerFilterId,
       host.sessionInvolvingMeFilterActive,
       host.sessionDataContext?.gateway.snapshot.selfUser,

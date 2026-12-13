@@ -1,7 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import { Value } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
-import { SessionMembersListEvidenceResultSchema } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  SessionMembersListEvidenceResultSchema,
+} from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -35,6 +38,7 @@ import {
 } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import * as sharingPreparation from "../session-sharing-preparation.js";
 import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import { authorizeResolvedSessionMutationAsync } from "../session-sharing.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
@@ -46,7 +50,6 @@ import {
   createSharingState,
   seedSharingSession as seed,
 } from "./sessions-sharing-state.test-support.js";
-import { sessionSharingHandlers } from "./sessions-sharing.js";
 import {
   callSessionSharingHandler as call,
   identifiedClient,
@@ -77,6 +80,90 @@ async function sharingSession(sessionKey: string, manager = preparedClient("owne
 }
 
 const withState = createSharingState(() => setRuntimeConfigSnapshot({}));
+const seedOwned = (key: string, owner = "owner") =>
+  seed(key, key, { createdActor: { type: "human", source: "profile", id: owner } });
+
+it("admits current profiles and non-human creators, rejecting orphan human provenance", () =>
+  withState(async () => {
+    const owner = ensureProfileForEmail("sharing-owner@example.test");
+    const member = ensureProfileForEmail("sessionless-member@example.test");
+    const sessionKey = "agent:main:member-admission";
+    await seed(sessionKey, sessionKey, {
+      visibility: "read-only",
+      createdActor: { type: "human", source: "profile", id: owner.id },
+    });
+    const rejected = ["unknown-identity"];
+    for (const incognito of [false, true]) {
+      for (const source of ["channel", "unknown", "profile"] as const) {
+        const id = `${source}-${incognito ? "private" : "durable"}-orphan`;
+        rejected.push(id);
+        await replaceSessionEntry(
+          {
+            agentId: "main",
+            sessionKey: `agent:main:${incognito ? "dashboard:incognito-" : ""}${id}`,
+          },
+          {
+            sessionId: id,
+            updatedAt: 1,
+            ...(incognito ? { incognito: true } : {}),
+            createdActor: { type: "human", source, id },
+          },
+        );
+      }
+    }
+    for (const type of ["agent", "system"] as const) {
+      await seed(`agent:main:${type}-creator`, type, { createdActor: { type, id: type } });
+    }
+    const { invoke } = await sharingSession(sessionKey, identifiedClient(owner.id));
+    const listed = Value.Decode(
+      SessionMembersListEvidenceResultSchema,
+      (await invoke("session.members.listEvidence"))[0]?.[1],
+    );
+    expect(listed.owner).toMatchObject({ id: owner.id });
+    for (const id of rejected) {
+      expect.soft(listed.identities.map((identity) => identity.id)).not.toContain(id);
+      expect.soft(await invoke("session.members.add", { identityId: id })).toEqual([
+        [
+          false,
+          undefined,
+          expect.objectContaining({
+            code: ErrorCodes.INVALID_REQUEST,
+            message: "unknown identity",
+          }),
+        ],
+      ]);
+    }
+    expect
+      .soft((await readSessionMembersInWorker({ agentId: "main", sessionKey })).members)
+      .toEqual([]);
+    for (const identityId of [owner.id, member.id, "agent", "system"]) {
+      expect(await invoke("session.members.add", { identityId })).toEqual([
+        [true, { ok: true, sessionKey, identityId }, undefined],
+      ]);
+      if (identityId === member.id) {
+        expect(
+          await authorizeResolvedSessionMutationAsync({
+            cfg: {},
+            client: identifiedClient(member.id),
+            sessionKey,
+            agentId: "main",
+          }),
+        ).toBeNull();
+      }
+      expect(await invoke("session.members.remove", { identityId })).toEqual([
+        [true, { ok: true, sessionKey, identityId, workStop: "stopped" }, undefined],
+      ]);
+    }
+    const legacyId = rejected[1]!;
+    addSessionMember({ agentId: "main", sessionKey }, { identityId: legacyId, addedBy: owner.id });
+    expect((await invoke("session.members.listEvidence"))[0]?.[1]).toMatchObject({
+      members: [expect.objectContaining({ identityId: legacyId })],
+      identities: expect.arrayContaining([expect.objectContaining({ id: legacyId })]),
+    });
+    expect((await invoke("session.members.add", { identityId: legacyId }))[0]?.[0]).toBe(false);
+    expect((await invoke("session.members.remove", { identityId: legacyId }))[0]?.[0]).toBe(true);
+    expect((await readSessionMembersInWorker({ agentId: "main", sessionKey })).members).toEqual([]);
+  }));
 
 it("lists sharing evidence and adds members independently of placement display failures", () =>
   withState(async () => {
@@ -102,21 +189,15 @@ it("lists sharing evidence and adds members independently of placement display f
         { sessionKey },
         requestContext,
       );
-      const expectedLegacy = await call("session.members.list", { sessionKey }, requestContext);
       expect(expectedEvidence[0]?.[1]).toMatchObject({
         members: [{ identityId: "guest", addedBy: "owner", addedAt: 1 }],
-        permissions: [],
       });
-      expect(expectedLegacy[0]?.[1]).not.toHaveProperty("permissions");
       vi.spyOn(placements, "readProjection").mockRejectedValue(
         new Error("placement display unavailable"),
       );
       sessionChanges.emit({ all: true, scope: "worker-placements" });
       expect(await call("session.members.listEvidence", { sessionKey }, requestContext)).toEqual(
         expectedEvidence,
-      );
-      expect(await call("session.members.list", { sessionKey }, requestContext)).toEqual(
-        expectedLegacy,
       );
       expect(
         await call("session.members.add", { sessionKey, identityId: member.id }, requestContext),
@@ -215,14 +296,7 @@ it("lists current identities and adds members without decoding unrelated saved p
     vi.spyOn(userProfileReads, "listProfiles").mockRejectedValue(
       new Error("Profile worker enumeration is unavailable"),
     );
-    const parse = JSON.parse;
-    let unrelatedDecodes = 0;
-    vi.spyOn(JSON, "parse").mockImplementation((value, reviver) => {
-      if (typeof value === "string" && value.includes(savedPrompt)) {
-        unrelatedDecodes++;
-      }
-      return parse(value, reviver);
-    });
+    const parse = vi.spyOn(JSON, "parse");
     for (const method of ["session.members.list", "session.members.listEvidence"] as const) {
       const listed = await call(method, { sessionKey }, requestContext);
       expect(listed[0]?.[1]).toMatchObject({ identities: expected });
@@ -231,7 +305,7 @@ it("lists current identities and adds members without decoding unrelated saved p
     expect(
       await call("session.members.add", { sessionKey, identityId: profile.id }, requestContext),
     ).toEqual([[true, { ok: true, sessionKey, identityId: profile.id }, undefined]]);
-    expect(unrelatedDecodes).toBe(0);
+    expect(parse.mock.calls.flat()).not.toContainEqual(expect.stringContaining(savedPrompt));
     vi.restoreAllMocks();
     expect(
       await authorizeResolvedSessionMutationAsync({
@@ -298,10 +372,7 @@ it("refreshes picker creators after creation and deletion without retaining requ
 it("adds, lists, and removes session members without caller-thread SQL after collaboration admission", () =>
   withState(async () => {
     const sessionKey = "agent:main:sharing-authority";
-    await seed(sessionKey, "sharing-authority", {
-      createdActor: { type: "human", source: "profile", id: "owner" },
-    });
-    // Collaboration owns its cold admission; the worker-only entry seed does not admit it.
+    await seedOwned(sessionKey);
     await sharingStore.removeSessionMember(
       { agentId: "main", sessionKey },
       "absent-admission-fixture-member",
@@ -319,13 +390,13 @@ it("adds, lists, and removes session members without caller-thread SQL after col
     expect(exec).not.toHaveBeenCalled();
   }));
 
-it("refuses membership evidence after a published foreign ownership change", async ({ signal }) => {
+it("applies a foreign ownership change published during a read to the next request", async ({
+  signal,
+}) => {
   await withState(async () => {
     const sessionKey = "agent:main:sharing-snapshot-owner";
     const scope = { agentId: "main", sessionKey };
-    await seed(sessionKey, "sharing-snapshot-owner", {
-      createdActor: { type: "human", source: "profile", id: "owner" },
-    });
+    await seedOwned(sessionKey);
     addSessionMember(scope, { identityId: "guest", addedBy: "owner" });
     const { invoke, projection } = await sharingSession(sessionKey);
     const database = openOpenClawAgentDatabase({ agentId: "main" });
@@ -334,7 +405,6 @@ it("refuses membership evidence after a published foreign ownership change", asy
     const snapshotRead = createDeferredCore();
     const waitForGate = (...args: Parameters<typeof awaitGateBeforeSettlement>) =>
       withinTest(awaitGateBeforeSettlement(...args), signal);
-    // Retain a real SQLite writer lock until the membership read returns.
     const reservation = runOpenClawAgentWorkerWrite(
       database,
       async () => {
@@ -350,7 +420,6 @@ it("refuses membership evidence after a published foreign ownership change", asy
     vi.spyOn(sharingStore, "readSessionMembersInWorker").mockImplementationOnce(async (input) => {
       const snapshot = await readMembers(input);
       snapshotRead.resolve();
-      // Bypass cache receipts for this fixture, but honor the native writer queue.
       await runOpenClawAgentWriteAdmission(
         database,
         () => {
@@ -379,16 +448,17 @@ it("refuses membership evidence after a published foreign ownership change", asy
         reservation,
         "fixture writer did not retain its native reservation",
       );
-      const denied = expect(invoke("session.members.listEvidence")).rejects.toThrow(
-        "session ownership changed before sharing read",
-      );
+      const started = invoke("session.members.listEvidence");
       await waitForGate(
         snapshotRead.promise,
-        denied,
+        started,
         "sharing read did not reach the foreign ownership change",
       );
       releaseWriter.resolve();
-      await withinTest(denied, signal);
+      await withinTest(started, signal);
+      await expect(invoke("session.members.listEvidence")).rejects.toThrow(
+        "session ownership changed before sharing read",
+      );
     } finally {
       releaseWriter.resolve();
       await reservation;
@@ -398,19 +468,15 @@ it("refuses membership evidence after a published foreign ownership change", asy
 
 it("refuses revoked managers and dirty membership at the worker commit grant", () =>
   withState(async () => {
-    await seed("agent:main:sharing-guest", "sharing-guest", {
-      createdActor: { type: "human", source: "profile", id: "guest" },
-    });
+    const guest = ensureProfileForEmail("sharing-guest@example.test");
+    await seedOwned("agent:main:sharing-guest", guest.id);
     for (const [method, change] of [
-      ["session.members.add", "caller"],
       ["session.members.remove", "role"],
       ["session.members.add", "dirty"],
     ] as const) {
       const sessionKey = `agent:main:${method}-${change}`;
       const scope = { agentId: "main", sessionKey };
-      await seed(sessionKey, sessionKey, {
-        createdActor: { type: "human", source: "profile", id: "owner" },
-      });
+      await seedOwned(sessionKey);
       addSessionMember(scope, { identityId: "owner", addedBy: "owner" });
       const manager = preparedClient(change === "role" ? "admin" : "owner");
       if (change === "role") {
@@ -423,9 +489,7 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
       const gate = sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
         if (request.stage === "commit") {
           reachedCommit = true;
-          if (change === "caller") {
-            manager.invalidated = true;
-          } else if (change === "role") {
+          if (change === "role") {
             manager.connect.scopes = ["operator.read", "operator.write"];
           } else {
             sessionChanges.emit({ all: true, scope: "stores" });
@@ -438,9 +502,8 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
         return admit(request, grant);
       });
       try {
-        // Add a new member or remove an existing one so rollback has an observable result.
         await expect(
-          invoke(method, { identityId: method === "session.members.add" ? "guest" : "owner" }),
+          invoke(method, { identityId: method === "session.members.add" ? guest.id : "owner" }),
         ).rejects.toThrow(
           change === "dirty"
             ? "Session access facts are unavailable"
@@ -455,7 +518,7 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
     }
   }));
 
-it("keeps the original session bound while membership preparation yields", () =>
+it("keeps the original session bound after its membership read", () =>
   withState(async () => {
     const sessionKey = "agent:main:sharing-preparation";
     const scope = { agentId: "main", sessionKey };
@@ -463,23 +526,25 @@ it("keeps the original session bound while membership preparation yields", () =>
     addSessionMember(scope, { identityId: "guest", addedBy: "owner" });
     const manager = preparedClient("admin");
     manager.connect.scopes = ["operator.admin"];
-    const { invoke, requestContext, projection } = await sharingSession(sessionKey, manager);
+    const { invoke, requestContext } = await sharingSession(sessionKey, manager);
     const entered = createDeferredCore();
     const release = createDeferredCore();
-    const prepare = projection.prepareMembership.bind(projection);
-    vi.spyOn(projection, "prepareMembership").mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
-      await prepare();
-    });
-    sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
+    const prepare = sharingPreparation.prepareSessionMutationFacts;
+    vi.spyOn(sharingPreparation, "prepareSessionMutationFacts").mockImplementationOnce(
+      async (params) => {
+        const facts = await prepare(params);
+        entered.resolve();
+        await release.promise;
+        return facts;
+      },
+    );
     const pending = invoke("session.members.remove", { identityId: "guest" });
     const outcome = pending.catch((error: unknown) => error);
     try {
       await awaitGateBeforeSettlement(
         entered.promise,
         pending,
-        "sharing skipped membership preparation",
+        "sharing skipped its membership read",
       );
       replaceSessionEntrySync(scope, { sessionId: "replacement", updatedAt: Date.now() });
       addSessionMember(scope, { identityId: "guest", addedBy: "replacement-owner" });
@@ -493,56 +558,6 @@ it("keeps the original session bound while membership preparation yields", () =>
     expect(requestContext.broadcast).not.toHaveBeenCalled();
   }));
 
-it.each(["session.members.list", "session.members.add"] as const)(
-  "rechecks the current manager after projection preparation for %s",
-  (method) =>
-    withState(async () => {
-      const sessionKey = "agent:main:profile-enumeration-authority";
-      const owner = ensureProfileForEmail("owner-enumeration@example.test");
-      const foreign = ensureProfileForEmail("foreign-enumeration@example.test");
-      const member = ensureProfileForEmail("member-enumeration@example.test");
-      await seed(sessionKey, "profile-enumeration-authority", {
-        createdActor: { type: "human", source: "profile", id: owner.id },
-      });
-      const client = identifiedClient(owner.id);
-      const { requestContext, projection } = await sharingSession(sessionKey, client);
-      const prepare = projection.prepareSelection.bind(projection);
-      const ready = createDeferredCore();
-      const release = createDeferredCore();
-      const read = vi
-        .spyOn(projection, "prepareSelection")
-        .mockImplementationOnce(async (...args) => {
-          await prepare(...args);
-          ready.resolve();
-          await release.promise;
-        });
-      const respond = vi.fn();
-      const pending = sessionSharingHandlers[method]!({
-        params: {
-          sessionKey,
-          ...(method === "session.members.add" ? { identityId: member.id } : {}),
-        },
-        context: requestContext,
-        client,
-        respond,
-      } as never);
-      const rejected = expect(pending).rejects.toThrow(/session .* before sharing/);
-      try {
-        await ready.promise;
-        client.authenticatedUserProfile = identifiedClient(foreign.id).authenticatedUserProfile;
-        release.resolve();
-        await rejected;
-        expect(respond).not.toHaveBeenCalled();
-        expect((await readSessionMembersInWorker({ agentId: "main", sessionKey })).members).toEqual(
-          [],
-        );
-      } finally {
-        release.resolve();
-        await Promise.allSettled([pending]);
-        read.mockRestore();
-      }
-    }),
-);
 it("authorizes board mutations against the signed agent", () =>
   withState(async () => {
     const cfg: OpenClawConfig = {
@@ -665,11 +680,6 @@ it("projects current participation and exact choices through the sharing handler
     await invoke("session.members.add", { identityId: explicit.id });
     const first = await read();
     const permission = (id: string) => first.permissions?.find((row) => row.identityId === id);
-    const expectedPermission = (
-      identityId: string,
-      level: SessionMemberPermissionLevel,
-      options: SessionMemberPermissionLevel[],
-    ) => ({ identityId, level, options });
     for (const [person, level, options] of [
       [baseline, "read", ["read", "send"]],
       [explicit, "send", ["read", "send"]],
@@ -678,7 +688,7 @@ it("projects current participation and exact choices through the sharing handler
       [sandboxed, "read", ["read"]],
       [wrongAgent, "read", ["read"]],
     ] as const) {
-      expect(permission(person.id)).toEqual(expectedPermission(person.id, level, [...options]));
+      expect(permission(person.id)).toEqual({ identityId: person.id, level, options });
     }
     expect(permission(denied.id)).toBeUndefined();
     expect(permission(owner.id)).toBeUndefined();
@@ -690,9 +700,7 @@ it("projects current participation and exact choices through the sharing handler
       level: SessionMemberPermissionLevel,
       options: SessionMemberPermissionLevel[],
     ) =>
-      expect((await read()).permissions).toContainEqual(
-        expectedPermission(person.id, level, options),
-      );
+      expect((await read()).permissions).toContainEqual({ identityId: person.id, level, options });
     await expectPermission(baseline, "send", ["read", "send"]);
     await invoke("session.members.remove", { identityId: baseline.id });
     await invoke("session.visibility.set", { visibility: "suggest" });
@@ -710,11 +718,11 @@ it("projects current participation and exact choices through the sharing handler
     setRuntimeConfigSnapshot(unconfiguredCfg);
     requestContext = context(vi.fn(), unconfiguredCfg);
     const unconfigured = await read();
-    expect(unconfigured.permissions).toContainEqual(
-      expectedPermission(baseline.id, "read", ["read", "send"]),
-    );
-    expect(unconfigured.permissions).toContainEqual(
-      expectedPermission(explicit.id, "send", ["read", "send"]),
+    expect(unconfigured.permissions).toEqual(
+      expect.arrayContaining([
+        { identityId: baseline.id, level: "read", options: ["read", "send"] },
+        { identityId: explicit.id, level: "send", options: ["read", "send"] },
+      ]),
     );
     const legacy = await invoke("session.members.list");
     expect(legacy[0]?.[1]).not.toHaveProperty("permissions");

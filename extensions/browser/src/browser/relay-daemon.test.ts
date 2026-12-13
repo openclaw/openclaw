@@ -1,10 +1,15 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { withServer } from "openclaw/plugin-sdk/test-env";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
+import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v2.js";
+import { authenticateExtension } from "./extension-relay/relay-http.test-support.js";
 import { runExtensionRelayDaemon } from "./relay-daemon.js";
 
 const TOKEN = relayTestKey(1);
@@ -25,6 +30,80 @@ async function stageRelaySecret(token: string | null = TOKEN): Promise<void> {
     });
   }
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+}
+
+async function isPortServed(port: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+async function relayVersionStatus(port: number): Promise<number> {
+  const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+    headers: { Authorization: `Bearer ${TOKEN}` },
+  });
+  await response.body?.cancel();
+  return response.status;
+}
+
+async function connectExtension(port: number): Promise<WebSocket> {
+  const extension = new WebSocket(
+    `ws://127.0.0.1:${port}/extension`,
+    BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
+    { origin: "chrome-extension://relay-daemon-test" },
+  );
+  try {
+    await once(extension, "open");
+    await authenticateExtension(extension, TOKEN);
+    extension.on("message", (frame) => {
+      if ((JSON.parse(rawDataToString(frame)) as { type?: string }).type === "ping") {
+        extension.send(JSON.stringify({ type: "pong" }));
+      }
+    });
+    extension.send(
+      JSON.stringify({
+        type: "hello",
+        browserVersion: "Chrome/test",
+        userAgent: "relay-daemon-test",
+        extensionVersion: "2",
+        tabs: [],
+      }),
+    );
+    await vi.waitFor(async () => expect(await relayVersionStatus(port)).toBe(200));
+    return extension;
+  } catch (error) {
+    extension.terminate();
+    throw error;
+  }
+}
+
+async function startInstalledDaemonWithExtension() {
+  await stageRelaySecret();
+  const installationPath = path.join(
+    tempStateDirs.make("openclaw-relay-install-"),
+    "relay-daemon-entry.js",
+  );
+  await fs.writeFile(installationPath, "// installation A\n");
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const run = await runExtensionRelayDaemon({
+    port: 0,
+    allowLegacyAuth: true,
+    installationPath,
+  });
+  const port = run.port ?? 0;
+  try {
+    const extension = await connectExtension(port);
+    return { run, port, extension, installationPath };
+  } catch (error) {
+    run.stop();
+    await run.done;
+    throw error;
+  }
 }
 
 it.each([
@@ -67,16 +146,62 @@ it("serves the relay until the idle grace elapses with no peers", async () => {
   await stageRelaySecret();
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const run = await runExtensionRelayDaemon({ port: 0 });
-  expect(run.port).toBeGreaterThan(0);
-  const served = await new Promise<boolean>((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port: run.port ?? 0 });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("error", () => resolve(false));
-  });
-  expect(served).toBe(true);
-  await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-  await expect(run.done).resolves.toBe("idle");
+  try {
+    expect(run.port).toBeGreaterThan(0);
+    await expect(isPortServed(run.port ?? 0)).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    await expect(run.done).resolves.toBe("idle");
+  } finally {
+    run.stop();
+    await run.done;
+  }
+});
+
+it.each([
+  [
+    "replaced in place",
+    async (file: string) => {
+      await fs.writeFile(`${file}.next`, "// installation B\n");
+      await fs.rename(`${file}.next`, file);
+    },
+  ],
+  [
+    "rewritten in place",
+    async (file: string) => {
+      await fs.writeFile(file, "// installation B, rewritten over A\n");
+    },
+  ],
+  ["removed", async (file: string) => await fs.rm(file)],
+])(
+  "retires with a connected extension once its installation is %s",
+  async (_label, retireInstallation) => {
+    const { run, port, extension, installationPath } = await startInstalledDaemonWithExtension();
+    const extensionClosed = once(extension, "close");
+    try {
+      await retireInstallation(installationPath);
+      await vi.advanceTimersByTimeAsync(30 * 1000);
+      await vi.waitFor(async () => expect(await isPortServed(port)).toBe(false));
+      await expect(run.done).resolves.toBe("superseded");
+      await extensionClosed;
+    } finally {
+      extension.terminate();
+      run.stop();
+      await run.done;
+    }
+  },
+);
+
+it("keeps serving a connected extension while its installation is unchanged", async () => {
+  const { run, port, extension } = await startInstalledDaemonWithExtension();
+  try {
+    await vi.advanceTimersByTimeAsync(30 * 1000);
+    await expect(relayVersionStatus(port)).resolves.toBe(200);
+    expect(extension.readyState).toBe(WebSocket.OPEN);
+    run.stop();
+    await expect(run.done).resolves.toBe("stopped");
+  } finally {
+    extension.terminate();
+    run.stop();
+    await run.done;
+  }
 });

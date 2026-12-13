@@ -46,6 +46,28 @@ describe("chunkDiscordText", () => {
     expect(chunks.join("")).toBe(text);
   });
 
+  it("splits paragraphs at Discord's limit in newline mode when maxChars is higher", () => {
+    const paragraph = "a".repeat(1200);
+    const chunks = split(
+      `${paragraph}\n\n${paragraph}`,
+      { chunkMode: "newline", maxChars: 2500 },
+      2000,
+    );
+    expect(chunks.map((chunk) => chunk.trim())).toEqual([paragraph, paragraph]);
+  });
+
+  it("treats a CRLF line boundary like an LF boundary", () => {
+    const lf = "hello world\n".repeat(500);
+    const crlf = lf.replaceAll("\n", "\r\n");
+    const lfChunks = split(lf);
+    const crlfChunks = split(crlf);
+
+    expect(crlfChunks.length).toBe(lfChunks.length);
+    expect(crlfChunks.map((chunk) => chunk.replaceAll("\r\n", "\n"))).toEqual(lfChunks);
+    expect(crlfChunks.every((chunk) => !chunk.endsWith("\r"))).toBe(true);
+    expect(crlfChunks.every((chunk) => !/^[\r\n]/u.test(chunk))).toBe(true);
+  });
+
   it("keeps closed fenced code blocks balanced across chunks", () => {
     const body = Array.from({ length: 30 }, (_, i) => `console.log(${i});`).join("\n");
     const text = `Here is code:\n\n\`\`\`js\n${body}\n\`\`\`\n\nDone.`;
@@ -62,7 +84,6 @@ describe("chunkDiscordText", () => {
   });
 
   it("keeps chunks within maxChars when a closing fence line carries trailing text", () => {
-    // Reserve closing-fence space even when the closing line has a long tail.
     for (let pad = 1990; pad <= 2000; pad++) {
       const text = "hi\n```lang\n```" + "z".repeat(pad);
       split(text, { maxChars: 2000, maxLines: 100 });
@@ -94,7 +115,6 @@ describe("chunkDiscordText", () => {
   it("keeps a family emoji whole when the inline-code retry cut lands inside its ZWJ sequence", () => {
     const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
     const cap = 2000;
-    // Reopening backticks must step back over the whole cluster, not just a surrogate pair.
     const text = `\`${"a".repeat(cap - 12)}${family}${"Z".repeat(300)}\``;
     const chunks = split(text, { maxChars: cap, maxLines: 50 });
 

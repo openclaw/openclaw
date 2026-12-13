@@ -6,6 +6,12 @@ import {
 import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { onGatewayWorkMetrics } from "../infra/gateway-work-metrics.js";
+import { onGatewayWsMetrics } from "../infra/gateway-ws-metrics.js";
+import {
+  getOutboundHttpBodyMetrics,
+  observeOutboundHttpBodies,
+} from "../infra/net/outbound-http-body-metrics.js";
+import { readTurnObjectCensus } from "../infra/turn-object-census.js";
 import { onWorkerRequestMetrics } from "../infra/worker-request-diagnostics.js";
 import {
   recordDiagnosticExporterHealth,
@@ -13,6 +19,7 @@ import {
 } from "../logging/diagnostic-stability.js";
 import { resolveRuntimeServiceBuildId } from "../version.js";
 import type { PluginRuntimeCapabilityLease } from "./capability-lease.js";
+import { onPluginMetrics } from "./plugin-metrics.js";
 import type { OpenClawPluginServiceContext } from "./plugin-registration.types.js";
 import type { PluginServiceRegistration } from "./registry-types.js";
 
@@ -37,6 +44,17 @@ export function createPluginServiceDiagnostics(
   }
   const isOtelExporter = entry.id === "diagnostics-otel";
   return {
+    ...(!isOtelExporter && {
+      readTurnObjectCensus: () => {
+        lease.assertActive("turn object census");
+        return readTurnObjectCensus();
+      },
+      collectOutboundHttpBodyMetrics: () => {
+        lease.assertActive("outbound HTTP body metrics");
+        const stop = lease.retain(observeOutboundHttpBodies());
+        return { read: getOutboundHttpBodyMetrics, stop };
+      },
+    }),
     getRuntimeIdentity: () => {
       lease.assertActive("runtime diagnostic identity");
       const buildId = resolveRuntimeServiceBuildId();
@@ -53,9 +71,17 @@ export function createPluginServiceDiagnostics(
       lease.assertActive("gateway work metrics listener");
       return lease.retain(onGatewayWorkMetrics(listener));
     },
+    onGatewayWsMetrics: (listener) => {
+      lease.assertActive("gateway WebSocket metrics listener");
+      return lease.retain(onGatewayWsMetrics(listener));
+    },
     onWorkerRequestMetrics: (listener) => {
       lease.assertActive("worker request metrics listener");
       return lease.retain(onWorkerRequestMetrics(listener));
+    },
+    onPluginMetrics: (listener) => {
+      lease.assertActive("plugin metrics listener");
+      return lease.retain(onPluginMetrics(listener));
     },
     onEvent: (listener, filter, options) => {
       lease.assertActive("internal diagnostic listener");

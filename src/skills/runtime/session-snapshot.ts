@@ -14,10 +14,10 @@ import { isWorkspaceSkillReadPath, resolveSkillReadPath } from "../workspace-ski
 import { getSkillsSnapshotVersion, shouldRefreshSnapshotForVersion } from "./refresh-state.js";
 import { ensureSkillsWatcher } from "./refresh.js";
 import { prepareRemoteSkillConnections } from "./remote-skills.js";
+import { prepareSkillReadIndex } from "./skill-read-index.js";
 import { recordSkillRootsExecutionFileHost } from "./skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "./snapshot-config-fingerprint.js";
 
-// Completed projections are reusable only for the same persisted selection.
 const skillSnapshotCache = new Map<string, SkillSnapshot>();
 const pendingSkillSnapshots = new Map<
   string,
@@ -28,7 +28,6 @@ const pendingSkillSnapshots = new Map<
 >();
 const SKILL_SNAPSHOT_CACHE_MAX = 10;
 
-/** Inputs that make a resolved skill snapshot reusable within a process. */
 type ReusableSkillSnapshotParams = {
   librarySelections?: SkillSnapshot["librarySelections"];
   workspaceDir: string;
@@ -75,7 +74,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
   const versionBeforePreparation = getSkillsSnapshotVersion(watcherWorkspaceDir);
   await prepareRemoteSkillConnections();
   params.assertCurrent?.();
-  // A caller's explicit version predates any source changes while authority was preparing.
   const requestedSnapshotVersion =
     getSkillsSnapshotVersion(watcherWorkspaceDir) === versionBeforePreparation
       ? params.snapshotVersion
@@ -137,29 +135,29 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     };
   }
   const retainedSnapshot = shouldRefresh ? undefined : params.existingSnapshot;
-  const catalog = parseSkillsPromptCatalog(retainedSnapshot?.prompt ?? "");
-  const matchesSnapshotSkill = (skill: Skill) =>
-    !retainedSnapshot ||
-    retainedSnapshot.skills.some((saved) => {
-      if (saved.name !== skill.name) {
-        return false;
-      }
-      const source =
-        saved.source ??
-        (saved.gatewayFilePath
-          ? { filePath: saved.gatewayFilePath, fileHost: "gateway" }
-          : undefined);
-      if (source) {
-        return source.filePath === skill.filePath && source.fileHost === skill.fileHost;
-      }
-      const location = resolveSkillReadPath(compactPromptSkills([skill], params)[0]!);
-      return (
-        skill.fileHost === undefined &&
-        !isWorkspaceSkillReadPath(location) &&
-        catalog.some((entry) => entry.name === saved.name && entry.location === location)
-      );
-    });
   const buildSnapshot = async (assertCurrent: () => void) => {
+    const catalog = parseSkillsPromptCatalog(retainedSnapshot?.prompt ?? "");
+    const matchesSnapshotSkill = (skill: Skill) =>
+      !retainedSnapshot ||
+      retainedSnapshot.skills.some((saved) => {
+        if (saved.name !== skill.name) {
+          return false;
+        }
+        const source =
+          saved.source ??
+          (saved.gatewayFilePath
+            ? { filePath: saved.gatewayFilePath, fileHost: "gateway" }
+            : undefined);
+        if (source) {
+          return source.filePath === skill.filePath && source.fileHost === skill.fileHost;
+        }
+        const location = resolveSkillReadPath(compactPromptSkills([skill])[0]!);
+        return (
+          skill.fileHost === undefined &&
+          !isWorkspaceSkillReadPath(location) &&
+          catalog.some((entry) => entry.name === saved.name && entry.location === location)
+        );
+      });
     const snapshot = await buildSkillSnapshot(normalizedRoots.agentWorkspaceDir, {
       executionWorkspaceDir: normalizedRoots.executionWorkspaceDir,
       executionWorkspaceFileHost: normalizedRoots.executionWorkspaceFileHost,
@@ -176,11 +174,22 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       snapshotVersion,
       matchesSnapshotSkill: retainedSnapshot ? matchesSnapshotSkill : undefined,
     });
-    return {
-      ...snapshot,
+    if (retainedSnapshot) {
+      const discoverySkills = snapshot.discoverySkills ?? snapshot.resolvedSkills ?? [];
+      const hydrated = {
+        ...retainedSnapshot,
+        resolvedSkills: catalog.flatMap(({ name }) =>
+          discoverySkills.filter((skill) => skill.name === name),
+        ),
+        discoverySkills,
+      };
+      prepareSkillReadIndex(hydrated);
+      return hydrated;
+    }
+    return Object.assign(snapshot, {
       ...(skillRoots ? { skillRoots } : {}),
       ...(librarySelections ? { librarySelections } : {}),
-    };
+    });
   };
 
   const cachedRebuild = async () => {
@@ -194,8 +203,7 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       params.agentId,
       eligibility,
       fingerprintSkillSnapshotConfig(params.config),
-      retainedSnapshot?.skills,
-      catalog,
+      retainedSnapshot,
     ]);
     const cachedSnapshot = skillSnapshotCache.get(snapshotCacheKey);
     if (cachedSnapshot && retainedSnapshot) {
@@ -221,10 +229,11 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       };
       const promise = buildSnapshot(assertLiveWaiter).then((snapshot) => {
         assertLiveWaiter();
-        // Mid-build catalog changes are picked up by the next request's revision key.
-        skillSnapshotCache.set(snapshotCacheKey, snapshot);
+        const sharedSnapshot =
+          cachedSnapshot && isDeepStrictEqual(cachedSnapshot, snapshot) ? cachedSnapshot : snapshot;
+        skillSnapshotCache.set(snapshotCacheKey, sharedSnapshot);
         pruneMapToMaxSize(skillSnapshotCache, SKILL_SNAPSHOT_CACHE_MAX);
-        return snapshot;
+        return sharedSnapshot;
       });
       pending = { promise, waiters };
       pendingSkillSnapshots.set(snapshotCacheKey, pending);
@@ -237,7 +246,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       return snapshot;
     } catch (error) {
       assertCurrent();
-      // An abandoned build must drain before a new live caller starts its replacement.
       if (pending.waiters.size === 0) {
         return undefined;
       }
@@ -250,27 +258,12 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     }
   };
 
-  const rebuilt = await cachedRebuild();
-  let snapshot = rebuilt;
-  if (rebuilt && retainedSnapshot) {
-    const discoverySkills = (rebuilt.discoverySkills ?? rebuilt.resolvedSkills ?? []).filter(
-      matchesSnapshotSkill,
-    );
-    snapshot = {
-      ...retainedSnapshot,
-      resolvedSkills: catalog.flatMap(({ name }) =>
-        discoverySkills.filter((skill) => skill.name === name),
-      ),
-      discoverySkills,
-    };
-  }
+  const snapshot = await cachedRebuild();
   if (!snapshot) {
     const currentVersion = getSkillsSnapshotVersion(watcherWorkspaceDir);
     return resolveReusableWorkspaceSkillSnapshot({
       ...params,
-      // Capacity fallback invalidates on reconciliation; retry only the prepared source work.
       watch: false,
-      // An explicit version describes the original request, never a later rebuilt source tree.
       snapshotVersion: currentVersion,
     });
   }

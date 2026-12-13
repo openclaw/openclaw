@@ -6,6 +6,7 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { CronStreamMutationAdmissionFacts } from "../store/runtime-worker.types.js";
@@ -15,7 +16,6 @@ import {
 } from "../stream-exec-authority.js";
 import type { CronAddOptions } from "./state.js";
 
-/** Revalidate captured creator sessions at commit; only stream callers supply exec policy. */
 export function prepareCronStreamMutationAdmission(params: {
   context: OpenClawStateWorkerContext;
   authority: Pick<CronAddOptions, "execPolicy" | "sessionEntryCurrent" | "streamExecApproval">;
@@ -43,7 +43,6 @@ export function prepareCronStreamMutationAdmission(params: {
         // SAFETY: the private native request is produced only by the cron job mutation owner.
         const facts = request.facts as CronStreamMutationAdmissionFacts;
         mutation = facts.mutation;
-        // A transaction-proven unchanged declaration needs no new execution consent.
         if (!facts.unchangedDeclaration) {
           const approvedPolicyKey =
             approval?.binding === cronStreamExecApprovalBinding(mutation)
@@ -72,6 +71,26 @@ export function prepareCronStreamMutationAdmission(params: {
         context.admission.databasePath,
         ...(authority.sessionEntryCurrent ? [authority.sessionEntryCurrent.source.path] : []),
       ],
+      undefined,
+      approval?.revalidateExecution
+        ? async (nativeRequest) => {
+            const request = assertSessionEntryCurrentAdmission(
+              nativeRequest,
+              authority.sessionEntryCurrent,
+            );
+            if (
+              isRecord(request.facts) &&
+              isRecord(request.facts.mutation) &&
+              !request.facts.unchangedDeclaration &&
+              approval.binding ===
+                // SAFETY: the private native request is produced only by the cron job mutation owner.
+                cronStreamExecApprovalBinding(request.facts.mutation as CronStreamExecMutation)
+            ) {
+              approval.consumption.assertCurrent();
+              await approval.revalidateExecution?.();
+            }
+          }
+        : undefined,
     )(operation);
     const publication = operatorApprovalPublication.begin({
       identity: context.admission.identity.key,
@@ -85,15 +104,10 @@ export function prepareCronStreamMutationAdmission(params: {
         approval.consumption.markCommitted(facts.consumedStreamApproval as OperatorApprovalRecord);
       }
     });
-    const finish = admission.finish.bind(admission);
-    admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        const confirmed = admission.settlement?.kind === "completed";
-        publication.finish(confirmed, confirmed && !admission.committed && !commitAdmitted);
-      }
-    };
+    observeSqliteWorkerAdmissionFinish(admission, () => {
+      const confirmed = admission.settlement?.kind === "completed";
+      publication.finish(confirmed, confirmed && !admission.committed && !commitAdmitted);
+    });
     return retained;
   };
   return { createAdmission, mutation: () => mutation };

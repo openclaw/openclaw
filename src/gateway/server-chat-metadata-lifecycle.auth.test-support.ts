@@ -1,4 +1,5 @@
 import { getPreparedModelRuntimeMocks } from "../agents/prepared-model-runtime.test-harness.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const mocks = getPreparedModelRuntimeMocks();
 
@@ -9,12 +10,9 @@ export const model = {
   api: "openai-chatgpt-responses" as const,
 };
 export function configureAuthFixture(
-  kind: "secret-ref" | "external-oauth" | "unresolved-secret-ref",
+  kind: "secret-ref" | "unresolved-secret-ref",
   catalogAuthRejected = false,
 ) {
-  if (kind === "external-oauth") {
-    return;
-  }
   const apiKeyModel = { ...model, api: "openai-responses" as const };
   mocks.buildPreparedModelCatalogSnapshot.mockResolvedValue({
     entries: [apiKeyModel],
@@ -60,6 +58,19 @@ export function configureHarnessOwnedUnresolvedAuth() {
         provider: "openai",
         keyRef: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
       },
+    },
+  };
+}
+
+export function createMetadataConfig(): OpenClawConfig {
+  return {
+    agents: {
+      defaults: {
+        model: { primary: "openai/gpt-5.4" },
+        models: { "openai/gpt-5.4": {} },
+        modelPolicy: { allow: ["openai/gpt-5.4"] },
+      },
+      entries: { main: {} },
     },
   };
 }

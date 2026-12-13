@@ -1,4 +1,3 @@
-/** Tests plugin-owned CLI backend resolution and runtime bindings. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type {
@@ -42,7 +41,7 @@ const runtimeArtifact: CliBackendRuntimeArtifactPolicy = {
   packageName: "@fixture/acme-cli",
   entrypoint: "command",
 };
-function createBackend(overrides: CliBackendOverrides = {}): CliBackendPlugin {
+function createBackend(overrides: CliBackendOverrides): CliBackendPlugin {
   const base = {
     id: "acme-cli",
     modelProvider: "acme",

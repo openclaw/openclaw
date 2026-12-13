@@ -29,6 +29,7 @@ import {
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
@@ -47,6 +48,7 @@ import {
 import { createWorkerEnvironmentService, type WorkerEnvironmentService } from "./service.js";
 import {
   createWorkerEnvironmentStore,
+  type WorkerEnvironmentRecord,
   type WorkerEnvironmentStore,
   type WorkerEnvironmentTransitionPatch,
 } from "./store.js";
@@ -81,6 +83,11 @@ export const DESKTOP: WorkerDesktopEndpoint = {
   ],
 };
 export const BUNDLE_HASH = "a".repeat(64);
+export const BOOTSTRAP_RECEIPT = {
+  bundleHash: BUNDLE_HASH,
+  openclawVersion: "2026.7.2",
+  protocolFeatures: [],
+};
 export const NODE_BOOTSTRAP: WorkerNodeEnrollment["nodeBootstrap"] = {
   url: `https://gateway.example.test/__openclaw__/worker-bootstrap/artifacts/${"b".repeat(64)}`,
   token: "t".repeat(43),
@@ -90,26 +97,19 @@ export const NODE_BOOTSTRAP: WorkerNodeEnrollment["nodeBootstrap"] = {
   enabledPluginIds: ["runtime-plugin"],
 };
 export const BUNDLE_ARTIFACT: Extract<WorkerInstallationArtifact, { install: "bundle" }> = {
-  install: "bundle",
-  bundleHash: BUNDLE_HASH,
-  openclawVersion: "2026.7.2",
+  ...BOOTSTRAP_RECEIPT,
   protocolFeatures: [],
+  install: "bundle",
   tarballBytes: 1,
   tarballSha256: "b".repeat(64),
   tarballPath: "/gateway/cache/worker-bundle.tgz",
 };
 export const NPM_ARTIFACT: WorkerInstallationArtifact = {
+  ...BOOTSTRAP_RECEIPT,
+  protocolFeatures: [],
   install: "npm",
-  bundleHash: BUNDLE_HASH,
-  openclawVersion: "2026.7.2",
   packageIntegrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
-  protocolFeatures: [],
   packageSpec: "openclaw@2026.7.2",
-};
-export const BOOTSTRAP_RECEIPT = {
-  bundleHash: BUNDLE_HASH,
-  openclawVersion: "2026.7.2",
-  protocolFeatures: [],
 };
 export const CREDENTIAL = ["worker", "credential", "fixture"].join("-");
 const LIVE_EVENT_ACK = { ok: true as const, result: { ackedSeq: 1 } };
@@ -140,6 +140,16 @@ export const testState = {} as {
   bootstrapWorker: WorkerEnvironmentServiceOptions["bootstrapWorker"];
 };
 
+async function openWorkerEnvironmentStore() {
+  testState.stateDb = openOpenClawStateDatabase({
+    env: { OPENCLAW_STATE_DIR: testState.root },
+  });
+  testState.store = await createWorkerEnvironmentStore({
+    database: testState.stateDb,
+    now: () => testState.nowMs,
+  });
+}
+
 export function setupWorkerEnvironmentServiceSuite(
   configureConfig?: (config: OpenClawConfig, root: string) => void,
 ) {
@@ -148,28 +158,17 @@ export function setupWorkerEnvironmentServiceSuite(
     testState.root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-service-"),
     );
-    testState.stateDb = openOpenClawStateDatabase({
-      env: { OPENCLAW_STATE_DIR: testState.root },
-    });
     testState.nowMs = 1_000;
     testState.providersEnabled = true;
-    testState.store = await createWorkerEnvironmentStore({
-      database: testState.stateDb,
-      now: () => testState.nowMs,
-    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", testState.root);
+    await openWorkerEnvironmentStore();
     testState.config = {
       cloudWorkers: {
         desktop: true,
-        profiles: {
-          development: {
-            provider: "fake",
-            settings: { region: "test" },
-          },
-        },
+        profiles: { development: { provider: "fake", settings: { region: "test" } } },
       },
     };
     configureConfig?.(testState.config, testState.root);
-    // The Gateway publishes its runtime config at startup.
     setRuntimeConfigSnapshot(testState.config);
     testState.prepareInstallation = vi.fn(async (install) =>
       install === "bundle" ? BUNDLE_ARTIFACT : NPM_ARTIFACT,
@@ -182,7 +181,6 @@ export function setupWorkerEnvironmentServiceSuite(
   });
 
   afterEach(async () => {
-    // Shutdown may schedule cleanup after a test leaves fake timers installed.
     vi.useRealTimers();
     try {
       await testState.service?.stop();
@@ -192,7 +190,8 @@ export function setupWorkerEnvironmentServiceSuite(
       }
       clearRuntimeConfigSnapshot();
     }
-    await closeWorkerEnvironmentDatabase();
+    await cleanupSessionStateForTest({ stateDir: testState.root });
+    closeOpenClawStateDatabaseForTest();
     await fs.rm(testState.root, { recursive: true, force: true });
   });
 
@@ -200,12 +199,6 @@ export function setupWorkerEnvironmentServiceSuite(
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
   });
-}
-
-async function closeWorkerEnvironmentDatabase() {
-  // Close native handles and admission for this case; retain only the reader worker code.
-  await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
-  closeOpenClawStateDatabaseForTest();
 }
 
 export function getDevelopmentProfile() {
@@ -218,57 +211,14 @@ export function getDevelopmentProfile() {
 export async function reopenWorkerEnvironmentStore() {
   await testState.service?.stop();
   testState.service = undefined;
-  await closeWorkerEnvironmentDatabase();
-  testState.stateDb = openOpenClawStateDatabase({
-    env: { OPENCLAW_STATE_DIR: testState.root },
-  });
-  testState.store = await createWorkerEnvironmentStore({
-    database: testState.stateDb,
-    now: () => testState.nowMs,
-  });
+  await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
+  closeOpenClawStateDatabaseForTest();
+  await openWorkerEnvironmentStore();
 }
 
 export function createService(
   provider: WorkerProvider,
-  serviceOptions: Partial<
-    Pick<
-      WorkerEnvironmentServiceOptions,
-      | "applyTranscriptCommit"
-      | "bootstrapCallTimeoutMs"
-      | "executeInference"
-      | "inferenceStore"
-      | "closeNodeBootstrapArtifacts"
-      | "createGatewayTools"
-      | "executeComputer"
-      | "closeEnvironmentComputers"
-      | "providerCallTimeoutMs"
-      | "projectNamespace"
-      | "resolveSshIdentity"
-      | "ensureNodeWorkerBundle"
-      | "registerPreparedWorkspace"
-      | "prepareNodeBootstrap"
-      | "prepareNodeArtifacts"
-      | "prepareNodeRuntime"
-      | "closeNodeRuntime"
-      | "prepareNodeEnrollment"
-      | "closeNodeEnrollment"
-      | "retireNodeEnrollment"
-      | "stopNodeEnrollmentWaits"
-      | "tunnelManager"
-      | "generateWorkerCredential"
-      | "liveEvents"
-      | "maintainProviders"
-      | "scheduler"
-      | "logger"
-      | "now"
-      | "nodeTunnelManager"
-      | "nodeDesktopCarrier"
-      | "nodePortalCarrier"
-      | "placementStore"
-      | "workerCredentialTtlMs"
-      | "resolveGatewayContext"
-    >
-  > = {},
+  serviceOptions: Partial<WorkerEnvironmentServiceOptions> = {},
 ) {
   const { executeInference, ...options } = serviceOptions;
   vi.spyOn(inferenceManager, "executeWorkerInference").mockImplementation(
@@ -330,11 +280,23 @@ export async function seedBootstrapping(
     ...(install ? { install } : {}),
     settings: { region: "test" },
   });
+  return advance(provisioning, "bootstrapping", {
+    leaseId: `lease:${environmentId}`,
+    sshEndpoint: SSH_ENDPOINT,
+    sharedHost,
+  });
+}
+
+function advance(
+  record: Pick<WorkerEnvironmentRecord, "environmentId" | "state">,
+  to: Parameters<WorkerEnvironmentStore["transition"]>[0]["to"],
+  patch?: WorkerEnvironmentTransitionPatch,
+) {
   return testState.store.transition({
-    environmentId,
-    from: provisioning.state,
-    to: "bootstrapping",
-    patch: { leaseId: `lease:${environmentId}`, sshEndpoint: SSH_ENDPOINT, sharedHost },
+    environmentId: record.environmentId,
+    from: record.state,
+    to,
+    patch,
   });
 }
 
@@ -349,11 +311,7 @@ async function seedProvisioning(
     profileSnapshot,
     provisionOperationId: `provision:${environmentId}`,
   });
-  return testState.store.transition({
-    environmentId,
-    from: intent.state,
-    to: "provisioning",
-  });
+  return advance(intent, "provisioning");
 }
 
 export async function seedReady(
@@ -362,12 +320,7 @@ export async function seedReady(
   sharedHost = false,
 ) {
   const bootstrapping = await seedBootstrapping(environmentId, install, sharedHost);
-  return testState.store.transition({
-    environmentId,
-    from: bootstrapping.state,
-    to: "ready",
-    patch: readyPatch(environmentId),
-  });
+  return advance(bootstrapping, "ready", readyPatch(environmentId));
 }
 
 export async function seedReadyDesktop(
@@ -377,22 +330,12 @@ export async function seedReadyDesktop(
   const provisioning = await seedProvisioning(environmentId, {
     settings: { region: "test", desktop: true },
   });
-  const bootstrapping = await testState.store.transition({
-    environmentId,
-    from: provisioning.state,
-    to: "bootstrapping",
-    patch: {
-      leaseId: `lease:${environmentId}`,
-      sshEndpoint: SSH_ENDPOINT,
-      desktop,
-    },
+  const bootstrapping = await advance(provisioning, "bootstrapping", {
+    leaseId: `lease:${environmentId}`,
+    sshEndpoint: SSH_ENDPOINT,
+    desktop,
   });
-  return testState.store.transition({
-    environmentId,
-    from: bootstrapping.state,
-    to: "ready",
-    patch: readyPatch(environmentId),
-  });
+  return advance(bootstrapping, "ready", readyPatch(environmentId));
 }
 
 export async function seedReadyNodeDesktop(
@@ -402,17 +345,12 @@ export async function seedReadyNodeDesktop(
   const provisioning = await seedProvisioning(environmentId, {
     settings: { region: "test", desktop: true },
   });
-  return testState.store.transition({
-    environmentId,
-    from: provisioning.state,
-    to: "ready",
-    patch: {
-      leaseId: `lease:${environmentId}`,
-      nodeDeviceId: `node:${environmentId}`,
-      sshEndpoint: null,
-      desktop,
-      ...readyPatch(environmentId),
-    },
+  return advance(provisioning, "ready", {
+    leaseId: `lease:${environmentId}`,
+    nodeDeviceId: `node:${environmentId}`,
+    sshEndpoint: null,
+    desktop,
+    ...readyPatch(environmentId),
   });
 }
 
@@ -460,12 +398,7 @@ export async function seedAttachedIdentity(
   sessionId: string,
 ): Promise<WorkerConnectionIdentity> {
   const ready = await seedReady(environmentId);
-  const attached = await testState.store.transition({
-    environmentId,
-    from: ready.state,
-    to: "attached",
-    patch: attachedPatch(environmentId, sessionId),
-  });
+  const attached = await advance(ready, "attached", attachedPatch(environmentId, sessionId));
   const credential = testState.store.getCredential(environmentId);
   if (!credential || !attached.bootstrapReceipt) {
     throw new Error("attached worker fixture is incomplete");
@@ -509,13 +442,7 @@ export function transcriptRequest(
     runEpoch: identity.ownerEpoch,
     seq: 1,
     baseLeafId: null,
-    messages: [
-      {
-        role: "user",
-        content: [{ type: "text", text }],
-        timestamp: 1,
-      },
-    ],
+    messages: [{ role: "user", content: [{ type: "text", text }], timestamp: 1 }],
     ...overrides,
   };
 }
@@ -575,6 +502,7 @@ export async function placementHarness(
   sessionId: string,
   serviceOptions: Parameters<typeof createService>[1] = {},
   sessionTarget?: BoundAgentRunSessionTarget,
+  token?: Parameters<typeof bindWorkerTurnOwner>[2],
 ) {
   const identity = await seedAttachedIdentity(environmentId, sessionId);
   const claim = identity.turnClaim!;
@@ -591,13 +519,14 @@ export async function placementHarness(
     expiresAtMs: identity.credentialExpiresAtMs,
   });
   identity.credentialHash = credentialHash;
-  return bindPlacementHarness(identity, serviceOptions, sessionTarget);
+  return bindPlacementHarness(identity, serviceOptions, sessionTarget, token);
 }
 
 export async function bindPlacementHarness(
   identity: WorkerConnectionIdentity,
   serviceOptions: Parameters<typeof createService>[1] = {},
   target?: BoundAgentRunSessionTarget,
+  token?: Parameters<typeof bindWorkerTurnOwner>[2],
 ) {
   const sessionId = expectDefined(identity.sessionId, "worker fixture session identity");
   const claim = structuredClone(expectDefined(identity.turnClaim, "worker fixture turn claim"));
@@ -703,7 +632,7 @@ export async function bindPlacementHarness(
   const { capability: source } = await bindWorkerTurnOwner(
     executionStore,
     claim,
-    undefined,
+    token,
     instance,
     sessionTarget,
     () => {
@@ -723,6 +652,8 @@ export async function bindPlacementHarness(
       bindWorkerTurnGitHubGrant(executionStore, claim, grant),
     bindToolSurface: (surface: Parameters<typeof bindWorkerTurnCapabilities>[2]["toolSurface"]) =>
       bindWorkerTurnCapabilities(executionStore, claim, { toolSurface: surface }),
+    executionStore,
+    turnClaim: claim,
     bindCapabilities: (capabilities: Parameters<typeof bindWorkerTurnCapabilities>[2]) =>
       bindWorkerTurnCapabilities(executionStore, claim, capabilities),
   };

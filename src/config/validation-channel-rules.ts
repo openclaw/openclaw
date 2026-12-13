@@ -11,19 +11,19 @@ import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import { evaluateDmPolicyAllowFromDependency } from "./zod-schema.core.js";
 
-const bundledChannelSchemaById = new Map<string, unknown>(
-  GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter((entry) => entry.configurable !== false).map(
-    (entry) => [entry.channelId, entry.schema] as const,
-  ),
+const configurableBundledChannels = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter(
+  (entry) => entry.configurable !== false,
+);
+const bundledChannelsById = new Map(
+  configurableBundledChannels.map((entry) => [entry.channelId, entry]),
 );
 
 export const bundledChannelIds = Object.freeze(
-  GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter((entry) => entry.configurable !== false)
+  configurableBundledChannels
     .map((entry) => normalizeLowercaseStringOrEmpty(entry.channelId))
     .filter((channelId) => channelId.length > 0),
 );
 
-// Channel map keys that are not channels and must be skipped while scanning DM policy.
 const DM_POLICY_PSEUDO_CHANNEL_KEYS = new Set(["defaults", "modelByChannel", "tools"]);
 
 function hasDefinedConfigValue(record: Record<string, unknown>, key: string): boolean {
@@ -50,10 +50,6 @@ export function hasChannelDmPolicyDependencyWarningCandidates(config: OpenClawCo
   );
 }
 
-/**
- * Warn about DM policy/allowlist dependencies without rejecting otherwise usable
- * configs. Shared readers resolve account inheritance; paths follow canonical fields.
- */
 export function collectChannelDmPolicyDependencyWarnings(
   config: OpenClawConfig,
   options: {
@@ -85,8 +81,6 @@ export function collectChannelDmPolicyDependencyWarnings(
       if (nested && (accountDm?.enabled ?? parentDm?.enabled) === false) {
         return;
       }
-      // Doctor reads legacy aliases for migration, but nested-only runtimes ignore
-      // them. Project canonical fields so aliases cannot conceal a runtime denial.
       const access = {
         account: nested ? { dm: accountDm } : account,
         parent: nested ? { dm: parentDm } : parent,
@@ -142,12 +136,12 @@ export function collectRawBundledChannelConfigIssues(
     return [];
   }
   const issues: ConfigValidationIssue[] = [];
-  for (const [channelId, schema] of bundledChannelSchemaById) {
+  for (const [channelId, entry] of bundledChannelsById) {
     if (!Object.hasOwn(config.channels, channelId)) {
       continue;
     }
     const result = validateJsonSchemaValue({
-      schema: schema as Record<string, unknown>,
+      schema: entry.schema,
       cacheKey: `raw-channel:${channelId}`,
       value: config.channels[channelId],
       applyDefaults: false,

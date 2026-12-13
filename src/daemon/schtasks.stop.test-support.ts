@@ -32,19 +32,22 @@ const readWindowsProcessStartTimeSync = vi.hoisted(() =>
   vi.fn<typeof import("../infra/windows-process-start.js").readWindowsProcessStartTimeSync>(),
 );
 
+const readNativeProcessIdentity = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/identity").readProcessIdentity>(),
+);
+export { readNativeProcessIdentity };
+
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
+  readProcessIdentity: readNativeProcessIdentity,
+}));
+
 export function spawnSyncResult(stdout: string, status = 0): SpawnSyncResult {
   return makeSpawnSyncResult({ output: [null, stdout, ""], stdout, status });
 }
 const spawnSync = vi.hoisted(() =>
   vi.fn<(command: string, args?: readonly string[], options?: SpawnSyncOptions) => SpawnSyncResult>(
-    () => ({
-      pid: 0,
-      output: [null, "-2147024891", ""],
-      stdout: "-2147024891",
-      stderr: "",
-      status: 1,
-      signal: null,
-    }),
+    () => spawnSyncResult("-2147024891", 1),
   ),
 );
 
@@ -53,11 +56,19 @@ vi.mock("node:child_process", async () => {
   return { ...actual, spawnSync };
 });
 
+// mock-isolation: The fixture owns process identities and signals without native process discovery.
 vi.mock("../infra/gateway-processes.js", () => ({
   findVerifiedGatewayListenerPidsOnPortSync: (port: number) =>
     findVerifiedGatewayListenerPidsOnPortSync(port),
+  findVerifiedGatewayListenerPidsOnPort: async (port: number) =>
+    findVerifiedGatewayListenerPidsOnPortSync(port),
 }));
-vi.mock("../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease }));
+// mock-isolation: The fixture owns process identities and signals without native process discovery.
+vi.mock("../infra/gateway-owner-lease.js", () => ({
+  readGatewayOwnerLease,
+  readGatewayOwnerLeaseAsync: async (...args: Parameters<typeof readGatewayOwnerLease>) =>
+    readGatewayOwnerLease(...args),
+}));
 vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/gateway-lock.js")>()),
   readActiveGatewayLockIdentity,
@@ -85,11 +96,8 @@ export const {
   suspendScheduledTaskAutoStartForUpdate,
 } = await import("./schtasks-control.js");
 export const { resolveTaskScriptPath } = await import("./schtasks-layout.js");
-export const {
-  probeProcessState,
-  resolveScheduledTaskOwnedGatewayPids,
-  terminateScheduledTaskGatewayListeners,
-} = await import("./schtasks-process.js");
+export const { probeProcessState, terminateScheduledTaskGatewayListeners } =
+  await import("./schtasks-process.js");
 export const { formatWindowsTaskSupervisorChildArgument } =
   await import("./windows-task-supervisor-contract.js");
 export const GATEWAY_PORT = 18789;
@@ -159,8 +167,6 @@ export function scheduledTaskProbeResult(
 }
 
 export function mockWindowsTaskkillSuccess() {
-  // Route process-control probes so verified owners terminate cleanly: taskkill
-  // succeeds and the follow-up tasklist probe reports the PID as gone.
   spawnSync.mockImplementation((exe: unknown, args) => {
     const exeText = String(exe);
     if (args?.includes("-EncodedCommand")) {
@@ -242,9 +248,13 @@ beforeEach(() => {
   readActiveGatewayLockIdentity.mockReset().mockResolvedValue(undefined);
   readGatewayOwnerLease.mockReset();
   readWindowsProcessStartTimeSync.mockReset().mockReturnValue(GATEWAY_OWNER.startedAt);
+  readNativeProcessIdentity.mockReset().mockImplementation(() => {
+    throw new Error("Native process identity unavailable");
+  });
   findVerifiedGatewayListenerPidsOnPortSync.mockReset().mockReturnValue([]);
   timeState.now = 0;
   vi.spyOn(Date, "now").mockImplementation(() => timeState.now);
+  vi.spyOn(performance, "now").mockImplementation(() => timeState.now);
   spawnSync
     .mockReset()
     .mockImplementation((_exe, args) =>
@@ -267,4 +277,5 @@ export {
   readActiveGatewayLockIdentity,
   readWindowsProcessStartTimeSync,
   spawnSync,
+  timeState,
 };

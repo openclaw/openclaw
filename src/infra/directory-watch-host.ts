@@ -1,14 +1,19 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { EventEmitter } from "node:events";
-import fs from "node:fs";
 import type { Readable, Writable } from "node:stream";
+import { MessageChannel, type MessagePort } from "node:worker_threads";
+import {
+  raiseChildOomScoreInBackground,
+  shouldAdjustChildOomScore,
+} from "../process/linux-oom-score-spawn.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
 
 type Listener = (event: string, filename?: string) => void;
 export type DirectoryWatch = {
   close(): void;
-  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "error", listener: (error: Error, pathUnavailable: boolean) => void): unknown;
 };
 type HostedWatch = EventEmitter & { path: string; recursive: boolean };
 type Host = {
@@ -17,21 +22,36 @@ type Host = {
   retired: number;
 };
 
-// libuv on macOS rebuilds the loop's shared FSEventStream synchronously on every
-// directory-watch close, waiting on fseventsd; under load one close can block for
-// seconds, and Node's exit cleanup closes leftover watchers the same way. A helper
-// process owns those streams and never closes one: a close only retires its id, and
-// the helper exits without teardown once its input ends.
+type WatchRequest = { id: number; path: string; recursive: boolean } | { id: number };
+type WatchReply =
+  | { id: number; event: string; filename?: string }
+  | { id: number; error: Error; pathUnavailable: boolean };
 
-let host: Host | undefined;
-let nextId = 0;
-// Retired native watches stay open until their helper exits; past this many the
-// live watches move to a fresh helper, whose single stream build replaces one
-// rebuild per close.
+const state = resolveGlobalSingleton<{
+  host?: Host;
+  nextId: number;
+  remote?: (path: string, listener: Listener, recursive: boolean) => DirectoryWatch;
+}>(Symbol.for("openclaw.directoryWatchHost"), () => ({ nextId: 0 }));
 const MAX_RETIRED_WATCHES = 64;
 
+function reportWatchError(
+  host: Host | undefined,
+  watch: HostedWatch,
+  error: unknown,
+  pathUnavailable: boolean,
+) {
+  try {
+    watch.emit("error", error, pathUnavailable);
+  } finally {
+    if (host && state.host === host && !host.watches.size) {
+      state.host = undefined;
+      host.child.stdin.end();
+    }
+  }
+}
+
 function startHost(): Host {
-  // The caller passes its PID so a helper that starts after it died still exits.
+  const env = { ...process.env, NODE_OPTIONS: undefined };
   const child = spawn(
     process.execPath,
     [
@@ -40,12 +60,13 @@ function startHost(): Host {
     ],
     {
       stdio: ["pipe", "pipe", "ignore"],
-      // Terminal signals reach the caller first; the helper exits when its input ends
-      // or its caller is gone.
       detached: true,
-      env: { ...process.env, NODE_OPTIONS: undefined },
+      env,
     },
   );
+  if (shouldAdjustChildOomScore({ env })) {
+    raiseChildOomScoreInBackground(child.pid);
+  }
   const started: Host = { child, watches: new Map(), retired: 0 };
   let buffered = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -62,18 +83,18 @@ function startHost(): Host {
         watch.emit("change", message.event, message.filename ?? undefined);
       } else {
         started.watches.delete(message.id);
-        watch.emit("error", new Error("Directory watch host lost the watch"));
+        reportWatchError(started, watch, new Error("Directory watch host lost the watch"), true);
       }
     }
   });
   const lost = () => {
-    if (host === started) {
-      host = undefined;
+    if (state.host === started) {
+      state.host = undefined;
     }
     const watches = Array.from(started.watches.values());
     started.watches.clear();
     for (const watch of watches) {
-      watch.emit("error", new Error("Directory watch host exited"));
+      watch.emit("error", new Error("Directory watch host exited"), false);
     }
   };
   child.on("error", lost).on("exit", lost);
@@ -93,33 +114,41 @@ function register(target: Host, id: number, watch: HostedWatch): void {
   );
 }
 
-function watchInHost(
+export function watchDirectory(
   directoryPath: string,
   listener: Listener,
-  recursive: boolean,
+  recursive = false,
 ): DirectoryWatch {
-  // Match fs.watch's synchronous admission so callers can fall back to an ancestor.
-  fs.closeSync(fs.openSync(directoryPath, "r"));
-  const id = nextId++;
+  if (state.remote) {
+    return state.remote(directoryPath, listener, recursive);
+  }
+  const id = state.nextId++;
   const watch = Object.assign(new EventEmitter(), { path: directoryPath, recursive });
   watch.on("change", listener);
-  register((host ??= startHost()), id, watch);
+  try {
+    register((state.host ??= startHost()), id, watch);
+  } catch (error) {
+    const host = state.host;
+    host?.watches.delete(id);
+    queueMicrotask(() => reportWatchError(host, watch, error, false));
+  }
   return Object.assign(watch, {
     close() {
       watch.removeAllListeners("change");
-      // Live watches always sit in the current helper; a lost one is in none.
-      const current = host;
+      const current = state.host;
       if (!current?.watches.delete(id)) {
         return;
       }
-      if (current.watches.size && ++current.retired < MAX_RETIRED_WATCHES) {
+      if (
+        current.watches.size &&
+        (process.platform !== "darwin" || ++current.retired < MAX_RETIRED_WATCHES)
+      ) {
         current.child.stdin.write(`${JSON.stringify({ id })}\n`);
         return;
       }
-      host = undefined;
+      state.host = undefined;
       if (current.watches.size) {
-        // Each moved watch invalidates once when live again, covering the handoff.
-        const next = (host = startHost());
+        const next = (state.host = startHost());
         for (const [movedId, moved] of current.watches) {
           register(next, movedId, moved);
         }
@@ -130,21 +159,89 @@ function watchInHost(
   });
 }
 
-/** Non-persistent native directory watch whose teardown never waits on FSEvents. */
-export function watchDirectory(
-  directoryPath: string,
-  listener: Listener,
-  recursive = false,
-): DirectoryWatch {
-  if (process.platform === "darwin" && !process.versions.bun) {
-    return watchInHost(directoryPath, listener, recursive);
-  }
-  if (recursive) {
-    // Node 24's Linux recursive fallback returns a watch that never reports for a
-    // missing or unreadable root (nodejs/node#65635); callers fall back only on throw.
-    fs.accessSync(directoryPath, fs.constants.R_OK);
-  }
-  return fs.watch(directoryPath, { persistent: false, recursive }, (event, filename) =>
-    listener(event, filename?.toString() ?? undefined),
-  );
+export function createDirectoryWatchChannel(): { port: MessagePort; close(): void } {
+  const { port1, port2 } = new MessageChannel();
+  const watches = new Map<number, DirectoryWatch>();
+  const pending: WatchReply[] = [];
+  const flush = () => {
+    port1.postMessage(pending);
+    pending.length = 0;
+  };
+  const post = (reply: WatchReply) => {
+    if (!pending.length) {
+      queueMicrotask(flush);
+    }
+    pending.push(reply);
+  };
+  const close = () => {
+    for (const watch of watches.values()) {
+      watch.close();
+    }
+    watches.clear();
+    port1.close();
+  };
+  port1.on("close", close);
+  port1.on("message", (request: WatchRequest) => {
+    const { id } = request;
+    if (!("path" in request)) {
+      watches.get(id)?.close();
+      watches.delete(id);
+      return;
+    }
+    const watch = watchDirectory(
+      request.path,
+      (event, filename) => post({ id, event, filename }),
+      request.recursive,
+    );
+    watches.set(id, watch);
+    watch.on("error", (error, pathUnavailable) => {
+      watches.delete(id);
+      post({ id, error, pathUnavailable });
+    });
+  });
+  port1.unref();
+  return { port: port2, close };
+}
+
+export function installDirectoryWatchPort(port: MessagePort): void {
+  const watches = new Map<number, EventEmitter>();
+  let closed = false;
+  const disconnected = () => new Error("Directory watch owner disconnected");
+  port.on("message", (replies: WatchReply[]) => {
+    for (const reply of replies) {
+      const watch = watches.get(reply.id);
+      if ("event" in reply) {
+        watch?.emit("change", reply.event, reply.filename);
+      } else {
+        watches.delete(reply.id);
+        watch?.emit("error", reply.error, reply.pathUnavailable);
+      }
+    }
+  });
+  port.on("close", () => {
+    closed = true;
+    const pending = [...watches.values()];
+    watches.clear();
+    for (const watch of pending) {
+      watch.emit("error", disconnected(), false);
+    }
+  });
+  port.unref();
+  state.remote = (path, listener, recursive) => {
+    const id = state.nextId++;
+    const watch = new EventEmitter().on("change", listener);
+    if (closed) {
+      queueMicrotask(() => watch.emit("error", disconnected(), false));
+    } else {
+      watches.set(id, watch);
+      port.postMessage({ id, path, recursive } satisfies WatchRequest);
+    }
+    return Object.assign(watch, {
+      close() {
+        if (watches.delete(id)) {
+          port.postMessage({ id } satisfies WatchRequest);
+        }
+      },
+    });
+  };
 }

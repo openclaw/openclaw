@@ -24,9 +24,9 @@ const state = vi.hoisted(() => ({
 vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
   createPluginStateKeyedStore: () => state,
 }));
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: state.spawn,
+// mock-isolation: explicit child events exercise durable registration settlement.
+vi.mock("./stdio-worker.js", () => ({
+  spawnCodexStdio: state.spawn,
 }));
 vi.mock("./transport-process-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./transport-process-snapshot.js")>()),
@@ -101,7 +101,6 @@ it("starts process inspection after a slow durable registration read", async (ct
   };
   state.rows.set("live-owner", existing);
   state.entries.mockReturnValue(reading.promise);
-  // Advance the owner's clock to prove durable reads do not consume its inspection budget.
   let now = performance.now();
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const spawned = createRegistrationChild(ctx);

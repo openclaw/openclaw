@@ -9,6 +9,7 @@ import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js"
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { cliRecoveryEntrypoints } from "./cli-entrypoint.test-support.js";
+import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import {
   formatCliProcessFailure,
   runCliProcessChild,
@@ -29,22 +30,16 @@ it.each(["release", "timeout"])(
       const naturalExit = path.join(root, "natural-exit");
       fs.mkdirSync(plugin);
       fs.mkdirSync(path.join(root, "workspace"));
-      fs.writeFileSync(
-        path.join(plugin, "package.json"),
-        JSON.stringify({
-          name: "disposal-proof",
-          version: "1.0.0",
-          openclaw: { extensions: ["./index.cjs"] },
-        }),
-      );
-      fs.writeFileSync(
-        path.join(plugin, "openclaw.plugin.json"),
-        JSON.stringify({
-          id: "disposal-proof",
-          contracts: { tools: ["disposal_probe"] },
-          configSchema: { type: "object", properties: {}, additionalProperties: false },
-        }),
-      );
+      writeFixtureJsonSync(path.join(plugin, "package.json"), {
+        name: "disposal-proof",
+        version: "1.0.0",
+        openclaw: { extensions: ["./index.cjs"] },
+      });
+      writeFixtureJsonSync(path.join(plugin, "openclaw.plugin.json"), {
+        id: "disposal-proof",
+        contracts: { tools: ["disposal_probe"] },
+        configSchema: { type: "object", properties: {}, additionalProperties: false },
+      });
       fs.writeFileSync(
         path.join(plugin, "index.cjs"),
         `const fs = require("node:fs");
@@ -97,7 +92,6 @@ module.exports = { id: "disposal-proof", register(api) {
         }),
         OPENCLAW_UPDATE_IN_PROGRESS: "0",
         OPENCLAW_NO_RESPAWN: "1",
-        // The Doctor API must share the selected child generation, including its SDK.
         OPENCLAW_BUNDLED_PLUGINS_DIR: path.dirname(path.dirname(fileURLToPath(doctorHealth))),
         OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
         VITEST: "1",
@@ -121,7 +115,6 @@ module.exports = { id: "disposal-proof", register(api) {
         const signals = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.signalExitBarrier);
         const output = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.outputDrain);
         const harness = path.join(root, "supervise-lint.mjs");
-        // Prepared runtime entries keep source transformation outside the measured disposal budget.
         fs.writeFileSync(
           harness,
           `
@@ -150,9 +143,7 @@ try {
           onStdout(stdout) {
             try {
               report.resolve(JSON.parse(stdout));
-            } catch {
-              /* Wait for the complete JSON envelope. */
-            }
+            } catch {}
           },
           async interact(child) {
             child.stdin.end();

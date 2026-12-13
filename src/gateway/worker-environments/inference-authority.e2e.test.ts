@@ -10,6 +10,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
+import { makeConfiguredModel } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -35,8 +36,6 @@ import { bindWorkerTurnCapabilities, bindWorkerTurnOwner } from "./placement-tur
 import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js";
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
 
-// This release-tier composition protects the authority-to-provider boundary that
-// isolated auth-hook tests cannot prove. No runtime, credentials, or claim owner is mocked.
 it("fences real admitted worker credential exchange and inference I/O", async ({ signal }) => {
   await withOpenClawTestState({ label: "worker-auth-boundary" }, async (state) => {
     const provider = "authority-proof";
@@ -137,15 +136,13 @@ it("fences real admitted worker credential exchange and inference I/O", async ({
                 apiKey: key,
                 baseUrl: `${endpoint}/v1`,
                 models: [
-                  {
+                  makeConfiguredModel({
                     id: "model",
                     name: "Boundary model",
                     reasoning: false,
-                    input: ["text"],
-                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                     contextWindow: 8192,
                     maxTokens: 128,
-                  },
+                  }),
                 ],
               },
             },
@@ -228,7 +225,7 @@ it("fences real admitted worker credential exchange and inference I/O", async ({
                 undefined,
                 undefined,
                 undefined,
-                { boundaryCount: 0 },
+                {},
               );
               if (mode === "revoked-claim") {
                 await placements.releaseTurn(claim);
@@ -305,7 +302,6 @@ it("fences real admitted worker credential exchange and inference I/O", async ({
                     emit: () => {},
                   });
                 })();
-                // Attach immediately so a rejected asynchronous exchange cannot become unhandled.
                 const settled = pending.then(
                   (value) => ({ value }),
                   (error: unknown) => ({ error }),
@@ -324,7 +320,6 @@ it("fences real admitted worker credential exchange and inference I/O", async ({
                   finishExchange.resolve();
                 }
                 const outcome = await withinTest(settled, signal);
-                // Claim/run denial must not be mistaken for an expired model generation.
                 expect(lease.snapshot.isCurrent()).toBe(true);
                 if (mode === "allowed") {
                   expect(outcome).toMatchObject({

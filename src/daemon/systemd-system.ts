@@ -1,7 +1,7 @@
-/** Detects system-scope systemd ownership before mutating a user gateway unit. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -110,7 +110,6 @@ async function findInstalledSystemUnitInPaths(
   return { status: "absent", unitName };
 }
 
-/** Do not activate a system manager or load a unit during update admission. */
 async function inspectLoadedSystemOwnership(
   unitName: string,
   timeoutMs?: number,
@@ -145,7 +144,7 @@ async function inspectLoadedSystemOwnership(
             [
               `Call failed: Unit ${unitName} not loaded.`,
               `Call failed: Unit ${unitName} not found.`,
-            ].includes(result.stderr.trim())
+            ].includes(stripAnsi(result.stderr).trim())
           ) {
             return missingUnit;
           }

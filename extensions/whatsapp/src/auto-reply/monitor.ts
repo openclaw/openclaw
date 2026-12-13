@@ -30,6 +30,7 @@ import {
   type WhatsAppBaileysMessageCache,
 } from "../inbound/baileys-cache.js";
 import type { WhatsAppGroupMetadataCache } from "../inbound/group-metadata-cache.js";
+import { WHATSAPP_APPEND_REPLY_MAX_AGE_MS } from "../inbound/message-delivery.js";
 import { attachWebInboxToSocket } from "../inbound/monitor.js";
 import type { WebInboundCallbackMessage } from "../inbound/types.js";
 import {
@@ -50,10 +51,6 @@ import type { WebMonitorTuning } from "./types.js";
 import { isLikelyWhatsAppCryptoError } from "./util.js";
 
 function isNonRetryableWebCloseStatus(statusCode: unknown): boolean {
-  // WhatsApp 440 = session conflict ("Unknown Stream Errored (conflict)").
-  // This is persistent until the operator resolves the conflicting session.
-  // Baileys 428 = DisconnectReason.connectionClosed, a generic WebSocket close
-  // that is often transient and must stay on the reconnect path.
   return statusCode === 440;
 }
 
@@ -77,7 +74,6 @@ function isRetryableAuthUnstableError(error: unknown): error is WhatsAppAuthUnst
 }
 
 const DEFAULT_TRANSPORT_TIMEOUT_MS = 5 * 60 * 1000;
-const WHATSAPP_RECONNECT_CATCH_UP_MAX_MS = 20 * 60_000;
 
 export async function monitorWebChannel(
   verbose: boolean,
@@ -125,8 +121,6 @@ export async function monitorWebChannel(
     ((ms: number, signal?: AbortSignal) => sleepWithAbort(ms, signal ?? abortSignal));
   const stopRequested = () => abortSignal?.aborted === true;
 
-  // Avoid noisy MaxListenersExceeded warnings in test environments where
-  // multiple gateway instances may be constructed.
   const currentMaxListeners = process.getMaxListeners?.() ?? 10;
   if (process.setMaxListeners && currentMaxListeners < 50) {
     process.setMaxListeners(50);
@@ -140,9 +134,9 @@ export async function monitorWebChannel(
 
   const transportTimeoutMs = tuning.transportTimeoutMs ?? DEFAULT_TRANSPORT_TIMEOUT_MS;
   const messageTimeoutMs = tuning.messageTimeoutMs ?? 30 * 60 * 1000;
-  const reconnectCatchUpWindowMs = Math.min(
+  const appendReplyMaxAgeMs = Math.min(
     Math.max(messageTimeoutMs, 60_000),
-    WHATSAPP_RECONNECT_CATCH_UP_MAX_MS,
+    WHATSAPP_APPEND_REPLY_MAX_AGE_MS,
   );
   const watchdogCheckMs = tuning.watchdogCheckMs ?? 60 * 1000;
   const controller = new WhatsAppConnectionController({
@@ -192,9 +186,7 @@ export async function monitorWebChannel(
           },
           createListener: async ({ sock, connection: connectionLocal }) => {
             // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-            const pluginChannelRuntime = tuning.channelRuntime as
-              | PluginRuntime["channel"]
-              | undefined;
+            const pluginChannelRuntime = tuning.channelRuntime as PluginRuntime["channel"];
             const onMessage = createWebOnMessageHandler({
               cfg,
               loadConfig: loadCurrentMonitorConfig,
@@ -207,9 +199,9 @@ export async function monitorWebChannel(
               backgroundTasks: connectionLocal.backgroundTasks,
               replyResolver: activeReplyResolver,
               replyLogger,
-              buildContext: pluginChannelRuntime?.inbound.buildContext,
-              // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
+              buildContext: pluginChannelRuntime.inbound.buildContext,
               dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
+              onDirectDispatch: () => statusController.noteDirectDispatch(),
             });
             return (await (listenerFactory ?? attachWebInboxToSocket)({
               cfg,
@@ -222,13 +214,7 @@ export async function monitorWebChannel(
               sendReadReceipts: account.sendReadReceipts,
               socketTiming,
               debounceMs: tuning.debounceMs,
-              appendReplyWindow: connectionLocal.openedAfterRecentInbound
-                ? {
-                    afterMs: connectionLocal.startedAt - reconnectCatchUpWindowMs,
-                    untilMs: connectionLocal.startedAt + reconnectCatchUpWindowMs,
-                    maxAgeMs: reconnectCatchUpWindowMs,
-                  }
-                : undefined,
+              appendReplyMaxAgeMs,
               shouldDebounce,
               socketRef: controller.socketRef,
               shouldRetryDisconnect: () => !sigintStop && controller.shouldRetryDisconnect(),
@@ -408,11 +394,17 @@ export async function monitorWebChannel(
         channel: "whatsapp",
         accountId: account.accountId,
       });
-      enqueueSystemEvent(`WhatsApp gateway connected${selfE164 ? ` as ${selfE164}` : ""}.`, {
-        sessionKey: connectRoute.sessionKey,
-      });
-
       const normalizedAccountId = normalizeReconnectAccountId(account.accountId);
+      const connectionNotice = {
+        sessionKey: connectRoute.sessionKey,
+        contextKey: `whatsapp:connection:${normalizedAccountId}`,
+        replace: true,
+      };
+      enqueueSystemEvent(
+        `WhatsApp gateway connected${selfE164 ? ` as ${selfE164}` : ""}.`,
+        connectionNotice,
+      );
+
       const drainDeliveries = (mode: "reconnect" | "periodic") => {
         void drainPendingDeliveries({
           drainKey: `whatsapp:${normalizedAccountId}`,
@@ -505,9 +497,7 @@ export async function monitorWebChannel(
 
       enqueueSystemEvent(
         `WhatsApp gateway disconnected (status ${decision.normalized.statusLabel})`,
-        {
-          sessionKey: connectRoute.sessionKey,
-        },
+        connectionNotice,
       );
 
       if (decision.action === "stop") {

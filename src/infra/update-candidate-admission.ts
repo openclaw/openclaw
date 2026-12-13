@@ -43,7 +43,6 @@ export type UpdateCandidateAdmissionResult = {
   fallbackReason?: string;
 };
 
-/** Inspect the passive declaration before running any candidate lifecycle scripts. */
 async function readUpdateAdmissionProtocol(candidateRoot: string): Promise<1 | undefined> {
   const manifest = await tryReadJson<unknown>(path.join(candidateRoot, "package.json"), {
     maxBytes: 1024 * 1024,
@@ -55,7 +54,6 @@ async function readUpdateAdmissionProtocol(candidateRoot: string): Promise<1 | u
     : undefined;
 }
 
-/** Ask the staged package to inspect the live installation without a grant or lease. */
 export async function runUpdateCandidateAdmission(params: {
   candidateRoot: string;
   context: UpdateAdmissionContext;
@@ -63,6 +61,7 @@ export async function runUpdateCandidateAdmission(params: {
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   admission?: "auto" | "installed";
+  assertCurrent?: () => void;
 }): Promise<UpdateCandidateAdmissionResult> {
   const sourceEnv = params.env ?? process.env;
   if (params.admission === "installed") {
@@ -105,7 +104,6 @@ export async function runUpdateCandidateAdmission(params: {
       { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-update-admission-" },
       async ({ dir }): Promise<UpdateCandidateAdmissionResult> => {
         const contextPath = path.join(dir, "context.json");
-        // Locators describe the staged target; download credentials stay with its supervisor.
         const locator = (value: string) =>
           value.includes("://") ? redactSupportString(value, redaction) : value;
         const privateContext = {
@@ -121,14 +119,12 @@ export async function runUpdateCandidateAdmission(params: {
           flag: "wx",
         });
         const env: NodeJS.ProcessEnv = { ...sourceEnv };
-        // Preserve live profile selectors, but never inherit an updater continuation.
         for (const key of Object.keys(env)) {
           const normalized = key.toUpperCase();
           if (isUpdateAdmissionAuthorityEnvKey(key) || candidateRuntimeEnvKeys.has(normalized)) {
             delete env[key];
           }
         }
-        // Node sees the cache policy before loading any candidate code.
         env.NODE_DISABLE_COMPILE_CACHE = "1";
         env.OPENCLAW_DEV_SOURCE_ROOT = params.candidateRoot;
         if (context.target.version !== null) {
@@ -142,7 +138,8 @@ export async function runUpdateCandidateAdmission(params: {
         const deadline = Date.now() + budget;
         const cleanupBudget = Math.min(2_000, Math.floor(budget / 10));
         const running = launchCanary({
-          target: { kind: "cli", entryPath: entry },
+          assertCurrent: params.assertCurrent,
+          entryPath: entry,
           args: ["update", "admit", "--context", contextPath],
           root: params.candidateRoot,
           env,
@@ -170,8 +167,6 @@ export async function runUpdateCandidateAdmission(params: {
         try {
           value = JSON.parse(running.stdout());
         } catch {
-          // Keep the leading line that broke the verdict; stdout is never captured otherwise.
-          // Redaction sees the whole line before bounding, so a cut credential cannot escape it.
           const excerpt = redactSupportDiagnosticLine(running.stdout(), redaction, 160);
           return fallback(
             "malformed-json",

@@ -88,6 +88,7 @@ describe("AppSidebar agent menu scope", () => {
         activeRouteId: "skills",
         sidebarAgentsMode: mode,
       });
+      await dom.update({ navigationView: "sessions" });
       await open();
       const gear = dom.query<HTMLButtonElement>(
         '[data-value="agent:research"] .sidebar-agent-menu__settings',
@@ -114,6 +115,9 @@ describe("AppSidebar agent menu scope", () => {
       sidebar.connected = true;
       patchSettings({ sidebarAgentsMode: "roster" });
       context.agentSelection.setScope(null);
+      await sidebar.updateComplete;
+      sidebar.navigationView = "sessions";
+      sidebar.invalidate();
       await sidebar.updateComplete;
       const menu = await open();
       expect(menu.attr(".sidebar-agent-menu__agent-switch--active", "data-value")).toBe(

@@ -31,7 +31,6 @@ function formatJsonResult(result: {
     findings: result.findings.map(toJsonFinding),
     ...(result.databaseStores ? { databaseStores: result.databaseStores } : {}),
     ...(result.recoveryCopies ? { recoveryCopies: result.recoveryCopies } : {}),
-    // Shipped updater gates require findings to be empty on success.
     ...(result.warnings?.length ? { warnings: result.warnings.map(toJsonFinding) } : {}),
   };
 }
@@ -39,7 +38,6 @@ function formatJsonResult(result: {
 export function writeJsonResult(result: Parameters<typeof formatJsonResult>[0]): void {
   process.stdout.write(JSON.stringify(formatJsonResult(result)) + "\n");
   if (isUpdateDoctorLintPass(process.env)) {
-    // Shipped parents keep line tails; print blockers last, outside the single JSON line.
     for (const finding of [...(result.warnings ?? []), ...result.findings].toSorted(
       (a, b) => Number(a.severity === "error") - Number(b.severity === "error"),
     )) {
@@ -48,11 +46,11 @@ export function writeJsonResult(result: Parameters<typeof formatJsonResult>[0]):
   }
 }
 
-/** Shipped updaters parse failed lint output too; retain its readiness envelope. */
 export function formatDoctorLintFailure(error: unknown) {
   const failure = formatCliJsonFailure(error);
   return {
     ...failure,
+    status: "blocked",
     ...formatJsonResult({
       ok: false,
       checksRun: 0,
@@ -104,7 +102,6 @@ export function detectDoctorLintOutputMode(opts: DoctorLintCliOptions): "human" 
   return opts.json === true || !process.stdout.isTTY ? "json" : "human";
 }
 
-/** Rehearsal lint deferred by the update budget: no checks ran, and the deferral is the report. */
 export function createDeferredInspectionExecution(
   runtime: RuntimeEnv,
   opts: DoctorLintCliOptions,

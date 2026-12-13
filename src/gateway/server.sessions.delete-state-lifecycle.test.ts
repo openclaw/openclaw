@@ -47,6 +47,7 @@ import { writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   getGatewayConfigModule,
+  seedLinearSessionTranscript,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -62,8 +63,6 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
 
 function afterSessionStateMaterialization(after: () => void | Promise<void>) {
   const materialize = sessionArchive.materializeSessionStateDeletePlans;
-  // Earlier files can load the owner in this non-isolated shard. Observe its
-  // real export instead of replacing a module after that owner has captured it.
   vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementation(
     async (...args) => {
       const result = await materialize(...args);
@@ -155,6 +154,56 @@ test.each(["sessions.reset", "sessions.delete"] as const)(
     }
   },
 );
+
+test("permanent purge removes indexed history without deleting a same-key successor", async () => {
+  const { sessionKey, sessionId, storePath } = await createStoredSession();
+  const query = "PurgeIndexNeedle";
+  await seedLinearSessionTranscript({ sessionKey, sessionId, storePath, contents: [query] });
+  const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path;
+  if (!databasePath) {
+    throw new Error("Purge fixture has no physical agent database");
+  }
+  using database = new DatabaseSync(databasePath, { readOnly: true });
+  const matches = database.prepare(
+    "SELECT session_id FROM session_transcript_fts WHERE session_id = ? AND session_transcript_fts MATCH ?",
+  );
+  const search = () => directSessionReq("sessions.search", { query, sessionKeys: [sessionKey] });
+  expect(matches.all(sessionId, query)).toEqual([{ session_id: sessionId }]);
+  expect(await search()).toMatchObject({
+    ok: true,
+    payload: { results: [{ sessionKey, sessionId }] },
+  });
+  const params = { key: sessionKey, purge: true, expectedSessionId: sessionId };
+  for (const rejected of [
+    { key: sessionKey, purge: true },
+    { ...params, expectedSessionId: null },
+    { ...params, expectedSessionId: "replaced-session" },
+    { ...params, deleteTranscript: false },
+    { ...params, deleteTranscript: true },
+  ]) {
+    expect(await directSessionReq("sessions.delete", rejected)).toMatchObject({ ok: false });
+    expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
+  }
+  const response = await directSessionReq("sessions.delete", params);
+  expect(response).toMatchObject({
+    ok: true,
+    payload: { deleted: true, archived: [], purgeStatus: "purged" },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(matches.all(sessionId, query)).toEqual([]);
+  expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: true,
+    payload: { deleted: false, archived: [], purgeStatus: "already-absent" },
+  });
+  const successor = sessionStoreEntry("successor-generation");
+  replaceSessionEntrySync({ sessionKey, storePath }, successor);
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: false,
+    error: { details: { reason: "session-changed" } },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(successor.sessionId);
+});
 
 test("repository ownership survives reset and archive, then permanent deletion releases it", async () => {
   const { storePath } = await createSessionStoreDir();
@@ -268,7 +317,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
       }
       const key = boundary === "folded sibling" ? sessionKey.toLowerCase() : sessionKey;
       const json = placeholder ? "{}" : "{";
-      // Malformed and historical fixtures intentionally bypass the canonical writer.
       peer.exec("BEGIN IMMEDIATE");
       try {
         insertNode.run(key, successor.sessionId, json, successor.updatedAt);
@@ -313,7 +361,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
         facts.workspace === undefined
       ) {
         nativeAbsent = wrapped !== undefined && wrapped.entry === undefined;
-        // Commit through the owner after host guards and before releasing the native grant.
         admit(request, () => {
           inject();
           return grant();
@@ -329,7 +376,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
       await expect(fs.stat(artifactRoot)).rejects.toMatchObject({ code: "ENOENT" });
       expect(readRow()).toEqual({ entry_json: "{}" });
     } else {
-      await expect(deletion).rejects.toBeInstanceOf(Error);
       await expect(deletion).rejects.toThrow(
         ownerGrant
           ? "Session currency changed while awaiting its native grant"
@@ -486,7 +532,6 @@ test.each(["archive-publication", "worker-queue"] as const)(
             generation: claim.placementGeneration,
             turnClaim: null,
           });
-          // The orphan wins FIFO after deletion's host check, before its worker CAS.
           await Promise.all([
             retire(...args).then(() => {
               retired = true;
@@ -533,17 +578,15 @@ async function createCompanion(runModel?: () => Promise<string>) {
     sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
   });
   companions.add(service);
-  return { service, run: runLoop };
+  return service;
 }
 
-async function ask(
+const ask = (
   service: SessionCompanionService,
   sessionKey: string,
   question: string,
   agentId = "main",
-) {
-  return service.ask({ agentId, sessionKey, question, connId: `conn-${agentId}` });
-}
+) => service.ask({ agentId, sessionKey, question, connId: `conn-${agentId}`, ownerId: "shared" });
 
 async function readState(service: SessionCompanionService, sessionKey: string, agentId = "main") {
   const response = await directSessionReq<SessionsCompanionStateResult>(
@@ -565,7 +608,7 @@ test("sessions.delete isolates Side chat for the same global key and session ID 
     entries: { global: sessionStoreEntry("sess-main-global") },
     storePath: stores.workStorePath,
   });
-  const { service } = await createCompanion();
+  const service = await createCompanion();
   cleanups.push(() => resetConfiguredGlobalAgentSessionStore(stores));
   await ask(service, "global", "Main agent question?", "main");
   await ask(service, "global", "Work agent question?", "work");
@@ -579,7 +622,7 @@ test("sessions.delete isolates Side chat for the same global key and session ID 
 
 test("a delayed deletion event cannot erase Side chat for a newer generation", async () => {
   const { sessionKey } = await createStoredSession("old-generation");
-  const { service } = await createCompanion();
+  const service = await createCompanion();
   await ask(service, sessionKey, "Old generation question?");
   let deletion: Extract<SessionIdentityMutation, { kind: "delete" }> | undefined;
   const stop = onSessionIdentityMutation((event) => {
@@ -616,7 +659,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
   const { sessionKey } = await createStoredSession("active-generation");
   const pending = createDeferred<string>();
   const started = createDeferred();
-  const { service, run } = await createCompanion(() => {
+  const service = await createCompanion(() => {
     started.resolve();
     return pending.promise;
   });
@@ -630,9 +673,8 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
     awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start"),
     signal,
   );
-  expect(run).toHaveBeenCalledOnce();
   await deleteSession(sessionKey);
-  expect(run.mock.calls[0]?.[1].runParams.abortSignal?.aborted).toBe(true);
+  expect(runLoop.mock.calls[0]?.[1].runParams.abortSignal?.aborted).toBe(true);
   pending.resolve("Late answer from the deleted session.");
   await expect(failure).resolves.toMatchObject({ reason: "context-unavailable" });
   expect((await readState(service, sessionKey)).exchanges).toEqual([]);

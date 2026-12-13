@@ -25,10 +25,12 @@ import {
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  prepareLivePluginDoctorStateMigrationInventory,
+  preparePluginDoctorSessionStoreAgentIds,
+} from "../plugins/doctor-contract-preparation.js";
+import {
   collectRelevantDoctorPluginIds,
-  listPluginDoctorSessionStoreAgentIds,
   type PluginDoctorStateMigrationInventory,
-  resolveLivePluginDoctorStateMigrationInventory,
   resolvePluginDoctorStateMigrationInventory,
 } from "../plugins/doctor-contract-registry.js";
 import {
@@ -46,14 +48,24 @@ import {
   normalizeAgentId,
 } from "../routing/session-key.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
+import {
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../state/artifact-preserving-state-reads.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry.js";
 import { STATE_SCHEMA_MIGRATION_DESCRIPTIONS } from "../state/openclaw-state-db-contract.js";
+import {
+  getActiveOpenClawStateDatabaseReadSnapshotAsync,
+  withOpenClawStateDatabaseReadSnapshot,
+} from "../state/openclaw-state-db-readonly.js";
+import { detectOpenClawStateDatabaseSchemaMigrationsAsync } from "../state/openclaw-state-db-schema-discovery.js";
 import { detectOpenClawStateDatabaseSchemaMigrations } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "./boundary-path.js";
 import { listLegacyPairingStoreFiles } from "./pairing-files.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
 import { isPathInside, safeStatSync } from "./path-guards.js";
-import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
+import { migrateLegacyAcpSessionMetadata } from "./state-migrations.acp-session-metadata.js";
 import { legacyAgentQuarantineNotices } from "./state-migrations.agent-dir-receipt.js";
 import {
   detectLegacyApnsRegistrations,
@@ -83,6 +95,7 @@ import {
   prepareDoctorAgentDatabaseDiscovery,
   resolveConcreteBindingAccountId,
 } from "./state-migrations.doctor-discovery.js";
+import type { AutoMigrateLegacyStateParams } from "./state-migrations.doctor.types.js";
 import {
   detectLegacyExecApprovals,
   migrateLegacyExecApprovals,
@@ -106,7 +119,6 @@ import {
   detectLegacyMcpOAuthStores,
   migrateLegacyMcpOAuthStores,
 } from "./state-migrations.mcp-oauth.js";
-import type { PreparedAgentDatabaseMigrationDiscovery } from "./state-migrations.media-persistence-targets.js";
 import {
   detectLegacyMeetingTranscripts,
   migrateLegacyMeetingTranscripts,
@@ -139,6 +151,7 @@ import {
 } from "./state-migrations.plugin-doctor.js";
 import {
   buildPlannedPluginStateMigrationDescriptor,
+  completedPluginMigrationFields,
   preparePostSessionPluginMigration,
 } from "./state-migrations.plugin-plan.js";
 import {
@@ -147,6 +160,7 @@ import {
   createAgentTargetDiscoveryStep,
   createConfigMigrationSources,
   createDeferredPluginSessionStoreRefusal,
+  createMigrationDetectionStep,
   inspectOrphanSessionStoreEndpoints,
   uniqueMigrationEndpoints,
 } from "./state-migrations.prelude.js";
@@ -165,7 +179,6 @@ import {
 import {
   listLegacySessionKeys,
   mergeSessionStoreAliasPlans,
-  migrateLegacyAcpSessionMetadata,
   resolveSessionStoreOwnership,
   type SessionStoreOwnership,
 } from "./state-migrations.session-store.js";
@@ -192,7 +205,6 @@ import type {
   LegacyStateMigrationMode,
   LegacyStateMigrationPlan,
   LegacyStateMigrationStepReceipt,
-  MigrationLogger,
   MigrationMessages,
   LegacyStateMigrationStep,
   PreparedPostSessionPluginMigration,
@@ -202,6 +214,7 @@ import {
   detectLegacyWorkspaceState,
   migrateLegacyWorkspaceState,
 } from "./state-migrations.workspace-setup.js";
+import { hasUpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 import {
   isUpdateRehearsalReadOnlyPath,
   resolveUpdateRehearsalRoot,
@@ -209,11 +222,9 @@ import {
 
 const autoMigrateChecked = new Set<string>();
 
-export async function detectLegacyStateMigrations(params: {
+type LegacyStateDetectionParams = {
   cfg: OpenClawConfigWithLegacyRoster;
-  /** Doctor's original resolved locators, before roster ownership was materialized. */
   sourceConfigBeforeMigrations?: OpenClawConfigWithLegacyRoster;
-  /** Legacy session file inspection belongs to Doctor, including its read-only preview. */
   mode?: "automatic" | "doctor";
   pluginDoctorConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -221,12 +232,45 @@ export async function detectLegacyStateMigrations(params: {
   pluginSessionStoreAgentIds?: readonly string[];
   sessionStoreOwnership?: SessionStoreOwnership;
   doctorOnlyStateMigrations?: boolean;
-  /** Candidate planning must not load plugin-owned Doctor contracts. */
   pluginPlanning?: "enabled" | "deferred";
-  /** Candidate planning must not update SQLite coordination artifacts or runtime caches. */
   artifactPreservingReadOnly?: boolean;
   legacySessionSurfaces: PreparedLegacySessionSurfaces;
-}): Promise<LegacyStateDetection> {
+};
+
+export async function detectLegacyStateMigrations(
+  params: LegacyStateDetectionParams,
+): Promise<LegacyStateDetection> {
+  const asyncInspection =
+    params.mode !== "automatic" ||
+    params.artifactPreservingReadOnly === true ||
+    isArtifactPreservingStateRead() ||
+    hasUpdateDoctorMigrationCapture();
+  const detect = () => detectLegacyStateMigrationsInReadSnapshot(params, asyncInspection);
+  if (!asyncInspection) {
+    return detect();
+  }
+  const env = params.env ?? process.env;
+  const readEnv = {
+    ...env,
+    OPENCLAW_STATE_DIR: resolveStateDir(env, params.homedir ?? os.homedir),
+  };
+  const inspect = () =>
+    withOpenClawStateDatabaseReadSnapshot(
+      async () => {
+        await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env: readEnv });
+        return detect();
+      },
+      { env: readEnv, signal: resolveSqliteInspectionSignal() },
+    );
+  return params.artifactPreservingReadOnly
+    ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
+    : inspect();
+}
+
+async function detectLegacyStateMigrationsInReadSnapshot(
+  params: LegacyStateDetectionParams,
+  asyncInspection: boolean,
+): Promise<LegacyStateDetection> {
   const env = params.env ?? process.env;
   const homedir = params.homedir ?? os.homedir;
   const stateDir = resolveStateDir(env, homedir);
@@ -253,7 +297,7 @@ export async function detectLegacyStateMigrations(params: {
   const pluginSessionStoreAgentIds =
     params.pluginSessionStoreAgentIds ??
     (pluginPlanningEnabled
-      ? listPluginDoctorSessionStoreAgentIds({
+      ? await preparePluginDoctorSessionStoreAgentIds({
           config: pluginConfig,
           env,
           pluginIds: collectRelevantDoctorPluginIds(pluginConfig),
@@ -320,42 +364,42 @@ export async function detectLegacyStateMigrations(params: {
     homedir,
     configuredAgentDir: migrationTarget?.dir,
   });
-  const legacyAgentInspections = [
-    ...(standaloneAgent ? [{ legacyDir: standaloneAgent, standalone: true }] : []),
-    { legacyDir: path.join(stateDir, "agent"), standalone: false },
-  ]
-    .filter(({ legacyDir }) => {
-      const identity = resolveIdentityPathViaExistingAncestorSync(legacyDir);
-      if (identity === targetAgentIdentity || seenAgentSources.has(identity)) {
-        return false;
-      }
-      seenAgentSources.add(identity);
-      return true;
-    })
-    .map((source) => {
-      // Copied plans bind stateDir, not a separate home tree; do not open its payload.
-      const outsideSnapshot = Boolean(
-        isUpdateRehearsalReadOnlyPath(source.legacyDir, env) ||
-        (params.artifactPreservingReadOnly &&
-          listMigrationEndpointsOutsideRoot([{ kind: "path", path: source.legacyDir }], stateDir)
-            .length > 0),
-      );
-      const inspection = outsideSnapshot
-        ? lstatSync(source.legacyDir, { throwIfNoEntry: false })
-          ? {
-              status: "failed" as const,
-              warning: `Legacy agent source is outside the copied state snapshot: ${source.legacyDir}. Run openclaw doctor --fix on the original installation.`,
-            }
-          : { status: "empty" as const }
-        : inspectLegacyAgentDir(source.legacyDir);
-      return { source, inspection, outsideSnapshot };
-    });
+  const legacyAgentInspections = await Promise.all(
+    [
+      ...(standaloneAgent ? [{ legacyDir: standaloneAgent, standalone: true }] : []),
+      { legacyDir: path.join(stateDir, "agent"), standalone: false },
+    ]
+      .filter(({ legacyDir }) => {
+        const identity = resolveIdentityPathViaExistingAncestorSync(legacyDir);
+        if (identity === targetAgentIdentity || seenAgentSources.has(identity)) {
+          return false;
+        }
+        seenAgentSources.add(identity);
+        return true;
+      })
+      .map(async (source) => {
+        const outsideSnapshot = Boolean(
+          isUpdateRehearsalReadOnlyPath(source.legacyDir, env) ||
+          (params.artifactPreservingReadOnly &&
+            listMigrationEndpointsOutsideRoot([{ kind: "path", path: source.legacyDir }], stateDir)
+              .length > 0),
+        );
+        const inspection = outsideSnapshot
+          ? lstatSync(source.legacyDir, { throwIfNoEntry: false })
+            ? {
+                status: "failed" as const,
+                warning: `Legacy agent source is outside the copied state snapshot: ${source.legacyDir}. Run openclaw doctor --fix on the original installation.`,
+              }
+            : { status: "empty" as const }
+          : await inspectLegacyAgentDir(source.legacyDir);
+        return { source, inspection, outsideSnapshot };
+      }),
+  );
   const legacyAgentSources = legacyAgentInspections.flatMap(({ source, inspection }) =>
     inspection.status === "payload"
       ? [
           {
             ...source,
-            // Keep the permitted source root fixed across discovery and execution.
             boundaryRoot: resolveIdentityPathViaExistingAncestorSync(
               rehearsalRoot ?? (source.standalone ? path.dirname(source.legacyDir) : stateDir),
             ),
@@ -367,10 +411,10 @@ export async function detectLegacyStateMigrations(params: {
   const pluginInstallIndexPath = resolveLegacyInstalledPluginIndexStorePath({ stateDir });
   const hasPluginInstallIndex = safeStatSync(pluginInstallIndexPath)?.isFile() === true;
   const debugProxyCaptureSidecar = detectLegacyDebugProxyCaptureSidecar(stateDir, env);
-  const stateSchemaMigrations = detectOpenClawStateDatabaseSchemaMigrations(
-    { env: { ...env, OPENCLAW_STATE_DIR: stateDir } },
-    { artifactPreservingReadOnly: params.artifactPreservingReadOnly },
-  );
+  const stateSchemaOptions = { env: { ...env, OPENCLAW_STATE_DIR: stateDir } };
+  const stateSchemaMigrations = asyncInspection
+    ? await detectOpenClawStateDatabaseSchemaMigrationsAsync(stateSchemaOptions)
+    : detectOpenClawStateDatabaseSchemaMigrations(stateSchemaOptions);
   const worktrees = await detectManagedWorktreeStateMigration({
     env,
     stateDir,
@@ -397,7 +441,7 @@ export async function detectLegacyStateMigrations(params: {
   const managedOutgoingImages = detectDoctorOwnedState(detectLegacyManagedOutgoingImages);
   const apns = detectDoctorOwnedState(detectLegacyApnsRegistrations);
   const deviceAuth = detectDoctorOwnedState(detectLegacyDeviceAuth);
-  const sharedAuthStore = detectSharedAuthStoreMigration({
+  const sharedAuthStore = await detectSharedAuthStoreMigration({
     stateDir,
     env,
     config: params.sourceConfigBeforeMigrations ?? params.cfg,
@@ -412,7 +456,7 @@ export async function detectLegacyStateMigrations(params: {
   });
   const execApprovals = detectDoctorOwnedState(detectLegacyExecApprovals);
   const mcpOauth = detectDoctorOwnedState(detectLegacyMcpOAuthStores);
-  const meetingTranscripts = detectLegacyMeetingTranscripts({
+  const meetingTranscripts = await detectLegacyMeetingTranscripts({
     stateDir,
     env,
     doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
@@ -434,7 +478,6 @@ export async function detectLegacyStateMigrations(params: {
     deferConfiguredAccountDiscovery: !pluginPlanningEnabled,
     resolveAccounts: () => {
       const configuredChannels = Object.entries(params.cfg.channels ?? {});
-      // Doctor already resolved this migration owner; plugin defaults must not infer it again.
       let migrationOwnerConfig = params.cfg;
       if (migrationAgentId && listAgentIds(params.cfg).length > 1 && params.cfg.agents) {
         const agents = structuredClone(params.cfg.agents);
@@ -520,8 +563,6 @@ export async function detectLegacyStateMigrations(params: {
             {
               includeDoctorOnly: params.doctorOnlyStateMigrations === true,
               warnings: pluginPlanWarnings,
-              // Keep preview facts so execution can receipt the exact frozen endpoints.
-              // The writer validates every declared action before phase filtering.
               validateDeclarations: false,
             },
           )
@@ -770,8 +811,6 @@ function buildUnresolvedBlockedMigrationSteps(params: {
       {
         id,
         phase,
-        // Artifact endpoints are unknowable after detection itself fails. Empty
-        // endpoints preserve that fact while the receipt closes every stable owner.
         source: pluginDescriptor?.source ?? [],
         target: pluginDescriptor?.target ?? [],
         requiredness: pluginDescriptor?.requiredness ?? "conditional",
@@ -835,28 +874,6 @@ function createRetiredCoreStateStep(params: {
         await import("../commands/doctor-retired-state-repair.js");
       return repairRetiredDoctorState({ ...params.env, OPENCLAW_STATE_DIR: params.stateDir });
     },
-  };
-}
-
-function createMigrationDetectionStep(params: {
-  configPath: string;
-  configIncludedPaths: readonly string[];
-  stateDir: string;
-  run: LegacyStateMigrationStep["run"];
-  refusal?: PreparedLegacyStateMigrationStep["refusal"];
-}): LegacyStateMigrationStep {
-  return {
-    id: "migration-detection",
-    phase: "shared",
-    source: [
-      ...createConfigMigrationSources(params.configPath, params.configIncludedPaths),
-      { kind: "path", path: params.stateDir },
-    ],
-    target: [],
-    requiredness: "required",
-    reversibility: "not-applicable",
-    ...(params.refusal ? { refusal: params.refusal } : {}),
-    run: params.run,
   };
 }
 
@@ -1031,8 +1048,6 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
     required: boolean | PreparedLegacyStateMigrationStep["requiredness"],
     target?: LegacyStateMigrationEndpoint[],
   ];
-  // Detection owns plugin session-store discovery. Carry the prepared owner set
-  // into receipts and execution so planning cannot observe a different plugin load.
   const pluginSessionStoreAgentIds = detected.pluginSessionStoreAgentIds;
   const legacySessionStores =
     params.legacySessionStoreEndpoints ??
@@ -1048,8 +1063,6 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
     ...legacySessionStores,
     ...agentDatabases,
   ]);
-  // Interactive Doctor confirmation can authorize core migrations without --fix.
-  // Plugin doctor-only actions retain detection's explicit-repair authority.
   const pluginMigrationMode = detected.doctorOnlyStateMigrations === true ? "doctor" : "automatic";
   const plannedPluginDescriptor = params.pluginStateMigrationInventory
     ? buildPlannedPluginStateMigrationDescriptor({
@@ -1363,8 +1376,6 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
         "workspace-state",
         detected.workspace,
         async (options) => {
-          // Shared/agent schemas are ready here. Repair alias ownership before
-          // carried legacy files can be imported under the wrong workspace key.
           if (isDoctor) {
             await params.beforeWorkspaceStateMigration?.(params.sessionConfig ?? params.config);
           }
@@ -1460,8 +1471,6 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
     });
   }
   if (repairSessionFiles) {
-    // ACP metadata must run once after sessions are canonicalized; otherwise
-    // existing rows and newly imported rows generate conflicting repeat warnings.
     finalSteps.push({
       ...finalStep("acp-session-metadata", () =>
         migrateLegacyAcpSessionMetadata({
@@ -1519,10 +1528,6 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
   };
 }
 
-/**
- * Inspect a copied state/config snapshot without loading plugins or acquiring write authority.
- * Plugin action identities come from manifests; undeclared owners remain an explicit refusal.
- */
 export async function planLegacyStateMigrationsReadOnly(params: {
   mode: LegacyStateMigrationMode;
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
@@ -1555,8 +1560,6 @@ export async function planLegacyStateMigrationsReadOnly(params: {
     env: params.env,
     homedir: () => requestedSnapshot.homeDir,
   });
-  // This exported boundary authorizes the paths recorded in the plan. Capture
-  // their identity here so direct callers cannot substitute a symlink or digest.
   const identityBefore = await captureLegacyStateSnapshotIdentity(requestedSnapshot);
   const env = createLegacyStateMigrationPlanEnv({
     env: params.env,
@@ -1664,8 +1667,6 @@ export async function planLegacyStateMigrationsReadOnly(params: {
       pluginStateMigrationInventory,
     }),
   ];
-  // Live Doctor honors the selected auth owner. Copied planning must refuse an
-  // unbound source before discovery, not silently substitute the standard root.
   const outsideSharedAuthSources =
     params.mode === "doctor"
       ? listMigrationEndpointsOutsideRoot(
@@ -1838,8 +1839,6 @@ export async function planLegacyStateMigrationsReadOnly(params: {
   });
   for (const step of remainingMainSteps) {
     if (step.id === "skill-workshop") {
-      // Draft exports target agent directories that can lie outside copied state.
-      // Keep the owner visible without inspecting or granting those paths.
       step.refusal = {
         code: "skill-workshop-planning-deferred",
         message: "Skill Workshop proposal export requires separately bound agent directories.",
@@ -1986,8 +1985,6 @@ export async function planLegacyStateMigrationsReadOnly(params: {
     advisoryWarnings: detected.warningDisposition === "recoverable" ? detected.warnings : [],
     ...(stateDirRefusal ? { refusal: stateDirRefusal } : {}),
   });
-  // Validate the config owner's exact inputs and state at one final boundary;
-  // a separate concurrent config read can finish before the state traversal.
   const identityAfter = await captureLegacyStateSnapshotIdentity({
     ...requestedSnapshot,
     configInputHashes: configBefore.configInputHashes,
@@ -2011,26 +2008,6 @@ export async function planLegacyStateMigrationsReadOnly(params: {
   return plan;
 }
 
-function completedPluginMigrationFields(
-  sources: readonly MigrationMessages[],
-): Pick<MigrationMessages, "completedPluginIds" | "requiredPluginIds" | "statelessPluginIds"> {
-  const completedPluginIds = sortUniqueStrings(
-    sources.flatMap((source) => source.completedPluginIds ?? []),
-  );
-  const requiredPluginIds = sortUniqueStrings(
-    sources.flatMap((source) => source.requiredPluginIds ?? []),
-  );
-  const statelessPluginIds = sortUniqueStrings(
-    sources.flatMap((source) => source.statelessPluginIds ?? []),
-  );
-  return {
-    ...(completedPluginIds.length > 0 ? { completedPluginIds } : {}),
-    ...(requiredPluginIds.length > 0 ? { requiredPluginIds } : {}),
-    ...(statelessPluginIds.length > 0 ? { statelessPluginIds } : {}),
-  };
-}
-
-/** Admit preflight's shared-state writers through the same schema step as later migrations. */
 export async function prepareLegacyStateDatabaseSchema(
   env: NodeJS.ProcessEnv,
   integrityCheck?: "quick" | "full",
@@ -2080,8 +2057,6 @@ export async function runLegacyStateMigrations(params: {
       env,
       now: params.now,
       pluginStateMigrationInventory,
-      // The health contribution's later session repair consumes preflight's handoff.
-      // This migration pass does not own that separate phase.
       deferPostSessionPluginMigrations: false,
       legacySessionSurfaces: params.legacySessionSurfaces,
     });
@@ -2114,9 +2089,7 @@ export async function runLegacyStateMigrations(params: {
     };
   }
 
-  // Schema repair can expose installed plugin owners. Freeze their full live action
-  // inventory before the writer, rather than receipting the earlier pending-only preview.
-  const inventory = resolveLivePluginDoctorStateMigrationInventory({ config, env });
+  const inventory = await prepareLivePluginDoctorStateMigrationInventory({ config, env });
   const migrations = await runLegacyStateMigrationSteps(
     buildSteps(inventory).remaining,
     params.onStepReceipt,
@@ -2147,25 +2120,7 @@ export async function runLegacyStateMigrations(params: {
   };
 }
 
-/** Run canonical startup migrations and explicit Doctor-owned file repairs. */
-export async function autoMigrateLegacyState(params: {
-  cfg: OpenClawConfigWithLegacyRoster;
-  sourceConfigBeforeMigrations?: OpenClawConfigWithLegacyRoster;
-  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
-  integrityCheck?: "quick" | "full";
-  agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
-  pluginDoctorConfig?: OpenClawConfig;
-  /** Include inputs captured by the config snapshot that produced cfg. */
-  configIncludedPaths?: readonly string[];
-  env?: NodeJS.ProcessEnv;
-  homedir?: () => string;
-  log?: MigrationLogger;
-  now?: () => number;
-  doctorOnlyStateMigrations?: boolean;
-  legacySessionSurfaces?: PreparedLegacySessionSurfaces;
-  onStepReceipt?: (receipt: LegacyStateMigrationStepReceipt) => void;
-  beforeWorkspaceStateMigration?: (config: OpenClawConfig) => Promise<void>;
-}): Promise<{
+export async function autoMigrateLegacyState(params: AutoMigrateLegacyStateParams): Promise<{
   mode: LegacyStateMigrationMode;
   migrated: boolean;
   skipped: boolean;
@@ -2175,6 +2130,7 @@ export async function autoMigrateLegacyState(params: {
   completedPluginIds?: readonly string[];
   requiredPluginIds?: readonly string[];
   statelessPluginIds?: readonly string[];
+  deferredPluginMigrations?: MigrationMessages["deferredPluginMigrations"];
   stepReceipts: LegacyStateMigrationStepReceipt[];
   postSessionPluginMigration?: PreparedPostSessionPluginMigration;
 }> {
@@ -2183,7 +2139,6 @@ export async function autoMigrateLegacyState(params: {
   const result = await executeLegacyStateMigrations(params, (error) => {
     failure ??= { error };
   });
-  // Settle all receipts before forwarding cancellation to Doctor's service restoration.
   if (
     failure &&
     (params.doctorOnlyStateMigrations !== true ||
@@ -2200,8 +2155,6 @@ async function executeLegacyStateMigrations(
 ): ReturnType<typeof autoMigrateLegacyState> {
   const env = params.env ?? process.env;
   const homedir = params.homedir ?? os.homedir;
-  // Detection, planning, and execution share this one mode latch. Splitting it lets
-  // Doctor detect owner-only work and then silently build an automatic-only plan.
   const mode: LegacyStateMigrationMode =
     params.doctorOnlyStateMigrations === true ? "doctor" : "automatic";
   const invocationPurpose = params.invocationPurpose ?? (mode === "doctor" ? "doctor" : "startup");
@@ -2222,8 +2175,6 @@ async function executeLegacyStateMigrations(
   ) => runLegacyStateMigrationSteps(steps, params.onStepReceipt, shouldRun, executionOptions);
   const initialStateDir = resolveStateDir(env, homedir);
   const checkKey = `${path.resolve(initialStateDir)}\0${mode}`;
-  // An earlier attempt may leave post-session work or a refusal unresolved.
-  // Explicit Doctor calls need fresh receipts and handoffs, not startup's once-cache.
   if (useStartupOnceCache && autoMigrateChecked.has(checkKey)) {
     return {
       mode,
@@ -2240,9 +2191,7 @@ async function executeLegacyStateMigrations(
   const pluginDoctorConfig = params.pluginDoctorConfig ?? params.cfg;
   const configIncludedPaths = params.configIncludedPaths ?? [];
   const configuredPluginIds = collectRelevantDoctorPluginIds(pluginDoctorConfig);
-  // Retain a pre-preparation snapshot for refusal closure. Root relocation or schema repair
-  // can expose installed owners, whose actions are frozen before later writers.
-  let pluginStateMigrationInventory = resolveLivePluginDoctorStateMigrationInventory({
+  let pluginStateMigrationInventory = await prepareLivePluginDoctorStateMigrationInventory({
     config: pluginDoctorConfig,
     env,
   });
@@ -2252,8 +2201,6 @@ async function executeLegacyStateMigrations(
     mode,
   });
 
-  // Preflight normally owns this relocation. Direct callers must retain the same
-  // state-root contract, so run the canonical owner as an explicit first step.
   const pendingStateDirMigration = resolvePendingLegacyStateDirMigrationPaths({ env, homedir });
   const stateDirStep: LegacyStateMigrationStep | undefined = pendingStateDirMigration
     ? {
@@ -2306,19 +2253,17 @@ async function executeLegacyStateMigrations(
         pluginPreparation.refusal = pluginStateMigrationInventory.resolutionFailure;
         return { changes: [], warnings: [pluginPreparation.refusal.message] };
       }
-      pluginSessionStoreAgentIds = listPluginDoctorSessionStoreAgentIds({
+      pluginSessionStoreAgentIds = await preparePluginDoctorSessionStoreAgentIds({
         config: pluginDoctorConfig,
         env,
         pluginIds: configuredPluginIds,
       });
       legacySessionSurfaces =
         params.legacySessionSurfaces ??
-        (await import("../plugins/legacy-session-surfaces.js")).prepareLegacySessionSurfaces({
-          config: params.cfg,
-          env,
-        });
-      // Capture ownership before orphan-key rewrites. Atomic replacement can split
-      // a configured filesystem alias from the standard target pathname.
+        (await import("../plugins/legacy-session-surfaces.js").then(
+          ({ prepareLegacySessionSurfaces }) =>
+            prepareLegacySessionSurfaces({ config: params.cfg, env }),
+        ));
       const { sessionMigrationAgentId: ownershipAgentId } = resolveLegacyStateMigrationOwner({
         cfg: params.cfg,
         locatorConfig: params.sourceConfigBeforeMigrations ?? params.cfg,
@@ -2354,6 +2299,8 @@ async function executeLegacyStateMigrations(
       agentDatabaseTargets,
       agentDatabaseMigrationDiscovery,
       integrityCheck: params.integrityCheck,
+      reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
+      inspectedSessionEntryPaths: params.inspectedSessionEntryPaths,
       orphanSessionStores: overrides?.orphanSessionStores,
       pluginSessionStoreAgentIds:
         overrides?.pluginSessionStoreAgentIds ?? pluginSessionStoreAgentIds,
@@ -2388,7 +2335,6 @@ async function executeLegacyStateMigrations(
       },
     });
   const buildDetectedMigrationSteps = (migrationDetection: LegacyStateDetection) => {
-    const hasCustomAgentDir = hasCustomAgentDirOverride(env);
     const discoveredSessionStores =
       preparedSessionStores ??
       inspectOrphanSessionStoreEndpoints({
@@ -2417,7 +2363,7 @@ async function executeLegacyStateMigrations(
       })),
       legacySessionStoreEndpoints: discoveredSessionStores.endpoints,
       legacySessionStoreRefusal,
-      skipAgentScopedMigrations: hasCustomAgentDir,
+      skipAgentScopedMigrations: hasCustomAgentDirOverride(env),
       pluginStateMigrationInventory,
       legacySessionSurfaces,
       beforeWorkspaceStateMigration: params.beforeWorkspaceStateMigration,
@@ -2550,7 +2496,11 @@ async function executeLegacyStateMigrations(
     mode,
   });
   try {
-    if (detectOpenClawStateDatabaseSchemaMigrations(stateSchemaOptions).length > 0) {
+    const stateSchemaMigrations =
+      mode === "automatic" && !isArtifactPreservingStateRead() && !hasUpdateDoctorMigrationCapture()
+        ? detectOpenClawStateDatabaseSchemaMigrations(stateSchemaOptions)
+        : await detectOpenClawStateDatabaseSchemaMigrationsAsync(stateSchemaOptions);
+    if (stateSchemaMigrations.length > 0) {
       stateSchemaStep = createStateSchemaMigrationStep({
         stateDir,
         env,
@@ -2559,9 +2509,7 @@ async function executeLegacyStateMigrations(
         integrityCheck: params.integrityCheck,
       });
     }
-  } catch {
-    // The repair step owns diagnostics for unreadable or unsupported schemas.
-  }
+  } catch {}
   const statePreparationSteps = [stateSchemaStep, retiredCoreStateStep];
   const stateSchemaMigration = await runSteps(statePreparationSteps);
   const stateSchemaResult = stateSchemaMigration.entries[0]?.result ?? {
@@ -2581,7 +2529,6 @@ async function executeLegacyStateMigrations(
   };
   stateSchemaMigration.receipts.unshift(...(stateDirMigration?.receipts ?? []));
   if (stateSchemaMigration.haltedBy) {
-    // A failed canonical schema repair is an error: runtime cannot safely open this store.
     if (mode !== "doctor" && stateSchemaResult.warnings.length > 0) {
       onUnexpectedFailure(new Error(formatStartupMigrationFailure(stateSchemaResult.warnings)));
     }
@@ -2598,13 +2545,11 @@ async function executeLegacyStateMigrations(
     });
   }
   if (stateSchema.changes.length > 0) {
-    pluginStateMigrationInventory = resolveLivePluginDoctorStateMigrationInventory({
+    pluginStateMigrationInventory = await prepareLivePluginDoctorStateMigrationInventory({
       config: pluginDoctorConfig,
-      // State-root preparation must not replace config-root plugin installation authority.
       env,
     });
   }
-  // Preserve retired locators before advisory returns can permit config repair.
   const preparationPreludeSteps = [configMachineStateStep, agentTargetDiscoveryStep];
   const preparationPreludeSources: MigrationMessages[] = [];
   const preludeReceipts: LegacyStateMigrationStepReceipt[] = [];
@@ -2654,7 +2599,6 @@ async function executeLegacyStateMigrations(
     const blockerIndex = steps.findIndex((step) => step.id === blockerId);
     return blockerIndex < 0 ? [] : steps.slice(blockerIndex + 1);
   };
-  // The prelude owner orders persistence repair before workspace and plugin consumers.
   const profileWorkspaceIndex = initialPreludeSteps.findIndex(
     (step) => step.id === "profile-workspace",
   );
@@ -2704,7 +2648,6 @@ async function executeLegacyStateMigrations(
   const finalPreludeSteps = buildPreludeSteps({ orphanSessionStores: preparedSessionStores });
   const orphanKeys = await runPreludeStep(finalPreludeSteps, "orphan-session-keys");
   if (orphanKeys.changes.length > 0) {
-    // Atomic store rewrites can split filesystem aliases captured by discovery.
     preparedSessionStores = undefined;
   }
   completedPrelude.push(orphanKeys);
@@ -2821,7 +2764,6 @@ async function executeLegacyStateMigrations(
     !detected.deviceAuth.hasLegacy &&
     !detected.workspace.hasLegacy &&
     !detected.channelPairing.hasLegacy;
-  // SQLite rows can still need owner repair when legacy file detectors have no work.
   const migrations = await runSteps(
     remainingMigrationSteps,
     useFileDetectionFastPath ? (step) => step.runWithoutFileDetection === true : undefined,
@@ -2857,8 +2799,6 @@ async function executeLegacyStateMigrations(
   logStateMigrationResult({ changes, warnings, notices }, params.log);
   return {
     mode,
-    // Custom agent roots omit transcript changes from their shared-state report.
-    // Preserve the completed migration status without claiming agent ownership.
     migrated: changes.length > 0 || meetingTranscripts.changes.length > 0,
     skipped: hasCustomAgentDir,
     changes,
@@ -2878,4 +2818,3 @@ async function executeLegacyStateMigrations(
     ...(notices.length > 0 ? { notices } : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

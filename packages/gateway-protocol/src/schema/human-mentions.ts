@@ -6,7 +6,10 @@ import {
   MENTION_INBOX_MAX_ITEMS,
 } from "../human-mention-limits.js";
 import { closedObject } from "./closed-object.js";
-import { SessionVisibilitySchema } from "./sessions-sharing-values.js";
+import {
+  SessionMemberPermissionLevelSchema,
+  SessionVisibilitySchema,
+} from "./sessions-sharing-values.js";
 
 export {
   MAX_HUMAN_MENTIONS,
@@ -20,9 +23,9 @@ const MentionSessionKeySchema = Type.String({ minLength: 1, maxLength: 512 });
 const MentionAvatarUrlSchema = Type.String({ minLength: 1, maxLength: 2048 });
 const MentionTimestampSchema = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 
-/** Explicit selections bound to UTF-16 offsets in the submitted message text. */
 export const HumanMentionSchema = closedObject({
   profileId: MentionReferenceSchema,
+  access: Type.Optional(SessionMemberPermissionLevelSchema),
   start: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   end: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 });
@@ -48,11 +51,32 @@ export const MentionableUserSchema = closedObject({
   displayName: MentionLabelSchema,
   avatarUrl: Type.Optional(MentionAvatarUrlSchema),
   online: Type.Boolean(),
+  invitePending: Type.Optional(Type.Literal(true)),
+  inviteAccessOptions: Type.Optional(
+    Type.Array(SessionMemberPermissionLevelSchema, {
+      minItems: 1,
+      maxItems: 3,
+      uniqueItems: true,
+    }),
+  ),
 });
 export const UsersMentionableResultSchema = closedObject({
   users: Type.Array(MentionableUserSchema, { maxItems: MAX_MENTIONABLE_USERS }),
   truncated: Type.Boolean(),
 });
+
+export const MentionPluginPageSchema = closedObject({
+  pluginId: MentionReferenceSchema,
+  id: MentionReferenceSchema,
+  params: Type.Optional(
+    Type.Record(
+      Type.String({ pattern: "^[A-Za-z0-9_-]{1,64}$" }),
+      Type.String({ maxLength: 256 }),
+      { maxProperties: 8, additionalProperties: false },
+    ),
+  ),
+});
+export type MentionPluginPage = Static<typeof MentionPluginPageSchema>;
 
 export const MentionInboxItemSchema = closedObject({
   id: MentionReferenceSchema,
@@ -66,6 +90,7 @@ export const MentionInboxItemSchema = closedObject({
   createdAt: MentionTimestampSchema,
   expiresAt: MentionTimestampSchema,
   excerpt: Type.Optional(Type.String({ maxLength: 280 })),
+  pluginPage: Type.Optional(MentionPluginPageSchema),
 });
 
 export const MentionsListParamsSchema = closedObject({});
@@ -76,7 +101,6 @@ export const MentionsDismissParamsSchema = closedObject({
   }),
 });
 
-// Revisions describe only this recipient's authorized view, never Gateway-wide activity.
 const MentionInboxVersionProperties = {
   gatewayInstanceId: MentionReferenceSchema,
   revision: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
@@ -86,6 +110,13 @@ export const MentionsListResultSchema = closedObject({
   items: Type.Array(MentionInboxItemSchema, { maxItems: MENTION_INBOX_MAX_ITEMS }),
 });
 export const MentionsChangedEventSchema = closedObject(MentionInboxVersionProperties);
+export const MentionsFailedEventSchema = closedObject({
+  gatewayInstanceId: MentionReferenceSchema,
+  sessionKey: MentionSessionKeySchema,
+  agentId: MentionReferenceSchema,
+  messageId: MentionReferenceSchema,
+  errorMessage: Type.String({ minLength: 1, maxLength: 512 }),
+});
 
 export type HumanMention = Static<typeof HumanMentionSchema>;
 export type UsersMentionableParams = Static<typeof UsersMentionableParamsSchema>;
@@ -96,3 +127,4 @@ export type MentionsListParams = Static<typeof MentionsListParamsSchema>;
 export type MentionsDismissParams = Static<typeof MentionsDismissParamsSchema>;
 export type MentionsListResult = Static<typeof MentionsListResultSchema>;
 export type MentionsChangedEvent = Static<typeof MentionsChangedEventSchema>;
+export type MentionsFailedEvent = Static<typeof MentionsFailedEventSchema>;

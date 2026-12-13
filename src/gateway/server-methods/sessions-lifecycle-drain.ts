@@ -6,7 +6,6 @@ import {
   type SessionWorkspaceRecoveryRequiredErrorDetails,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
-import { withTimeout } from "../../infra/fs-safe.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -17,7 +16,11 @@ import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../sessions/session-controller.lifecycle.js";
 import { waitForReplyOperationOwnerSettlement } from "../../sessions/session-controller.settlement.js";
-import { waitForChatAbortControllerRemoval } from "../chat-abort-lifecycle-internal.js";
+import { settlesWithin } from "../../shared/settle-within.js";
+import {
+  findChatAbortDrainBlocker,
+  waitForChatAbortControllerRemoval,
+} from "../chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import type { AgentTerminalSessionDrain } from "../terminal/session-manager.types.js";
 import {
@@ -29,7 +32,7 @@ import type {
   WorkerSessionPlacementStore,
   WorkerSessionPlacementRecord,
 } from "../worker-environments/placement-store.js";
-import { isCurrentWorkerWorkspacePendingResultOwner } from "../worker-environments/placement-workspace-result.js";
+import { isCurrentWorkerWorkspacePendingResultOwner } from "../worker-environments/placement-workspace-result-owner.js";
 import type { WorkerWorkspacePendingResult } from "../worker-environments/placement-workspace-result.types.js";
 import {
   prepareSessionWorkerPlacementArchiveCheckAsync,
@@ -41,11 +44,6 @@ import { hasGatewaySessionAbortOwner } from "./chat-abort-authorization.js";
 import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
 import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
-
-type LifecyclePlacementService = NonNullable<
-  GatewayRequestContext["workerSessionPlacementService"]
-> &
-  Partial<Pick<WorkerSessionPlacementStore, "waitForTurnClaimRelease" | "readProjection">>;
 
 type SessionLifecycleParams = {
   action: "archive" | "delete";
@@ -69,9 +67,12 @@ export type SessionLifecycleDrain = {
   hasAuthoritativeWork(): boolean;
 };
 
-export class SessionLifecycleWorkspaceRecoveryError extends Error {
-  constructor(readonly error: ErrorShape) {
-    super(error.message);
+export class SessionLifecycleDrainError extends Error {
+  constructor(
+    readonly error: ErrorShape,
+    options?: ErrorOptions,
+  ) {
+    super(error.message, options);
   }
 }
 
@@ -98,7 +99,6 @@ function hasAuthoritativeSessionWork(
   );
 }
 
-/** Drain outside mutation locks; retain the closure until the final mutation owns ingress. */
 export async function prepareSessionLifecycleDrain(
   params: SessionLifecycleParams,
 ): Promise<SessionLifecycleDrain> {
@@ -118,6 +118,24 @@ export async function prepareSessionLifecycleDrain(
   let admittedWork: Promise<void> | undefined;
   let releaseAdmissions = () => {};
   let released = false;
+  let controllerTargets: Parameters<typeof waitForChatAbortControllerRemoval>[0]["targets"] = [];
+  const blocked = (message: string, cause?: unknown) =>
+    new SessionLifecycleDrainError(
+      errorShape(ErrorCodes.UNAVAILABLE, message, { retryable: false }),
+      { cause },
+    );
+  const checkLogs = "Ask a Gateway administrator to check the logs for this session.";
+  const waitForDrain = async (
+    work: Promise<void> | undefined,
+    owner: string,
+    nextStep = checkLogs,
+  ) => {
+    if (work && !(await settlesWithin(work, timeoutMs))) {
+      throw params.action === "archive"
+        ? blocked(`Archive couldn't confirm ${owner} for session ${params.sessionKey}. ${nextStep}`)
+        : new Error(`Timed out waiting for ${owner}`);
+    }
+  };
   const release = () => {
     if (released) {
       return;
@@ -150,8 +168,6 @@ export async function prepareSessionLifecycleDrain(
       policy: "allow-live",
       assertCurrent: params.authorize,
       prepare: async ({ operations }) => {
-        // Settle preceding mutations before selecting owners, but never await their
-        // cancellation completion here: it may need placement and lifecycle recovery.
         params.authorize?.();
         if (params.beforeCancel) {
           await params.beforeCancel();
@@ -162,7 +178,7 @@ export async function prepareSessionLifecycleDrain(
         params.onPrepared?.();
         releaseAdmissions = closeSessionControllerAdmission({
           target,
-          reason: createAgentRunDirectAbortError(),
+          reason: createAgentRunDirectAbortError(params.action),
           assertCurrent: params.authorize,
         });
         params.authorize?.();
@@ -193,13 +209,10 @@ export async function prepareSessionLifecycleDrain(
           }
         }
 
-        // Capture dispatch custody before cancellation can settle its placement.
         if (workerStop.startBeforeDrain) {
           reclaimed = workerStop.stop();
           void reclaimed.catch(() => {});
         }
-        let controllerTargets: Parameters<typeof waitForChatAbortControllerRemoval>[0]["targets"] =
-          [];
         const cancellation = abortChatRunsForSessionKeyWithPartials({
           context: params.context,
           ops: createChatAbortOps(params.context),
@@ -210,8 +223,8 @@ export async function prepareSessionLifecycleDrain(
           controllerTargets: [target],
           agentId: params.agentId,
           defaultAgentId: params.defaultAgentId,
-          abortOrigin: "rpc",
           stopReason: params.action,
+          diagnosticReason: params.action,
           stopSource: "mutation",
           requester: { isAdmin: true },
           cascadeDescendants: true,
@@ -221,7 +234,6 @@ export async function prepareSessionLifecycleDrain(
             controllerTargets = targets;
           },
         });
-        // Observe failures immediately while the short mutation releases its queues.
         void cancellation.catch(() => {});
         preparedDrain = {
           workerStop,
@@ -249,23 +261,20 @@ export async function prepareSessionLifecycleDrain(
     if (abortResult.error) {
       throw new Error(abortResult.error.message);
     }
-    // Start the captured producers' drain deadline before later placement reads.
     const controllerDrain = prepared.controllerDrain();
     void controllerDrain.catch(() => {});
 
-    // Early reclaim owns dispatch cancellation and settlement. Join its writes before
-    // capturing runtime authority, or our own cleanup can invalidate that snapshot.
     await reclaimed;
     params.authorize?.();
-    const placementService: LifecyclePlacementService | undefined =
-      params.context.workerSessionPlacementService;
+    const placementService:
+      | (NonNullable<GatewayRequestContext["workerSessionPlacementService"]> &
+          Partial<Pick<WorkerSessionPlacementStore, "waitForTurnClaimRelease" | "readProjection">>)
+      | undefined = params.context.workerSessionPlacementService;
     let placement: WorkerSessionPlacementRecord | undefined;
     if (params.sessionId) {
-      // Cleanup can advance placement while this consistent snapshot is in flight.
       const projection = await placementService?.readProjection?.([params.sessionId], {
         current: true,
       });
-      // Released custom readers may expose only the prepared-read contract.
       const preparedPlacement = projection
         ? undefined
         : await placementService?.prepareRuntimeRefresh?.(params.sessionId);
@@ -304,7 +313,7 @@ export async function prepareSessionLifecycleDrain(
             ownerEpoch: placement.activeOwnerEpoch,
           },
         };
-        throw new SessionLifecycleWorkspaceRecoveryError(
+        throw new SessionLifecycleDrainError(
           errorShape(
             ErrorCodes.UNAVAILABLE,
             `Session ${params.sessionKey} has an unrecovered workspace result on an offline device. Reconnect the device to preserve its workspace, or use Continue on Gateway and accept that unsynced files may be lost.`,
@@ -320,37 +329,69 @@ export async function prepareSessionLifecycleDrain(
       assertCurrent: params.authorize,
     }).released;
     void admittedWork.catch(() => {});
-    const placementWork = placement?.turnClaim
-      ? placementService?.waitForTurnClaimRelease
-        ? placementService
-            .waitForTurnClaimRelease(params.sessionId!, { timeoutMs })
-            .then(() => true)
-        : Promise.resolve(false)
-      : Promise.resolve(true);
-    const waitForDrain = (work: Promise<void> | undefined, label: string) =>
-      work ? withTimeout(work, timeoutMs, label).then(() => true) : Promise.resolve(true);
-    const workerWork = waitForDrain(workerDrained, "worker inference lifecycle drain");
-    const terminalWork = Promise.all(
-      terminalDrains.map((drain) => waitForDrain(drain.drained, "agent terminal lifecycle drain")),
-    ).then((results) => results.every(Boolean));
-    const drains = await Promise.all([controllerDrain, placementWork, workerWork, terminalWork]);
-    if (!drains.every(Boolean)) {
+    const turnClaim = placement?.turnClaim;
+    const placementWork = async () => {
+      if (!turnClaim) {
+        return true;
+      }
+      try {
+        const claimRelease = placementService?.waitForTurnClaimRelease?.(params.sessionId!, {
+          timeoutMs,
+        });
+        if (claimRelease) {
+          await claimRelease;
+          return true;
+        }
+        if (params.action === "delete") {
+          return false;
+        }
+        throw new Error("Turn claim release waiter is unavailable");
+      } catch (error) {
+        if (params.action === "delete") {
+          throw error;
+        }
+        throw blocked(
+          `Archive couldn't confirm release of worker placement claim ${turnClaim.claimId}. Ask a Gateway administrator to check worker connectivity and workspace recovery.`,
+          error,
+        );
+      }
+    };
+    const [controllerSettled, claimReleased] = await Promise.all([
+      controllerDrain,
+      placementWork(),
+      waitForDrain(workerDrained, "worker inference cleanup"),
+      ...terminalDrains.map((drain) =>
+        waitForDrain(
+          drain.drained,
+          "terminal shutdown",
+          "Close the session's terminal and check the Gateway logs.",
+        ),
+      ),
+    ]);
+    if (!controllerSettled || !claimReleased) {
+      if (params.action === "archive") {
+        const run = findChatAbortDrainBlocker(controllerTargets);
+        if (run?.kind === "terminal-persistence") {
+          throw blocked(
+            `Archive couldn't confirm the final save for run ${run.runId}. Ask a Gateway administrator to check session storage.`,
+          );
+        }
+        throw blocked(
+          `Archive couldn't confirm ${run ? `run cleanup for ${run.runId}` : "reply cleanup"} in session ${params.sessionKey}. Check the Gateway logs for the stalled run.`,
+        );
+      }
       throw new Error(
         `Session work is still active after the lifecycle drain for ${params.sessionKey}. Wait for active work to end, then retry; session storage has been preserved.`,
       );
     }
-    // Failed placements keep cleanup custody without delaying archive visibility.
-    // Other placements and destructive deletion still require safe reclaim.
     await (reclaimed ?? prepared.workerStop.stop());
-    // Generic preparation effects have no turn for Stop to cancel; join their controller custody.
-    await waitForDrain(admittedWork, "session effect lifecycle drain");
+    await waitForDrain(admittedWork, "cleanup of pending session work");
     const placementTarget = { context: params.context, sessionId: params.sessionId };
     const assertPlacementCurrent =
       params.action === "archive"
         ? (await prepareSessionWorkerPlacementArchiveCheckAsync(placementTarget)).assertCurrent
         : await prepareSessionWorkerPlacementMutationCheckAsync(placementTarget);
     return {
-      // Only the caller's active mutation may replace this mutex-free ingress lease.
       handoffToMutation: () => releaseAdmissions(),
       release,
       hasAuthoritativeWork: () => {
@@ -363,7 +404,6 @@ export async function prepareSessionLifecycleDrain(
       },
     };
   } catch (error) {
-    // Accepted worker writes retain cleanup custody even after a caller timeout.
     const settled = await Promise.allSettled([reclaimed, workerDrained]);
     const failures = new Set([
       error,

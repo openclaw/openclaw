@@ -1,5 +1,6 @@
 import type { UserProfile, UsersSelfResult } from "../../../packages/gateway-protocol/src/index.js";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { userProfileDisplayName } from "../../../src/shared/user-profile-display-name.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { userProfileAvatarUrl } from "../pages/profile/profile-avatar-url.ts";
 import type { ApplicationGatewayConnection, ApplicationGatewaySnapshot } from "./gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "./operator-access.ts";
@@ -68,15 +69,19 @@ export function createGatewaySelfProfile(options: {
         const selfUser = {
           id: profile.id,
           identity: { type: "profile" as const, id: profile.id },
-          name: newerDisplay ? newerDisplay.name : (profile.displayName ?? undefined),
+          name: newerDisplay
+            ? newerDisplay.name
+            : userProfileDisplayName(
+                profile.id,
+                profile.displayName,
+                profile.githubIdentity?.login,
+              ),
           email: profile.emails[0],
-          // Refresh our timestamp fallback without replacing a precise presence/upload revision.
           avatarUrl,
         };
         if (!sameSelfUser(options.getSnapshot().selfUser, selfUser)) {
           options.publish(selfUser);
         }
-        // Publishing identity can synchronously stop or replace the connection.
         return isCurrent() ? profile : null;
       })
       .catch((error: unknown) => {
@@ -117,14 +122,12 @@ export function createGatewaySelfProfile(options: {
         (presence.id !== current?.id ||
           (presence.identity && presence.identity.id !== current.identity?.id))
       ) {
-        // Broad readers receive live identity attachment changes through their own presence row.
         selfProfileRequest = null;
         fallbackAvatarUrl = undefined;
         options.publish(presence);
       } else if (presence.id === current?.id) {
         const updated = {
           ...current,
-          // An omitted presence name clears the display name; profile facts stay canonical.
           name: presence.name,
           avatarUrl: presence.avatarUrl ?? current.avatarUrl,
         };

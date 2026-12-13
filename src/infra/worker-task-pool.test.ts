@@ -29,15 +29,8 @@ vi.mock("node:os", async (importOriginal) => ({
 }));
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  return {
-    ...actual,
-    Worker: class extends actual.Worker {
-      constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-        super(...args);
-        workers.push(this);
-      }
-    },
-  };
+  const { observeWorkerConstructors } = await import("../../test/helpers/worker-observer.js");
+  return observeWorkerConstructors(actual, workers);
 });
 function createPool<Input = PoolFixtureInput, Output = PoolFixtureResult>(
   options: Partial<WorkerTaskPoolOptions<Output>> = {},
@@ -139,13 +132,11 @@ it.each(["options", "constructor"] as const)(
         reason,
       );
       await pool.close();
-      // Synchronous cancellation can still construct a worker; its scratch must outlive it.
       expect(workers.map((worker) => worker.threadId)).toEqual([-1]);
       expect(scratchPresentAtExit).toEqual([true]);
       expect(fs.existsSync(directory)).toBe(false);
     } finally {
       workerChannel.unsubscribe(observeWorker);
-      // A failed assertion must still join the worker created after cancellation.
       await Promise.all(workers.map((worker) => worker.terminate()));
       await pool.close();
     }
@@ -377,7 +368,6 @@ it("rejects a clean exit before a response and recovers capacity", async () => {
 });
 
 it("rejects active and queued callers after worker exit and OOM without unhandled rejections", async () => {
-  // CI's process-wide V8 heap setting overrides Worker resourceLimits.
   await exec(process.execPath, fixtureArgv(workerTaskPoolEntrypoints.failure), {
     env: { ...process.env, NODE_OPTIONS: "" },
     timeout: 20_000,
@@ -404,7 +394,6 @@ it("closes a generation before a rejected result can dispatch its successor", as
 it("arms idle retirement on the clock the pool was created under", async () => {
   const pool = createPool({ idleTimeoutMs: 20 });
   await pool.run({ label: "warm" }, {});
-  // Replies can arrive inside an unrelated test's fake-clock window.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await pool.run({ label: "under a fake clock" }, {});
   expect(vi.getTimerCount()).toBe(0);

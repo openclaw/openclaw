@@ -132,7 +132,6 @@ export function assertSqliteFlipProofCore(report: SqliteFlipProofReport): void {
   )?.source;
   assert(typeof displaySource === "string" && displaySource.length > 0);
   const expectedHistory = structuredClone(before.selected.history.messages);
-  // Capturing the new user's prompt advances the display generation, not past message content.
   for (const message of expectedHistory) {
     const position = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.transcriptPosition);
     assert(position && typeof position.source === "string");
@@ -204,23 +203,22 @@ export function assertSqliteFlipProofCore(report: SqliteFlipProofReport): void {
     "seeded-legacy-store",
     "after-startup-refusal",
     "after-doctor-fix",
+    "after-rollback-restore",
     "after-gateway-start",
     "after-doctor-inspect",
     "after-doctor-validate",
-    "after-rollback-restore",
-    "after-gateway-restart",
     "after-chat-send",
     "after-full-agent-turn",
+    "after-sessions-reset",
     "after-abrupt-gateway-exit",
     "after-abrupt-gateway-restart",
     "after-abrupt-restart-chat-send",
     "after-doctor-import-idempotence",
     "after-downgrade-reupgrade-import",
     "after-sqlite-busy-contention",
-    "after-concurrent-multi-client",
-    "after-sessions-reset",
     "after-second-startup-after-reset",
     "after-transcript-append",
+    "after-concurrent-multi-client",
     "after-sessions-delete",
     "after-shared-first-delete",
     "after-shared-final-delete",

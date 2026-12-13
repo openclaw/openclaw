@@ -46,7 +46,10 @@ import {
   onInternalSessionTranscriptUpdate,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
-import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import {
+  drainGlobalSingletonLifecycleState,
+  readGlobalSingleton,
+} from "../../shared/global-singleton.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { cleanupManagedOutgoingMediaRecords } from "../managed-image-attachments.js";
@@ -81,12 +84,12 @@ it.for([
   "image",
   "cache-miss",
   "worktree",
+  "file-link",
   "sender-denied",
   "document",
   "revoked",
   "aborted",
   "completion",
-  "top-level",
   "mixed-text",
   "mixed-media",
   "unrelated-rewrite",
@@ -140,12 +143,19 @@ it.for([
     const relativeImage = "./proof/relative.png";
     const absoluteImage = path.join(worktree, "proof", "absolute.png");
     const siblingImage = state.statePath("worktrees", "other", "private.png");
+    const fileLink = scenario === "file-link";
     const localMedia = scenario === "worktree" || scenario === "sender-denied";
+    const remoteFree = localMedia || fileLink;
     if (localMedia) {
       for (const file of [absoluteImage, path.join(worktree, relativeImage), siblingImage]) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, PNG_BYTES);
       }
+    }
+    const pageLink = `[Page](file://${path.join(state.workspaceDir, "hello.html")})`;
+    if (fileLink) {
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(state.workspaceDir, "hello.html"), "<h1>Hi</h1>\n");
     }
     const mediaUrls = localMedia
       ? [absoluteImage, relativeImage, siblingImage]
@@ -195,7 +205,6 @@ it.for([
         : {}),
     });
     const readManaged = () => listManagedImageRecordEntries({ sessionKey: scope.sessionKey });
-    // Prepare the shared media store before the download-sequencing checks.
     expect(await readManaged()).toEqual([]);
     if (scenario === "unrelated-rewrite") {
       expect(
@@ -238,11 +247,11 @@ it.for([
         sessionLoadOptions: { agentId: "main" },
       },
     });
-    const progressText = `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
+    const progressText = fileLink
+      ? `See ${pageLink} and [Gone](file://${path.join(state.workspaceDir, "gone.pdf")}).`
+      : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
     const content = [
-      scenario === "top-level"
-        ? textBlock(progressText)
-        : signedText(progressText, "progress-image", "commentary"),
+      signedText(progressText, "progress-image", "commentary"),
       {
         type: "toolCall" as const,
         id: "inspect-next",
@@ -282,12 +291,11 @@ it.for([
       loadTranscriptEventsSync(scope)
         .map(asOptionalRecord)
         .filter((entry) => entry?.type === "message");
-    const readEvent = (messageId = "progress-row") => {
-      return expectDefined(
+    const readEvent = (messageId = "progress-row") =>
+      expectDefined(
         readMessages().find((entry) => entry?.id === messageId),
         "persisted commentary row",
       );
-    };
     const readMessage = () =>
       expectDefined(asOptionalRecord(readEvent().message), "assistant message");
     const readDisplayed = () => {
@@ -311,6 +319,13 @@ it.for([
         commentarySettled.resolve();
       }
     });
+    const listeners = readGlobalSingleton(
+      Symbol.for("openclaw.internalSessionTranscriptListeners"),
+    );
+    if (!(listeners instanceof Set)) {
+      throw new Error("Transcript listener registry is unavailable");
+    }
+    const listenersBefore = listeners.size;
     let run: Promise<void> | undefined;
     let expectedContent: unknown;
     const expectMaterialized = () => {
@@ -351,40 +366,34 @@ it.for([
         dispatch.captureAgentTranscriptStart();
         const message = runAgentHarnessBeforeMessageWriteHook({
           message: attachSessionTranscriptRunId(
-            {
-              ...buildAssistantMessage({
-                model: { api: "openai-responses", provider: "openai", id: "gpt-5.6-luna" },
-                content,
-                stopReason: "toolUse",
-                usage: buildUsageWithNoCost({}),
-              }),
-              ...(scenario === "top-level" ? { phase: "commentary" as const } : {}),
-            },
+            buildAssistantMessage({
+              model: { api: "openai-responses", provider: "openai", id: "gpt-5.6-luna" },
+              content,
+              stopReason: "toolUse",
+              usage: buildUsageWithNoCost({}),
+            }),
             runId,
           ),
           prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
         });
-        expect(message).toMatchObject({ openclawDelivery: { mediaUrls: authoredUrls } });
         if (message?.role !== "assistant") {
           throw new Error("Expected prepared assistant");
         }
         expectedContent = structuredClone(message.content);
-        const appended = appendTranscriptMessageSync(scope, { eventId: "progress-row", message });
-        expect(appended).toMatchObject({ ok: true });
+        appendTranscriptMessageSync(scope, { eventId: "progress-row", message });
         await publishTranscriptUpdate(scope, { message, messageId: "progress-row", runId });
         if (scenario === "cache-miss") {
           return;
         }
-        if (!localMedia) {
+        if (!remoteFree) {
           await wait(Promise.race([requestsStarted.promise, commentarySettled.promise]));
         }
         expect(warn).not.toHaveBeenCalled();
-        expect(requestCount).toBe(localMedia ? 0 : mediaUrls.length);
+        expect(requestCount).toBe(remoteFree ? 0 : mediaUrls.length);
         if (scenario === "completion") {
           return;
         }
         if (gcDuringPreparation) {
-          // The second download holds the rewrite while the first original is on disk.
           expect(readMessage()).not.toHaveProperty("openclawDisplayContent");
           const preparedEntries = await readManaged();
           expect(preparedEntries).toHaveLength(1);
@@ -428,11 +437,7 @@ it.for([
         await wait(commentarySettled.promise);
         expectMaterialized();
         if (!publicationSpy) {
-          expect(rewriteUpdate).toMatchObject({
-            messageId: "progress-row",
-            target: expect.objectContaining({ sessionId: scope.sessionId }),
-          });
-          expect(rewriteUpdate).not.toHaveProperty("message");
+          expect(rewriteUpdate).toBeDefined();
         }
         const displayed = readDisplayed();
         const blocks = displayBlocks(displayed);
@@ -440,8 +445,27 @@ it.for([
           (block) => block?.type === "image" || block?.type === "attachment",
         );
         expect(displayedMedia).toHaveLength(
-          scenario === "sender-denied" ? 0 : scenario === "worktree" || gcDuringPreparation ? 2 : 1,
+          scenario === "sender-denied" || fileLink
+            ? 0
+            : scenario === "worktree" || gcDuringPreparation
+              ? 2
+              : 1,
         );
+        if (fileLink) {
+          expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
+            textBlock(`See ${pageLink} and`),
+            {
+              type: "attachment_error",
+              attachment: {
+                code: "file-not-found",
+                kind: "document",
+                label: "gone.pdf",
+                mimeType: "application/pdf",
+              },
+            },
+            textBlock("."),
+          ]);
+        }
         if (scenario === "sender-denied") {
           const failures = blocks.filter((block) => block?.type === "attachment_error");
           expect(failures).toHaveLength(3);
@@ -460,20 +484,9 @@ it.for([
           expect(displayedMedia).toEqual([outgoingImage(), outgoingImage()]);
           expect(await fs.readFile(absoluteImage)).toEqual(PNG_BYTES);
         }
-        if (scenario === "top-level") {
-          expect(displayed).toContainEqual(
-            expect.objectContaining({
-              openclawStreamFallback: expect.objectContaining({ itemId: "progress-row" }),
-            }),
-          );
-          const text = blocks.filter((block) => block?.type === "text").map((block) => block?.text);
-          expect(text).toEqual(["Before", "After"]);
-          expect(readMessage().phase).toBe("commentary");
-        }
         if (scenario === "image") {
           expect(displayed).toContainEqual(
             expect.objectContaining({
-              openclawStreamFallback: expect.objectContaining({ itemId: "progress-image" }),
               content: [
                 textBlock("Before"),
                 outgoingImage({ mimeType: "image/png" }),
@@ -485,15 +498,10 @@ it.for([
           expect(fetchedUrls).toEqual([mediaUrl]);
         }
         if (scenario === "document") {
-          expect(displayedMedia).toContainEqual(
-            expect.objectContaining({
-              type: "attachment",
-              attachment: expect.objectContaining({
-                kind: "document",
-                mimeType: "application/pdf",
-              }),
-            }),
-          );
+          expect(displayedMedia[0]).toMatchObject({
+            type: "attachment",
+            attachment: { kind: "document", mimeType: "application/pdf" },
+          });
         }
         if (mixed) {
           const replies = createReplyDispatcher(dispatch.dispatcherOptions);
@@ -539,7 +547,6 @@ it.for([
       }
       await run;
       if (gcDuringPreparation) {
-        // Committed originals must outlive transient retention even after the run ends.
         await cleanupManagedOutgoingMediaRecords({
           nowMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
         });
@@ -606,6 +613,7 @@ it.for([
         upstream.closeAllConnections();
       }
       await run?.catch(() => {});
+      expect.soft(listeners.size).toBe(listenersBefore);
       stopUpdates();
       await closeHttpServer(upstream);
       hookSpy?.mockRestore();

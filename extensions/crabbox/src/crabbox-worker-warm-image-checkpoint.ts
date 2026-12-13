@@ -10,7 +10,7 @@ import {
   runCrabboxCommand,
 } from "./crabbox-worker-command.js";
 import { WARM_IMAGE_COMMAND_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
-import type { WarmImageRecord } from "./crabbox-worker-warm-image-store.js";
+import type { WarmImageRecord } from "./crabbox-worker-warm-image-records.js";
 
 export const CHECKPOINT_ID_PATTERN = /^chk_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 
@@ -80,9 +80,7 @@ export class CrabboxCheckpointCreateError extends Error {
         this.notSubmitted = { provider: record.provider, leaseId: record.leaseId };
         this.unsupported = { message: record.message };
       }
-    } catch {
-      // Old, malformed, or incomplete failure output retains capture uncertainty.
-    }
+    } catch {}
   }
 }
 
@@ -148,8 +146,6 @@ export function parseCheckpointAvailability(stdout: string): "available" | "pend
   if (typeof record.providerState !== "string") {
     throw new Error("Crabbox checkpoint inspect returned an invalid provider state");
   }
-  // Provider states are native (for example Machine0 ACTIVE); verified fork actions
-  // carry readiness. Docker reports available/delete, so retain that positive state.
   return record.providerState === "available" ||
     record.nextAction === "fork_or_delete" ||
     record.nextAction === "fork_restore_or_delete"
@@ -212,8 +208,6 @@ export async function deleteCheckpoint(
       ["checkpoint", "delete", checkpointId],
       timeoutMs,
     );
-    // Crabbox exits 0 with this line for ids outside its catalog; a record clears only
-    // after a real deletion or once every configured executable reports it absent.
     if (
       index === binaries.length - 1 ||
       !stdout.split("\n").some((line) => line.trim() === `checkpoint absent id=${checkpointId}`)

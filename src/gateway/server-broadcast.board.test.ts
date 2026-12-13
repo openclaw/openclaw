@@ -80,21 +80,11 @@ function profilePeer(name: string) {
   Object.assign(peer.client, roleClient("view", name));
   return peer;
 }
-type EventFilter = NonNullable<
-  Parameters<typeof createGatewayBroadcaster>[0]["canReceiveSessionEvent"]
->;
-
-function sharingFilter(
-  cfg: OpenClawConfig,
-  projection: Awaited<ReturnType<typeof createSessionRowProjection>>,
-): EventFilter {
-  return createProjectedSessionEventPredicate(cfg, projection);
-}
-
 describe("board and progress event session ownership", () => {
   it.each([
     { scope: "global", feature: "progress" },
     { scope: "global", feature: "process" },
+    { scope: "global", feature: "run-settled" },
     { scope: "per-sender", feature: "board" },
   ] as const)(
     "delivers $feature events only to the canonical draft owner in $scope mode",
@@ -158,7 +148,24 @@ describe("board and progress event session ownership", () => {
           await flushPendingSessionsChangedEvents(context);
           expect(respond.mock.calls[0]?.[0]).toBe(true);
         };
+        const createTab = (target: Record<string, unknown>, tabId: string, title: string) =>
+          invoke("board.update", { ...target, ops: [{ kind: "tab_create", tabId, title }] });
         try {
+          if (feature === "run-settled") {
+            const publish = createLifecycleEventBroadcastHandler({
+              broadcastToConnIds,
+              sessionEventSubscribers: { getAll: context.getSessionEventSubscriberConnIds },
+              getSessionRowProjection: () => projection,
+            });
+            const invalidation = { sessionKey: "global", agentId: "work", reason: "run-settled" };
+            await publish(invalidation);
+            expect(received()).toEqual([
+              [{ event: "sessions.changed", payload: { ...invalidation, ts: expect.any(Number) } }],
+              [],
+              [],
+            ]);
+            return;
+          }
           if (feature === "process") {
             const target = { sessionKey: "global", agentId: "work" };
             broadcast("sessions.processes.changed", target, {
@@ -213,10 +220,7 @@ describe("board and progress event session ownership", () => {
           });
           const rawSession = sessionChanged("global", "work");
           const target = { sessionKey: "global", agentId: "work" };
-          await invoke("board.update", {
-            ...target,
-            ops: [{ kind: "tab_create", tabId: "notes", title: "Notes" }],
-          });
+          await createTab(target, "notes", "Notes");
           await invoke("board.widget.put", {
             ...target,
             name: "status",
@@ -232,15 +236,8 @@ describe("board and progress event session ownership", () => {
             instanceId: widget.instanceId,
           });
           await invoke("board.update", { ...target, ops: [] });
-          await invoke("board.update", {
-            sessionKey: "agent:work:global",
-            ops: [{ kind: "tab_create", tabId: "ordinary", title: "Ordinary" }],
-          });
-          await invoke("board.update", {
-            sessionKey: "global",
-            agentId: "main",
-            ops: [{ kind: "tab_create", tabId: "main-notes", title: "Main notes" }],
-          });
+          await createTab({ sessionKey: "agent:work:global" }, "ordinary", "Ordinary");
+          await createTab({ sessionKey: "global", agentId: "main" }, "main-notes", "Main notes");
           expect(received()).toEqual([
             [
               changed("work", 1),
@@ -264,7 +261,11 @@ describe("board and progress event session ownership", () => {
 });
 
 describe("collaboration event scope guards", () => {
-  it("revalidates an authoritative session-generation creator replacement before socket I/O", async () => {
+  it.each([
+    { event: "sessions.changed", scope: "operator.read" },
+    { event: "board.changed", scope: "operator.sessions.read" },
+    { event: "board.command", scope: "operator.sessions.write" },
+  ])("filters $event after creator replacement ($scope)", async ({ event, scope }) => {
     await withBoardState(async () => {
       const cfg: OpenClawConfig = {};
       setRuntimeConfigSnapshot(cfg);
@@ -278,6 +279,8 @@ describe("collaboration event scope guards", () => {
       );
       const owner = readPeer("owner");
       const successor = readPeer("successor");
+      owner.client.connect.scopes = [scope];
+      successor.client.connect.scopes = [scope];
       for (const [entry, actor] of [
         [owner, ownerActor],
         [successor, successorActor],
@@ -294,32 +297,39 @@ describe("collaboration event scope guards", () => {
       const projection = await createSessionRowProjection({ cfg });
       await projection.ensureMaterialized();
       try {
-        const filter = sharingFilter(cfg, projection);
         const { broadcastToConnIds } = createGatewayBroadcaster({
           clients: registry([owner, successor]),
-          canReceiveSessionEvent: filter,
+          canReceiveSessionEvent: createProjectedSessionEventPredicate(cfg, projection),
         });
+        const payload = {
+          sessionKey,
+          agentId: "main",
+          ...(event === "board.command"
+            ? { command: { kind: "focus_tab", tabId: "main" } }
+            : event === "board.changed"
+              ? { revision: 1 }
+              : { reason: "updated" }),
+        };
         const broadcast = () =>
           broadcastToConnIds(
-            "sessions.changed",
-            { sessionKey, agentId: "main", reason: "updated" },
+            event,
+            payload,
             new Set([owner.client.connId, successor.client.connId]),
             { agentId: "main", sessionKeys: [sessionKey] },
           );
         const expectRecipient = (recipient: Peer, rejected: Peer) => {
           expect(rejected.socket.send).not.toHaveBeenCalled();
-          expect(frames(recipient)).toEqual([
-            expect.objectContaining({
-              event: "sessions.changed",
-              payload: { sessionKey, agentId: "main", reason: "updated" },
-            }),
-          ]);
+          expect(frames(recipient)).toEqual([expect.objectContaining({ event, payload })]);
         };
 
         broadcast();
         expectRecipient(owner, successor);
 
-        const target = await resolveSessionSharingTargetAsync({ cfg, sessionKey, agentId: "main" });
+        const target = await resolveSessionSharingTargetAsync({
+          cfg,
+          sessionKey,
+          agentId: "main",
+        });
         if (!target) {
           throw new Error("expected the persisted draft session target");
         }
@@ -385,11 +395,10 @@ describe("collaboration event scope guards", () => {
       const projection = await createSessionRowProjection({ cfg });
       await projection.ensureMaterialized();
       try {
-        const filter = sharingFilter(cfg, projection);
         const { broadcast } = createGatewayBroadcaster({
           clients: registry(peers),
           sessionMessageSubscribers: subscribers,
-          canReceiveSessionEvent: filter,
+          canReceiveSessionEvent: createProjectedSessionEventPredicate(cfg, projection),
         });
         const payload = { sessionKey, state: "delta" };
         broadcast("chat", payload);
@@ -501,15 +510,14 @@ describe("collaboration event scope guards", () => {
     const unrelated = readPeer("unrelated");
     const sessionMessageSubscribers = createSessionMessageSubscriberRegistry();
     sessionMessageSubscribers.subscribe("reader", "agent:main:main");
-    const canReceiveSessionEvent: EventFilter = (_client, sessionKeys, agentId, event, payload) => {
-      expect(sessionKeys).toEqual(["agent:main:main"]);
-      expect(agentId).toBe("main");
-      expect(payload).toBeDefined();
-      return event === "session.typing";
-    };
     const { broadcast } = createGatewayBroadcaster({
       clients: registry([pairing, reader, unrelated]),
-      canReceiveSessionEvent,
+      canReceiveSessionEvent: (_client, sessionKeys, agentId, event, payload) => {
+        expect(sessionKeys).toEqual(["agent:main:main"]);
+        expect(agentId).toBe("main");
+        expect(payload).toBeDefined();
+        return event === "session.typing";
+      },
       sessionMessageSubscribers,
     });
 
@@ -673,6 +681,7 @@ describe("operator event scope guards", () => {
     ["talk.voice.change", ["talk", "write", "admin"], true, "talk"],
     ["update.run.changed", ["admin"], false, "admin"],
     ["plugins.install.progress", ["admin"], true, "admin"],
+    ["templates.add.progress", ["admin"], true, "admin"],
     ["device.pair.setup.completed", ["pairing", "admin"]],
   ])("delivers %s only to authorized recipients", (event, allowed, targeted, nodeScope) => {
     const payload = { marker: event };
@@ -700,11 +709,7 @@ describe("operator event scope guards", () => {
       broadcaster.broadcast(event, payload);
     }
     for (const { client, socket } of targets) {
-      if (allowed.includes(client.connId)) {
-        expect(socket.events).toEqual([event]);
-      } else {
-        expect(socket.events).toEqual([]);
-      }
+      expect(socket.events).toEqual(allowed.includes(client.connId) ? [event] : []);
     }
   });
 });

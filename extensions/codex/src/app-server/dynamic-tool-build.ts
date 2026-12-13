@@ -10,10 +10,9 @@ import {
   isSubagentSessionKey,
   normalizeAgentRuntimeTools,
   resolveAttemptSpawnWorkspaceDir,
-  resolveModelAuthModeAsync,
   resolveSandboxContext,
   supportsModelTools,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
+  type AgentMessage,
   type RuntimeToolSchemaDiagnostic,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
@@ -26,18 +25,24 @@ import {
   type StageTimingSummary,
 } from "openclaw/plugin-sdk/time-runtime";
 import { CODEX_NATIVE_TOOL_REQUIREMENTS } from "../../native-tool-policy.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
-import { isCodexRemoteExecPlacementSandbox, type CodexPluginConfig } from "./config.js";
+import {
+  isCodexPairedNodeRemoteExecPlacementSandbox,
+  isCodexRemoteExecPlacementSandbox,
+  type CodexPluginConfig,
+} from "./config.js";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import {
   createCodexHostToolSurface,
   resolveCodexToolConstructionPlan,
 } from "./dynamic-tool-construction-plan.js";
 import {
-  filterCodexDynamicTools,
   isForcedPrivateQaCodexRuntime,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
   normalizeCodexDynamicToolName,
 } from "./dynamic-tool-profile.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import {
   resolveCodexNodeExecToolOverrides,
   prepareCodexNativeExecutionPolicyForRun,
@@ -70,18 +75,17 @@ type OpenClawCodingToolsOptions = NonNullable<
   >[0]
 >;
 
-/** Factory seam for constructing OpenClaw runtime tools without eagerly loading agent-harness. */
 type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
 type OpenClawDynamicTool = Awaited<ReturnType<OpenClawCodingToolsFactory>>[number];
 type OpenClawSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
-type CodexDynamicToolBuildEvent = Parameters<
-  NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>
->[0];
+type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
-  params: EmbeddedRunAttemptParams;
+  getConsumedUserMessages?: () => readonly AgentMessage[] | undefined;
+  getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
+  params: CodexRunAttemptParams;
   resolvedWorkspace: string;
   effectiveWorkspace: string;
   effectiveCwd?: string;
@@ -103,7 +107,6 @@ type DynamicToolBuildParams = {
   cronCreatorAuthorityUnavailableReason?: OpenClawCodingToolsOptions["cronCreatorAuthorityUnavailableReason"];
   ignoreDisableMessageTool?: boolean;
   ignoreRuntimePlan?: boolean;
-  /** Host fact resolver; injectable only for focused plugin contract tests. */
   isHostScopedToolActive?: (toolName: string) => boolean;
   onYieldDetected: (message: string, acknowledgment?: string) => void;
   claimYieldCompletion?: OpenClawCodingToolsOptions["claimYieldCompletion"];
@@ -115,12 +118,12 @@ type DynamicToolBuildParams = {
   registerRunCleanup?: OpenClawCodingToolsOptions["registerRunCleanup"];
 };
 export function resolveCodexMessageToolProvider(
-  params: Pick<EmbeddedRunAttemptParams, "messageChannel" | "messageProvider">,
+  params: Pick<CodexRunAttemptParams, "messageChannel" | "messageProvider">,
 ): string | undefined {
   return params.messageChannel ?? params.messageProvider;
 }
 export function resolveCodexAppServerHookChannelId(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   sandboxSessionKey: string,
 ): string | undefined {
   return buildAgentHookContextChannelFields({
@@ -193,6 +196,16 @@ export async function buildDynamicTools(
       agentId: input.sessionAgentId,
       policyAgentId: input.policyAgentId,
       ...toolRunContext,
+      getCurrentUserMessages: () => {
+        const consumed = input.getConsumedUserMessages?.();
+        if (consumed) {
+          return consumed;
+        }
+        const opener =
+          !params.skipPreparedUserTurnMessage &&
+          params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        return opener ? [opener] : [];
+      },
       exec: {
         ...params.execOverrides,
         ...(input.sessionPermissionPolicy ? { mode: input.sessionPermissionPolicy.execMode } : {}),
@@ -208,8 +221,6 @@ export async function buildDynamicTools(
       ...(toolConstructionPlan ? { toolConstructionPlan } : {}),
       messageProvider: messageToolProvider,
       toolPolicyMessageProvider: params.messageProvider ?? params.messageChannel,
-      // Codex dispatches dynamic tools itself, so no tool-start handler reserves a
-      // blocking question's prompt. Hand the tools this run's own way to show one.
       ...(params.onToolResult
         ? {
             questionPrompt: { send: params.onToolResult, messageChannel: messageToolProvider },
@@ -241,7 +252,7 @@ export async function buildDynamicTools(
       config: params.config,
       skillsSnapshot: params.skillsSnapshot,
       ...(params.skillLibraryAuthoring
-        ? { skillWorkshop: { libraryAuthoring: params.skillLibraryAuthoring } }
+        ? { skillLibraryAuthoring: params.skillLibraryAuthoring }
         : {}),
       authProfileStore: params.toolAuthProfileStore ?? params.authProfileStore,
       abortSignal: input.runAbortController.signal,
@@ -250,16 +261,9 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelCompat: params.model.compat,
       modelApi: params.model.api,
-      modelContextWindowTokens: params.model.contextWindow,
+      modelContextWindowTokens: params.contextTokenBudget ?? params.model.contextWindow,
+      getToolResultMaxBytes: input.getToolResultMaxBytes,
       delegationCapability: params.delegationCapability,
-      modelAuthMode: await resolveModelAuthModeAsync(
-        params.model.provider,
-        params.config,
-        params.toolAuthProfileStore ?? params.authProfileStore,
-        {
-          workspaceDir: input.effectiveWorkspace,
-        },
-      ),
       suppressManagedWebSearch: false,
       webFetchHostnameAllowlistRef,
       hookChannelId: resolveCodexAppServerHookChannelId(params, input.sandboxSessionKey),
@@ -315,7 +319,6 @@ export async function buildDynamicTools(
       disabledNativeSurface:
         input.nativeToolSurfaceEnabled === false
           ? {
-              // Disabled Code Mode has no shell; retain the policy-filtered direct replacement.
               preserveShell:
                 !isCodexMemoryFlushRun(params) &&
                 input.sandbox?.enabled !== true &&
@@ -352,12 +355,12 @@ export async function buildDynamicTools(
     toolBuildStages.mark("vision-filtering");
     const webSearchPresent =
       !webSearchPlan.suppressManagedWebSearch &&
-      visionFilteredTools.some((tool) => tool.name === "web_search");
+      visionFilteredTools.some(
+        (tool) => tool.name === "web_search" && isCodexDynamicToolCallable(tool),
+      );
     const persistentCodexWebSearchSurface =
       params.config?.tools?.web?.search?.enabled !== false &&
       !isCodexDynamicToolExcluded(input.pluginConfig, ["web_search"]);
-    // A turn-scoped native restriction must not erase persistent hosted availability.
-    // Permission still comes from the policy owner, independently of managed tools.
     const persistentHostedWebSearchEligible =
       resolveCodexWebSearchPlan({
         config: params.config,
@@ -414,6 +417,7 @@ export async function buildDynamicTools(
               ? ["exec", "process"]
               : [];
         },
+        onDenied: (tool) => (isCodexDynamicToolCallable(tool) ? undefined : tool),
       },
     );
     toolBuildStages.mark("allowlist-filter");
@@ -427,19 +431,17 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelApi: params.model.api,
       model: params.model,
-      // Durable registration projects the prepared catalog; it must not activate
-      // a different provider runtime while building the thread-stable schema.
       allowProviderRuntimePluginLoad: input.ignoreRuntimePlan ? false : undefined,
       onPreNormalizationSchemaDiagnostics: (diagnostics) =>
         preNormalizationDiagnostics.push(...diagnostics),
     });
     toolBuildStages.mark("runtime-normalization");
-    // Resolve policy before hiding the managed tool. Hosted search follows the
-    // same effective policy, while only one search implementation is exposed.
     const webSearchAllowed =
       nativeWebSearchAllowed ||
       (!webSearchPlan.suppressManagedWebSearch &&
-        normalizedTools.some((tool) => tool.name === "web_search"));
+        normalizedTools.some(
+          (tool) => tool.name === "web_search" && isCodexDynamicToolCallable(tool),
+        ));
     webFetchHostnameAllowlistRef.value = webSearchAllowed
       ? webSearchPlan.webFetchHostnameAllowlist
       : undefined;
@@ -498,7 +500,7 @@ export async function buildDynamicTools(
   }
 }
 export function shouldEnableCodexAppServerNativeToolSurface(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   sandbox: OpenClawSandboxContext | undefined,
   options: {
     agentId?: string;
@@ -513,11 +515,7 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
     params.disableTools ||
-    // Strict one-shots need the host tool owner's joined process cleanup.
-    // Native command completion cannot certify retired descendant settlement.
     params.oneShotCliRun === true ||
-    // Codex's environment policy is a serialized overlay, not a launch binding.
-    // Let the common host tools own credentials, approvals, and process lifetime.
     params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true
   ) {
     return false;
@@ -526,9 +524,6 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     return false;
   }
   const toolsAllow = params.toolsAllow;
-  // Codex native code mode exposes its shell/file surface as one app-server
-  // capability, so narrow OpenClaw allowlists must fail closed rather than
-  // widening `message` or `web_search` into shell access.
   return (
     (toolsAllow === undefined ||
       toolsAllow.some((name) => normalizeCodexDynamicToolName(name) === "*")) &&
@@ -542,10 +537,6 @@ function canCodexAppServerNativeToolSurfaceHonorSandbox(
   if (!sandbox?.enabled) {
     return true;
   }
-  // Codex app-server native shell, filesystem, and user MCP execution are owned
-  // by the app-server process. Without the explicit exec-server integration,
-  // active OpenClaw sandboxing must disable the native surface and route shell
-  // access through sandbox-backed dynamic tools instead.
   return (
     options.sandboxExecServerEnabled === true &&
     (sandbox.backend || isCodexRemoteExecPlacementSandbox(sandbox)) &&
@@ -553,16 +544,22 @@ function canCodexAppServerNativeToolSurfaceHonorSandbox(
   );
 }
 function isCodexMemoryFlushRun(
-  params?: Pick<EmbeddedRunAttemptParams, "trigger" | "memoryFlushWritePath">,
+  params?: Pick<CodexRunAttemptParams, "trigger" | "memoryFlushWritePath">,
 ): boolean {
   return params?.trigger === "memory" && Boolean(params.memoryFlushWritePath?.trim());
 }
-/** Requires a Codex sandbox environment only when native tools must run inside OpenClaw sandboxing. */
 export function shouldRequireCodexSandboxExecServerEnvironment(params: {
   sandbox?: OpenClawSandboxContext;
   nativeToolSurfaceEnabled: boolean;
   sandboxExecServerEnabled: boolean;
+  pluginConfig?: CodexPluginConfig;
 }): boolean {
+  if (
+    params.pluginConfig?.appServer?.workerHostedCloud &&
+    isCodexPairedNodeRemoteExecPlacementSandbox(params.sandbox)
+  ) {
+    return false;
+  }
   return Boolean(
     isCodexRemoteExecPlacementSandbox(params.sandbox) ||
     (params.sandbox?.enabled && params.nativeToolSurfaceEnabled && params.sandboxExecServerEnabled),
@@ -572,14 +569,12 @@ export function resolveCodexSandboxEnvironmentSelection(
   environment: CodexSandboxExecEnvironment | undefined,
   nativeToolSurfaceEnabled: boolean,
 ): CodexTurnEnvironmentParams[] | undefined {
-  // Omitting this selection while a turn sets cwd restores Codex's local
-  // environment; an explicit empty selection keeps native tools disabled.
   return nativeToolSurfaceEnabled ? (environment ? [environment] : undefined) : [];
 }
 export function resolveCodexAppServerExecutionCwd(params: {
   effectiveCwd: string;
   localWorkspaceRoot: string;
-  environment?: CodexSandboxExecEnvironment;
+  environment?: Pick<CodexSandboxExecEnvironment, "cwd">;
   nativeToolSurfaceEnabled: boolean;
   remoteWorkspaceRoot?: string;
 }): string {
@@ -613,7 +608,6 @@ export function disableCodexPluginThreadConfig(config: CodexPluginConfig = {}): 
     },
   };
 }
-/** Adds policy-selected shell aliases in sandbox, Gateway, then node order. */
 async function addShellDynamicTools(
   filteredTools: OpenClawDynamicTool[],
   allTools: OpenClawDynamicTool[],
@@ -623,12 +617,16 @@ async function addShellDynamicTools(
   if (isCodexMemoryFlushRun(input.params)) {
     return filteredTools;
   }
-  const execTool = allTools.find((tool) => normalizeCodexDynamicToolName(tool.name) === "exec");
+  const execTool = allTools.find(
+    (tool) =>
+      normalizeCodexDynamicToolName(tool.name) === "exec" && isCodexDynamicToolCallable(tool),
+  );
   if (!execTool) {
     return filteredTools;
   }
   const processTool = allTools.find(
-    (tool) => normalizeCodexDynamicToolName(tool.name) === "process",
+    (tool) =>
+      normalizeCodexDynamicToolName(tool.name) === "process" && isCodexDynamicToolCallable(tool),
   );
   const existingNames = new Set(
     filteredTools.map((tool) => normalizeCodexDynamicToolName(tool.name)),
@@ -647,7 +645,6 @@ async function addShellDynamicTools(
     ])
   ) {
     additions.push(createSandboxShellProjection(execTool, "exec"));
-    // Core exec already disables backgrounding when process is filtered out.
     if (processTool) {
       additions.push(createSandboxShellProjection(processTool, "process"));
     }
@@ -705,7 +702,7 @@ async function addShellDynamicTools(
   }
   return additions.length ? [...filteredTools, ...additions] : filteredTools;
 }
-function shouldForceMessageTool(params: EmbeddedRunAttemptParams): boolean {
+function shouldForceMessageTool(params: CodexRunAttemptParams): boolean {
   return (
     params.disableMessageTool !== true && params.sourceReplyDeliveryMode === "message_tool_only"
   );

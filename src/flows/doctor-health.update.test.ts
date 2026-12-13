@@ -11,11 +11,13 @@ import { formatDeferredPluginMigration } from "../infra/deferred-plugin-migratio
 import { DoctorStateMigrationRefusalError } from "../infra/state-migrations.messages.js";
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
 import * as temporaryState from "../infra/tmp-openclaw-dir.js";
+import { DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING } from "../infra/update-deferred-model-retirement.js";
 import {
   consumeUpdatePostInstallDoctorResult,
   createUpdatePostInstallDoctorResultPath,
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV,
 } from "../infra/update-doctor-result.js";
+import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { ExitError } from "../runtime.js";
 import {
@@ -41,14 +43,18 @@ const mocks = vi.hoisted(() => {
       vi.fn<
         typeof import("../infra/deferred-plugin-migrations.js").readDeferredPluginMigrationsAsync
       >(),
+    doctorUpdateRun:
+      vi.fn<typeof import("../infra/update-deferred-model-retirement.js").resolveDoctorUpdateRun>(),
     stateMigrationReceipts: [] as LegacyStateMigrationStepReceipt[],
   };
   const partials = {
     "@clack/prompts": { intro: vi.fn(), note: vi.fn(), outro: handles.outro },
     "../infra/openclaw-root.js": { resolveOpenClawPackageRoot: async () => handles.packageRoot() },
-    // This worker-thread lane lacks the shared-state ledger's host broker.
     "../infra/deferred-plugin-migrations.js": {
       readDeferredPluginMigrationsAsync: handles.pendingPluginMigrations,
+    },
+    "../infra/update-deferred-model-retirement.js": {
+      resolveDoctorUpdateRun: handles.doctorUpdateRun,
     },
     "../config/config.js": { CONFIG_PATH: "/tmp/openclaw.json" },
   };
@@ -137,11 +143,9 @@ afterEach(() => {
 });
 
 beforeEach(async () => {
-  // Keep Doctor IPC artifacts and diagnostics in test-owned temporary storage.
   const control = path.join(dirs.make("doctor-update-coordinator-"), "control");
   await fs.mkdir(control, { mode: 0o700 });
   vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
-  // Exercise the adapter independently of the host supervisor policy.
   vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", undefined);
   vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
@@ -155,8 +159,35 @@ beforeEach(async () => {
   mocks.outro.mockClear();
   mocks.runContributions.mockReset().mockResolvedValue(undefined);
   mocks.pendingPluginMigrations.mockReset().mockResolvedValue([]);
+  mocks.doctorUpdateRun.mockReset();
   mocks.stateMigrationReceipts = [];
 });
+
+it.each(["completed", "skipped"] as const)(
+  "publishes warnings against the Doctor run's retirement receipt (%s)",
+  async (status) => {
+    await withResult(async (_state, resultPath) => {
+      const env = { ...process.env, OPENCLAW_UPDATE_RUN_ID: "selected-update" };
+      const warnings = [DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING, "Unrelated advisory"];
+      mocks.doctorUpdateRun.mockReturnValue(
+        createUpdateRunRecordFixture("selected-update", {
+          status: "running",
+          steps: [{ step: "finalize:doctor:model-retirement", status }],
+        }),
+      );
+      mocks.runContributions.mockImplementation(async (ctx) => {
+        ctx.env = env;
+        ctx.updateWarnings = warnings;
+      });
+
+      await runDoctor();
+
+      const result = await consumeUpdatePostInstallDoctorResult(resultPath);
+      expect(result?.warnings).toEqual(status === "completed" ? warnings.slice(1) : warnings);
+      expect(mocks.doctorUpdateRun).toHaveBeenCalledWith(env);
+    });
+  },
+);
 
 it("publishes include input and final write hashes", async () => {
   await withResult(async (state, resultPath) => {
@@ -317,8 +348,6 @@ it.each(["ok", "pending"] as const)("preserves update handoff (%s)", async (outc
     typeof import("../commands/doctor-update.js")
   >("../commands/doctor-update.js");
   mocks.offerUpdate.mockImplementation(maybeOfferUpdateBeforeDoctor);
-  // Custody and real SQLite settlement are covered by the managed flow fixture.
-  // This owner exercises update handoff and consent ordering without another repair boot.
   const maintenance = await import("../commands/doctor-maintenance.js");
   const beginMaintenance = vi
     .spyOn(maintenance, "beginDoctorMaintenance")

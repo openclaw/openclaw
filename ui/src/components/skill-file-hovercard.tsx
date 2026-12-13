@@ -19,13 +19,6 @@ registerEnglishCatalog(registerFilePreviewEnglish);
 const SkillRead = lazy(() => import("./skill-file-hovercard-content.tsx"), { export: "SkillRead" });
 let nextId = 0;
 
-type SkillFileHovercardProps = {
-  client: GatewayBrowserClient | null;
-  agentId?: string;
-  sessionKey: string;
-  onOpenFile: (file: SkillsFileGetResult, line: number | null) => void;
-};
-
 function skillAnchor(event: Event): HTMLAnchorElement | null {
   const anchor =
     event.target instanceof Element
@@ -82,8 +75,12 @@ function SkillReadStatus(props: {
   );
 }
 
-/** Delegates transcript intent while the shared hovercard owns its portal and focus. */
-export function createSkillFileHovercard(props: SkillFileHovercardProps) {
+export function createSkillFileHovercard(props: {
+  client: GatewayBrowserClient | null;
+  agentId?: string;
+  sessionKey: string;
+  onOpenFile: (file: SkillsFileGetResult, line: number | null) => void;
+}) {
   let host: HTMLElement | undefined;
   let anchor: HTMLAnchorElement | null = null;
   let request: AbortController | null = null;
@@ -143,23 +140,7 @@ export function createSkillFileHovercard(props: SkillFileHovercardProps) {
         },
         true,
       );
-      const stopEscape = listen(
-        document,
-        "keydown",
-        (event) => {
-          if (event instanceof KeyboardEvent && event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (card.contains(document.activeElement)) {
-              dismiss();
-            } else {
-              close();
-            }
-          }
-        },
-        true,
-      );
-      // Mount can retire an ineligible trigger before its Solid root exists.
+      const stopEscape = listen(document, "keydown", hovercard.handleEscape, true);
       let dispose: (() => void) | undefined = undefined;
       hovercard.mount(next, card, "vertical", true, () => {
         stopLeave();
@@ -266,7 +247,6 @@ export function createSkillFileHovercard(props: SkillFileHovercardProps) {
       listen(host, "focusin", { handleEvent: onFocusIn }),
       listen(host, "focusout", onFocusOut),
       listen(host, "keydown", { handleEvent: onKeyDown }, true),
-      // Installed skill paths can be outside the workspace. Capture before its file handler.
       listen(host, "click", { handleEvent: onClick }, true),
     ];
     return () => {

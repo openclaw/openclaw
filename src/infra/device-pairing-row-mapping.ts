@@ -18,11 +18,6 @@ import type {
   PairedDevicePendingNodeSurface,
 } from "./device-pairing.types.js";
 
-// Read-back allowlist for the approved_via column. The Record type forces
-// every PairedDeviceApprovalKind to appear here at compile time: omit one and
-// this object is a type error, instead of the stored provenance silently
-// dropping to undefined on load (which mergeApprovalKind treats as a legacy
-// record). Keep this in sync when adding an approval kind.
 const APPROVAL_KIND_MEMBERS = {
   owner: true,
   silent: true,
@@ -30,6 +25,7 @@ const APPROVAL_KIND_MEMBERS = {
   "trusted-proxy": true,
   "remote-ingress": true,
   "ssh-verified": true,
+  "openclaw-id-node": true,
   bootstrap: true,
 } satisfies Record<PairedDeviceApprovalKind, true>;
 const APPROVAL_KINDS = new Set(Object.keys(APPROVAL_KIND_MEMBERS));
@@ -48,8 +44,6 @@ function toBooleanColumn(value: boolean | undefined): number | null {
   return value === undefined ? null : value ? 1 : 0;
 }
 
-// Column null means the optional record key was absent; keep it absent on read
-// so records round-trip byte-identical to the retired JSON store.
 function optional<K extends string, V>(key: K, value: V | null): { [P in K]?: V } {
   // SAFETY: The computed property uses the supplied K key and its V value; null produces no key.
   return value === null ? {} : ({ [key]: value } as { [P in K]: V });
@@ -131,9 +125,6 @@ function fromApprovedViaColumn(value: string | null): PairedDeviceApprovalKind |
   return value !== null && APPROVAL_KINDS.has(value) ? (value as PairedDeviceApprovalKind) : null;
 }
 
-// Same compile-time exhaustiveness contract as APPROVAL_KIND_MEMBERS: the
-// completion access level is presented to the operator, so an unrecognized
-// stored value must fall back to the least-privilege label, never leak through.
 const PAIRING_SETUP_ACCESS_MEMBERS = {
   full: true,
   limited: true,

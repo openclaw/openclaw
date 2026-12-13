@@ -8,7 +8,7 @@ import { createWebPushCapability } from "../app/web-push.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import { invalidateChatMetadataStore } from "../lib/chat/chat-metadata-cache.ts";
-import { invalidateCronCatalog } from "../lib/cron/catalog.ts";
+import { clearCronInventory, receiveCronInventoryEvent } from "../lib/cron/inventory-connection.ts";
 import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { createApplicationGatewaySnapshot } from "../test-helpers/application-context-fixtures.ts";
 import {
@@ -20,6 +20,7 @@ import {
   type GatewayRequestHandler,
 } from "../test-helpers/gateway-client.ts";
 import { installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { createStorageMock } from "../test-helpers/storage.ts";
 import type { CommandPalette } from "./command-palette.tsx";
 
 export function registerCommandPaletteTestHooks({ mockScroll = true } = {}) {
@@ -27,6 +28,7 @@ export function registerCommandPaletteTestHooks({ mockScroll = true } = {}) {
   let scrollIntoViewDescriptor: PropertyDescriptor | undefined;
 
   beforeEach(() => {
+    vi.stubGlobal("localStorage", createStorageMock());
     vi.useFakeTimers();
     restoreDialogPolyfill = installDialogPolyfill();
     scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
@@ -61,7 +63,9 @@ export function createGateway(
     ((method: string) =>
       method === "sessions.search" ? { results: [], sessions: [] } : { models: [] });
   const client = createTestGatewayClient((...args) => {
-    // Creation catalogs must not consume scripted search replies.
+    if (args[0] === "agent.identity.get") {
+      return null;
+    }
     if (args[0] === "environments.list") {
       return { environments: [], profiles: [] };
     }
@@ -92,9 +96,7 @@ export function createGateway(
   return {
     gateway,
     emit(this: void, event: string, payload: unknown = {}) {
-      if (event === "cron" || event === "config.changed") {
-        invalidateCronCatalog(client);
-      }
+      receiveCronInventoryEvent(client, { type: "event", event, payload });
       const invalidation = modelCatalogEventInvalidation({ event, payload });
       if (invalidation) {
         invalidateChatMetadataStore(client, undefined, undefined, invalidation);
@@ -103,7 +105,7 @@ export function createGateway(
     },
     setConnected(this: void, nextConnected: boolean) {
       if (!nextConnected) {
-        invalidateCronCatalog(client);
+        clearCronInventory(client);
         invalidateChatMetadataStore(client);
       }
       publish({
@@ -119,7 +121,6 @@ export function createContext(
   list: ApplicationContext["sessions"]["list"] = vi.fn(async () => null),
 ): ApplicationContext {
   const agents = createAgentCapability(gateway);
-  // Search scenarios acquire their own roster without triggering creation reads.
   agents.ensureList = async () => null;
   const agentSelection = createAgentSelectionCapability(gateway, agents);
   onTestFinished(() => {
@@ -133,11 +134,19 @@ export function createContext(
     agents,
     agentIdentity: createAgentIdentityCapability(gateway),
     sessions: {
-      list,
+      list: (options: Parameters<ApplicationContext["sessions"]["list"]>[0]) =>
+        options?.archivedFilter === "archived" ? Promise.resolve(null) : list(options),
       state: { result: null },
       subscribe: () => () => undefined,
     },
   } as unknown as ApplicationContext;
+}
+
+export function liveSessionSearches(list: ApplicationContext["sessions"]["list"]) {
+  return vi
+    .mocked(list)
+    .mock.calls.map(([options]) => options)
+    .filter((options) => options?.archivedFilter !== "archived");
 }
 
 export function createSessionResult(key: string, displayName: string): SessionsListResult {

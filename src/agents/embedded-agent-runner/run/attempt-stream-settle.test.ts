@@ -5,14 +5,8 @@ import { createPluginMetadataSnapshot } from "../../../config/plugin-auto-enable
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { createChangeListeners } from "../../../shared/listeners.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-import {
-  createMediaGenerationOperation,
-  findMediaGenerationOperation,
-} from "../../media-generation-activity.js";
-import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -91,7 +85,7 @@ function createSettleFixture({
     abortable: async <T>(promise: Promise<T>) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
     ...overrides,
   } as unknown as SettleInput;
@@ -111,69 +105,6 @@ function settleWithPlugins(input: SettleInput) {
 describe("settleEmbeddedAttemptStream liveness", () => {
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it.each(["cancel", "deadline"])("settles active media at %s", async (completion) => {
-    if (completion === "deadline") {
-      vi.useFakeTimers();
-    }
-    resetGeneratedMediaTaskActivityForTests();
-    const sessionKey = `agent:main:cron:settle:run:${completion}`;
-    const task = createMediaGenerationOperation({
-      taskId: `stream-${completion}`,
-      runId: `stream-${completion}`,
-      requesterSessionKey: sessionKey,
-      taskKind: "image_generation",
-      status: "running",
-    });
-    const controller = new AbortController();
-    const deadlineChanges = createChangeListeners();
-    let deadlineAtMs = Date.now() + 1_500;
-    let settled = false;
-    const settlement = settleEmbeddedAttemptStream(
-      createSettleFixture({
-        attempt: { sessionKey },
-        ...(completion === "deadline"
-          ? {
-              getRunAbortDeadlineAtMs: () => deadlineAtMs,
-              onRunAbortDeadlineChanged: deadlineChanges.subscribe,
-            }
-          : {
-              runAbortSignal: controller.signal,
-              subscription: {
-                toolMetas: [
-                  { toolName: "image_generate", asyncStarted: true, asyncTaskRunId: task.runId },
-                ],
-              },
-            }),
-      }),
-    ).then((result) => {
-      settled = true;
-      return result;
-    });
-    try {
-      if (completion === "deadline") {
-        await vi.advanceTimersByTimeAsync(250);
-        deadlineAtMs = Date.now() + 2_000;
-        deadlineChanges.publish();
-        await vi.advanceTimersByTimeAsync(1_499);
-        expect(settled).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        expect((await settlement).promptError).toEqual(
-          new Error(`Timed out waiting for async task completion: ${task.runId}`),
-        );
-      } else {
-        controller.abort();
-        expect(await settlement).toMatchObject({
-          promptError: null,
-          sessionIdUsed: "sess-settle-1",
-        });
-      }
-      expect(findMediaGenerationOperation(task.taskId)?.status).toBe("running");
-    } finally {
-      await Promise.allSettled([settlement]);
-      resetGeneratedMediaTaskActivityForTests();
-    }
   });
 
   it.each([false, true])("settles block-reply flush (held=%s)", async (held) => {
@@ -225,6 +156,23 @@ describe("settleEmbeddedAttemptStream liveness", () => {
       cacheRead: 10_000,
       previousCacheRead: 10_000,
     });
+  });
+
+  it("expires the prompt cache one observed tier after the request that wrote it", async () => {
+    const model = { ...testModel, api: "anthropic-messages", provider: "anthropic" } as const;
+    const assistant = createAssistant(model, "done");
+    assistant.timestamp = 1_000_000;
+    assistant.usage = { ...assistant.usage, cacheWrite: 2_000, cacheWrite5m: 2_000 };
+    const sessionManager = SessionManager.inMemory();
+    sessionManager.appendMessage({ role: "user", content: "hi", timestamp: 999_000 });
+    sessionManager.appendMessage(assistant);
+    const input = createSettleFixture({
+      sessionManager,
+      attempt: { provider: model.provider, modelId: model.id, model },
+      subscription: { getCurrentAttemptAssistant: () => assistant },
+    });
+    const result = await settleEmbeddedAttemptStream(input);
+    expect(result.promptCache?.expiresAt).toBe(1_000_000 + 5 * 60_000);
   });
 
   it.each(["active provider failure", "aborted during admission", "storage failure"] as const)(

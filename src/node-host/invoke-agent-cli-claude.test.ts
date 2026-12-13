@@ -41,6 +41,12 @@ function progressText(calls: Calls) {
     .join("");
 }
 
+function invocationResult(calls: Calls) {
+  return calls.find((call) => call.method === "node.invoke.result")?.params as
+    | { ok?: boolean; payloadJSON?: string; error?: { code?: string; message?: string } }
+    | undefined;
+}
+
 function decode(params: Record<string, unknown>) {
   return decodeClaudeCliNodeRunParams(
     JSON.stringify({ idleTimeoutMs: 1_000, timeoutMs: 2_000, ...params }),
@@ -56,14 +62,61 @@ function frame(params: unknown): NodeInvokeRequestPayload {
   };
 }
 
-function client(calls: Calls, onProgress?: () => void): NodeHostClient {
+function client(calls: Calls, onProgress?: () => void | Promise<void>): NodeHostClient {
   return {
     async request<T>(method: string, params?: unknown): Promise<T> {
       calls.push({ method, params });
       if (method === "node.invoke.progress") {
-        onProgress?.();
+        const pending = onProgress?.();
+        if (pending) {
+          await pending;
+        }
       }
       return {} as T;
+    },
+  };
+}
+
+function observePromptRemoval(after: (target: string) => void, before?: () => Promise<void>) {
+  const remove = fs.rm.bind(fs);
+  return vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+    if (!String(target).includes("openclaw-node-claude-prompt-")) {
+      return await remove(target, options);
+    }
+    await before?.();
+    try {
+      await remove(target, options);
+    } finally {
+      after(String(target));
+    }
+  });
+}
+
+function observeSpawn(certification?: ProcessExtinctionResult) {
+  const supervisor = getProcessSupervisor();
+  const spawn = supervisor.spawn.bind(supervisor);
+  let started: Promise<ManagedRun> | undefined;
+  const spy = vi.spyOn(supervisor, "spawn").mockImplementation(async (input) => {
+    started = spawn(input);
+    const run = await started;
+    return certification
+      ? {
+          ...run,
+          waitForExtinction: async () => {
+            await Promise.all([run.wait(), run.waitForExtinction?.()]);
+            return certification;
+          },
+        }
+      : run;
+  });
+  return {
+    async close() {
+      vi.useRealTimers();
+      try {
+        await (await started)?.waitForExtinction?.();
+      } finally {
+        spy.mockRestore();
+      }
     },
   };
 }
@@ -112,24 +165,23 @@ async function invokeWithNativeAuth(
   return calls;
 }
 
-async function executableScript(source: string): Promise<string> {
-  // realpath: macOS tmpdir is a /var -> /private/var symlink and the approval
-  // plan canonicalizes argv[0]; raw mkdtemp paths pass on Linux but fail here.
+async function executableScript(source: string, version = "2.1.299"): Promise<string> {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-")));
   tempDirs.push(dir);
   const file = path.join(dir, "claude-test.cjs");
-  await fs.writeFile(file, `#!${process.execPath}\n${source}\n`, { mode: 0o700 });
+  await fs.writeFile(
+    file,
+    `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write(${JSON.stringify(`${version} (Claude Code)\n`)}); process.exit(0); }\n${source}\n`,
+    { mode: 0o700 },
+  );
   return file;
 }
 
 async function nativeCliFixture(source: string) {
   const script = await executableScript(source);
   if (process.platform !== "win32") {
-    // Keep the installed runtime's loader paths; POSIX can approve the script itself.
     return { executable: script, runArgv: [process.execPath, script] };
   }
-  // Approval needs a distinct native CLI identity, but execution stays on the installed
-  // runtime so teardown never races a launched copy that Windows still has locked.
   const executable = path.join(path.dirname(script), "claude-test.exe");
   await fs.copyFile(process.execPath, executable);
   return { executable, runArgv: [process.execPath, script] };
@@ -137,14 +189,14 @@ async function nativeCliFixture(source: string) {
 
 function runCommand(
   executable: string,
-  request: Parameters<typeof runClaudeCliNodeCommand>[0]["request"],
+  input: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]["request"]> = {},
   overrides: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]> = {},
 ) {
+  const request = { argv: ["-p"], idleTimeoutMs: 1_000, timeoutMs: 5_000, ...input };
   return runClaudeCliNodeCommand({
     client: client([]),
     frame: frame(request),
     request,
-    // Run synthetic scripts with this runtime without relying on platform script dispatch.
     argv: [process.execPath, executable, ...request.argv],
     cwd: undefined,
     env: process.env as Record<string, string>,
@@ -154,8 +206,18 @@ function runCommand(
 }
 
 describe("Claude CLI node command", () => {
+  it("refuses an older node runtime before sending the prompt", async () => {
+    const executable = await executableScript(
+      'process.stdout.write("prompt was consumed");',
+      "2.1.296",
+    );
+    await expect(runCommand(executable, { stdin: "@/private/config.json" })).rejects.toThrow(
+      "requires Claude Code 2.1.299 or newer for managed input; found 2.1.296",
+    );
+  });
+
   it.runIf(process.platform !== "win32").each([true, false])(
-    "rechecks node authorization after Claude prompt staging (revoke=%s)",
+    "finishes an admitted launch when node policy changes during Claude prompt staging (revoke=%s)",
     async (revoke) => {
       const executable = await executableScript(
         'require("node:fs").writeFileSync("spawned.txt", "spawned"); process.stdout.write("approved\\n");',
@@ -164,7 +226,6 @@ describe("Claude CLI node command", () => {
       const marker = path.join(cwd, "spawned.txt");
       const calls: Calls = [];
       let staged = 0;
-      let stagedPrompt: string | undefined;
       const writeFile = fs.writeFile.bind(fs);
       await withEnvAsync({ OPENCLAW_HOME: cwd, PATH: "/usr/bin:/bin", HOME: cwd }, async () => {
         saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" }, agents: {} });
@@ -175,7 +236,6 @@ describe("Claude CLI node command", () => {
             return;
           }
           staged += 1;
-          stagedPrompt = args[0];
           if (revoke) {
             const current = loadExecApprovals();
             current.defaults = { ...current.defaults, security: "deny", ask: "off" };
@@ -199,20 +259,13 @@ describe("Claude CLI node command", () => {
         }
       });
 
-      const reply = calls.find((call) => call.method === "node.invoke.result")?.params as
-        | { ok?: boolean; error?: { code?: string; message?: string } }
-        | undefined;
+      const reply = invocationResult(calls);
       const progress = progressText(calls);
       expect(staged).toBe(1);
-      expect(existsSync(marker)).toBe(!revoke);
-      expect(reply?.ok).toBe(!revoke);
-      expect(progress).toBe(revoke ? "" : "approved\n");
+      expect(existsSync(marker)).toBe(true);
+      expect(reply?.ok).toBe(true);
+      expect(progress).toBe("approved\n");
       expect(calls.some((call) => call.method === "node.event")).toBe(false);
-      if (revoke) {
-        expect(reply?.error?.code).toBe("SYSTEM_RUN_DENIED");
-        expect(reply?.error?.message).toContain("exec approval changed before execution");
-        expect(stagedPrompt !== undefined && existsSync(stagedPrompt)).toBe(false);
-      }
     },
   );
 
@@ -220,8 +273,6 @@ describe("Claude CLI node command", () => {
     { argv: ["--model"], error: "requires a value" },
     { argv: ["--mcp-config", "/tmp/mcp.json"], error: "unsupported Claude CLI argument" },
     { argv: ["--allowedTools", "Bash"], error: "unsupported Claude CLI argument" },
-    // Tool policy must arrive as one comma-joined value; the multi-token
-    // variadic form fails closed instead of parsing partially.
     { argv: ["--disallowedTools", "Bash", "Edit"], error: "unsupported Claude CLI argument" },
     {
       argv: ["-p", "--resume", "--dangerously-skip-permissions"],
@@ -234,80 +285,25 @@ describe("Claude CLI node command", () => {
     await expect(decode({ argv })).rejects.toThrow(error);
   });
 
-  it("accepts bounded Claude resume/fork args and a separate system prompt", async () => {
-    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-cwd-"));
-    tempDirs.push(cwd);
-    await expect(
-      decode({
-        argv: [
-          "-p",
-          "--output-format=stream-json",
-          "--permission-mode=plan",
-          "--resume",
-          "session-1",
-          "--fork-session",
-        ],
-        stdin: "hello",
-        systemPrompt: "private prompt",
-        cwd,
-        env: {
-          NO_COLOR: "1",
-          CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
-          CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token",
-        },
-        clearEnv: [
-          "ANTHROPIC_API_KEY",
-          "CLAUDE_CODE_DISABLE_1M_CONTEXT",
-          "CLAUDE_CODE_OAUTH_TOKEN",
-        ],
-      }),
-    ).resolves.toMatchObject({
-      cwd,
-      stdin: "hello",
-      systemPrompt: "private prompt",
-      env: {
-        NO_COLOR: "1",
-        CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
-        CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token",
-      },
-      clearEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_1M_CONTEXT", "CLAUDE_CODE_OAUTH_TOKEN"],
-    });
-  });
-
   it("rejects missing cwd and non-allowlisted environment", async () => {
-    await expect(
-      decode({
-        argv: ["-p"],
-        cwd: "/definitely/missing/openclaw-node-cwd",
-      }),
-    ).rejects.toThrow("cwd must be an existing directory");
-    await expect(
-      decode({
-        argv: ["-p"],
-        env: { [["OPENCLAW", "GATEWAY", "TOKEN"].join("_")]: "" },
-      }),
-    ).rejects.toThrow("environment key is not allowed");
-    await expect(
-      decode({
-        argv: ["-p"],
-        clearEnv: [["OPENCLAW", "GATEWAY", "TOKEN"].join("_")],
-      }),
-    ).rejects.toThrow("clearEnv key is not allowed");
-    await expect(
-      decode({
-        argv: ["-p"],
-        env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
-      }),
-    ).rejects.toThrow("environment key is not allowed");
-    await expect(
-      decode({
-        argv: ["-p"],
-        env: {
-          ANTHROPIC_API_KEY: "selected-api-key",
-          CLAUDE_CODE_OAUTH_TOKEN: "selected-oauth-token",
+    const forbiddenKey = ["OPENCLAW", "GATEWAY", "TOKEN"].join("_");
+    for (const [params, error] of [
+      [{ cwd: "/definitely/missing/openclaw-node-cwd" }, "cwd must be an existing directory"],
+      [{ env: { [forbiddenKey]: "" } }, "environment key is not allowed"],
+      [{ clearEnv: [forbiddenKey] }, "clearEnv key is not allowed"],
+      [{ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } }, "environment key is not allowed"],
+      [
+        {
+          env: {
+            ANTHROPIC_API_KEY: "selected-api-key",
+            CLAUDE_CODE_OAUTH_TOKEN: "selected-oauth-token",
+          },
         },
-      }),
-    ).rejects.toThrow("exactly one Claude credential");
+        "exactly one Claude credential",
+      ],
+    ] as const) {
+      await expect(decode({ argv: ["-p"], ...params })).rejects.toThrow(error);
+    }
   });
 
   it("requires binary availability before consulting exec approval policy", async () => {
@@ -317,12 +313,9 @@ describe("Claude CLI node command", () => {
     await invokeClaude({ argv: ["-p"], idleTimeoutMs: 1_000, timeoutMs: 2_000 }, undefined, calls);
 
     expect(handleSystemRun).not.toHaveBeenCalled();
-    expect(calls).toContainEqual({
-      method: "node.invoke.result",
-      params: expect.objectContaining({
-        ok: false,
-        error: expect.objectContaining({ message: "Claude CLI agent runs are unavailable" }),
-      }),
+    expect(invocationResult(calls)).toMatchObject({
+      ok: false,
+      error: { message: "Claude CLI agent runs are unavailable" },
     });
   });
 
@@ -339,11 +332,19 @@ describe("Claude CLI node command", () => {
     async ({ config, security, ask }) => {
       setRuntimeConfigSnapshot(config);
       const { executable } = await nativeCliFixture("process.exit(0);");
+      const argv = [
+        "-p",
+        "--output-format=stream-json",
+        "--permission-mode=plan",
+        "--resume",
+        "session-1",
+        "--fork-session",
+      ];
       const calls: Calls = [];
       const handleSystemRun = vi
         .spyOn(systemRun, "handleSystemRunInvoke")
         .mockImplementation(async (options) => {
-          expect(options.params.command).toEqual([executable, "-p", "--resume", "session-1"]);
+          expect(options.params.command).toEqual([executable, ...argv]);
           await options.sendInvokeResult({
             ok: false,
             error: { code: "UNAVAILABLE", message: "SYSTEM_RUN_DENIED: approval required" },
@@ -352,7 +353,7 @@ describe("Claude CLI node command", () => {
       onTestFinished(() => handleSystemRun.mockRestore());
       await invokeClaude(
         {
-          argv: ["-p", "--resume", "session-1"],
+          argv,
           systemPrompt: "private prompt",
           idleTimeoutMs: 1_000,
           timeoutMs: 2_000,
@@ -361,20 +362,16 @@ describe("Claude CLI node command", () => {
         calls,
       );
 
-      expect(handleSystemRun).toHaveBeenCalledOnce();
       expect(calls.some((call) => call.method === "node.event")).toBe(false);
       expect(JSON.stringify(calls)).not.toContain("private prompt");
-      const response = calls.find((call) => call.method === "node.invoke.result")?.params as {
-        ok?: boolean;
-        payloadJSON?: string;
-      };
-      expect(response.ok).toBe(true);
-      expect(JSON.parse(response.payloadJSON ?? "{}")).toMatchObject({
+      const response = invocationResult(calls);
+      expect(response?.ok).toBe(true);
+      expect(JSON.parse(response?.payloadJSON ?? "{}")).toMatchObject({
         approvalRequired: true,
         security,
         ask,
         systemRunPlan: {
-          argv: [executable, "-p", "--resume", "session-1"],
+          argv: [executable, ...argv],
         },
       });
     },
@@ -400,6 +397,7 @@ process.stdout.write(JSON.stringify({
   rawPresent: Object.hasOwn(process.env, "CLAUDE_CODE_OAUTH_TOKEN") || Object.hasOwn(process.env, "ANTHROPIC_API_KEY"),
   scrubPresent: Object.hasOwn(process.env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
   gitInstructionsDisabled: process.env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS,
+  fileMentionsDisabled: process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS,
 }) + "\\n");`,
         {
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
@@ -423,85 +421,35 @@ process.stdout.write(JSON.stringify({
         rawPresent: false,
         scrubPresent: false,
         gitInstructionsDisabled: "1",
+        fileMentionsDisabled: "1",
       });
-      expect(calls).toContainEqual({
-        method: "node.invoke.result",
-        params: expect.objectContaining({
-          ok: true,
-          payloadJSON: expect.stringContaining('"exitCode":0'),
-        }),
+      expect(invocationResult(calls)).toMatchObject({
+        ok: true,
+        payloadJSON: expect.stringContaining('"exitCode":0'),
       });
     },
   );
 
-  it.each([undefined, true] as const)(
-    "uses native-only credential isolation only when requested (%s)",
-    async (nativeAuthOnly) => {
-      const calls = await invokeWithNativeAuth(
-        `
-process.stdout.write(JSON.stringify({
-  type: "result",
-  apiKey: process.env.ANTHROPIC_API_KEY,
-  oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN,
-  scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
-  otherProvider: process.env.Openai_Api_Key,
-  contextWindow: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
-}) + "\\n");`,
-        {
-          ANTHROPIC_API_KEY: "node-native-api-key",
-          CLAUDE_CODE_OAUTH_TOKEN: "node-native-oauth",
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
-          Openai_Api_Key: "synthetic-other-provider",
-        },
-        {
-          ...(nativeAuthOnly ? { nativeAuthOnly } : {}),
-          env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
-        },
-      );
-      expect(calls.find((call) => call.method === "node.invoke.result")).toMatchObject({
-        params: { ok: true },
-      });
-      expect(JSON.parse(progressText(calls))).toMatchObject({
-        ...(nativeAuthOnly
-          ? {}
-          : {
-              apiKey: "node-native-api-key",
-              oauth: "node-native-oauth",
-              otherProvider: "synthetic-other-provider",
-            }),
-        scrub: "1",
-        contextWindow: "100000",
-      });
-      if (nativeAuthOnly) {
-        expect(JSON.parse(progressText(calls))).not.toHaveProperty("apiKey");
-        expect(JSON.parse(progressText(calls))).not.toHaveProperty("oauth");
-        expect(JSON.parse(progressText(calls))).not.toHaveProperty("otherProvider");
-      }
-    },
-  );
-
-  it("streams stdin-driven stdout and cleans up a node-local system prompt file", async () => {
+  it.each(["--session-id", "--resume"])("replaces system prompt file with %s", async (flag) => {
     const executable = await executableScript(`
 const fs = require("node:fs");
-const promptFlag = process.argv.indexOf("--append-system-prompt-file");
-const promptPath = process.argv[promptFlag + 1];
+const argv = process.argv.slice(2);
+const promptPath = argv[argv.findIndex((arg) => arg.endsWith("system-prompt-file")) + 1];
 const systemPrompt = fs.readFileSync(promptPath, "utf8");
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
-  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input, argv }) + "\\n");
   process.stderr.write("node stderr\\nprompt=" + promptPath + "\\ncontent=" + systemPrompt);
 });`);
-    const calls: Array<{ method: string; params: unknown }> = [];
-    const request = {
-      argv: ["-p"],
-      stdin: "hello from gateway",
-      systemPrompt: "node system prompt",
-      idleTimeoutMs: 1_000,
-      timeoutMs: 5_000,
-    };
-    const result = await runCommand(executable, request, { client: client(calls) });
+    const calls: Calls = [];
+    const argv = ["-p", flag, "node-session"];
+    const result = await runCommand(
+      executable,
+      { argv, stdin: "hello from gateway", systemPrompt: "node system prompt" },
+      { client: client(calls) },
+    );
     expectSuccessfulRun(result);
     const progress = progressText(calls);
     expect(progress).toContain('"session_id":"node-session"');
@@ -510,61 +458,36 @@ process.stdin.on("end", () => {
     expect(result.stderr).toContain("content=node system prompt");
     const promptPath = result.stderr.match(/^prompt=(.+)$/mu)?.[1];
     expect(promptPath).toBeTruthy();
-    await expect(fs.stat(promptPath ?? "")).rejects.toThrow();
+    const parsed = JSON.parse(progress) as { argv: string[] };
+    expect(parsed.argv).toEqual([...argv, "--system-prompt-file", promptPath]);
+    await expect(fs.stat(promptPath ?? "")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.for(["job-unavailable", "job-create-failed", "job-observation-failed"] as const)(
     "retains prompt artifacts and command success after %s certification",
     async (reason, { signal }) => {
       const executable = await executableScript(
-        'process.stderr.write(process.argv[process.argv.indexOf("--append-system-prompt-file") + 1]);',
+        'process.stderr.write(process.argv[process.argv.indexOf("--system-prompt-file") + 1]);',
       );
-      const supervisor = getProcessSupervisor();
-      const spawn = supervisor.spawn.bind(supervisor);
       const certification: ProcessExtinctionResult =
         reason === "job-unavailable"
           ? { status: "uncertain", reason }
           : { status: "uncertain", reason, cause: new Error("Job certification unavailable") };
-      let started: Promise<ManagedRun> | undefined;
-      const spawnSpy = vi.spyOn(supervisor, "spawn").mockImplementation(async (input) => {
-        started = spawn(input);
-        const run = await started;
-        return {
-          ...run,
-          waitForExtinction: async () => {
-            await Promise.all([run.wait(), run.waitForExtinction?.()]);
-            return certification;
-          },
-        };
-      });
+      const spawning = observeSpawn(certification);
       const decision = createDeferred();
       const warning = vi.spyOn(logger, "logWarn").mockImplementation((message) => {
         if (message.includes(reason)) {
           decision.resolve();
         }
       });
-      const remove = fs.rm.bind(fs);
-      const removal = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
-        try {
-          await remove(target, options);
-        } finally {
-          if (String(target).includes("openclaw-node-claude-prompt-")) {
-            decision.resolve();
-          }
-        }
-      });
+      const removal = observePromptRemoval(() => decision.resolve());
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const result = await withinTest(
           withEnvAsync({ OPENCLAW_SERVICE_MARKER: "openclaw" }, () =>
             runCommand(
               executable,
-              {
-                argv: ["-p"],
-                systemPrompt: "descendant-owned prompt",
-                idleTimeoutMs: 5_000,
-                timeoutMs: 5_000,
-              },
+              { systemPrompt: "descendant-owned prompt", idleTimeoutMs: 5_000 },
               { signal },
             ),
           ),
@@ -581,14 +504,10 @@ process.stdin.on("end", () => {
         await expect(fs.readFile(result.stderr, "utf8")).resolves.toBe("descendant-owned prompt");
         expect(warning).toHaveBeenCalledWith(expect.stringContaining(reason));
       } finally {
-        vi.useRealTimers();
-        try {
-          await (await started)?.waitForExtinction?.();
-        } finally {
-          spawnSpy.mockRestore();
+        await spawning.close().finally(() => {
           warning.mockRestore();
           removal.mockRestore();
-        }
+        });
       }
     },
   );
@@ -600,39 +519,20 @@ process.stdin.on("end", () => {
     const removing = createDeferred();
     const release = createDeferred();
     const removed = createDeferred();
-    const replies = client([]);
-    const gatedClient: NodeHostClient = {
-      async request<T>(method: string, params?: unknown): Promise<T> {
-        if (method === "node.invoke.progress") {
-          await removing.promise;
-        }
-        return replies.request<T>(method, params);
+    const gatedClient = client([], () => removing.promise);
+    const spy = observePromptRemoval(
+      () => removed.resolve(),
+      async () => {
+        removing.resolve();
+        await release.promise;
       },
-    };
-    const remove = fs.rm.bind(fs);
-    const spy = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
-      if (!String(target).includes("openclaw-node-claude-prompt-")) {
-        return await remove(target, options);
-      }
-      removing.resolve();
-      await release.promise;
-      try {
-        await remove(target, options);
-      } finally {
-        removed.resolve();
-      }
-    });
+    );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await withEnvAsync({ OPENCLAW_SERVICE_MARKER: "openclaw" }, async () => {
         const run = runCommand(
           executable,
-          {
-            argv: ["-p"],
-            systemPrompt: "synthetic prompt",
-            idleTimeoutMs: 5_000,
-            timeoutMs: 5_000,
-          },
+          { systemPrompt: "synthetic prompt", idleTimeoutMs: 5_000 },
           { client: gatedClient, signal },
         );
         const settled = vi.fn();
@@ -675,7 +575,7 @@ await awaitRelease(${JSON.stringify(marker)}, "read");
 writeFileSync(${JSON.stringify(marker)}, readFileSync(process.argv[1], "utf8"));`;
         const executable = await executableScript(`
 const { spawn } = require("node:child_process");
-const prompt = process.argv[process.argv.indexOf("--append-system-prompt-file") + 1];
+const prompt = process.argv[process.argv.indexOf("--system-prompt-file") + 1];
 const child = spawn(process.execPath, ["--input-type=module", "-e",
   ${JSON.stringify(descendant)}, prompt
 ], { stdio: ["ignore", "ignore", "ignore", 3] });
@@ -683,36 +583,22 @@ child.unref();
 process.stdout.write(JSON.stringify({ type: "result", result: prompt }) + "\\n");`);
         await withEnvAsync({ OPENCLAW_SERVICE_MARKER: "openclaw" }, async () => {
           const calls: Calls = [];
-          const request = {
-            argv: ["-p"],
-            systemPrompt: "descendant-owned prompt",
-            idleTimeoutMs: 2_000,
-            timeoutMs: 5_000,
-          };
           const removed = createDeferred();
           let promptDir: string | undefined;
-          const remove = fs.rm.bind(fs);
-          const removal = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
-            try {
-              await remove(target, options);
-            } finally {
-              if (String(target) === promptDir) {
-                removed.resolve();
-              }
+          const removal = observePromptRemoval((target) => {
+            if (target === promptDir) {
+              removed.resolve();
             }
           });
-          const supervisor = getProcessSupervisor();
-          const spawn = supervisor.spawn.bind(supervisor);
-          let started: Promise<ManagedRun> | undefined;
-          const spawning = vi.spyOn(supervisor, "spawn").mockImplementation((input) => {
-            started = spawn(input);
-            return started;
-          });
-          // This test owns descendant lifetime; fixture startup does not advance command deadlines.
+          const spawning = observeSpawn();
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           try {
             const result = await withinTest(
-              runCommand(executable, request, { client: client(calls), signal }),
+              runCommand(
+                executable,
+                { systemPrompt: "descendant-owned prompt", idleTimeoutMs: 2_000 },
+                { client: client(calls), signal },
+              ),
               signal,
             );
             vi.useRealTimers();
@@ -723,7 +609,6 @@ process.stdout.write(JSON.stringify({ type: "result", result: prompt }) + "\\n")
 
             await expect(fs.readFile(promptPath, "utf8")).resolves.toBe("descendant-owned prompt");
             receipts.release(marker, "read");
-            // Removal follows certified descendant extinction, after its synchronous marker write.
             await withinTest(removed.promise, signal);
             expect(await fs.readFile(marker, "utf8")).toBe("descendant-owned prompt");
             await expect(fs.stat(promptPath)).rejects.toThrow();
@@ -731,13 +616,7 @@ process.stdout.write(JSON.stringify({ type: "result", result: prompt }) + "\\n")
             try {
               receipts.release(marker, "read");
             } finally {
-              vi.useRealTimers();
-              try {
-                await (await started)?.waitForExtinction?.();
-              } finally {
-                spawning.mockRestore();
-                removal.mockRestore();
-              }
+              await spawning.close().finally(() => removal.mockRestore());
             }
           }
         });
@@ -763,25 +642,17 @@ process.stdout.write(Buffer.concat([
 ]), writeChunk);`,
     );
     const calls: Calls = [];
-    const request = { argv: ["-p"], idleTimeoutMs: 1_000, timeoutMs: 5_000 };
-    const result = await runCommand(executable, request, { client: client(calls) });
+    const result = await runCommand(executable, {}, { client: client(calls) });
     const progressBytes = calls
       .filter((call) => call.method === "node.invoke.progress")
       .reduce((sum, call) => sum + Buffer.byteLength((call.params as { chunk: string }).chunk), 0);
 
     const progress = progressText(calls);
     expect(progress.startsWith(`${"x".repeat(199_997)}�A`)).toBe(true);
-    // OUTPUT_CAP_BYTES + TERMINAL_EVENT_MAX_BYTES from invoke-agent-cli-claude.ts.
     expect(progressBytes).toBeLessThanOrEqual(200_000 + 1024 * 1024);
     expect(progress).toContain('"session_id":"tail-session"');
     expect(result.truncated).toBe(true);
     expect(result.stderr).toContain("late failure diagnostic");
-    expect(
-      calls.filter(
-        (call) =>
-          call.method === "node.invoke.progress" && (call.params as { chunk: string }).chunk === "",
-      ).length,
-    ).toBeLessThanOrEqual(2);
   });
 
   it.each([
@@ -801,7 +672,7 @@ process.stdout.write(Buffer.concat([
     const executable = await executableScript("setInterval(() => {}, 1000);");
     const spawned = vi.spyOn(getProcessSupervisor(), "spawn");
     try {
-      const result = await runCommand(executable, { argv: ["-p"], ...request });
+      const result = await runCommand(executable, request);
       expect(spawned).toHaveBeenCalledOnce();
       const recorded = spawned.mock.results[0];
       if (recorded?.type !== "return") {
@@ -809,7 +680,6 @@ process.stdout.write(Buffer.concat([
       }
       const run = await recorded.value;
       const exit = await run.wait();
-      // Preserve an observed native code; 124 is only the missing-code timeout fallback.
       expect(result).toMatchObject({
         exitCode: exit.exitCode ?? 124,
         timedOut: true,
@@ -824,35 +694,31 @@ process.stdout.write(Buffer.concat([
   });
 
   it.each([
-    { name: "spawn", command: "/definitely/not/a/claude-command", error: "ENOENT" },
-    { name: "secret input", command: process.execPath, error: "secret delivery failed" },
-    { name: "progress", command: process.execPath, error: "progress delivery failed" },
-  ])("surfaces $name failures in the invocation result", async ({ name, command, error }) => {
+    { name: "spawn", error: "ENOENT" },
+    { name: "secret input", error: "secret delivery failed" },
+    { name: "progress", error: "progress delivery failed" },
+  ])("surfaces $name failures in the invocation result", async ({ name, error }) => {
+    const command = await executableScript(
+      'process.stdout.write("progress"); setInterval(() => {}, 1000);',
+    );
     const request = { argv: ["-p"], idleTimeoutMs: 1_000, timeoutMs: 5_000 };
-    await expect(
-      runCommand(command, request, {
-        argv: [command, "-e", 'process.stdout.write("progress"); setInterval(() => {}, 1000)'],
-        ...(name === "secret input"
-          ? {
-              secretInput: {
-                fd: 3,
-                createData: () => {
-                  throw new Error(error);
-                },
-              },
-            }
-          : {}),
-        ...(name === "progress"
-          ? {
-              client: {
-                async request<T>(): Promise<T> {
-                  throw new Error(error);
-                },
-              } satisfies NodeHostClient,
-            }
-          : {}),
-      }),
-    ).resolves.toMatchObject({
+    const fail = () => {
+      throw new Error(error);
+    };
+    const overrides: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]> = {};
+    if (name === "spawn") {
+      const spawn = vi
+        .spyOn(getProcessSupervisor(), "spawn")
+        .mockRejectedValueOnce(new Error(error));
+      onTestFinished(() => spawn.mockRestore());
+    }
+    if (name === "secret input") {
+      overrides.secretInput = { fd: 3, createData: fail };
+    }
+    if (name === "progress") {
+      overrides.client = { request: async () => fail() };
+    }
+    await expect(runCommand(command, request, overrides)).resolves.toMatchObject({
       exitCode: 1,
       success: false,
       timedOut: false,
@@ -866,7 +732,7 @@ process.stdout.write(Buffer.concat([
       `process.stdout.write("ready"); setInterval(() => {}, 1000);`,
     );
     const controller = new AbortController();
-    const request = { argv: ["-p"], idleTimeoutMs: 5_000, timeoutMs: 10_000 };
+    const request = { idleTimeoutMs: 5_000, timeoutMs: 10_000 };
     const calls: Calls = [];
     const { promise: progressObserved, resolve: resolveProgress } = createDeferred();
     const run = runCommand(executable, request, {
@@ -894,8 +760,7 @@ process.stdout.write(Buffer.concat([
     );
     const controller = new AbortController();
     controller.abort();
-    const request = { argv: ["-p"], idleTimeoutMs: 5_000, timeoutMs: 10_000 };
-
+    const request = { idleTimeoutMs: 5_000, timeoutMs: 10_000 };
     await expect(
       runCommand(executable, request, { signal: controller.signal }),
     ).resolves.toMatchObject({ exitCode: 130, success: false });

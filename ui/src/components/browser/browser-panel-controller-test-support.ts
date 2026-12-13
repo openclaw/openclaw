@@ -1,6 +1,7 @@
 import type { GatewayClientRequestOptions } from "@openclaw/gateway-client";
 import { afterEach, vi } from "vitest";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { BrowserDashboardTarget, BrowserInspectedNode } from "./browser-client.ts";
 import {
   createBrowserPanel,
@@ -205,7 +206,6 @@ export function stubScreenshotMedia(): void {
   );
 }
 
-// Open the native action menu before querying its lazy entries.
 export async function openBrowserActions(panel: HTMLElement) {
   const trigger = panel.querySelector<HTMLButtonElement>(
     '.bp-toolbar button[aria-haspopup="menu"]',

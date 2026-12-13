@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { modelKey, type ModelRef } from "../../agents/model-ref-shared.js";
 import {
   type ModelAliasIndex,
@@ -12,6 +13,7 @@ import {
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { levenshteinDistance } from "../../shared/levenshtein-distance.js";
+import { resolveRuntimeNormalization } from "./model-runtime-normalization.js";
 export { modelKey };
 export type { ModelAliasIndex };
 
@@ -38,7 +40,7 @@ const FUZZY_VARIANT_TOKENS = [
 export function resolveModelDirectiveSelection(params: {
   raw: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;
@@ -46,6 +48,7 @@ export function resolveModelDirectiveSelection(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
   rawRuntime?: string | undefined;
+  requireKnownModel?: boolean;
 }): { selection?: ModelDirectiveSelection; error?: string } {
   const { raw, defaultProvider, defaultModel, aliasIndex, allowedModelKeys } = params;
   const policy =
@@ -54,7 +57,7 @@ export function resolveModelDirectiveSelection(params: {
       cfg: params.cfg ?? {},
       catalog: [],
       defaultProvider,
-      defaultModel: { provider: defaultProvider, model: defaultModel },
+      defaultModel: defaultModel ? { provider: defaultProvider, model: defaultModel } : undefined,
       agentId: params.agentId,
     });
 
@@ -138,8 +141,6 @@ export function resolveModelDirectiveSelection(params: {
           scoreFragment(provider, 180, 120, 90) +
           scoreFragment(modelLower, 160, 110, 80);
 
-        // Best-effort typo tolerance for common near-misses like "claud" vs "claude".
-        // Bounded to keep this cheap across large model sets.
         const distModel = levenshteinDistance(fragment, modelLower, 3);
         if (distModel != null) {
           score += (3 - distModel) * 70;
@@ -186,7 +187,6 @@ export function resolveModelDirectiveSelection(params: {
       })
       .toSorted(
         (a, b) =>
-          // Tie-break deterministically so repeated prompts pick the same model.
           b.score - a.score ||
           Number(b.isDefault) - Number(a.isDefault) ||
           b.variantMatchCount - a.variantMatchCount ||
@@ -237,8 +237,6 @@ export function resolveModelDirectiveSelection(params: {
   }
   const explicitSelection = buildSelection(resolved.ref, resolved.alias);
   const permitted = allows(resolved.ref);
-  // Preserve catalog hints for bare fragments, while explicit routes and aliases
-  // depend only on policy, never on finite picker membership.
   if (permitted && isExactSelection) {
     return { selection: explicitSelection };
   }
@@ -253,10 +251,21 @@ export function resolveModelDirectiveSelection(params: {
     }
   }
 
-  const selection =
-    resolveFuzzy({ fragment: rawTrimmed }) ?? (permitted ? explicitSelection : undefined);
+  const selection = resolveFuzzy({ fragment: rawTrimmed });
   if (selection) {
     return { selection };
+  }
+  if (params.requireKnownModel && !isExactSelection) {
+    const rawId = rawTrimmed.toLowerCase();
+    if (
+      !policy.catalog.some((entry) => entry.id.toLowerCase() === rawId) &&
+      !policy.configuredCatalog.some((entry) => entry.id.toLowerCase() === rawId)
+    ) {
+      return {};
+    }
+  }
+  if (permitted) {
+    return { selection: explicitSelection };
   }
   const modelRef = `${resolved.ref.provider}/${resolved.ref.model}`;
   const rawRuntime = params.rawRuntime?.trim();
@@ -272,4 +281,45 @@ export function resolveModelDirectiveSelection(params: {
     lines.push("If the Codex runtime is missing, run: openclaw plugins enable codex");
   }
   return { error: lines.join("\n") };
+}
+
+export async function prepareInlineModelDirectiveMatcher(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  defaultProvider: string;
+  defaultModel: string | undefined;
+  aliasIndex: ModelAliasIndex;
+  preparedModelCatalog?: ModelCatalogSnapshot;
+}) {
+  const { cfg, agentId, defaultProvider, defaultModel, aliasIndex } = params;
+  const preparedModelCatalog =
+    params.preparedModelCatalog ??
+    (await (
+      await import("../../agents/model-catalog.runtime.js")
+    ).loadPreparedModelCatalogSnapshot({ config: cfg, agentId, readOnly: true }));
+  const policy = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    catalog: preparedModelCatalog.entries,
+    defaultProvider,
+    defaultModel: defaultModel ? { provider: defaultProvider, model: defaultModel } : undefined,
+    ...resolveRuntimeNormalization(cfg),
+  });
+  return {
+    preparedModelCatalog,
+    isKnownInlineModel: (raw: string) => {
+      const resolved = resolveModelDirectiveSelection({
+        raw,
+        cfg,
+        agentId,
+        defaultProvider,
+        defaultModel,
+        aliasIndex,
+        allowedModelKeys: policy.allowedKeys,
+        modelPolicy: policy,
+        requireKnownModel: true,
+      });
+      return Boolean(resolved.selection || resolved.error);
+    },
+  };
 }

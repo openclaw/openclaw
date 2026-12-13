@@ -30,7 +30,6 @@ vi.mock("../infra/node-sqlite.js", () => ({
 }));
 vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/bun-sqlite-library.js")>()),
-  // The fake handles close synchronously, independently of the host runtime.
   getSqliteRuntimeCapabilities: () => ({
     explicitSqliteCloseReleasesNativeResources: true,
     decided: true,
@@ -55,6 +54,7 @@ vi.mock("./openclaw-state-db-cache.js", () => ({
   openClawStateDatabaseCache: { closeOpenClawStateDatabaseHandle: mocks.closeHandle },
 }));
 
+import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import {
   openOpenClawStateReadConnection as openConnection,
   readOpenClawStateReadOnlyLocation as readLocation,
@@ -70,12 +70,7 @@ const failWith = (error: Error) => () => {
 };
 
 function caught(run: () => unknown) {
-  try {
-    run();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("Expected an exception");
+  return captureThrown(run, "Expected an exception");
 }
 
 function expectAggregate(error: unknown, primary: Error, cleanup: unknown) {

@@ -23,6 +23,7 @@ export type GatewayConfigReloadCandidate = {
 
 export type GatewayConfigReloadTransactionOwnership = {
   isCurrent: () => boolean;
+  hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;
   withRestartPreparation: <T>(
     run: (ownership: GatewayConfigReloadTransactionOwnership) => Promise<T>,
@@ -37,14 +38,6 @@ export type GatewayConfigReloadTransactionOwnership = {
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
 };
 
-type PreparedGatewayConfigCandidate = {
-  runtimeConfig: OpenClawConfig;
-  compareConfig: OpenClawConfig;
-  runtimeEnv?: NonNullable<ConfigWriteNotification["preparedCandidate"]>["runtimeEnv"];
-  reapplyRuntimeOverlays?: (config: OpenClawConfig) => OpenClawConfig;
-  reapplyCompareOverlays?: (config: OpenClawConfig) => OpenClawConfig;
-};
-
 export type PluginInstallRecords = Record<string, PluginInstallRecord>;
 
 export type GatewayConfigReloaderOptions = {
@@ -56,30 +49,27 @@ export type GatewayConfigReloaderOptions = {
   initialIncludedPaths?: readonly string[];
   initialSnapshotValid: boolean;
   initialSnapshotIssues: ConfigFileSnapshot["issues"];
-  /** Keeps watcher-heavy tests immediate without reopening config-level debounce tuning. */
   testDebounceMs?: number;
-  /** Per-instance test hook for synchronizing filesystem edits with watcher startup. */
   onWatcherReady?: () => void;
-  /** Source acceptance controls ancillary reload owners even when runtime application is off. */
   onReloadEnabledChange?: (enabled: boolean) => void;
   prepareConfigCandidate?: (params: {
     runtimeConfig: OpenClawConfig;
     sourceConfig: OpenClawConfig;
     previousSourceConfig: OpenClawConfig;
-  }) => Promise<PreparedGatewayConfigCandidate>;
-  readSnapshot: (activeSourceConfig: OpenClawConfig) => Promise<ConfigFileSnapshot>;
-  /** Pauses restart emission synchronously when a matching disk candidate is observed. */
+  }) => Promise<{
+    runtimeConfig: OpenClawConfig;
+    compareConfig: OpenClawConfig;
+    runtimeEnv?: NonNullable<ConfigWriteNotification["preparedCandidate"]>["runtimeEnv"];
+    reapplyRuntimeOverlays?: (config: OpenClawConfig) => OpenClawConfig;
+    reapplyCompareOverlays?: (config: OpenClawConfig) => OpenClawConfig;
+  }>;
+  readSnapshot: typeof import("../config/io.js").readConfigFileSnapshotForRuntimeTransaction;
   onConfigCandidateObserved?: () => void;
   onConfigChange?: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void | Promise<void>;
-  /** Publishes runtime state after a hot or no-op config transaction. */
   onConfigApplied?: GatewayConfigReloaderOptions["onConfigChange"];
-  /** Runs synchronously when a config transaction publishes its runtime state. */
   onRuntimeConfigCommitted?: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void;
-  /** Publishes the resolved source-config revision accepted by the active runtime. */
   onConfigRevisionApplied?: (hash: string) => void;
-  /** Reads the same restart owner that fences publication of the applied revision. */
   hasOutstandingGatewayRestart?: () => boolean;
-  /** Retires rejected lifecycle work after any newer config transaction is accepted. */
   onConfigAccepted?: (
     nextConfig: OpenClawConfig,
     ownership: GatewayConfigReloadTransactionOwnership,
@@ -89,22 +79,14 @@ export type GatewayConfigReloaderOptions = {
       publishSource?: () => Promise<void>;
     },
   ) => void | Promise<void>;
-  /** Publishes a newer source snapshot when effective runtime bytes are unchanged. */
   onEffectiveConfigUnchanged?: (
     nextConfig: OpenClawConfig,
     ownership: GatewayConfigReloadTransactionOwnership,
     sourceConfig: OpenClawConfig,
   ) => Promise<{
     rollback: () => Promise<void>;
-    /** Runs only when this exact source publication can no longer roll back. */
     commit?: () => void;
   }>;
-  /**
-   * Fires once per accepted candidate whose persisted content changed —
-   * regardless of writer (gateway RPC, agent/CLI config_set, doctor, hand
-   * edit) and of whether the runtime applied it. The single notification
-   * point for change listeners such as the config.changed broadcast.
-   */
   onConfigCandidateCommitted?: (info: {
     path: string;
     persistedHash: string | null;
@@ -122,7 +104,6 @@ export type GatewayConfigReloaderOptions = {
   onRestart: (
     ...args: Parameters<GatewayConfigReloaderOptions["onHotReload"]>
   ) => void | Promise<void>;
-  /** Keeps one accepted config transaction inside the Gateway work fence. */
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>;
   promoteSnapshot?: (snapshot: ConfigFileSnapshot, reason: string) => Promise<boolean>;
   initialPluginInstallRecords?: PluginInstallRecords;

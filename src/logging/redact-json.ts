@@ -30,11 +30,6 @@ type RedactionTarget = {
 export type RedactionCapture = RedactionTarget & {
   redact: (target: RedactionTarget) => RedactionEdit | undefined;
 };
-type RedactionCaptureSelector = (
-  match: RedactMatch,
-  pattern: ResolvedRedactPattern,
-) => RedactionCapture | undefined;
-
 export type RedactionMessage = {
   text: string;
   contentLength: number;
@@ -339,13 +334,14 @@ function projectedStringEnd(
 type RedactionPatternGroup = {
   patterns: ResolvedRedactPattern[];
   couldMatch?: (input: string) => boolean;
+  visitMatches?: typeof visitRedactMatches;
 };
 
 export function redactJsonRecord(
   input: string,
   origins: RedactionOrigins,
   patternPhases: readonly [readonly RedactionPatternGroup[], readonly RedactionPatternGroup[]],
-  getCapture: RedactionCaptureSelector,
+  getCapture: (match: RedactMatch, pattern: ResolvedRedactPattern) => RedactionCapture | undefined,
   legacyFieldEdits: (field: RedactionField, currentValue: string) => RedactionEdit[],
   fieldEdits: (field: RedactionField) => RedactionEdit[],
   prepEdits: (field: RedactionField) => RedactionEdit[],
@@ -411,7 +407,6 @@ export function redactJsonRecord(
         before !== edit.replacement &&
         before !== projectedMessageValue.slice(sourceEdit.start, sourceEdit.end)
       ) {
-        // A source update cannot restore text hidden by a message-only rule.
         edit.replacement = projection.scalar ? JSON.stringify("***") : "***";
       }
     }
@@ -440,22 +435,21 @@ export function redactJsonRecord(
       }
     };
     for (const group of groups) {
-      // Earlier serialized rules can change the boundaries inspected by the next group.
+      const visitMatches = group.visitMatches ?? visitRedactMatches;
       if (group.couldMatch && !group.couldMatch(current)) {
         continue;
       }
       for (const pattern of group.patterns) {
         if (phase === 0) {
           for (decodedToken of decodedTokens) {
-            visitRedactMatches(decodedToken.currentValue, pattern, visitDecodedMatch);
+            visitMatches(decodedToken.currentValue, pattern, visitDecodedMatch);
           }
         } else {
-          visitRedactMatches(current, pattern, (match) => {
+          visitMatches(current, pattern, (match) => {
             const capture = getCapture(match, pattern);
             if (!capture || capture.end < capture.start) {
               return;
             }
-            // Batch rules need token coordinates only after a serialized match exists.
             if (batch && tokens.length === 0) {
               tokens = readBatchTokens(input, origins, batch.preserveLines);
             }
@@ -527,9 +521,7 @@ export function redactJsonRecord(
               if (captureInsideToken) {
                 try {
                   replacement = unquoted ? edit.replacement : JSON.parse(`"${edit.replacement}"`);
-                } catch {
-                  // A legacy hint can cut an escape; its selected span still receives a full mask.
-                }
+                } catch {}
               }
               add(token, { ...edit, replacement });
             }
@@ -545,7 +537,6 @@ export function redactJsonRecord(
             changed.add(token);
           }
         }
-        // Decoded rules read current field values; serialized rules need each rebuilt record.
         if (phase !== 0 && pending.size > 0) {
           current = updateCurrentRecord(input, current, tokens, pending);
         }
@@ -559,7 +550,6 @@ export function redactJsonRecord(
           changed.add(token);
         }
       } else if (commitOriginalEdits(token, fieldEdits(token))) {
-        // Final field protection must not change the hints consumed by configured rules.
         changed.add(token);
       }
     }

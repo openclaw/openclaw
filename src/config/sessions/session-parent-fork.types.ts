@@ -10,8 +10,8 @@ import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Data-only patches applied to the current child row by its writer. */
 export type ParentForkEntryPatch = {
+  preserveVisibility?: boolean;
   skipExisting?: boolean;
   skipped?: Partial<SessionEntry>;
   forked?: Partial<SessionEntry>;

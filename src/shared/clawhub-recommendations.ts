@@ -3,18 +3,17 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 export const CLAWHUB_RECOMMENDATION_LIMIT = 3;
 export const CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY = "openclawClawHubRecommendations";
 
-type RecommendationFields = {
+export type ClawHubRecommendation = {
   type: "clawhub";
   id: string;
   name: string;
   description?: string;
   iconUrl?: string;
   installed: boolean;
-  official: true;
-};
-/** Gateway-authored catalog identity and install facts; models supply only a search query. */
-export type ClawHubRecommendation = RecommendationFields &
-  ({ kind: "plugin"; pluginId?: string } | { kind: "skill"; registry: string; skillRef: string });
+} & (
+  | { kind: "plugin"; official: boolean; pluginId?: string }
+  | { kind: "skill"; official: true; registry: string; skillRef: string }
+);
 
 const sharedKeys = [
   "type",
@@ -47,7 +46,6 @@ function readUrl(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
-  // Match the wire reader's URL normalization before applying its length limit.
   const normalized = value.trim().replace(/[\t\n\r]/g, "");
   return URL.canParse(normalized) && boundedText(normalized, 2048) ? normalized : undefined;
 }
@@ -59,7 +57,7 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
     !boundedText(value.name, 120, 1) ||
     !optionalText(value.description, 240) ||
     typeof value.installed !== "boolean" ||
-    value.official !== true
+    typeof value.official !== "boolean"
   ) {
     return undefined;
   }
@@ -73,6 +71,9 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
       return undefined;
     }
   }
+  let variant:
+    | { official: boolean; kind: "plugin"; pluginId?: string }
+    | { official: true; kind: "skill"; registry: string; skillRef: string };
   if (value.kind === "plugin") {
     if (
       !boundedText(value.id, 512) ||
@@ -81,29 +82,26 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
     ) {
       return undefined;
     }
-    return {
-      type: "clawhub",
-      id: value.id,
-      name: value.name,
-      ...("description" in value ? { description: value.description } : {}),
-      ...("iconUrl" in value ? { iconUrl } : {}),
-      installed: value.installed,
-      official: true,
+    variant = {
+      official: value.official,
       kind: "plugin",
       ...("pluginId" in value ? { pluginId: value.pluginId } : {}),
     };
-  }
-  if (
-    value.kind !== "skill" ||
-    !boundedText(value.id, 256) ||
-    !skillReference.test(value.id) ||
-    value.skillRef !== value.id
-  ) {
-    return undefined;
-  }
-  const registry = readUrl(value.registry);
-  if (registry === undefined) {
-    return undefined;
+  } else {
+    if (
+      value.kind !== "skill" ||
+      !value.official ||
+      !boundedText(value.id, 256) ||
+      !skillReference.test(value.id) ||
+      value.skillRef !== value.id
+    ) {
+      return undefined;
+    }
+    const registry = readUrl(value.registry);
+    if (registry === undefined) {
+      return undefined;
+    }
+    variant = { official: true, kind: "skill", registry, skillRef: value.id };
   }
   return {
     type: "clawhub",
@@ -112,10 +110,7 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
     ...("description" in value ? { description: value.description } : {}),
     ...("iconUrl" in value ? { iconUrl } : {}),
     installed: value.installed,
-    official: true,
-    kind: "skill",
-    registry,
-    skillRef: value.id,
+    ...variant,
   };
 }
 

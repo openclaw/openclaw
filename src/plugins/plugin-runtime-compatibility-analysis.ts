@@ -11,7 +11,7 @@ export type RuntimeCompatibilityRule =
   | "loader-patch"
   | "runtime-code-generation";
 
-export type RuntimeCompatibilitySourceWarning = {
+type RuntimeCompatibilitySourceWarning = {
   ruleId: RuntimeCompatibilityRule;
   line: number;
   column: number;
@@ -122,7 +122,6 @@ const runtimeCodeFunctions = new Set([
   "runInThisContext",
   "SourceTextModule",
 ]);
-// These built-in slots use the host-writer rule instead of unconditional immutability.
 const hostDependentMembers = new Set([
   "Function.prototype.toString",
   "Math.random",
@@ -346,7 +345,6 @@ const guidance: Record<RuntimeCompatibilityRule, string> = {
     "Generates code at runtime; prefer emitted JavaScript or a parser. Compiled hosts may interpret or disallow generated code.",
 };
 
-/** Inspect lexical receivers without evaluating the plugin or its dependencies. */
 export function analyzePluginRuntimeCompatibility(
   source: string,
   filename: string,

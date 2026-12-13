@@ -1,5 +1,5 @@
+import { isPendingBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
-  readActiveTranscriptEntryAnchor,
   readTranscriptMutationAtSync,
   validatePreparedAssistantAppendSync,
   type TranscriptEntryAnchor,
@@ -16,19 +16,20 @@ import { SqliteTranscriptMutationConflictError } from "../../config/sessions/ses
 import { transcriptEventContextEligibility } from "../../config/sessions/session-transcript-projection-append.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
 import { prepareTranscriptPayloadForReuse } from "../../config/sessions/transcript-payload.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { isSessionTranscriptSideAppendEntry } from "../../config/sessions/transcript-tree.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import type { Message } from "../../llm/types.js";
-import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import { readOwnNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import type { PreparedModelPromptProjection } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { getSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./session-manager-append-admission.js";
-import { isOutOfTurnHistoryEntry } from "./session-manager-codec.js";
 import {
   prepareCurrentTurnReplaySelection,
   resolveCurrentTurnEntryId,
@@ -42,7 +43,10 @@ import {
   type PersistRecordResult,
   type PersistWorkerRecordResult,
 } from "./session-manager-persistence-entry.js";
-import { SessionManagerActorCommittedError } from "./session-manager-persistence-error.js";
+import {
+  SessionEntryCommittedError,
+  SessionManagerActorCommittedError,
+} from "./session-manager-persistence-error.js";
 import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
 import { SessionManagerSuffixPersistence } from "./session-manager-suffix-persistence.js";
 import type {
@@ -118,6 +122,9 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           ? resolveSessionTranscriptReadFence(this.persistenceTarget)?.entryId
           : undefined;
         const target = this.getSessionTarget();
+        if (!target) {
+          throw new Error("Session writer worker requires a persistent session");
+        }
         const sessionId = this.getSessionId();
         const assertNavigation = this.captureTranscriptNavigationAssertion();
         const message =
@@ -132,8 +139,9 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
                   activeBranchAppend &&
                   (canonical.message.role === "assistant" ||
                     canonical.message.role === "toolResult" ||
-                    readNestedToolActivity(canonical.message) !== undefined),
+                    readOwnNestedToolActivity(canonical.message) !== undefined),
                 idempotencyLookup: options?.idempotencyLookup,
+                mentionInvitation: readUserTurnMentionInvitation(options?.beforeFreshMessageCommit),
               }
             : undefined;
         if (canonical.type === "message" && message) {
@@ -143,6 +151,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           canonical,
           activeBranchAppend ? "active-branch" : undefined,
           admission,
+          "reload",
           message,
           options?.beforeFreshMessageCommit,
           undefined,
@@ -162,7 +171,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           ) {
             throw new SessionTranscriptWriterClaimReboundError();
           }
-          // A newer committed view owns navigation; this receipt will not replace it.
           if (!this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
             assertNavigation();
           }
@@ -177,17 +185,23 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           return adopted;
         } catch (cause) {
           if (committed.result?.appended === false) {
-            // A replay refusal has no newly committed transcript row to recover.
             throw cause;
           }
-          const error = new Error(
-            "Session entry committed, but its view could not be adopted; do not replay the append",
-            { cause },
-          );
-          error.name =
+          const error =
             canonical.type === "message"
-              ? "SessionMessageCommittedError"
-              : "SessionEntryCommittedError";
+              ? Object.assign(
+                  new Error(
+                    "Session entry committed, but its view could not be adopted; do not replay the append",
+                    { cause },
+                  ),
+                  { name: "SessionMessageCommittedError" },
+                )
+              : new SessionEntryCommittedError(
+                  canonical.id,
+                  target,
+                  committed.committedVersion,
+                  cause,
+                );
           recordModelFallbackStop(error);
           this.invalidateTranscriptView(error);
           throw error;
@@ -217,8 +231,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       canonicalEntry.type === "message" &&
       (canonicalEntry.message.role === "assistant" ||
         canonicalEntry.message.role === "toolResult" ||
-        // A nested send can advance the transcript before its tool activity is recorded.
-        readNestedToolActivity(canonicalEntry.message) !== undefined);
+        readOwnNestedToolActivity(canonicalEntry.message) !== undefined);
     let attemptOptions: AppendPersistenceOptions & { expectedMutationAt?: number | null } =
       persistenceOptions;
     const admittedUserId = this.persistenceTarget
@@ -238,7 +251,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
         expectedMutationAt: validatedMutationAt,
       };
     }
-    // Reuse the prepared payload across retries of this append.
     const preparedMessage =
       this.persistenceTarget && canonicalEntry.type === "message"
         ? prepareTranscriptMessageAppend({
@@ -253,7 +265,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
         canonicalEntry.message.role === "toolResult") &&
       this.persistenceTarget
     ) {
-      // The deprecated synchronous API prepares compression before taking its writer lock.
       const envelope = {
         type: "message" as const,
         id: canonicalEntry.id,
@@ -295,9 +306,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       if (!canRetryPreparedAppend) {
         throw error;
       }
-      // Preserve the prepared parent so storage can distinguish a descendant tail from an
-      // unrelated branch. Turn-bound assistant and tool-result messages may follow only a
-      // descendant tail with no newer user turn; compatible reset and reentrant writes remain.
       let expectedMutationAt: number | null | undefined;
       if (preparedTurnAppend) {
         expectedMutationAt = this.persistenceTarget
@@ -350,17 +358,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       throw committed.viewFailure;
     }
     if (this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
-      if (
-        committed.result?.adoptedMessageId &&
-        !committed.result.appended &&
-        this.resolveCurrentTurnEntryId(isOutOfTurnHistoryEntry) !==
-          committed.result.adoptedMessageId
-      ) {
-        throw new Error(
-          `Session transcript keyed user is outside the current turn: ${committed.result.adoptedMessageId}`,
-        );
-      }
-      // A native SDK append can publish a later view before the worker receipt arrives.
       return {
         entry: {
           ...entry,
@@ -408,6 +405,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     if (projection && !needsReload) {
       const previous = this.byId.get(projection.messageId);
       if (previous?.type === "message") {
+        this.pendingWritableTranscriptEntries.delete(previous);
         const rewritten = { ...previous, message: projection.message };
         this.byId.set(previous.id, rewritten);
         this.fileEntries = this.fileEntries.map((candidate) =>
@@ -430,17 +428,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     if (persistenceResult?.adoptedMessageId) {
       reload();
-      // Context-excluded users have no payload in byId. The exact SQLite replay
-      // anchors their identity; physical ancestry still closes older turns.
-      // Talk speech and direct child-result mirrors do not consume the open keyed input.
-      if (
-        this.resolveCurrentTurnEntryId(isOutOfTurnHistoryEntry) !==
-        persistenceResult.adoptedMessageId
-      ) {
-        throw new Error(
-          `Session transcript keyed user is outside the current turn: ${persistenceResult.adoptedMessageId}`,
-        );
-      }
       canonicalEntry.id = persistenceResult.adoptedMessageId;
     } else if (
       persistenceResult?.reloadAfterAppend ||
@@ -461,9 +448,12 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       }
     } else if (
       this.boundedContextIncomplete &&
-      transcriptEventContextEligibility(canonicalEntry) === 0
+      transcriptEventContextEligibility(canonicalEntry) === 0 &&
+      !(
+        canonicalEntry.type === "message" &&
+        isPendingBackgroundResultMessage(canonicalEntry.message)
+      )
     ) {
-      // Match bounded hydration: SQLite owns display payloads; only the tail's ancestry is live.
       const parentId =
         !isSessionTranscriptSideAppendEntry(canonicalEntry) &&
         canonicalEntry.parentId === this.appendParentId &&
@@ -490,7 +480,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
         this.logicalParentsById.set(canonicalEntry.id, this.leafId);
       }
       this.fileEntries.push(canonicalEntry);
-      // Reloaded views already include the committed boundary; count only local adoption.
       if (
         this.persistedBoundaryCount !== undefined &&
         (canonicalEntry.type === "compaction" || canonicalEntry.type === "reset")
@@ -504,14 +493,14 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       } else {
         this.leafId = canonicalEntry.id;
         this.appendMode = undefined;
-        // Bind opaque-only inherited state only after the visible append succeeds.
         this.cacheTtlProjectionPrefixes = this.cacheTtlProjectionPrefixes?.flatMap((prefix) => {
           if (prefix.anchorIds.length) {
             return [prefix];
           }
-          return canonicalEntry.type === "reset" || canonicalEntry.type === "branch_summary"
-            ? []
-            : [{ ...prefix, anchorIds: [canonicalEntry.id] }];
+          if (canonicalEntry.type === "reset" || canonicalEntry.type === "branch_summary") {
+            return [];
+          }
+          return [{ ...prefix, anchorIds: [canonicalEntry.id] }];
         });
       }
       if (canonicalEntry.type === "label") {
@@ -526,7 +515,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     }
     this.pendingDeliberateAppend = false;
     if (canonicalEntry.type === "message") {
-      // Publish with the adopted view, before later native writes or worker replies can run.
       this.#lastMessageAppend = persistenceResult?.anchor
         ? {
             anchor: Object.freeze({ ...persistenceResult.anchor }),
@@ -538,12 +526,10 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       entry: canonicalEntry,
       anchor: persistenceResult?.anchor,
       lifecycleRevision: persistenceResult?.lifecycleRevision,
-      // Detached managers append locally; only the storage owner supplies a durable anchor.
       appended: persistenceResult?.appended ?? true,
     };
   }
 
-  // SDK v2026.9.5 exposes this synchronous opt-in; internal replay uses async preparation.
   resolveCurrentTurnEntryId(
     isInterruptedTail?: (entry: SessionEntry) => boolean,
     options?: {
@@ -571,7 +557,12 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             ? this.boundedContextLimits.maxEvents
             : this.byId.size + this.opaqueParentsById.size
           : this.byId.size,
-        isInterruptedTail,
+        isInterruptedTail:
+          isInterruptedTail &&
+          ((entry) => {
+            this.ownTranscriptEntries([entry]);
+            return isInterruptedTail(entry);
+          }),
       },
       includeOmitted,
     );
@@ -674,6 +665,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       applyAssistantDeliveryDirectives(message);
     }
     if (
+      !this.persistenceTarget &&
       options?.idempotencyLookup !== "caller-checked" &&
       message.role === "user" &&
       "idempotencyKey" in message &&
@@ -688,16 +680,14 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
         "idempotencyKey" in current.message &&
         current.message.idempotencyKey === message.idempotencyKey
       ) {
-        const anchor = this.persistenceTarget
-          ? readActiveTranscriptEntryAnchor({ ...this.persistenceTarget, entryId: current.id })
-          : undefined;
-        if (this.persistenceTarget && !anchor) {
-          throw new Error(`Session transcript anchor was not returned: ${current.id}`);
+        if (!messagesMatchForIdempotentReplay(current.message, message)) {
+          throw new Error(
+            `Transcript idempotency key "${message.idempotencyKey}" conflicts with the admitted message.`,
+          );
         }
         return {
           entryId: current.id,
           message: current.message,
-          ...(anchor ? { anchor } : {}),
           appended: false,
         };
       }

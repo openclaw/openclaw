@@ -1,4 +1,3 @@
-// Runs child commands with process-group signal forwarding and Windows shell normalization.
 import { spawn, spawnSync } from "node:child_process";
 import type {
   ChildProcess,
@@ -40,7 +39,14 @@ type ManagedProcessGroupChild = {
   pid?: number;
   signalCode?: string | null;
 };
+type ManagedProcessGroupObservation = {
+  pid: number;
+  error: string;
+  census?: { status: number | null; signal?: string | null; error?: string; rows: string };
+  recheck?: string;
+};
 type ManagedProcessGroupOptions = {
+  onIndeterminate?: (observation: ManagedProcessGroupObservation) => void;
   deadlineAt?: number;
   errorPolicy: ManagedProcessGroupErrorPolicy;
   inspectLeaderWhenNoGroup?: boolean;
@@ -86,7 +92,6 @@ type ManagedCommandOptions = {
 
 export type ManagedCommandTimeoutObservation = {
   elapsedMs: number;
-  /** An observed leader exit, not proof that descendants have exited. */
   exit: { code: number | null; signal: NodeJS.Signals | null; elapsedMs: number } | null;
   stdout: { bytes: number; lastDataElapsedMs: number | null; closed: boolean } | null;
   stderr: { bytes: number; lastDataElapsedMs: number | null; closed: boolean } | null;
@@ -102,13 +107,11 @@ export type RunManagedCommandOptions = ManagedCommandOptions & {
   requireProcessTreeExit?: boolean;
   runTaskkill?: TaskkillRunner;
   onReady?: (child: ChildProcess) => void;
-  /** Synchronous, scalar-only observation before timeout cancellation. Consumes piped output. */
   onTimeout?: (observation: ManagedCommandTimeoutObservation) => void;
   signal?: AbortSignal;
   abortKillGraceMs?: number;
   cleanupDrainTimeoutMs?: number;
   onSignal?: (signal: NodeJS.Signals) => void;
-  /** For callers that immediately terminate themselves after receiving the result. */
   waitForCleanupRelease?: boolean;
 };
 
@@ -135,7 +138,6 @@ const windowsJobs = new WeakMap<object, ManagedWindowsJob>();
 const windowsTerminations = new WeakMap<object, ManagedChildTermination>();
 const cleanupHandoffs = new WeakMap<ChildProcess, ManagedCleanupHandoff>();
 
-/** Resolve platform code before spawning so callers can attach listeners synchronously. */
 export function loadManagedChildSpawner(platform = process.platform) {
   if (platform !== "win32") {
     return spawn;
@@ -186,7 +188,6 @@ function observeWindowsTree(child: ManagedProcessGroupChild): ManagedChildTermin
   }
 }
 
-/** Nested command failures retain their owner's inputs until process cleanup is verified. */
 export function hasUnjoinedWork(value: unknown): boolean {
   const pending: unknown[] = [value];
   const seen = new Set<object>();
@@ -194,13 +195,10 @@ export function hasUnjoinedWork(value: unknown): boolean {
     if (!current || typeof current !== "object" || seen.has(current)) {
       continue;
     }
-    // Native execFileSync errors can point .error back to themselves. Skip only
-    // that identity; other aggregate members and wrapper edges still need checking.
     seen.add(current);
     if ("processTreeState" in current && current.processTreeState !== "terminated") {
       return true;
     }
-    // Rolldown preserves plugin failures in a plain Error.errors array.
     if ("errors" in current && Array.isArray(current.errors)) {
       for (const error of current.errors) {
         pending.push(error);
@@ -216,7 +214,6 @@ export function hasUnjoinedWork(value: unknown): boolean {
   return false;
 }
 
-/** Return the conventional shell exit code for a signal. */
 export function signalExitCode(signal: NodeJS.Signals) {
   const signalNumber = signalNumberFor(signal);
   return signalNumber ? 128 + signalNumber : 1;
@@ -245,7 +242,6 @@ export function terminateManagedChild(
       }
     } catch (error) {
       onChildSignalError?.(error);
-      // A child that never acquired a PID may already have failed to spawn.
     }
     return platform === "win32" ? { processTreeState: "indeterminate" } : undefined;
   }
@@ -287,8 +283,6 @@ export function terminateManagedChild(
     }
   }
 
-  // After exit this PID can name another process. Keep descendant cleanup
-  // unverified instead of targeting that potentially unrelated owner.
   if (child.exitCode != null || child.signalCode != null) {
     if (job) {
       try {
@@ -317,7 +311,6 @@ export function terminateManagedChild(
   ) {
     attempts.push(runTaskkill(taskkillPath, [...args, "/F"], taskkillOptions));
   }
-  // Taskkill enumerates a tree; the retained Job also owns children created during that walk.
   if (job && observeWindowsTree(child).processTreeState !== "terminated") {
     try {
       job.stop();
@@ -335,7 +328,6 @@ export function terminateManagedChild(
     }
   } catch (error) {
     onChildSignalError?.(error);
-    // The leader may already be gone, but failed taskkill leaves descendants unverified.
   }
   const taskkill = attempts.map((attempt) => ({
     status: attempt?.status ?? null,
@@ -364,13 +356,11 @@ export function terminateManagedChild(
   return termination;
 }
 
-function hasManagedChildExited(child: ManagedProcessGroupChild): boolean {
-  // Leader facts only retire PID signaling authority; they never certify the tree.
+export function hasManagedChildExited(child: ManagedProcessGroupChild): boolean {
   if (child.exitCode != null || child.signalCode != null) {
     return true;
   }
   if (child.pid) {
-    // spawnSync blocks exit-event delivery; query the kernel before the caller drains output.
     try {
       process.kill(child.pid, 0);
     } catch (error) {
@@ -386,6 +376,7 @@ export function inspectManagedProcessGroup(
     deadlineAt,
     errorPolicy,
     inspectLeaderWhenNoGroup = false,
+    onIndeterminate,
     platform = process.platform,
     useProcessGroup = platform !== "win32",
   }: ManagedProcessGroupOptions,
@@ -411,8 +402,6 @@ export function inspectManagedProcessGroup(
       if (isZombieProcessGroup(pid, platform, deadlineAt)) {
         return "dead";
       }
-      // The group may be reaped while ps runs. Recheck kernel existence without
-      // treating an empty or failed snapshot as proof of completion.
       process.kill(-pid, 0);
     }
     return "live";
@@ -420,12 +409,18 @@ export function inspectManagedProcessGroup(
     if (isMissingProcessError(error)) {
       return "dead";
     }
-    if (isExitedDarwinGroup(child, platform, error, deadlineAt)) {
+    const observation: ManagedProcessGroupObservation = {
+      pid,
+      error: processErrorCode(error) ?? "UNKNOWN",
+    };
+    if (isExitedDarwinGroup(child, platform, error, deadlineAt, observation)) {
       return "dead";
     }
-    return errorPolicy === "alive-on-eperm" && hasProcessErrorCode(error, "EPERM")
-      ? "live"
-      : "indeterminate";
+    if (errorPolicy === "alive-on-eperm" && hasProcessErrorCode(error, "EPERM")) {
+      return "live";
+    }
+    onIndeterminate?.(observation);
+    return "indeterminate";
   }
 }
 
@@ -433,7 +428,8 @@ function isExitedDarwinGroup(
   child: ManagedProcessGroupChild,
   platform: NodeJS.Platform,
   error: unknown,
-  deadlineAt?: number,
+  deadlineAt: number | undefined,
+  observation?: ManagedProcessGroupObservation,
 ): boolean {
   if (
     platform !== "darwin" ||
@@ -443,14 +439,18 @@ function isExitedDarwinGroup(
   ) {
     return false;
   }
-  // XNU killpg skips zombies and returns EPERM when none are signalable.
-  // Require a zombie-only census or kernel-confirmed disappearance during ps.
-  if (isZombieProcessGroup(child.pid, platform, deadlineAt)) {
+  if (isZombieProcessGroup(child.pid, platform, deadlineAt, observation)) {
     return true;
   }
   try {
     process.kill(-child.pid, 0);
+    if (observation) {
+      observation.recheck = "live";
+    }
   } catch (probeError) {
+    if (observation) {
+      observation.recheck = processErrorCode(probeError) ?? "UNKNOWN";
+    }
     return isMissingProcessError(probeError);
   }
   return false;
@@ -460,38 +460,46 @@ function isZombieProcessGroup(
   pid: number,
   platform: NodeJS.Platform,
   deadlineAt?: number,
+  observation?: ManagedProcessGroupObservation,
 ): boolean {
   const timeout =
     deadlineAt === undefined
       ? PROCESS_GROUP_DRAIN_TIMEOUT_MS
       : Math.min(PROCESS_GROUP_DRAIN_TIMEOUT_MS, Math.floor(deadlineAt - Date.now()));
-  // Snapshot work shares its owner's deadline. Exhaustion is not death, and
-  // timeout: 0 would silently remove Node's subprocess timeout.
   if (timeout <= 0) {
+    if (observation) {
+      observation.census = { status: null, error: "DEADLINE_EXHAUSTED", rows: "" };
+    }
     return false;
   }
-  // Detached children lead their own session. Linux kill(0) includes zombies,
-  // which cannot write or respond to signals while awaiting their parent's reap.
-  // Enumerate threads (-L): a process row reports only the group leader's state,
-  // and a pthread_exit leader reads Z while sibling threads still run and write.
-  const selection = platform === "darwin" ? ["-g", String(pid)] : ["-s", String(pid), "-L"];
+  const selection = platform === "darwin" ? ["-A"] : ["-s", String(pid), "-L"];
   const result = spawnSync("ps", [...selection, "-o", "pgid=,state="], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     timeout,
     killSignal: "SIGKILL",
   });
-  // BSD ps appends flags (for example ZN for a niced zombie); Linux state is one letter.
+  if (observation) {
+    observation.census = {
+      status: result.status,
+      signal: result.signal,
+      error: processErrorCode(result.error),
+      rows: result.stdout?.slice(0, 1024) ?? "",
+    };
+  }
   const state = platform === "darwin" ? "Z[+<>AELNSsVWX]*" : "Z";
   const zombie = new RegExp(`^\\s*${pid}\\s+${state}\\s*$`, "u");
-  // Missing, failed or unrecognized snapshots never certify completion.
+  const rows = result.stdout.trim().split("\n");
+  const groupRows =
+    platform === "darwin"
+      ? rows.filter((row) => row.trim().split(/\s+/u)[0] === String(pid))
+      : rows;
   return (
     !result.error &&
     result.status === 0 &&
-    result.stdout
-      .trim()
-      .split("\n")
-      .every((row) => zombie.test(row))
+    rows.every((row) => /^\s*\d+\s+\S+\s*$/u.test(row)) &&
+    groupRows.length > 0 &&
+    groupRows.every((row) => zombie.test(row))
   );
 }
 
@@ -539,7 +547,6 @@ export async function waitForManagedProcessGroupExit(
   return !signal?.aborted && inspectManagedProcessGroup(child, boundedGroupOptions) === "dead";
 }
 
-/** Run a child command while forwarding termination signals to its process group. */
 export async function runManagedCommand({
   waitForCleanupRelease = false,
   ...options
@@ -613,8 +620,6 @@ export async function runManagedCommand({
       }
       return signalExitCode(receivedSignal ?? error.signal);
     }
-    // A caller can abort in its own OS signal handler. Preserve its cancellation
-    // result instead of treating the same signal as an unhandled interruption.
     if (receivedSignal && !command.signal?.aborted && hasProcessErrorCode(error, "ABORT_ERR")) {
       return signalExitCode(receivedSignal);
     }
@@ -639,7 +644,6 @@ async function runOwnedManagedCommand(options: RunManagedCommandOptions): Promis
           "Linux memory-limited commands do not support IPC or extra stdio descriptors",
         );
       }
-      // Preserve spawn's input snapshot while the Linux containment module loads.
       const command = {
         ...options,
         args: options.args?.slice(),
@@ -648,8 +652,6 @@ async function runOwnedManagedCommand(options: RunManagedCommandOptions): Promis
         stdio: Array.isArray(options.stdio) ? [...options.stdio] : options.stdio,
       };
       const { runLinuxMemoryCommand } = await import("./managed-memory.mts");
-      // The cgroup owner can prove extinction after a process-group cleanup failure.
-      // Its resource claim therefore outlives the inner runner's weaker observation.
       const env = command.env;
       const releaseClaim = findVitestResourceOwner(
         env.TMPDIR || env.TMP || env.TEMP || tmpdir(),
@@ -657,8 +659,6 @@ async function runOwnedManagedCommand(options: RunManagedCommandOptions): Promis
       let joined = true;
       let leafActive = false;
       let receivedSignal: NodeJS.Signals | undefined;
-      // The leaf owns delivery and grace. Keep the outer owner alive after it
-      // exits, while the cgroup still joins detached members and releases claims.
       const rememberSignal = (received: NodeJS.Signals) => {
         receivedSignal ??= received;
         if (!leafActive) {
@@ -739,8 +739,6 @@ async function runManagedCommandInner(
       : Array.isArray(stdio)
         ? [...stdio]
         : stdio;
-  // Non-TTY inherited output must remain observable when a nested detached
-  // wrapper outlives its leader. Preserve terminal descriptors and stream bytes.
   const forwardedOutputs = [process.stdout, process.stderr].map((target, index) => {
     if (
       platform !== "win32" &&
@@ -753,7 +751,6 @@ async function runManagedCommandInner(
     }
     return undefined;
   });
-  // Preserve spawn's input snapshot while Windows platform code loads.
   const commandEnv = { ...(commandOptions.env ?? process.env) };
   const handoff = prepareManagedCleanupHandoff(managedStdio, commandEnv, platform);
   const spawnSpec = createManagedCommandSpawnSpec({
@@ -776,7 +773,6 @@ async function runManagedCommandInner(
     releaseClaim?.();
     releaseClaim = undefined;
   };
-  // Register before spawn: a child can become ready before spawn returns.
   installSignalHandlers();
   let child: ChildProcess;
   const startedAt = onTimeout ? Date.now() : 0;
@@ -797,8 +793,6 @@ async function runManagedCommandInner(
     cleanupHandoffs.set(child, cleanupHandoff);
   }
   const ownsProcessTree = requireProcessTreeExit || windowsJobs.has(child);
-  // Socket.closed can precede its native close callback. Observe real pipe
-  // completion before onReady can cancel or otherwise reenter finalization.
   const pendingOutputCloses = new Set([child.stdout, child.stderr].filter((pipe) => pipe != null));
   const removeOutputCloseListeners = [...pendingOutputCloses].map((pipe) => {
     const onClose = () => {
@@ -854,8 +848,6 @@ async function runManagedCommandInner(
       stopRequest = { signal: stopSignal, forceKillDelayMs, forceKillOnLeaderExit };
       stopController.abort();
     }
-    // Observe eager rejection even when cancellation starts inside onReady.
-    // Physical release stays in onTerminated: strict cleanup can release, then fail.
     return (finalization ??= finalizeManagedChild(child, stopSignal, {
       platform,
       runTaskkill,
@@ -895,9 +887,6 @@ async function runManagedCommandInner(
         notifyOutcome({ type: "failed", error });
       }
     });
-    // The wall deadline includes output drainage, but not group verification after close.
-    // Tree owners must start cleanup at exit: descendants can hold output
-    // open indefinitely. Finalization still joins the group and output pipes.
     child.once(ownsProcessTree ? "exit" : "close", (status, received) => {
       notifyOutcome({
         type: "completed",
@@ -913,9 +902,7 @@ async function runManagedCommandInner(
             stdout: outputProgress[0]?.snapshot() ?? null,
             stderr: outputProgress[1]?.snapshot() ?? null,
           });
-        } catch {
-          // Diagnostics must not replace the timeout or prevent joined cleanup.
-        }
+        } catch {}
         void stop({ type: "timeout" }, "SIGTERM", timeoutKillGraceMs, timeoutForceKillOnLeaderExit);
       }, timeoutMs);
     }
@@ -927,8 +914,6 @@ async function runManagedCommandInner(
       for (const [index, target] of forwardedOutputs.entries()) {
         if (target) {
           const output = index === 0 ? child.stdout : child.stderr;
-          // Each child owns its pipe listeners; shared stdout/stderr only receive
-          // writes. The callback carries target completion and backpressure.
           output!.pipe(
             new Writable({
               write(chunk, encoding, callback) {
@@ -951,15 +936,11 @@ async function runManagedCommandInner(
       outcome.type === "completed" &&
       (ownsProcessTree || cleanupHandoff?.delegated() || cleanupHandoff?.failure())
     ) {
-      // Preserve actual signal cleanup; numeric 143 must still reject lingering descendants.
       const exitSignal = typeof outcome.exit === "string" ? outcome.exit : undefined;
       void finalize(exitSignal);
     }
-    // Cleanup failure overrides the first cancellation, including during strict drainage.
     const cleanup = finalization ? await finalization : undefined;
     outcome = cleanup ?? cancellation ?? outcome;
-    // Preserve the ordinary API's close-based contract. Cancellation and strict
-    // commands release only at the finalizer's positive termination boundary.
     if (outcome.type === "completed" && !ownsProcessTree && !cancellation && !finalization) {
       releaseOwnership();
     }
@@ -1027,10 +1008,6 @@ export async function finalizeManagedChild(
 ) {
   let signal = initialSignal;
   let forceKillOnLeaderExit = initialForceKillOnLeaderExit;
-  // Nested wrappers own detached groups. Let them forward the signal before
-  // killing their leader, then join inherited pipes as well as our own group.
-  // Normal exit can close a helper's stdin before that helper finishes exiting.
-  // Reserve half the existing drain budget for natural exit, half for cleanup.
   const startedAt = Date.now();
   const forceDelay = signal ? forceKillDelayMs : 0;
   const naturalForceAt = startedAt + Math.floor(drainTimeoutMs / 2);
@@ -1044,7 +1021,6 @@ export async function finalizeManagedChild(
     }
   };
   const terminationOptions = {
-    // Cancellation's loop owns observation time; do not delay its force-kill boundary here.
     deadlineAt: signal ? startedAt : startedAt + drainTimeoutMs,
     platform,
     runTaskkill,
@@ -1072,8 +1048,6 @@ export async function finalizeManagedChild(
     signal = request.signal;
     cleanupHandoff?.stop(signal);
     forceKillOnLeaderExit = request.forceKillOnLeaderExit;
-    // A late cancellation keeps the original total deadline and reserves its
-    // recovery half; it cannot restart either allowance from the abort time.
     forceAt = Math.min(
       Date.now() + (request.forceKillDelayMs ?? FORCE_KILL_DELAY_MS),
       naturalForceAt,
@@ -1095,8 +1069,6 @@ export async function finalizeManagedChild(
       interruptNaturalDrain();
     }
     if (normalJobExit && !outputClosed()) {
-      // Give terminal writers half the existing allowance to drain naturally;
-      // reserve the rest for Job termination and verified output closure.
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
@@ -1137,8 +1109,6 @@ export async function finalizeManagedChild(
         termination?.error,
       );
     }
-    // Normal Job output drainage shares the original budget. Windows cancellation
-    // retains its existing post-taskkill allowance; POSIX probes remain bounded too.
     if (platform === "win32" && !normalJobExit) {
       forceAt = Date.now() + forceDelay;
       deadline = forceAt + drainTimeoutMs;
@@ -1149,8 +1119,6 @@ export async function finalizeManagedChild(
     let warned = false;
     while (true) {
       if (signal && cleanupHandoff?.delegated() && !waitedForCleanupOwner) {
-        // The acknowledged inner owner has its own force/drain budget. Killing
-        // this relay on a second deadline would orphan the groups it must join.
         waitedForCleanupOwner = true;
         let ownerSettled = false;
         try {
@@ -1160,8 +1128,6 @@ export async function finalizeManagedChild(
         }
         const ownerExited = child.exitCode !== null || child.signalCode !== null;
         if (!ownerSettled && !ownerExited) {
-          // Failed custody cannot authorize killing a live cleanup owner. Retain
-          // its inputs, but release controller handles so reporting is bounded too.
           if (!retainOutputOnFailure) {
             for (const pipe of child.stdio) {
               pipe?.destroy();
@@ -1191,8 +1157,6 @@ export async function finalizeManagedChild(
         }
       }
       const exited = child.exitCode !== null || child.signalCode !== null;
-      // A snapshot cannot spend drainage time before escalation is due. Forced
-      // leader-exit cleanup skips snapshot work but still checks kernel existence.
       const probeDeadline = forced
         ? deadline
         : forceKillOnLeaderExit && exited
@@ -1233,7 +1197,6 @@ export async function finalizeManagedChild(
         cleanupHandoff?.settled() !== false
       ) {
         joined = true;
-        // A missing group at signal time supersedes the earlier racy liveness probe.
         if (!signal && platform !== "win32" && termination?.processTreeState !== "terminated") {
           const cleanupErrors = [termination?.error, ...signalErrors].filter(
             (error) => error !== undefined,
@@ -1251,8 +1214,6 @@ export async function finalizeManagedChild(
         break;
       }
       const now = Date.now();
-      // Bounded timeout callers can retire remaining descendants as soon as the
-      // leader exits. Other owners retain their configured graceful-drain window.
       if (!forced && (now >= forceAt || (forceKillOnLeaderExit && exited))) {
         forced = true;
         if (groupState !== "dead") {
@@ -1267,8 +1228,6 @@ export async function finalizeManagedChild(
       });
     }
     if (!joined) {
-      // Stop owning pipe handles only after recording failure; never disguise an
-      // escaped descendant holding stdio as successful completion or cancellation.
       if (!retainOutputOnFailure) {
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -1291,8 +1250,6 @@ export async function finalizeManagedChild(
     }
     const ownershipFailure = cleanupHandoff?.failure() ?? delegatedOwnerFailure;
     if (ownershipFailure) {
-      // Our group can be gone while the lost inner owner still holds detached
-      // work. Retain resource claims rather than certifying those writers.
       joined = false;
       throw createManagedCommandCleanupError(
         "Managed cleanup ownership handoff failed",
@@ -1308,8 +1265,6 @@ export async function finalizeManagedChild(
     interruptSignal?.removeEventListener("abort", interruptNaturalDrain);
   }
   if (job) {
-    // Closing a kill-on-close Job is recovery, not proof that its members exited.
-    // Retain the final outcome before relinquishing the native handle on every path.
     const observed = joined ? undefined : observeWindowsTree(child);
     if (!joined && !hasUnjoinedWork(failures[0])) {
       failures[0] = Object.assign(
@@ -1480,6 +1435,11 @@ function isMissingProcessError(error: unknown) {
   return hasProcessErrorCode(error, "ESRCH");
 }
 
+function processErrorCode(error: unknown): string | undefined {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : undefined;
+}
+
 function hasProcessErrorCode(error: unknown, code: string) {
-  return Boolean(error && typeof error === "object" && "code" in error && error.code === code);
+  return processErrorCode(error) === code;
 }

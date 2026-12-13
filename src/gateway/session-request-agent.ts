@@ -3,11 +3,15 @@ import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import {
   AgentSelectionRequiredError,
   listAgentIds,
+  tryResolveDefaultAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
-import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import {
+  resolvePersistedSessionStoreOwner,
+  resolvePersistedSessionStoreOwnerForKey,
+} from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   classifySessionKeyShape,
@@ -19,6 +23,7 @@ import {
 import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
+  readAgentDatabaseReadAdmissionRefusal,
 } from "../state/agent-database-admission.js";
 import { invalidSessionRequest } from "./session-request-error.js";
 import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
@@ -27,7 +32,6 @@ type RequestedSessionAgentIdResolution =
   | { ok: true; agentId: string }
   | { ok: false; error: ErrorShape };
 
-/** The shipped chat-send global alias selects main outside configured global scope. */
 export function resolveChatSendSessionKey(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -38,8 +42,14 @@ export function resolveChatSendSessionKey(
     : sessionKey;
 }
 
-function admitRequestedAgent(agentId: string): RequestedSessionAgentIdResolution {
-  const refusal = readAgentDatabaseAdmissionRefusal(agentId);
+function admitRequestedAgent(
+  agentId: string,
+  admission: "read" | "write",
+): RequestedSessionAgentIdResolution {
+  const refusal =
+    admission === "read"
+      ? readAgentDatabaseReadAdmissionRefusal(agentId)
+      : readAgentDatabaseAdmissionRefusal(agentId);
   return refusal
     ? {
         ok: false,
@@ -48,14 +58,12 @@ function admitRequestedAgent(agentId: string): RequestedSessionAgentIdResolution
     : { ok: true, agentId };
 }
 
-/** Public identity, private routing identity, then raw-global compatibility owner. */
 export type SessionEventAgentScope = readonly [
   eventAgentId: string | undefined,
   routingAgentId: string | undefined,
   compatibilityOwnerAgentId: string | undefined,
 ];
 
-/** Resolves public event identity separately from private session routing ownership. */
 export function resolveSessionEventAgentScope(
   cfg: OpenClawConfig,
   key: string,
@@ -88,7 +96,6 @@ export function resolveSessionEventAgentScope(
   return [eventAgentId, routingAgentId, compatibilityOwnerAgentId];
 }
 
-/** Binds a retired unqualified owner to its private sharing scope. */
 export function resolvePrivateSessionEventBroadcastScope(
   key: string | undefined,
   [eventAgentId, routingAgentId, compatibilityOwnerAgentId]: SessionEventAgentScope,
@@ -105,7 +112,6 @@ export function resolvePrivateSessionEventBroadcastScope(
     : undefined;
 }
 
-/** Resolves only stable implicit ownership for unscoped session rows and active runs. */
 export function tryResolveSessionCompatibilityOwnerAgentId(
   cfg: OpenClawConfig,
   key: string | undefined,
@@ -117,6 +123,11 @@ export function tryResolveSessionCompatibilityOwnerAgentId(
   return persistedStoreOwner.kind === "retired"
     ? undefined
     : (tryResolveLegacyCompatibilityAgentId(cfg) ?? tryResolveSoleAgentId(cfg));
+}
+
+export function tryResolveRunLookupAgentId(cfg: OpenClawConfig): string | undefined {
+  const owner = resolvePersistedSessionStoreOwner(cfg);
+  return owner.kind === "configured" ? owner.agentId : tryResolveDefaultAgentId(cfg);
 }
 
 export function resolveRequestedSessionAgentInput(
@@ -132,12 +143,11 @@ export function resolveRequestedSessionAgentInput(
     : ok(agent?.value);
 }
 
-// An absent key selects an agent before a session exists; a synthetic main key
-// would incorrectly admit a fixed global target instead of a fresh child.
 export function resolveRequestedSessionAgentId(
   cfg: OpenClawConfig,
   key: string | undefined,
   explicitAgentId?: string,
+  admission: "read" | "write" = "write",
 ): RequestedSessionAgentIdResolution {
   const input = resolveRequestedSessionAgentInput(key, explicitAgentId);
   if (!input.ok) {
@@ -164,9 +174,8 @@ export function resolveRequestedSessionAgentId(
       );
     }
     if (!keyIsGlobalMainAlias || !normalizedRequestedAgentId) {
-      return admitRequestedAgent(keyAgentId);
+      return admitRequestedAgent(keyAgentId, admission);
     }
-    // Explicit targets must also match the fixed store after losing their prefix.
     ownerKey = "global";
   }
 
@@ -185,11 +194,11 @@ export function resolveRequestedSessionAgentId(
         `agent "${explicitAgentId}" does not match session key agent "${persistedStoreOwner.agentId}"`,
       );
     }
-    return admitRequestedAgent(normalizedRequestedAgentId);
+    return admitRequestedAgent(normalizedRequestedAgentId, admission);
   }
   const inferredAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
   if (inferredAgentId) {
-    return admitRequestedAgent(inferredAgentId);
+    return admitRequestedAgent(inferredAgentId, admission);
   }
   const selectionError = new AgentSelectionRequiredError(configuredAgentIds, {
     surface: `session key "${key}"`,
@@ -198,7 +207,6 @@ export function resolveRequestedSessionAgentId(
   return invalidSessionRequest(selectionError.message);
 }
 
-/** Fresh children inherit a qualified parent only in explicit-ownership fleets. */
 export function resolveSessionCreateAgentId(
   cfg: OpenClawConfig,
   input: { key?: string; agentId?: string; parentSessionKey?: string },

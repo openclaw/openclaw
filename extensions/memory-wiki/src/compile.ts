@@ -212,7 +212,6 @@ const DASHBOARD_PAGES: Record<string, DashboardPageDefinition> = {
         .filter(
           (page) =>
             page.kind !== "report" &&
-            // concept/synthesis are intentionally durable references
             page.kind !== "concept" &&
             page.kind !== "synthesis" &&
             !(
@@ -414,7 +413,25 @@ type CompileMemoryWikiOptions = {
   signal?: AbortSignal;
 };
 
+function scanPageSummary(params: Parameters<typeof scanWikiPageSummary>[0]) {
+  const scan = scanWikiPageSummary(params);
+  if (scan.status !== "valid") {
+    return { scan, importInsight: null, overviewItem: null };
+  }
+  const { parsed, ...summaryScan } = scan;
+  return {
+    scan: summaryScan,
+    importInsight: projectMemoryWikiImportInsight(scan.page, parsed),
+    overviewItem: projectMemoryWikiOverviewItem(scan.page, parsed.body),
+  };
+}
+
+const pageSummaryCaches = new Map<string, Map<string, { digest: Buffer; summary: string }>>();
+
 async function readPageSummaries(rootDir: string, signal?: AbortSignal) {
+  const previous = pageSummaryCaches.get(rootDir);
+  const next: NonNullable<typeof previous> = new Map();
+  let cachedBytes = 0;
   const filePaths = (
     await Promise.all(
       WIKI_PAGE_GROUPS.map(async (group) =>
@@ -436,21 +453,21 @@ async function readPageSummaries(rootDir: string, signal?: AbortSignal) {
         `read wiki page ${absolutePath}`,
       );
       signal?.throwIfAborted();
-      sourceDigests.push([relativePath, createHash("sha256").update(bytes).digest()]);
-      // Large imported pages are parsed off the request path, but the compiler
-      // still yields between pages so background recovery cannot starve Gateway ticks.
+      const digest = createHash("sha256").update(bytes).digest();
+      sourceDigests.push([relativePath, digest]);
       await yieldToEventLoop();
       signal?.throwIfAborted();
-      const scan = scanWikiPageSummary({ absolutePath, relativePath, raw: bytes.toString("utf8") });
-      if (scan.status !== "valid") {
-        return { scan, importInsight: null, overviewItem: null };
+      const candidate = previous?.get(relativePath);
+      const cached = candidate?.digest.equals(digest) ? candidate : undefined;
+      const result: ReturnType<typeof scanPageSummary> = cached
+        ? JSON.parse(cached.summary)
+        : scanPageSummary({ absolutePath, relativePath, raw: bytes.toString("utf8") });
+      const summary = cached?.summary ?? JSON.stringify(result);
+      cachedBytes += Buffer.byteLength(summary);
+      if (cachedBytes <= 16 * 1024 * 1024) {
+        next.set(relativePath, { digest, summary });
       }
-      const { parsed, ...summaryScan } = scan;
-      return {
-        scan: summaryScan,
-        importInsight: projectMemoryWikiImportInsight(scan.page, parsed),
-        overviewItem: projectMemoryWikiOverviewItem(scan.page, parsed.body),
-      };
+      return result;
     }),
     limit: READ_PAGE_SUMMARIES_CONCURRENCY,
     errorMode: "stop",
@@ -459,6 +476,11 @@ async function readPageSummaries(rootDir: string, signal?: AbortSignal) {
     throw readResult.firstError;
   }
   signal?.throwIfAborted();
+  pageSummaryCaches.delete(rootDir);
+  pageSummaryCaches.set(rootDir, next);
+  if (pageSummaryCaches.size > 4) {
+    pageSummaryCaches.delete(pageSummaryCaches.keys().next().value!);
+  }
 
   return {
     sourceGeneration: hashMemoryWikiVaultSources(sourceDigests),
@@ -603,8 +625,6 @@ async function refreshPageRelatedBlocks(params: {
     if (page.kind === "report") {
       continue;
     }
-    // Strict admission: the Related-block refresh re-emits the whole page, so
-    // replacement-decodable bytes would be persisted over human content.
     const original = decodeWikiPageUtf8(await root.readBytes(page.relativePath), page.relativePath);
     params.signal?.throwIfAborted();
     if (original.trim().length === 0) {
@@ -704,6 +724,7 @@ async function refreshDashboardPages(params: {
             updatedAt,
           },
           body: updatedBody,
+          original,
         }),
       );
     if (renderWithUpdatedAt(preservedUpdatedAt) !== original) {
@@ -916,8 +937,6 @@ async function compileMemoryWikiVaultUnlocked(
     }
   }
 
-  // Persist an immutable candidate, then commit its causal publication. A stale
-  // compiler cannot overwrite the accepted row or activate before validation.
   options?.signal?.throwIfAborted();
   await writeMemoryWikiCompiledCache(
     config,
@@ -939,6 +958,10 @@ async function compileMemoryWikiVaultUnlocked(
       options?.signal?.throwIfAborted();
     },
     () => loadMemoryWikiVaultIdentity(rootDir),
+    {
+      reuseUnchanged: compiledInputIdentity.compiledCacheSourceGeneration === scan.sourceGeneration,
+      signal: options?.signal,
+    },
   );
   await appendMemoryWikiLog(rootDir, {
     type: "compile",
@@ -1013,8 +1036,6 @@ export async function refreshMemoryWikiIndexesAfterImport(params: {
 
   const missingIndexes = await hasMissingWikiIndexes(params.config.vault.path);
   if (!importChanged && !missingIndexes && dashboardNeedsCompile) {
-    // Another compiler can replace our publication without changing sources.
-    // Validate and adopt its durable cache before deciding to rebuild it.
     await initializeMemoryWikiVault(params.config, { signal: params.signal });
     await activateExistingMemoryWikiVault(params.config, params.signal);
     dashboardNeedsCompile = (await readMemoryWikiDashboardState(params.config)).state !== "ready";
@@ -1038,4 +1059,3 @@ export async function refreshMemoryWikiIndexesAfterImport(params: {
     compile,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

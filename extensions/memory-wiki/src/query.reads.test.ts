@@ -3,6 +3,8 @@ import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compileMemoryWikiVault } from "./compile.js";
+import { loadMemoryWikiCompiledCache } from "./compiled-cache.js";
+import { buildDigestCandidatePaths } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
@@ -21,7 +23,6 @@ function sortedPaths(results: Array<{ path?: string }>): string[] {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Page opens on this thread; the reader pool's workers open pages without this hook. */
 function recordPageOpens() {
   const opened: string[] = [];
   __setFsSafeTestHooksForTest({
@@ -57,6 +58,56 @@ async function createReadVault() {
 }
 
 describe("wiki query page reads", () => {
+  it.each(["NFC", "NFD"] as const)(
+    "matches canonically equivalent %s text in live pages and compiled metadata",
+    async (form) => {
+      const { page, config } = await createVault({
+        initialize: true,
+        config: {
+          search: { backend: "local", corpus: "wiki" },
+          render: { createDashboards: false },
+        },
+      });
+      const search = (query: string) => searchMemoryWiki({ config, query });
+      const text = "Café 한국어".normalize(form);
+      const query = "한국어 CAFÉ".normalize(form === "NFC" ? "NFD" : "NFC");
+      const paths = ["title", "alias", "claim", "body"].map((field) => `entities/${field}.md`);
+      for (const field of ["title", "alias", "claim", "body"]) {
+        await page(
+          `entities/${field}.md`,
+          {
+            pageType: "entity",
+            id: `entity.${field}`,
+            title: field === "title" ? text : "Neutral",
+            ...(field === "alias" ? { aliases: [text] } : {}),
+            ...(field === "claim"
+              ? { claims: [{ id: "claim.observation", text, status: "supported" }] }
+              : {}),
+          },
+          `# Neutral\n\n${field === "body" ? text : "Ordinary context."}\n`,
+        );
+      }
+      const live = await search(query);
+      expect(sortedPaths(live)).toEqual(paths.toSorted());
+      expect(live.find((result) => result.path === "entities/title.md")?.title).toBe(text);
+      for (const field of ["claim", "body"]) {
+        expect(live.find((result) => result.path === `entities/${field}.md`)?.snippet).toBe(text);
+      }
+
+      await compileMemoryWikiVault(config);
+      const snapshot = await loadMemoryWikiCompiledCache(config);
+      if (!snapshot) {
+        throw new Error("Expected a compiled Wiki snapshot");
+      }
+      expect(
+        buildDigestCandidatePaths({ snapshot, query, maxResults: 10, mode: "auto" }).toSorted(),
+      ).toEqual(paths.filter((candidate) => candidate !== "entities/body.md").toSorted());
+      await expect(search(query)).resolves.toEqual(live);
+      await expect(search("Ordinary context")).resolves.toHaveLength(3);
+      await expect(search("NeverRecordedNebula")).resolves.toEqual([]);
+    },
+  );
+
   it.each(["large", "hardlinked"] as const)(
     "keeps exact, basename and ID reads equivalent for a %s page",
     async (kind) => {
@@ -128,9 +179,6 @@ describe("wiki query page reads", () => {
     });
   });
 
-  // Exact reads open the lookup path directly and compiled candidates are read by
-  // path, so a page replaced by a symlink is reached and must be refused. Directory
-  // walks skip symlinks, which is why the whole-vault routes cannot reach one here.
   it.each(["exact", "search"] as const)(
     "rejects a compiled or exact page swapped outside the vault during %s reads",
     async (route) => {
@@ -160,8 +208,6 @@ describe("wiki query page reads", () => {
     );
     const opened = recordPageOpens();
 
-    // Without a compiled digest the search reads every page, and an id lookup or a miss
-    // resolves against every page; only the lookup's matched page is read here again.
     const results = await search("readable line");
     expect(opened).toEqual([]);
     await expect(get("source.alpha")).resolves.toMatchObject({
@@ -194,8 +240,6 @@ describe("wiki query page reads", () => {
       const liveResults = await search(query, 1);
       expect(liveResults[0]?.path).toBe(relativePath);
       await compileMemoryWikiVault(config);
-      // A whole-vault read would fail on this page, so the search must stay on the
-      // candidates the digest admits for the distributed tokens.
       await fs.chmod(unrelatedPath, 0o000);
 
       try {
@@ -220,7 +264,6 @@ describe("wiki query page reads", () => {
     );
     await compileMemoryWikiVault(config);
 
-    // Only the alias is in the digest; the keeper matches in its body alone.
     const results = await search("keeps", 10);
 
     expect(sortedPaths(results)).toEqual(["entities/keeper.md", "sources/watch.md"]);

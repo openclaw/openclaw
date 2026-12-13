@@ -15,27 +15,9 @@ const markAmbiguousThreadReply = (message: SlackMessageEvent): SlackMessageEvent
   _ambiguousThreadReply: true,
 });
 
-async function resolveThreadTsFromHistory(params: {
-  client: SlackWebClient;
-  channelId: string;
-  messageTs: string;
-}) {
-  const response = await params.client.conversations.history({
-    channel: params.channelId,
-    latest: params.messageTs,
-    oldest: params.messageTs,
-    inclusive: true,
-    limit: 1,
-  });
-  const message =
-    response.messages?.find((entry) => entry.ts === params.messageTs) ?? response.messages?.[0];
-  return normalizeThreadTs(message?.thread_ts);
-}
-
 export function createSlackThreadTsResolver(params: { client: SlackWebClient }) {
   const cache = createStaleWhileRevalidateCache<string | null>({
     maxEntries: DEFAULT_THREAD_TS_CACHE_MAX,
-    // Preserve caller-owned admission; this cache must not reject an admitted turn.
     maxPending: Number.POSITIVE_INFINITY,
     ttlMs: DEFAULT_THREAD_TS_CACHE_TTL_MS,
   });
@@ -43,7 +25,7 @@ export function createSlackThreadTsResolver(params: { client: SlackWebClient }) 
   return {
     resolve: async (request: {
       message: SlackMessageEvent;
-      source: "message" | "app_mention";
+      source: "message" | "app_mention" | "block_action";
       turnAdoptionLifecycle?: SlackIngressTurnLifecycle;
     }): Promise<SlackMessageEvent> => {
       const { message } = request;
@@ -64,13 +46,17 @@ export function createSlackThreadTsResolver(params: { client: SlackWebClient }) 
               );
             }
             try {
-              return (
-                (await resolveThreadTsFromHistory({
-                  client: params.client,
-                  channelId: message.channel,
-                  messageTs,
-                })) ?? null
-              );
+              const response = await params.client.conversations.history({
+                channel: message.channel,
+                latest: messageTs,
+                oldest: messageTs,
+                inclusive: true,
+                limit: 1,
+              });
+              const historyMessage =
+                response.messages?.find((entry) => entry.ts === messageTs) ??
+                response.messages?.[0];
+              return normalizeThreadTs(historyMessage?.thread_ts) ?? null;
             } catch (err) {
               if (shouldLogVerbose()) {
                 logVerbose(
@@ -87,7 +73,6 @@ export function createSlackThreadTsResolver(params: { client: SlackWebClient }) 
         ));
       } catch (err) {
         if (request.turnAdoptionLifecycle) {
-          // The already-acknowledged durable ingress owner retries without dropping the turn.
           throw err;
         }
         return markAmbiguousThreadReply(message);

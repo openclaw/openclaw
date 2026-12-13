@@ -1,5 +1,4 @@
 import type { ApiRegistry } from "@openclaw/ai";
-import "./ai-transport-runtime-host.js";
 import { createTransportAwareStreamFnForModel } from "@openclaw/ai/transports";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getModelLlmRuntime } from "../llm/model-runtime-binding.js";
@@ -8,6 +7,7 @@ import {
   assertProviderAuthAuthority,
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
+  getProviderRequestAuth,
 } from "../plugins/provider-auth-authority.js";
 import {
   attachModelProviderRuntimePluginHandle,
@@ -16,6 +16,7 @@ import {
 } from "../plugins/provider-hook-runtime.js";
 import { resolveProviderStreamFn } from "../plugins/provider-runtime.js";
 import type { ProviderPrepareExtraParamsContext } from "../plugins/provider-runtime.types.js";
+import { configureAiTransportRuntimeHost } from "./ai-transport-runtime-host.js";
 import { ensureCustomApiRegistered } from "./custom-api-registry.js";
 import {
   unwrapHeaderSentinelsForProviderEgress,
@@ -35,6 +36,7 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   auth?: ProviderPrepareExtraParamsContext["auth"];
   apiRegistry?: ApiRegistry;
 }): StreamFn | undefined {
+  configureAiTransportRuntimeHost();
   const apiRegistry = params.apiRegistry ?? getModelLlmRuntime(params.model)?.registry;
   const runtimeHandle =
     getModelProviderRuntimePluginHandle(params.model) ??
@@ -50,8 +52,6 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   const runtimeModel = runtimeHandle
     ? attachModelProviderRuntimePluginHandle(params.model, runtimeHandle)
     : params.model;
-  // Plugin stream factories may capture model headers, so construction is the
-  // last safe boundary for providers that do not expose the host fetch seam.
   const pluginModel = unwrapModelHeaderSentinelsForProviderEgress(
     runtimeModel,
     "plugin provider stream construction",
@@ -70,6 +70,7 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
       provider: runtimeModel.provider,
       modelId: runtimeModel.id,
       model: pluginModel,
+      requestAuth: getProviderRequestAuth(runtimeModel),
     },
   });
   const transportFallback = providerStreamFn
@@ -120,8 +121,6 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           );
         }
       : providerWrappedStreamFn;
-  // Register custom APIs only after a concrete stream exists, so later callers
-  // can route by model.api without reloading provider runtime hooks.
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }

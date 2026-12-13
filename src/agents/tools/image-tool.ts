@@ -11,6 +11,7 @@ import {
   resolveAutoMediaKeyProviders,
   resolveDefaultMediaModel,
 } from "../../media-understanding/defaults.js";
+import { decodeDataUrl } from "../../media/image-data-url.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -30,7 +31,6 @@ import { sanitizeContentBlocksImages } from "../tool-images.js";
 import { readPositiveIntegerParam, type AnyAgentTool } from "./common.js";
 import {
   coerceImageModelConfig,
-  decodeDataUrl,
   type ImageModelConfig,
   resolveConfiguredImageModelRefs,
   resolveProviderVisionModelFromConfig,
@@ -106,12 +106,10 @@ function isExecutionAliasCandidateForProvider(
 
 function resolveImageModelConfigForTool(params: {
   cfg?: OpenClawConfig;
-  agentDir: string;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
 }): ImageModelConfig | null {
-  // Native-vision runs route post-prompt image bytes to the active model, not fallback config.
   const explicit = coerceImageModelConfig(params.cfg);
   if (hasToolModelConfig(explicit)) {
     return resolveConfiguredImageModelRefs({
@@ -153,7 +151,6 @@ function resolveImageModelConfigForTool(params: {
     const decision = resolveOpenAiImageMediaCandidate({
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
-      agentDir: params.agentDir,
       authStore: params.authStore,
       openAiModel,
       resolveCodexMediaRoute,
@@ -165,21 +162,26 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
-  const providerVisionFromConfig = resolveProviderVisionModelFromConfig({
-    cfg: params.cfg,
-    provider: primary.provider,
-  });
-  const primaryModelId = providerVisionFromConfig
-    ? providerVisionFromConfig.slice(providerVisionFromConfig.indexOf("/") + 1)
-    : resolveDefaultMediaModel({
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        providerId: primary.provider,
-        capability: "image",
-        includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
-      });
-  const primaryCandidates =
-    providerVisionFromConfig || primaryModelId
+  const providerVisionFromConfig =
+    primary &&
+    resolveProviderVisionModelFromConfig({
+      cfg: params.cfg,
+      provider: primary.provider,
+    });
+  const primaryModelId = !primary
+    ? undefined
+    : providerVisionFromConfig
+      ? providerVisionFromConfig.slice(providerVisionFromConfig.indexOf("/") + 1)
+      : resolveDefaultMediaModel({
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          providerId: primary.provider,
+          capability: "image",
+          includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
+        });
+  const primaryCandidates = !primary
+    ? []
+    : providerVisionFromConfig || primaryModelId
       ? [
           primary.provider === "openai"
             ? resolveImplicitOpenAiImageCandidate(primaryModelId ?? "")
@@ -221,11 +223,12 @@ function resolveImageModelConfigForTool(params: {
   const defaultPrimaryIsImplicit = !resolveAgentModelPrimaryValue(
     params.cfg?.agents?.defaults?.model,
   );
-  const primaryAliasCandidates = defaultPrimaryIsImplicit
-    ? autoCandidates.filter((candidate) =>
-        isExecutionAliasCandidateForProvider(candidate, primary.provider),
-      )
-    : [];
+  const primaryAliasCandidates =
+    defaultPrimaryIsImplicit && primary
+      ? autoCandidates.filter((candidate) =>
+          isExecutionAliasCandidateForProvider(candidate, primary.provider),
+        )
+      : [];
   const remainingAutoCandidates =
     primaryAliasCandidates.length === 0
       ? autoCandidates
@@ -235,7 +238,6 @@ function resolveImageModelConfigForTool(params: {
     explicit,
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
-    agentDir: params.agentDir,
     authStore: params.authStore,
     candidates: [...primaryAliasCandidates, ...primaryCandidates, ...remainingAutoCandidates],
     isProviderConfigured: (provider) =>
@@ -248,16 +250,15 @@ export function createImageTool(options?: {
   agentId?: string;
   agentDir?: string;
   authProfileStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
   workspaceDir?: string;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   agentChannel?: string | null;
   agentAccountId?: string | null;
   currentChannelId?: string | null;
-  /** If true, the model has native vision capability and images in the prompt are auto-injected */
   modelHasVision?: boolean;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
@@ -309,7 +310,6 @@ export function createImageTool(options?: {
           : suppliedSignal;
         const assertCurrent = () => {
           capturedOperator.assertInvocationCurrent?.();
-          operatorAuthority?.assertCurrent();
           signal?.throwIfAborted();
         };
         assertCurrent();
@@ -359,7 +359,6 @@ export function createImageTool(options?: {
             assertCurrent();
             imageModelConfig = resolveImageModelConfigForTool({
               cfg: options?.config,
-              agentDir,
               workspaceDir: options?.workspaceDir,
               authStore,
               preparedModelRuntime: options?.preparedModelRuntime,
@@ -394,15 +393,12 @@ export function createImageTool(options?: {
         const loadedImages: LoadedImageForTool[] = [];
 
         for (const pathRawInput of pathInputs) {
-          // Stop before starting the next sequential download/decode when the run
-          // was aborted, so a dead run cannot keep pulling up to maxImages remote images.
           signal?.throwIfAborted();
           const imageRaw = pathRawInput.startsWith("@")
             ? pathRawInput.slice(1).trim()
             : pathRawInput;
           const normalizedRef = normalizeMediaReferenceSource(imageRaw);
 
-          // Pseudo-URIs such as image:0 have no registry here; reject them before filesystem access.
           const refInfo = classifyMediaReferenceSource(normalizedRef);
           const { isDataUrl, isHttpUrl } = refInfo;
           if (refInfo.hasUnsupportedScheme) {
@@ -429,6 +425,7 @@ export function createImageTool(options?: {
             workspaceDir: options?.workspaceDir,
             cwd: options?.cwd,
             fsPolicy: options?.fsPolicy,
+            mediaHostReadAllowed: options?.mediaHostReadAllowed,
             sandbox: sandboxConfig,
           });
           const resolvedImage = resolvedPath ?? normalizedRef;
@@ -464,8 +461,6 @@ export function createImageTool(options?: {
                       ...(isHttpUrl
                         ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
                         : {}),
-                      // Forward the run abort signal into the fetch layer so an abort
-                      // mid-download disconnects the in-flight socket.
                       ...(signal ? { requestInit: { signal } } : {}),
                     }),
               });
@@ -493,7 +488,6 @@ export function createImageTool(options?: {
             "image:native",
             { ...resolveImageSanitizationLimits(options?.config), verifyDecodability: true },
           );
-          // Sanitization replaces rejected image blocks with text at the same position.
           const retainedImages = loadedImages.filter(
             (_, index) => content[index]?.type === "image",
           );
@@ -515,9 +509,7 @@ export function createImageTool(options?: {
           return result;
         }
 
-        // Do not issue a paid vision-provider call for an already-aborted run.
         signal?.throwIfAborted();
-        // Text-only runs delegate image understanding to the configured fallback model.
         const result = await runImagePrompt({
           signal,
           operatorAuthority,
@@ -534,7 +526,15 @@ export function createImageTool(options?: {
           preparedModelRuntime: options?.preparedModelRuntime,
         });
 
-        return buildTextToolResult(result, buildMediaReferenceDetails(loadedImages, "image"));
+        const output = buildTextToolResult(
+          result,
+          buildMediaReferenceDetails(loadedImages, "image"),
+        );
+        output.content.push({
+          type: "text",
+          text: `Image model: ${result.provider}/${result.model}`,
+        });
+        return output;
       }),
   };
 }

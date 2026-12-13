@@ -1,4 +1,5 @@
 import os from "node:os";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentConfig,
@@ -7,19 +8,28 @@ import {
   resolveSessionAgentId,
   resolveAgentModelFallbacksOverride,
 } from "../agents/agent-scope.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
+import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
+import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveAgentHarnessAutoSelectionHint } from "../agents/harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
-import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
+import { createModelCatalogView } from "../agents/model-catalog-view.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import {
+  hasBuiltInReasoningDefault,
+  resolveBuiltInModelProfile,
+} from "../agents/model-profiles/built-in.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
+import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import {
@@ -45,7 +55,11 @@ import {
 } from "../infra/provider-usage.js";
 import { formatMissingCostEntries } from "../infra/session-cost-usage-totals.js";
 import { loadSessionCostSummariesFromCache } from "../infra/session-cost-usage.js";
+import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
+import { resolveProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
+import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
@@ -54,7 +68,8 @@ import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../utils/delivery-context.read.js";
-import { formatTokenCount, formatUsd } from "../utils/usage-format.js";
+import { formatTokenCount } from "../utils/token-format.js";
+import { estimateAggregateUsageCostAsync, formatUsd } from "../utils/usage-format.js";
 import {
   buildCodexSyntheticUsageAuth,
   resolveUsageCredentialType,
@@ -81,21 +96,34 @@ const USAGE_OAUTH_ONLY_PROVIDERS = new Set([
   "openai",
 ]);
 
-// Status loaders keep the lazy-promise eviction default: a transient module-load
-// failure on one /status request self-heals on the next instead of poisoning
-// every reply. Deliberately not createLazyRuntimeModule, whose sticky rejection
-// cache would pin the failure for the process lifetime.
-const loadStatusMessageRuntime = createLazyPromise(() =>
-  import("./status-message.runtime.js").then((module) => module.loadStatusMessageRuntimeModule()),
-);
-const loadAgentThinkingRuntime = createLazyPromise(() => import("../agents/thinking-runtime.js"));
-const loadThinkingLevelRuntime = createLazyPromise(() => import("../auto-reply/thinking.js"));
-const loadStatusSubagentsRuntime = createLazyPromise(() => import("./status-subagents.runtime.js"));
+const statusRuntimeLoadOptions = { cacheRejections: false };
 
-const loadStatusQueueRuntime = createLazyPromise(() => import("./status-queue.runtime.js"));
+const loadStatusMessageRuntime = createLazyPromise(
+  () =>
+    import("./status-message.runtime.js").then((module) => module.loadStatusMessageRuntimeModule()),
+  statusRuntimeLoadOptions,
+);
+const loadAgentThinkingRuntime = createLazyPromise(
+  () => import("../agents/thinking-runtime.js"),
+  statusRuntimeLoadOptions,
+);
+const loadThinkingLevelRuntime = createLazyPromise(
+  () => import("../auto-reply/thinking.js"),
+  statusRuntimeLoadOptions,
+);
+const loadStatusSubagentsRuntime = createLazyPromise(
+  () => import("./status-subagents.runtime.js"),
+  statusRuntimeLoadOptions,
+);
+
+const loadStatusQueueRuntime = createLazyPromise(
+  () => import("./status-queue.runtime.js"),
+  statusRuntimeLoadOptions,
+);
 
 const loadStatusPluginHealthRuntime = createLazyPromise(
   () => import("./status-plugin-health.runtime.js"),
+  statusRuntimeLoadOptions,
 );
 
 async function resolveRuntimePluginHealthLine(): Promise<string | undefined> {
@@ -107,12 +135,64 @@ async function resolveRuntimePluginHealthLine(): Promise<string | undefined> {
   }
 }
 
+const STATUS_SESSION_COST_TIMEOUT_MS = 3_500;
+const STATUS_SESSION_COST_PUBLICATION_WAIT_MS = 1_000;
+
+async function loadStatusSessionCostLine(params: {
+  cfg: BuildStatusTextParams["cfg"];
+  agentId: string;
+  sessionId: string | undefined;
+  storePath: string | undefined;
+}): Promise<string | null> {
+  const { cfg, agentId, sessionId, storePath } = params;
+  if (!sessionId) {
+    return null;
+  }
+  try {
+    const sessionFile = formatSqliteSessionFileMarker({
+      sessionId,
+      agentId,
+      storePath: await preparePhysicalSessionStorePath(
+        { agentId, ...(storePath ? { storePath } : {}) },
+        cfg,
+      ),
+    });
+    const now = Date.now();
+    const date = new Date(now);
+    const startMs = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const loaded = await withTimeout(
+      loadSessionCostSummariesFromCache({
+        sessions: [{ sessionId, sessionFile }],
+        config: cfg,
+        agentId,
+        startMs,
+        endMs: now,
+        dayBucket: { mode: "utc-offset", utcOffsetMinutes: -date.getTimezoneOffset() },
+        requestRefresh: false,
+        maxPublicationWaitMs: STATUS_SESSION_COST_PUBLICATION_WAIT_MS,
+      }),
+      STATUS_SESSION_COST_TIMEOUT_MS,
+      { message: "session cost timeout" },
+    );
+    const summary = loaded.cacheStatus.status === "fresh" ? loaded.summaries[0] : null;
+    if (!summary) {
+      return null;
+    }
+    const cost =
+      summary.missingCostEntries > 0
+        ? `missing cost: ${formatMissingCostEntries(summary)}`
+        : formatUsd(summary.totalCost);
+    const tokens = `${formatTokenCount(summary.totalTokens)} tok`;
+    return `💵 ${cost ? `${cost} · ` : ""}${tokens} (today)`;
+  } catch {
+    return null;
+  }
+}
+
 export async function buildStatusText(params: BuildStatusTextParams): Promise<string> {
   return (await buildStatusReplyParts(params)).text;
 }
 
-// Status body plus its structured presentation mirror, for chat replies whose
-// channel can render native tables; plain channels keep the text verbatim.
 export async function buildStatusReplyParts(
   params: BuildStatusTextParams,
 ): Promise<StatusMessageParts> {
@@ -142,6 +222,12 @@ export async function buildStatusReplyParts(
     params.workspaceDir ??
     sessionEntry?.spawnedWorkspaceDir ??
     resolveAgentWorkspaceDir(cfg, statusAgentId);
+  const sessionCostLine = loadStatusSessionCostLine({
+    cfg,
+    agentId: statusAgentId,
+    sessionId: sessionEntry?.sessionId?.trim(),
+    storePath,
+  });
   const selectedProvider = sessionEntry?.providerOverride?.trim() ?? provider;
   const selectedModel = sessionEntry?.modelOverride?.trim() ?? model;
   const parseSelectedProvider = Boolean(
@@ -205,8 +291,6 @@ export async function buildStatusReplyParts(
       });
       return normalizeOptionalLowercaseString(id) || undefined;
     } catch {
-      // Harness selection is nice-to-have for display. Status should still render
-      // if dynamic harness modules are unavailable.
       return undefined;
     }
   };
@@ -221,7 +305,6 @@ export async function buildStatusReplyParts(
     readOnly: true,
   });
   const owner = preparedOwner ? materializePreparedModelCatalogOwner(preparedOwner) : undefined;
-  // This lookup borrows existing facts; status never starts inventory discovery.
   const resolveModel = createStatusModelResolver({
     cfg,
     agentId: statusAgentId,
@@ -256,19 +339,31 @@ export async function buildStatusReplyParts(
       ? { authLabelOverride: params.modelAuthOverride }
       : {}),
   });
+  const lastCacheKeyFact = sessionKey ? readLastPromptCacheKeyFact(sessionKey) : undefined;
+  const selectedCacheKey =
+    lastCacheKeyFact &&
+    !lastCacheKeyFact.cacheKeyPresent &&
+    lastCacheKeyFact.provider === selectedLookupProvider &&
+    lastCacheKeyFact.modelId === selectedLookupModel &&
+    (lastCacheKeyFact.modelApi === "openai-completions" ||
+      isOpenAIResponsesApi(lastCacheKeyFact.modelApi))
+      ? "not sent"
+      : undefined;
   let selectedModelAuth = selectedResolution.authLabel;
+  const activeResolution = modelRefs.activeDiffers
+    ? await resolveModel({
+        provider: activeStatusProvider,
+        model: modelRefs.active.model || model,
+        runtimeId: effectiveHarness,
+        acceptedProviderIds: [activeProvider],
+        ...(Object.hasOwn(params, "activeModelAuthOverride")
+          ? { authLabelOverride: params.activeModelAuthOverride }
+          : {}),
+      })
+    : selectedResolution;
   const activeModelAuth = Object.hasOwn(params, "activeModelAuthOverride")
     ? params.activeModelAuthOverride
-    : modelRefs.activeDiffers
-      ? (
-          await resolveModel({
-            provider: activeStatusProvider,
-            model: modelRefs.active.model || model,
-            runtimeId: effectiveHarness,
-            acceptedProviderIds: [activeProvider],
-          })
-        ).authLabel
-      : selectedModelAuth;
+    : activeResolution.authLabel;
   const runtimeAliasModelEquivalent = areRuntimeModelRefsEquivalent(
     modelRefs.selected.label,
     modelRefs.active.label,
@@ -287,8 +382,6 @@ export async function buildStatusReplyParts(
       activeAuthLabel: activeModelAuth,
     })
   ) {
-    // Runtime aliases can make selected/active model refs equivalent while auth
-    // labels differ; prefer the active auth label so status matches execution.
     selectedModelAuth = activeModelAuth;
   }
   const activeRuntimeIsAuthoritative =
@@ -307,7 +400,6 @@ export async function buildStatusReplyParts(
     shouldUseCodexSyntheticUsageForRuntime({
       provider: usageStatusProvider,
       effectiveHarness,
-      // A runtime fallback does not erase the session's Codex binding or its rate limits.
       sessionHarnessId: sessionEntry?.agentHarnessId,
     });
   const resolveCodexSyntheticUsageAuthProfileId = async (): Promise<string | undefined> => {
@@ -340,96 +432,48 @@ export async function buildStatusReplyParts(
   const currentUsageProvider =
     resolveUsageProviderId(usageStatusProvider, { credentialType: usageCredentialType }) ??
     resolveUsageProviderId(usageProvider, { credentialType: usageCredentialType });
-  let usageLine: string | null = null;
   const normalizedUsageAuth = normalizeOptionalLowercaseString(usageAuthLabel);
-  // OAuth-only endpoints cannot report usage for API-key sessions.
-  if (
+  const { requiredAuthProfileId } = activeRuntimeIsAuthoritative
+    ? activeResolution
+    : selectedResolution;
+  const providerUsageLine: Promise<string | null> =
     currentUsageProvider &&
+    (usageStatusProvider !== "claude-cli" || requiredAuthProfileId) &&
     (!USAGE_OAUTH_ONLY_PROVIDERS.has(currentUsageProvider) ||
+      requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID ||
       usageCredentialType === "oauth" ||
       usageCredentialType === "token" ||
       normalizedUsageAuth?.startsWith("oauth") ||
       normalizedUsageAuth?.startsWith("token"))
-  ) {
-    try {
-      // Usage summary is optional operator context. Bound it tightly so a slow
-      // provider usage probe cannot delay the status command.
-      const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
-      const usageSummary = await loadProviderUsageSummary({
-        timeoutMs: usageSummaryTimeoutMs,
-        providers: [currentUsageProvider],
-        agentDir: statusAgentDir,
-        workspaceDir: statusWorkspaceDir,
-        config: cfg,
-        auth: useCodexSyntheticUsage
-          ? [buildCodexSyntheticUsageAuth({ authProfileId: codexUsageAuthProfileId })]
-          : undefined,
-      });
-      const usageEntry = usageSummary.providers[0];
-      if (
-        usageEntry &&
-        !usageEntry.error &&
-        (usageEntry.windows.length > 0 ||
-          Boolean(usageEntry.billing?.length) ||
-          Boolean(usageEntry.summary?.trim()))
-      ) {
-        const summaryLine = formatUsageWindowSummary(usageEntry);
-        if (summaryLine) {
-          usageLine = `📊 Usage: ${summaryLine}`;
-        }
-      }
-    } catch {
-      usageLine = null;
-    }
-  }
-  const costSessionId = sessionEntry?.sessionId?.trim();
-  if (costSessionId) {
-    try {
-      const sessionFile = formatSqliteSessionFileMarker({
-        sessionId: costSessionId,
-        agentId: statusAgentId,
-        storePath: await preparePhysicalSessionStorePath(
-          { agentId: statusAgentId, ...(storePath ? { storePath } : {}) },
-          cfg,
-        ),
-      });
-      const now = Date.now();
-      const date = new Date(now);
-      const startMs = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-      const loaded = await withTimeout(
-        loadSessionCostSummariesFromCache({
-          sessions: [{ sessionId: costSessionId, sessionFile }],
-          config: cfg,
-          agentId: statusAgentId,
-          startMs,
-          endMs: now,
-          dayBucket: { mode: "utc-offset", utcOffsetMinutes: -date.getTimezoneOffset() },
-          requestRefresh: false,
-        }),
-        3_500,
-        { message: "session cost timeout" },
-      );
-      const summary = loaded.cacheStatus.status === "fresh" ? loaded.summaries[0] : null;
-      if (summary) {
-        const cost =
-          summary.missingCostEntries > 0
-            ? `missing cost: ${formatMissingCostEntries(summary)}`
-            : formatUsd(summary.totalCost);
-        const tokens =
-          summary.usageReport?.state === "unavailable"
-            ? `usage incomplete · ${formatTokenCount(summary.totalTokens)} known tokens`
-            : `${formatTokenCount(summary.totalTokens)} tok`;
-        const line = `💵 ${cost ? `${cost} · ` : ""}${tokens} (today)`;
-        usageLine = [usageLine, line].filter(Boolean).join("\n");
-      }
-    } catch {
-      // Optional session cost must not hide the provider usage already collected.
-    }
-  }
+      ? (async () => {
+          try {
+            const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
+            const usageSummary = await loadProviderUsageSummary({
+              timeoutMs: usageSummaryTimeoutMs,
+              providers: [currentUsageProvider],
+              requiredAuthProfileId,
+              agentDir: statusAgentDir,
+              workspaceDir: statusWorkspaceDir,
+              config: cfg,
+              auth: useCodexSyntheticUsage
+                ? [buildCodexSyntheticUsageAuth({ authProfileId: codexUsageAuthProfileId })]
+                : undefined,
+            });
+            const usageEntry = usageSummary.providers[0];
+            const summaryLine =
+              (usageEntry && formatUsageWindowSummary(usageEntry)) ??
+              (requiredAuthProfileId ? "quota unavailable for the selected account" : null);
+            return summaryLine ? `📊 Usage: ${summaryLine}` : null;
+          } catch {
+            return null;
+          }
+        })()
+      : Promise.resolve(null);
   const { getFollowupQueueDepth, resolveQueueSettings } = await loadStatusQueueRuntime();
   const queueSettings = resolveQueueSettings({
     cfg,
     channel: statusChannel,
+    chatType: isGroup ? undefined : "direct",
     sessionEntry,
   });
   const queueKey = sessionKey ?? sessionEntry?.sessionId;
@@ -475,7 +519,8 @@ export async function buildStatusReplyParts(
     agentId: statusAgentId,
     allowPluginNormalization: false,
   });
-  const configuredDefaultModelLabel = `${configuredDefaultRef.provider}/${configuredDefaultRef.model}`;
+  const configuredDefaultModelLabel =
+    configuredDefaultRef && `${configuredDefaultRef.provider}/${configuredDefaultRef.model}`;
   const pluginHealthLine = Object.hasOwn(params, "pluginHealthLineOverride")
     ? params.pluginHealthLineOverride
     : await resolveRuntimePluginHealthLine();
@@ -500,8 +545,13 @@ export async function buildStatusReplyParts(
         : accountConfig?.richMessages === false
           ? "Telegram rich messages: off · enable richMessages for this Telegram account"
           : "Telegram rich messages: off · set channels.telegram.richMessages=true for tables/details/rich media";
+    const widgetsSetting = accountConfig?.widgets ?? telegramConfig?.widgets;
+    channelFeatureLine +=
+      widgetsSetting === true
+        ? "\nTelegram widgets: on · Bot API 10.4 message widgets in private chats"
+        : "\nTelegram widgets: off · set channels.telegram.widgets=true for interactive widgets";
   }
-  const { buildStatusMessageParts } = await loadStatusMessageRuntime();
+  const { buildStatusMessageParts, resolveStatusMessageUsage } = await loadStatusMessageRuntime();
   const configuredThinkingDefault = resolveConfiguredThinkingDefault({
     cfg,
     agentId: statusAgentId,
@@ -509,23 +559,30 @@ export async function buildStatusReplyParts(
     model: selectedLookupModel,
   });
   const catalog = owner ? (owner.isCurrent() ? owner.modelCatalog : undefined) : undefined;
-  const contextCatalog = catalog
-    ? catalog.entries.map(
-        (entry) =>
-          selectModelCatalogRuntimeEntry({
-            entry,
-            routeVariants: catalog.routeVariants,
-            runtimeId: effectiveHarness ?? "openclaw",
-            allowApiFallback: false,
-          }).entry,
-      )
-    : owner
-      ? []
-      : (thinkingCatalog ?? []).filter((entry) =>
-          entry.nativeRuntime
-            ? entry.nativeRuntime === effectiveHarness
-            : ["openclaw", "auto", entry.provider].includes(effectiveHarness ?? "openclaw"),
-        );
+  const catalogView =
+    catalog &&
+    createModelCatalogView({
+      cfg,
+      catalog: catalog.entries,
+      routeVariants: catalog.routeVariants,
+    });
+  const contextCatalog =
+    catalog && catalogView
+      ? catalog.entries.map(
+          (entry) =>
+            catalogView.selectRuntimeEntry({
+              entry,
+              runtimeId: effectiveHarness ?? "openclaw",
+              allowApiFallback: false,
+            }).entry,
+        )
+      : owner
+        ? []
+        : (thinkingCatalog ?? []).filter((entry) =>
+            entry.nativeRuntime
+              ? entry.nativeRuntime === effectiveHarness
+              : ["openclaw", "auto", entry.provider].includes(effectiveHarness ?? "openclaw"),
+          );
   const selectedCatalogEntry = findModelInCatalog(
     contextCatalog,
     selectedLookupProvider,
@@ -536,9 +593,60 @@ export async function buildStatusReplyParts(
     activeProvider,
     modelRefs.active.model || model,
   );
+  const sessionThinkingLevel = normalizeThinkLevel(sessionEntry?.thinkingLevel);
+  const canPrepareThinkingProfile =
+    (resolvedThinkLevel === undefined || params.thinkingExplicit === false) &&
+    sessionThinkingLevel === undefined &&
+    configuredThinkingDefault === undefined &&
+    selectedCatalogEntry !== undefined &&
+    effectiveHarness !== undefined &&
+    (effectiveHarness === "openclaw" || selectedCatalogEntry.nativeRuntime === effectiveHarness) &&
+    hasBuiltInReasoningDefault(selectedLookupProvider);
+  const nativeThinkingRegistry =
+    canPrepareThinkingProfile && effectiveHarness !== "openclaw"
+      ? (owner?.pluginRegistry ?? getActivePluginRegistry())
+      : undefined;
+  const statusProfile = canPrepareThinkingProfile
+    ? prepareCandidateModelProfile({
+        provider: selectedLookupProvider,
+        modelId: selectedLookupModel,
+        wireModelId: selectedCatalogEntry.id,
+        modelParams: selectedCatalogEntry.params,
+        runtime: effectiveHarness,
+        policy:
+          effectiveHarness === "openclaw"
+            ? resolveProviderModelProfilePolicy({ provider: selectedLookupProvider })
+            : nativeThinkingRegistry
+              ? findProviderRuntimeRegistrationInRegistry({
+                  registry: nativeThinkingRegistry,
+                  provider: selectedLookupProvider,
+                  ownerRefs: [],
+                })?.provider
+              : undefined,
+      })
+    : undefined;
+  const statusThinkingSelection =
+    statusProfile?.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level !==
+    undefined
+      ? (await loadThinkingLevelRuntime()).resolveThinkingSelectionForModel({
+          provider: selectedLookupProvider,
+          model: selectedLookupModel,
+          catalogResolver: () => selectedCatalogEntry,
+          agentRuntime: effectiveHarness,
+          preparedModelProfile: statusProfile,
+          ...(effectiveHarness === "openclaw"
+            ? {}
+            : { providerPolicySource: nativeThinkingRegistry ?? "active" }),
+        })
+      : undefined;
+  const profileThinkingSelection =
+    effectiveHarness === "openclaw" || statusThinkingSelection?.requestedProfileDefault === true
+      ? statusThinkingSelection
+      : undefined;
   const requestedThinkLevel =
+    profileThinkingSelection?.requestedLevel ??
     resolvedThinkLevel ??
-    normalizeThinkLevel(sessionEntry?.thinkingLevel) ??
+    sessionThinkingLevel ??
     configuredThinkingDefault ??
     (await resolveDefaultThinkingLevel({
       provider: selectedLookupProvider,
@@ -546,10 +654,8 @@ export async function buildStatusReplyParts(
       agentRuntime: effectiveHarness,
     })) ??
     "off";
-  // Active profiles can forbid `off` (for example, always-thinking models). Absence means
-  // there is no prepared policy fact, so status must not fall back to manifest discovery.
   const activeThinkingProfile =
-    requestedThinkLevel === "off"
+    !profileThinkingSelection && requestedThinkLevel === "off"
       ? resolveActiveProviderThinkingProfile({
           provider: selectedLookupProvider,
           context: {
@@ -563,7 +669,8 @@ export async function buildStatusReplyParts(
     (level) => level.id === "off",
   );
   const effectiveThinkLevel =
-    requestedThinkLevel === "off" &&
+    profileThinkingSelection?.level ??
+    (requestedThinkLevel === "off" &&
     (activeThinkingProfile == null || activeProfileSupportsOff === true)
       ? "off"
       : (await loadThinkingLevelRuntime()).resolveSupportedThinkingLevel({
@@ -572,7 +679,6 @@ export async function buildStatusReplyParts(
           level: requestedThinkLevel,
           catalog: thinkingCatalog,
           agentRuntime: effectiveHarness,
-          // Status uses loaded provider facts unless Codex needs OpenAI's static thinking contract.
           providerPolicySource:
             normalizeOptionalLowercaseString(effectiveHarness) === "codex" &&
             ["codex", "openai"].includes(
@@ -580,7 +686,7 @@ export async function buildStatusReplyParts(
             )
               ? "active-or-bundled"
               : "active",
-        });
+        }));
   const hasCommittedUsage =
     resolveFreshSessionTotalTokens(sessionEntry) !== undefined &&
     [
@@ -620,7 +726,10 @@ export async function buildStatusReplyParts(
     agentId: statusAgentId,
     preparedSessionEntry: sessionEntry,
   });
-  return buildStatusMessageParts({
+  const usageLine =
+    (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
+    undefined;
+  const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,
     preparedTtsPreferences: params.preparedTtsPreferences ?? (await prepareTtsPreferences()),
@@ -660,9 +769,10 @@ export async function buildStatusReplyParts(
     resolvedElevated: resolvedElevatedLevel,
     modelAuth: selectedModelAuth,
     selectedEndpoint: selectedResolution.endpoint,
+    selectedCacheKey,
     activeModelAuth,
     uptimeValue: buildStatusUptimeValue(),
-    usageLine: usageLine ?? undefined,
+    usageLine,
     queue: {
       mode: queueSettings.mode,
       depth: queueDepth,
@@ -676,5 +786,56 @@ export async function buildStatusReplyParts(
     channelFeatureLine,
     mediaDecisions: params.mediaDecisions,
     transcriptUsage,
+  } satisfies Parameters<typeof buildStatusMessageParts>[0];
+  const preparedUsage = resolveStatusMessageUsage(statusArgs);
+  const estimatedCostUsd =
+    preparedUsage.estimatedCostUsd ??
+    (await estimateAggregateUsageCostAsync({
+      usage: {
+        input: preparedUsage.inputTokens,
+        output: preparedUsage.outputTokens,
+        cacheRead: preparedUsage.cacheRead,
+        cacheWrite: preparedUsage.cacheWrite,
+        usageReport: preparedUsage.usageReport,
+      },
+      prepareCost: () =>
+        resolveModelCostConfig({
+          provider: preparedUsage.activeProvider,
+          model: preparedUsage.activeModel,
+          config: cfg,
+          allowPluginNormalization: false,
+        }),
+    }));
+  const verbosityProvider = preparedUsage.activeProvider?.trim();
+  const verbosityModel = preparedUsage.activeModel?.trim();
+  let preparedTextVerbosity: ReturnType<typeof resolveOpenAITextVerbosity>;
+  if (verbosityProvider === "openai" && verbosityModel) {
+    const profilePolicy = resolveProviderModelProfilePolicy({ provider: verbosityProvider });
+    const modelProfile = resolveBuiltInModelProfile(
+      {
+        providerId: verbosityProvider,
+        canonicalModelId: verbosityModel,
+        runtime: effectiveHarness === "openclaw" ? "embedded" : (effectiveHarness ?? "embedded"),
+        task: "chat",
+      },
+      undefined,
+      profilePolicy,
+    );
+    preparedTextVerbosity = resolveOpenAITextVerbosity(
+      resolveExtraParams({
+        cfg,
+        provider: verbosityProvider,
+        modelId: verbosityModel,
+        agentId: statusAgentId,
+        modelProfile,
+        profilePolicy,
+      }),
+    );
+  }
+  return buildStatusMessageParts({
+    ...statusArgs,
+    preparedUsage,
+    estimatedCostUsd,
+    preparedTextVerbosity,
   });
 }

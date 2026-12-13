@@ -1,6 +1,5 @@
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
   hasGatewayClientCap,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type {
@@ -10,12 +9,12 @@ import type {
   SessionsResolveResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../../agents/agent-scope-config.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
 import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
-/** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
 export async function publishConnectModelCatalog(
   handler: GatewayWsMessageHandlerParams,
   dispatcher: ReturnType<typeof createGatewayAuthenticatedRequestDispatcher>,
@@ -23,11 +22,15 @@ export async function publishConnectModelCatalog(
   const client = handler.getClient();
   const requestedScope = client?.connect.modelCatalog;
   if (
-    client?.connect.client.id !== GATEWAY_CLIENT_IDS.CONTROL_UI ||
+    !client ||
+    client.internal?.publicationTransport ||
     !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT) ||
     !requestedScope
   ) {
     return;
+  }
+  if (handler.startupMethodsReady) {
+    await racePromiseWithAbortSignal(handler.startupMethodsReady, client.connectionSignal);
   }
   let scope: ModelCatalogScope;
   if ("shortId" in requestedScope) {

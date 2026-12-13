@@ -1,7 +1,10 @@
+import assert from "node:assert/strict";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import type { NativeHookRelayBridgeRecord } from "../agents/harness/native-hook-relay-bridge-record.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   openOpenClawStateDatabase,
@@ -30,6 +33,12 @@ import {
 } from "./sqlite-worker-store.js";
 
 async function preparedStore(captured: OpenClawStateWorkerContext) {
+  captured.gatewayServiceInstallation = {
+    root: "/fixture/old",
+    version: "2026.10.3",
+    cliVersion: "2026.10.8",
+    databasePath: captured.admission.databasePath,
+  };
   await executeOpenClawStateWorker(captured, {
     type: "nativeHookRelay.listRecords",
     input: undefined,
@@ -51,7 +60,7 @@ async function preparedStore(captured: OpenClawStateWorkerContext) {
     runSqliteWorkerStoreOperation(
       store,
       (scope) => scope.execute(command),
-      captured,
+      { ...captured, gatewayServiceInstallation: undefined },
       captured.admission.assertCurrent,
       () => ({
         nativeLocations: [captured.admission.databasePath],
@@ -212,8 +221,6 @@ export function registerSharedStateWorkerAdmissionTests(
             }
             expect(grant()).toBe(true);
             if (request.stage === "transaction") {
-              // Initial admission precedes BEGIN. Wait for the actual lock without
-              // servicing messages so the native writer must service the commit grant.
               const deadline = Date.now() + 5_000;
               const pause = new Int32Array(new SharedArrayBuffer(4));
               contention.observe("transaction");
@@ -229,7 +236,6 @@ export function registerSharedStateWorkerAdmissionTests(
                 runOpenClawStateWriteTransaction(
                   ({ db }) => {
                     nativeWrites += 1;
-                    // The retained broker makes both variants reserve before this callback.
                     return db
                       .prepare(
                         "INSERT INTO diagnostic_events(scope,event_key,payload_json,created_at,sequence) VALUES (?,?,?,?,?)",
@@ -280,7 +286,16 @@ export function registerSharedStateWorkerAdmissionTests(
       const canceled = new AbortController();
       const stopped = new Error("synthetic caller stopped");
       let current = true;
-      const posts = vi.spyOn(worker, "postMessage");
+      const posted = createDeferredCore();
+      const postMessage = worker.postMessage.bind(worker);
+      const posts = vi
+        .spyOn(worker, "postMessage")
+        .mockImplementation((request: SqliteWorkerRequest, transfers) => {
+          postMessage(request, transfers);
+          if (request.type === "execute") {
+            posted.resolve();
+          }
+        });
       try {
         await runOpenClawStateWorkerOperation(
           captured,
@@ -290,6 +305,7 @@ export function registerSharedStateWorkerAdmissionTests(
             const pending = scope.execute(relayWrite(1), { signal: canceled.signal });
             const outcome = rejection(pending);
             try {
+              await awaitGateBeforeSettlement(posted.promise, head, "Head write was not posted");
               if (stop === "abort") {
                 canceled.abort(stopped);
               } else if (stop === "revoke") {
@@ -373,7 +389,6 @@ export function registerSharedStateWorkerAdmissionTests(
     const canceled = new AbortController();
     const stopped = new Error("synthetic queued write canceled");
     const dispatched: number[] = [];
-    // Read before postMessage transfers and detaches the serialized input.
     // oxlint-disable-next-line typescript/unbound-method -- call supplies the worker receiver.
     const nativePost = Worker.prototype.postMessage;
     const posts = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -424,7 +439,6 @@ export function registerSharedStateWorkerAdmissionTests(
             for (const result of [...(await settledFollowers), ...(await replacementOutcome)]) {
               expect(result.status).toBe("fulfilled");
             }
-            // A full second burst proves that drainage returned all retained credits.
             const nextBurst = Promise.allSettled(
               Array.from({ length: 128 }, (_, index) => write(index + 129)),
             );
@@ -455,20 +469,14 @@ export function registerSharedStateWorkerAdmissionTests(
 }
 
 async function prepareSharedStateWorker(captured: OpenClawStateWorkerContext): Promise<Worker> {
-  const posts = vi.spyOn(Worker.prototype, "postMessage");
-  try {
-    await executeOpenClawStateWorker(captured, {
-      type: "nativeHookRelay.listRecords",
-      input: undefined,
-    });
-    const worker = posts.mock.contexts[0];
-    if (!(worker instanceof Worker)) {
-      throw new Error("Expected the prepared shared-state worker");
-    }
-    return worker;
-  } finally {
-    posts.mockRestore();
-  }
+  using posts = vi.spyOn(Worker.prototype, "postMessage");
+  await executeOpenClawStateWorker(captured, {
+    type: "nativeHookRelay.listRecords",
+    input: undefined,
+  });
+  const worker = posts.mock.contexts[0];
+  assert(worker instanceof Worker, "Expected the prepared shared-state worker");
+  return worker;
 }
 
 function relayRecord(pid: number): NativeHookRelayBridgeRecord {

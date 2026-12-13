@@ -4,6 +4,7 @@ import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
 
@@ -11,12 +12,10 @@ type PluginEnableOptions = {
   updateChannelConfig?: boolean;
 };
 
-/** Keep install policy while staging a plugin whose required settings are not configured yet. */
 export function prepareConfigForDisabledInstall(
   config: OpenClawConfig,
   pluginId: string,
 ): OpenClawConfig {
-  // Reuse the disable toggle so the staged entry lands on the canonical policy key.
   const next = setPluginEnabledInConfig(config, pluginId, false, { updateChannelConfig: false });
   const resolvedId = normalizePluginId(normalizeChatChannelId(pluginId) ?? pluginId);
   const entries = { ...next.plugins?.entries };
@@ -26,7 +25,6 @@ export function prepareConfigForDisabledInstall(
   return { ...next, plugins: { ...next.plugins, entries } };
 }
 
-/** Result of enabling a plugin in config. */
 export type PluginEnableResult = {
   config: OpenClawConfig;
   enabled: boolean;
@@ -34,7 +32,6 @@ export type PluginEnableResult = {
   reason?: string;
 };
 
-/** Enables a plugin in config unless global, denylist, or allowlist policy blocks it. */
 export function enablePluginInConfig(
   cfg: OpenClawConfig,
   pluginId: string,
@@ -59,12 +56,6 @@ export function enablePluginInConfig(
   };
 }
 
-/**
- * Enables a plugin selected through an explicit user action.
- *
- * ClickClack is bundled without a separate install trust record, so selecting
- * it is the trust gesture that materializes its id in a restrictive allowlist.
- */
 export function enableExplicitlySelectedPluginInConfig(
   cfg: OpenClawConfig,
   pluginId: string,
@@ -81,7 +72,6 @@ export function enableExplicitlySelectedPluginInConfig(
   );
 }
 
-/** Review a managed plugin before an explicit setup action activates it. */
 export async function enablePluginWithCapabilityConsent(
   cfg: OpenClawConfig,
   pluginId: string,
@@ -89,6 +79,7 @@ export async function enablePluginWithCapabilityConsent(
     env?: NodeJS.ProcessEnv;
     workspaceDir?: string;
     onCapabilityConsent?: PluginCapabilityConsentHandler;
+    preserveBundledDefaultEnablement?: boolean;
     recordOfficialCapabilities?: boolean;
     beforePersistentEffect?: () => void | Promise<void>;
     beforePersistentApply?: () => void;
@@ -99,12 +90,12 @@ export async function enablePluginWithCapabilityConsent(
     return result;
   }
   try {
-    const { withPluginLifecycleLease } = await import("./plugin-lifecycle-lease.js");
-    return await withPluginLifecycleLease({ env: options.env }, async () => {
+    const { withPluginLifecycleLeaseAsync } = await import("./plugin-lifecycle-lease.js");
+    return await withPluginLifecycleLeaseAsync({ env: options.env }, async () => {
       const { loadInstalledPluginIndexInstallRecords } =
         await import("./installed-plugin-index-records.js");
       const records = await loadInstalledPluginIndexInstallRecords({ env: options.env });
-      if (Object.keys(records).length === 0) {
+      if (!options.preserveBundledDefaultEnablement && Object.keys(records).length === 0) {
         return result;
       }
       const { resolvePluginMetadataSnapshot } = await import("./plugin-metadata-snapshot.js");
@@ -116,8 +107,14 @@ export async function enablePluginWithCapabilityConsent(
       });
       const id = metadata.normalizePluginId(result.pluginId);
       const installed = metadata.index.plugins.find((plugin) => plugin.pluginId === id);
-      // Compare the original state, never the synthetic enabled config. Legacy
-      // plugins already running remain available without retroactive consent.
+      if (
+        options.preserveBundledDefaultEnablement &&
+        installed?.origin === "bundled" &&
+        installed.enabled &&
+        isPluginEnabledByDefaultForPlatform(installed)
+      ) {
+        return { ...result, config: cfg };
+      }
       if (
         installed &&
         (!installed.enabled || options.recordOfficialCapabilities) &&
@@ -138,7 +135,6 @@ export async function enablePluginWithCapabilityConsent(
       return result;
     });
   } catch (error) {
-    // A declined review is a policy result; prompt navigation and guard failures must unwind.
     if (!(error instanceof ManagedPluginLifecycleError)) {
       throw error;
     }

@@ -60,13 +60,9 @@ export function resolveEffectiveBlockStreamingConfig(params: {
   provider?: string;
   accountId?: string | null;
   chunking?: BlockStreamingChunking;
-  /** Optional upper bound for chunking/coalescing max chars. */
   maxChunkChars?: number;
   coalesceIdleMs?: number;
-}): {
-  chunking: BlockStreamingChunking;
-  coalescing: BlockStreamingCoalescing;
-} {
+}) {
   const providerContext = resolveProviderChunkContext(
     params.cfg,
     params.provider,
@@ -152,9 +148,6 @@ export function resolveBlockStreamingChunking(
   const { providerKey, textLimit } = resolveProviderChunkContext(cfg, provider, accountId);
   const chunkCfg = cfg?.agents?.defaults?.blockStreamingChunk;
 
-  // When chunkMode="newline", outbound delivery prefers paragraph boundaries.
-  // Keep the chunker paragraph-aware during streaming, but still let minChars
-  // control when a buffered paragraph is ready to flush.
   const chunkMode = resolveChunkMode(cfg, providerKey, accountId);
 
   const maxRequested = Math.max(1, Math.floor(chunkCfg?.maxChars ?? DEFAULT_BLOCK_STREAM_MAX));

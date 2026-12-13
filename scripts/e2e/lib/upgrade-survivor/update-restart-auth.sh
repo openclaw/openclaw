@@ -35,7 +35,11 @@ RUNTIME_PATHS
 #!/usr/bin/env bash
 exec node "$(dirname "$0")/systemd-fixture.mjs" busctl "$@"
 BUSCTL
-  # Capture endpoint identity once; projected native clients cannot carry fixture-only env.
+  cat >"$shim_dir/systemd-run" <<'SYSTEMD_RUN'
+#!/usr/bin/env bash
+exec node "$(dirname "$0")/systemd-fixture.mjs" handoff-launch "$@"
+SYSTEMD_RUN
+
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\n'
     printf 'log_file=%q\n' "${OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG:-$shim_dir/systemctl-shim.log}"
@@ -94,12 +98,12 @@ is_running() {
   local pid stat_line stat_tail
   pid="$(cat "$pid_file" 2>/dev/null || true)"
   [ -n "$pid" ] || return 1
-  kill -0 "$pid" >/dev/null 2>&1 || return 1
+  # Read stat before probing: a zombie reaped between the reads must not look live.
   stat_line="$(cat "/proc/$pid/stat" 2>/dev/null || true)"
   stat_tail="${stat_line##*) }"
   [[ "$stat_line" == "$pid ("*") $stat_tail" &&
     "$stat_tail" =~ ^Z([[:space:]]+-?[0-9]+){49,}$ ]] && return 1
-  return 0
+  kill -0 "$pid" >/dev/null 2>&1
 }
 
 stop_gateway() {
@@ -500,6 +504,10 @@ case "$command" in
       exit 0
     fi
     [ "$unit_name" = openclaw-gateway.service ] || exit 1
+    if [ "$property" = Id,LoadState,ActiveState,MainPID,ExecMainStartTimestampMonotonic,InvocationID,FragmentPath ]; then
+      node "$manager_script" handoff-runtime
+      exit "$?"
+    fi
     if [ "$property" = TimeoutStopUSec,InvocationID,LoadState ]; then
       node "$manager_script" stop-policy --invocation-id
       exit 0
@@ -544,7 +552,7 @@ case "$command" in
 esac
 SHIM
   } >"$shim_dir/systemctl"
-  chmod +x "$shim_dir/systemctl" "$shim_dir/busctl"
+  chmod +x "$shim_dir/systemctl" "$shim_dir/busctl" "$shim_dir/systemd-run"
   export PATH="$shim_dir:$PATH"
 }
 
@@ -577,8 +585,8 @@ write_update_restart_service_auth_env() {
 
 migrate_update_restart_probe_device_auth() {
   local doctor_log="$1" command_timeout="$2"
-  # Current-install setup repairs state under parked, plugin-disabled config.
-  # The published-upgrade path leaves its migration specimens to the candidate.
+
+
   openclaw_e2e_maybe_timeout \
     "$command_timeout" \
     env \
@@ -591,8 +599,8 @@ migrate_update_restart_probe_device_auth() {
 assert_update_restart_probe_inactive() {
   local active_status=0
   systemctl --user is-active --quiet openclaw-gateway.service || active_status=$?
-  # This fixture's manager returns 3 only for an observed inactive service.
-  # Neither active nor unknown may authorize config restoration or a prepared start.
+
+
   [ "$active_status" -eq 3 ] && return 0
   echo "gateway service is not confirmed inactive" >&2
   [ "$active_status" -ne 0 ] || active_status=1
@@ -659,8 +667,8 @@ run_update_restart_probe_gateway() {
   budget="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS 300)" || return "$?"
   start_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
   : >"$log_file" || return "$?"
-  # Install and start both use the existing manager, which alone publishes the PID.
-  # Starting the repaired candidate must not reinstall its unit or replace auth state.
+
+
   openclaw_e2e_maybe_timeout "$command_timeout" "${command[@]}" >"$result_out" 2>"$result_err" || service_status=$?
   if [ "$service_status" -ne 0 ]; then
     echo "gateway service $action failed" >&2
@@ -704,9 +712,9 @@ prepare_update_restart_probe_current_install() {
 
   echo "Preparing candidate-auth gateway for automatic update restart."
   install_update_restart_systemctl_shim
-  # Use the managed service token; setup may already own a canonical device identity.
-  # Service installation persists OPENCLAW_CONFIG_PATH, so isolate the canonical file in place.
-  # Keep reload off until the manager owns the installed service and its descendants.
+
+
+
   node "$parking_helper" \
     park-restart-probe "$OPENCLAW_CONFIG_PATH" "$authored_config" "$port" || probe_status=$?
   if [ "$probe_status" -ne 0 ]; then

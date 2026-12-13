@@ -4,7 +4,6 @@ import type {
   ResponsesSteeringContinuationMode,
 } from "./openai-responses-continuation.js";
 
-// Public Responses input item; the installed SDK predates configuration updates.
 export type ResponsesConfigurationUpdate = {
   type: "configuration_update";
   reasoning: { effort: string };
@@ -25,9 +24,7 @@ function isResponsesReasoningUpdateCompatible(request: ResponsesContinuationRequ
     request.model === "gpt-6-astra" &&
     (mode === undefined || mode === "standard") &&
     (!isRecord(request.multi_agent) || request.multi_agent.enabled !== true) &&
-    request.truncation !== "auto" &&
-    (!Array.isArray(request.context_management) ||
-      !request.context_management.some((item) => isRecord(item) && item.type === "compaction"))
+    request.truncation !== "auto"
   );
 }
 
@@ -48,7 +45,6 @@ export function canReferenceResponsesReasoningHistory(
   );
 }
 
-/** Rehydrate input controls only provisionally; continuation must validate the full prefix. */
 export function replayResponsesReasoningUpdates(
   previous: ResponsesContinuationRequest,
   request: ResponsesContinuationRequest,
@@ -65,18 +61,16 @@ export function replayResponsesReasoningUpdates(
   ) {
     return request;
   }
-  const input = [...request.input];
+  let input: ResponsesContinuationRequest["input"];
   let activeEffort = isRecord(previous.reasoning) ? previous.reasoning.effort : undefined;
   for (const [index, item] of previous.input.entries()) {
     if (isConfigurationUpdate(item)) {
-      input.splice(index, 0, item);
+      (input ??= [...request.input]).splice(index, 0, item);
       activeEffort = item.reasoning.effort;
     }
   }
   if (steering === "required-input") {
-    // The explicit create owns its settings. Only restore historical controls;
-    // a new control here would follow the user already queued on the server.
-    return input.length === request.input.length ? request : { ...request, input };
+    return input ? { ...request, input } : request;
   }
   if (
     !isRecord(previous.reasoning) ||
@@ -87,24 +81,27 @@ export function replayResponsesReasoningUpdates(
   }
   if (activeEffort !== request.reasoning.effort && steering !== "automatic") {
     const baselineLength = previous.input.length + previousOutputLength;
-    const nextUser = input.findIndex(
+    const nextUser = (input ?? request.input).findIndex(
       (item, index) => index >= baselineLength && "role" in item && item.role === "user",
     );
     if (nextUser === -1) {
-      // An update belongs before a new user turn, never retroactively before a tool result.
       return request;
     }
-    input.splice(nextUser, 0, {
-      type: "configuration_update",
-      reasoning: { effort: request.reasoning.effort },
-    });
+    (input ??= [...request.input]).splice(
+      nextUser,
+      0,
+      Object.freeze({
+        type: "configuration_update",
+        reasoning: Object.freeze({ effort: request.reasoning.effort }),
+      }),
+    );
   }
-  if (input.length === request.input.length && activeEffort === request.reasoning.effort) {
+  if (!input && activeEffort === request.reasoning.effort) {
     return request;
   }
   return {
     ...request,
     reasoning: { ...request.reasoning, effort: previous.reasoning.effort },
-    input,
+    input: input ?? [...request.input],
   };
 }

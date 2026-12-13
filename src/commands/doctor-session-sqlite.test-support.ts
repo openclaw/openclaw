@@ -13,10 +13,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  runOpenClawStateWriteTransaction,
-} from "../state/openclaw-state-db.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureEnv } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -158,7 +155,6 @@ function writePrivate(file: string, contents: string) {
 export function useDoctorSessionSqliteTestFixture() {
   const previousEnv = captureEnv(["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR"]);
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-doctor-session-sqlite-");
-  // Platform-alias cases keep their requested lexical root; drain its canonical owner path.
   const explicitRoots = new Set<string>();
   const explicitTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterAll(async () => {
@@ -182,16 +178,17 @@ export function useDoctorSessionSqliteTestFixture() {
       return root;
     },
   };
-  // Reuse child imports within each case; snapshots still admit and read fresh state.
   aroundEach((runTest) => withSqliteReadOnlyWorkerScope(runTest));
-  beforeEach(() => {
+  beforeEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeStateDatabaseForTest();
     closeOpenClawAgentDatabasesForTest();
-    closeOpenClawStateDatabaseForTest();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeStateDatabaseForTest();
     closeOpenClawAgentDatabasesForTest();
-    closeOpenClawStateDatabaseForTest();
     previousEnv.restore();
   });
 
@@ -267,7 +264,6 @@ export function useDoctorSessionSqliteTestFixture() {
     const runsDir = path.join(store.stateDir, "session-sqlite-migration-runs");
     fs.mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
-    // Model the historical on-disk contract directly; the current importer is not fixture setup.
     const moves = (
       [
         ["transcript", store.transcriptPath],

@@ -8,7 +8,7 @@ import {
   waitForPatch,
 } from "./session-management.test-support.ts";
 
-const suite = createSessionManagementE2eSuite(true);
+const suite = createSessionManagementE2eSuite();
 
 suite.define(() => {
   it("keeps the drag source still while promoting a nested conversation with a native pointer", async () => {
@@ -44,7 +44,6 @@ suite.define(() => {
       });
       const target = page.locator("[data-session-root-drop]");
       await target.waitFor({ state: "visible" });
-      // A flow insertion here cancels native Chromium drag before any drop event.
       expect(await row.boundingBox()).toEqual(before);
       const destination = await target.boundingBox();
       expect(destination).not.toBeNull();

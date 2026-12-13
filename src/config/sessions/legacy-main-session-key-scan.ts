@@ -5,11 +5,16 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseAdmissionRefusal,
+} from "../../state/agent-database-admission.js";
+import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
 import { readClaim } from "./legacy-main-session-migration-claims.js";
 import type {
+  LegacyMainSessionMigrationResult,
   PhysicalStore,
   SessionClaim,
   SessionComparisonClaim,
@@ -71,7 +76,6 @@ export function resolveSourceLayout(resolved: {
   ].toSorted();
 }
 
-/** Returns the stored `agent:<id>:` prefix when the key is owned by the legacy agent. */
 function legacyAgentKeyPrefix(key: string, legacyAgentId: string): string | null {
   const parsed = parseAgentSessionKey(key);
   if (!parsed || normalizeAgentId(parsed.agentId) !== legacyAgentId) {
@@ -86,7 +90,6 @@ function canonicalKeyFor(key: string, legacyAgentId: string, ownerAgentId: strin
   return prefix ? `agent:${ownerAgentId}:${key.slice(prefix.length)}` : null;
 }
 
-/** Doctor retains synchronous full custody claims for its cross-store transactions. */
 export function readClaimsFromStores(params: {
   legacyAgentId: string;
   ownerAgentId: string;
@@ -139,7 +142,6 @@ export function readClaimsFromStores(params: {
   }
   const canonical: SessionClaim[] = [];
   const legacy: SessionClaim[] = [];
-  // A legacy alias may target a canonical claim in a different physical store.
   for (const [store, keys] of candidates) {
     const targeted = keys.filter(({ canonicalKey }) => targets.has(canonicalKey));
     if (targeted.length === 0) {
@@ -158,7 +160,6 @@ export function readClaimsFromStores(params: {
   return { canonical, legacy };
 }
 
-/** Retain every selected store across discovery and comparison; neither phase may adopt a replacement. */
 export function prepareComparisonClaimsFromStores(params: {
   legacyAgentId: string;
   ownerAgentId: string;
@@ -282,4 +283,35 @@ export async function storesHaveLegacyAgentSessionKey(params: {
     }
     return false;
   });
+}
+
+export function readDeferredLegacyMainSessionInspection(params: {
+  env: NodeJS.ProcessEnv;
+  legacyAgentId: string;
+  mainKey: string;
+  ownerAgentId?: string;
+}): LegacyMainSessionMigrationResult | undefined {
+  const pending = listAgentDatabaseAdmissionRefusals({ env: params.env }).filter(
+    (refusal) =>
+      refusal.code === "agent-database-inspection-pending" &&
+      readAgentDatabaseAdmissionRefusal(refusal.agentId, { env: params.env }),
+  );
+  if (pending.length === 0) {
+    return undefined;
+  }
+  return {
+    legacyAgentId: params.legacyAgentId,
+    mainKey: params.mainKey,
+    ownerAgentId: params.ownerAgentId,
+    armed: params.ownerAgentId !== undefined,
+    changes: [],
+    complete: false,
+    ledgerComplete: false,
+    outcomes: pending.map((refusal) => ({
+      kind: "store-unreadable",
+      detail: "Background agent database inspection is pending",
+      paths: refusal.paths,
+    })),
+    warnings: [],
+  };
 }

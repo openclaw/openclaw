@@ -8,83 +8,45 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatChildRuntimeSpawnWarning } from "../../infra/child-runtime-viability.js";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
-import { watchChildMemory } from "../child-memory.js";
+import { watchHostExecMemory } from "../child-memory.js";
+import * as execCgroup from "../linux-exec-cgroup.js";
 import { setProcessTimeout } from "../process-deadline.js";
+import { beginProcessExecution } from "../process-execution-witness.js";
 import { createChildAdapter } from "./adapters/child.js";
 import { createPtyAdapter } from "./adapters/pty.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS, isTimeoutReason } from "./cancellation-policy.js";
+import { loadSupervisorLogRuntime, stopReleasedProcesses } from "./released-processes.js";
+import {
+  appendSupervisorCapturedOutput,
+  DEFAULT_MAX_CAPTURED_OUTPUT_CHARS,
+} from "./supervisor-captured-output.js";
+import { waitForExecRootCompletion } from "./supervisor-completion.js";
+import {
+  recordScopeCleanupFailure,
+  releaseRuns,
+  releasesOnRootExit,
+  requiresProcessTree,
+} from "./supervisor-scope-policy.js";
 import type {
   ManagedRun,
+  OwnedRun,
   ProcessExtinctionResult,
   ProcessSupervisor,
   ProcessScopeCleanupPolicy,
   RunExit,
+  ScopeCleanupOwner,
   SpawnInput,
   SpawnProcessAdapter,
+  StartingScope,
   TerminationReason,
 } from "./types.js";
-
-type OwnedRun = {
-  runId: string;
-  scopeKey?: string;
-  terminationReason?: TerminationReason;
-  cancel: (reason: TerminationReason) => void;
-  pending?: Promise<ManagedRun>;
-  waitForExtinction?: () => Promise<ProcessExtinctionResult>;
-  cleanupOwners: ScopeCleanupOwner[];
-};
-
-type ScopeCleanupOwner = { processTree: ProcessScopeCleanupPolicy; failure?: { error: unknown } };
-
-function requiresProcessTree(scope: ScopeCleanupOwner, external: boolean): boolean {
-  return scope.processTree === "required-all" || (scope.processTree === "owned-only" && !external);
-}
-
-function recordScopeCleanupFailure(cleanupOwners: ScopeCleanupOwner[], error: unknown): void {
-  for (const cleanupOwner of cleanupOwners) {
-    cleanupOwner.failure ??= { error };
-  }
-}
-
-type StartingScope = {
-  runs: Set<Promise<ManagedRun>>;
-  replacement?: Promise<ManagedRun>;
-};
-
-const DEFAULT_MAX_CAPTURED_OUTPUT_CHARS = 1024 * 1024;
-
-const loadSupervisorLogRuntime = createLazyRuntimeModule(
-  () => import("./supervisor-log.runtime.js"),
-);
-
-function appendCapturedOutput(
-  current: string,
-  chunk: string,
-  stream: "stdout" | "stderr",
-  maxChars: number,
-) {
-  const next = current + chunk;
-  if (next.length <= maxChars) {
-    return next;
-  }
-  const marker = `[openclaw: captured ${stream} truncated to last ${maxChars} chars]\n`;
-  const tailChars = Math.max(0, maxChars - marker.length);
-  return `${marker}${sliceUtf16Safe(next, -tailChars)}`;
-}
-
-function isTimeoutReason(reason: TerminationReason) {
-  return reason === "overall-timeout" || reason === "no-output-timeout";
-}
 
 export function createProcessSupervisor(): ProcessSupervisor & {
   shutdown: () => Promise<void>;
 } {
-  // Retries share a run ID while an older command can still own descendants.
-  // Keep each admission until its own cleanup completes.
   const ownedRuns = new Set<OwnedRun>();
   const scopeCleanupOwners = new Map<string, Set<ScopeCleanupOwner>>();
   const startingScopes = new Map<string, StartingScope>();
@@ -99,6 +61,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
     }
   };
+
+  const release: ProcessSupervisor["release"] = (runId) => releaseRuns(ownedRuns, runId);
 
   const cancelActiveScope = (scopeKey: string, reason: TerminationReason) => {
     for (const current of ownedRuns) {
@@ -143,8 +107,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         }
         return;
       }
-      // Startup can become active while the snapshot settles; recheck admissions
-      // so shutdown cannot outrun an admitted command or retained descendants.
       const results = await Promise.allSettled([...owned, ...starts]);
       firstFailure ??= results
         .slice(0, ignoreStartupFailures ? owned.length : undefined)
@@ -166,6 +128,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           cancelScope(scopeKey);
           await waitForRuns(scopeKey);
         } catch (error) {
+          materializeErrorStack(error);
           cleanupOwner.failure ??= { error };
         } finally {
           owners.delete(cleanupOwner);
@@ -181,23 +144,21 @@ export function createProcessSupervisor(): ProcessSupervisor & {
 
   const startRun = async (input: SpawnInput, owner: OwnedRun): Promise<ManagedRun> => {
     const external = input.cleanupOwnership === "external";
+    const hostExec = execCgroup.usesAgentExecHostMemoryBudget(input);
     const treeCleanupOwners = owner.cleanupOwners.filter((scope) =>
       requiresProcessTree(scope, external),
     );
     const requireProcessTree = treeCleanupOwners.length > 0;
-    // A queued replacement must still own authority before stopping the surviving run.
+    const releaseOnRootExit = releasesOnRootExit(input, owner.cleanupOwners, external);
     if (!owner.terminationReason) {
       input.assertCurrent?.();
       input.beforeSpawn?.();
-      // Native PTY has no tree-extinction owner. Reject before spawning so exec's
-      // existing PTY-unavailable fallback can run once under the child anchor.
       if (input.mode === "pty" && requireProcessTree) {
         throw new Error("PTY is unavailable when execution requires process-tree cleanup");
       }
     }
     const { runId, scopeKey } = owner;
     const startedAtMs = Date.now();
-    const startingTerminationReason = owner.terminationReason;
 
     const settleConstructionResult = (
       reason: TerminationReason,
@@ -226,13 +187,10 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         cancel: () => undefined,
       };
     };
-    if (startingTerminationReason) {
-      // A replacement can be cancelled behind its scope fence. Never launch
-      // its command or terminate the surviving scope after that cancellation.
-      return settleConstructionResult(startingTerminationReason);
+    if (owner.terminationReason) {
+      return settleConstructionResult(owner.terminationReason);
     }
 
-    // Finish fallible argument preparation before affecting a surviving scope or arming cancellation.
     if (input.mode !== "anchored-shell" && input.argv.length === 0) {
       throw new Error("spawn argv cannot be empty");
     }
@@ -257,16 +215,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     }
     if (input.prepareSpawn) {
       await input.prepareSpawn();
-      if (owner.terminationReason) {
-        return settleConstructionResult(owner.terminationReason);
-      }
+    }
+    if (hostExec && !owner.terminationReason) {
+      await execCgroup.applyAgentExecMemoryBudget();
+    }
+    if (owner.terminationReason) {
+      return settleConstructionResult(owner.terminationReason);
     }
     input.assertCurrent?.();
     input.beforeSpawn?.();
 
     if (input.replaceExistingScope && scopeKey) {
-      // Scope admission already waited for predecessor startups. Do not
-      // cancel this replacement or later runs reserved behind its fence.
       cancelActiveScope(scopeKey, "manual-cancel");
     }
 
@@ -277,10 +236,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     const outputCompletion = createDeferredCore();
     let outputError: Error | undefined;
     const captured = { stdout: "", stderr: "" };
-    // Forced settlement (kill-wait fallback, Windows forced close) resolves the
-    // result while inherited pipes stay open, and callers finalize their own
-    // output state from that terminal result. One fence closes every output path
-    // together: a late chunk reaches no listener, capture buffer, or output clock.
     let outputDetached = false;
     const detachOutput = () => {
       outputDetached = true;
@@ -295,13 +250,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       { min: 256 },
     );
 
-    const setForcedReason = (reason: TerminationReason) => {
-      if (forcedReason || resultSettled) {
-        return;
-      }
-      forcedReason = reason;
-    };
-
     let cancelAdapter: ((reason: TerminationReason) => void) | null = null;
     const constructionAbort = new AbortController();
     const constructionAbortError = new Error("adapter construction aborted");
@@ -311,11 +259,11 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     });
 
     const requestCancel = (reason: TerminationReason) => {
-      setForcedReason(reason);
+      if (!forcedReason && !resultSettled) {
+        forcedReason = reason;
+      }
       input.onCancel?.(reason);
       cancelAdapter?.(reason);
-      // Any cancel must abort construction: the relay may already be spawned
-      // and waiting for ready, and a later deadline must not replace this reason.
       if (!cancelAdapter) {
         constructionAbort.abort();
       }
@@ -326,20 +274,19 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       const durationMs = resolveOptionalIntegerOption(asPositiveFiniteNumber(value), { min: 1 });
       let deadlineMs: number | null = null;
       let timer: ReturnType<typeof setProcessTimeout> | undefined;
-      // Re-arm bounded intervals: a long deadline must not overflow Node's timer cap.
       const schedule = (remainingMs: number, deadline: number) => {
-        const intervalMs = resolveTimerTimeoutMs(remainingMs, 1);
+        const cappedIntervalMs = resolveTimerTimeoutMs(remainingMs, 1);
         timer = setProcessTimeout(() => {
           if (resultSettled) {
             return;
           }
-          const remaining = Math.min(remainingMs - intervalMs, deadline - performance.now());
+          const remaining = Math.min(remainingMs - cappedIntervalMs, deadline - performance.now());
           if (remaining <= 0) {
             requestCancel(reason);
           } else {
             schedule(remaining, deadline);
           }
-        }, intervalMs);
+        }, cappedIntervalMs);
       };
       return {
         get deadlineMs() {
@@ -374,27 +321,27 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     };
 
     try {
-      // Reserve the join before construction: a timeout result does not release
-      // resources acquired later, or hide cleanup when readiness rejects after spawn.
       const cleanup = createDeferredCore<ProcessExtinctionResult>();
       owner.waitForExtinction = () => cleanup.promise;
       void cleanup.promise.catch(() => undefined);
       let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
       let ownedAdapter: SpawnProcessAdapter | undefined;
-      const onSpawnCleanup = (promise: Promise<ProcessExtinctionResult>) => {
-        constructionCleanup = promise;
-        void promise.catch(() => undefined);
-      };
       overallDeadline.reset();
       outputDeadline.reset();
       const construction = {
+        executionIntent: input.executionIntent,
+        executionScopeKey: input.executionScopeKey ?? scopeKey,
         assertCurrent: input.assertCurrent,
+        ...(input.mode === "child" ? { prepareTargetSpawn: input.prepareTargetSpawn } : {}),
         beforeSpawn: input.beforeSpawn,
         initiateSpawn: input.initiateSpawn,
         cwd: input.cwd,
         env: input.env,
         abortSignal: constructionAbort.signal,
-        onSpawnCleanup,
+        onSpawnCleanup: (promise: Promise<ProcessExtinctionResult>) => {
+          constructionCleanup = promise;
+          void promise.catch(() => undefined);
+        },
       };
       const startupPromise =
         input.mode === "pty"
@@ -410,9 +357,10 @@ export function createProcessSupervisor(): ProcessSupervisor & {
               })
             : createChildAdapter({
                 ...construction,
-                ...((requireProcessTree || input.memoryLimitBytes !== undefined) && !external
-                  ? { ownProcessTree: true as const }
-                  : {}),
+                ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
+                ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                retainNativeCustody:
+                  requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
                 argv,
                 argv0: input.argv0,
                 exactEnv: input.exactEnv,
@@ -426,8 +374,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         .then(
           async ({ adapter: started, ready }) => {
             ownedAdapter = started;
-            // The adapter retains errors from construction. Subscribe before readiness
-            // and keep observation until both output and native cleanup settle.
             started.onError?.((error, source) => {
               if (source === "stdout" || source === "stderr") {
                 outputError ??= error;
@@ -436,13 +382,10 @@ export function createProcessSupervisor(): ProcessSupervisor & {
             });
             if (constructionAbort.signal.aborted) {
               started.kill("SIGKILL");
-              // Drain a late adapter's output without reopening the terminal result.
               void started.wait().catch(() => undefined);
             }
-            // Child close can precede a descendant's private-input consumption.
-            // Readiness failure is separate from the cleanup owner's outcome.
             await Promise.allSettled([ready]);
-            const nativeCleanup = constructionCleanup ?? started.waitForExtinction?.();
+            const nativeCleanup = started.waitForExtinction?.() ?? constructionCleanup;
             if (nativeCleanup) {
               return await nativeCleanup;
             }
@@ -455,16 +398,18 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         .finally(() => {
           cleanupSettled = true;
           stopMemoryWatch?.();
-          if (forceKillTimer) {
-            clearTimeout(forceKillTimer);
-            forceKillTimer = null;
-          }
+          clearTimeout(forceKillTimer ?? undefined);
+          forceKillTimer = null;
           if (resultSettled) {
             ownedAdapter?.dispose();
           }
+        })
+        .then((outcome) => {
+          if (hostExec) {
+            void execCgroup.releaseAgentExecCgroupScope(input.executionScopeKey ?? scopeKey);
+          }
+          return outcome;
         });
-      // Successful cleanup joins every output tail. A known native failure must
-      // remain reportable even if an inherited pipe never produces EOF.
       const extinctionPromise = Promise.all([
         nativeExtinctionPromise,
         outputCompletion.promise,
@@ -492,13 +437,19 @@ export function createProcessSupervisor(): ProcessSupervisor & {
               new Error("process cleanup cannot confirm owned execution-tree settlement"),
             );
           }
-          ownedRuns.delete(owner);
+          delete owner.waitForExtinction;
+          if (!owner.pending) {
+            ownedRuns.delete(owner);
+          }
           cleanup.resolve(outcome);
         },
         (error: unknown) => {
           recordScopeCleanupFailure(owner.cleanupOwners, error);
           cleanupFailure ??= { error };
-          ownedRuns.delete(owner);
+          delete owner.waitForExtinction;
+          if (!owner.pending) {
+            ownedRuns.delete(owner);
+          }
           cleanup.reject(error);
         },
       );
@@ -529,8 +480,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           deliver?.(chunk);
         };
       const rawInput = input.mode === "child" ? input : undefined;
-      // Byte transports can flush decoded text at EOF without fresh activity.
-      // PTYs and Windows Job transports report only text.
       for (const [stream, subscribe, onText, onRaw] of [
         ["stdout", adapter.onStdout, input.onStdout, rawInput?.onStdoutRaw],
         ["stderr", adapter.onStderr, input.onStderr, rawInput?.onStderrRaw],
@@ -538,7 +487,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         subscribe(
           withOutputFence((chunk: string) => {
             if (captureOutput) {
-              captured[stream] = appendCapturedOutput(
+              captured[stream] = appendSupervisorCapturedOutput(
                 captured[stream],
                 chunk,
                 stream,
@@ -576,14 +525,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
             clearTimeout(forceKillTimer);
             forceKillTimer = null;
           }
-          // Root completion closes its terminal record, not ownership of
-          // descendants still retained by the authoritative group or Job.
           adapter.kill("SIGKILL");
           return;
         }
-        // Windows has no catchable SIGTERM equivalent: the adapter implements it
-        // with asynchronous taskkill, so waiting the cleanup grace only delays an
-        // already-expired deadline before the same forced tree termination.
         if (
           reason === "memory-limit" ||
           (process.platform === "win32" && isTimeoutReason(reason))
@@ -600,14 +544,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         forceKillTimer.unref?.();
       };
 
-      if (!external && !cleanupSettled) {
-        stopMemoryWatch = watchChildMemory({
-          pid: adapter.memoryRootPid ?? adapter.pid,
-          limitBytes: input.memoryLimitBytes,
+      const memoryRootPid = adapter.memoryRootPid ?? adapter.pid;
+      if (hostExec && !cleanupSettled && memoryRootPid) {
+        stopMemoryWatch = watchHostExecMemory({
+          pid: memoryRootPid,
           onLimit: () => requestCancel("memory-limit"),
           onDiagnostic: withOutputFence((chunk: string) => {
             if (captureOutput) {
-              captured.stderr = appendCapturedOutput(
+              captured.stderr = appendSupervisorCapturedOutput(
                 captured.stderr,
                 chunk,
                 "stderr",
@@ -620,7 +564,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
 
       const waitPromise = (async (): Promise<RunExit> => {
-        const result = await adapter.wait();
+        const result = await waitForExecRootCompletion(input, adapter, () => forcedReason !== null);
         const terminalReason = forcedReason;
         settleResult(adapter);
 
@@ -642,6 +586,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         }
       });
       void waitPromise.catch(() => undefined);
+
+      const adapterRelease = adapter.release;
+      if (adapterRelease) {
+        owner.release = async () => {
+          const survivors = cleanupSettled || resultSettled ? undefined : await adapterRelease();
+          if (survivors && !resultSettled) {
+            settleResult(adapter);
+          }
+          return survivors;
+        };
+      }
 
       const managedRun: ManagedRun = {
         activity: Object.freeze({
@@ -666,6 +621,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         cancel: (reason = "manual-cancel") => {
           requestCancel(reason);
         },
+        ...(adapterRelease ? { releasesOnRootExit: true as const } : {}),
         detachOutput,
       };
 
@@ -675,15 +631,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       return managedRun;
     } catch (err) {
       settleResult();
-      const runtimeWarning = formatChildRuntimeSpawnWarning(err);
+      const runtimeWarning = await formatChildRuntimeSpawnWarning(err);
       if (runtimeWarning && err instanceof Error) {
-        // Preserve errno/path for callers while returning the operator's recovery action.
         err.message = runtimeWarning;
       }
       if (!runtimeWarning || !staleRuntimeReported) {
         staleRuntimeReported ||= runtimeWarning !== undefined;
-        const { warnProcessSupervisorSpawnFailure } = await loadSupervisorLogRuntime();
-        warnProcessSupervisorSpawnFailure(`spawn failed: runId=${runId} reason=${String(err)}`);
+        const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();
+        warnProcessSupervisorFailure(`spawn failed: runId=${runId} reason=${String(err)}`);
       }
       throw err;
     }
@@ -704,8 +659,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       },
       cleanupOwners: scopeKey ? [...(scopeCleanupOwners.get(scopeKey) ?? [])] : [],
     };
-    // Reserve cancellation before either adapter startup or a replacement
-    // fence, so stopping a run cannot silently leave a late child alive.
+    const finishExecution = beginProcessExecution();
     ownedRuns.add(owner);
 
     const starting = scopeKey
@@ -715,8 +669,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       startingScopes.set(scopeKey, starting);
     }
 
-    // Ordinary runs start together, but replacements fence later arrivals so
-    // delayed cancellation cannot accidentally terminate a newer scoped run.
     const previous = starting
       ? input.replaceExistingScope
         ? Array.from(starting.runs)
@@ -729,6 +681,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         ? Promise.allSettled(previous).then(() => startRun(input, owner))
         : startRun(input, owner);
     owner.pending = pending;
+    const executionSettled = pending.then(async (run) => {
+      if (!run.waitForExtinction || input.cleanupOwnership === "external") {
+        return false;
+      }
+      const outcome = await run.waitForExtinction();
+      return !outcome || outcome.status === "confirmed";
+    });
+    void executionSettled.then(finishExecution, () => finishExecution(false));
     starting?.runs.add(pending);
     if (starting && input.replaceExistingScope) {
       starting.replacement = pending;
@@ -751,28 +711,25 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     return pending;
   };
 
-  const shutdown = (): Promise<void> => {
-    // Publish the admission fence before cancellation can invoke owner callbacks.
-    return (shutdownPromise ??= Promise.resolve().then(async () => {
-      while (ownedRuns.size) {
-        for (const owner of ownedRuns) {
-          owner.cancel("manual-cancel");
-        }
-        // A failed startup owns no live process; only failed owner extinction
-        // must keep the process-wide supervisor fenced for operator recovery.
-        await waitForRuns(null, true);
+  const shutdown = (): Promise<void> =>
+    (shutdownPromise ??= Promise.resolve().then(async () => {
+      for (const owner of ownedRuns) {
+        owner.cancel("manual-cancel");
       }
+      await waitForRuns(null, true);
+      await stopReleasedProcesses();
       if (cleanupFailure) {
-        throw cleanupFailure.error;
+        const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();
+        warnProcessSupervisorFailure(`Earlier cleanup failed: ${String(cleanupFailure.error)}`);
       }
     }));
-  };
 
   return {
     acquireScopeCleanup,
     spawn,
     cancel,
     cancelScope,
+    release,
     shutdown,
   };
 }

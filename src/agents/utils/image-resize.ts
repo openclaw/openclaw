@@ -6,10 +6,6 @@ interface ImageBytes {
   mimeType: string;
 }
 
-type ProcessImageResult =
-  | { ok: true; image: ImageContent; hints: string[] }
-  | { ok: false; message: string };
-
 const INLINE_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
 async function normalizeImageForProvider(
@@ -31,11 +27,10 @@ async function normalizeImageForProvider(
   }
 }
 
-/** Normalize image formats for model input, then enforce inline size limits when enabled. */
 export async function processImage(
   image: ImageBytes,
   options: { autoResizeImages: boolean },
-): Promise<ProcessImageResult> {
+): Promise<{ ok: true; image: ImageContent; hints: string[] } | { ok: false; message: string }> {
   const normalized = await normalizeImageForProvider(image);
   if (!normalized) {
     return {
@@ -71,11 +66,9 @@ export async function processImage(
 
 const MAX_IMAGE_WIDTH = 2000;
 const MAX_IMAGE_HEIGHT = 2000;
-// 4.5MB of base64 payload leaves headroom below Anthropic's 5MB limit.
 const MAX_IMAGE_BASE64_BYTES = 4.5 * 1024 * 1024;
 const JPEG_QUALITY = 80;
 
-/** Returns null when the image processor cannot meet the inline dimensions and payload limit. */
 async function resizeImage(img: ImageBytes): Promise<{ image: ImageBytes; hint?: string } | null> {
   const inputBuffer = img.data;
   const inputBase64Size = 4 * Math.ceil(inputBuffer.byteLength / 3);

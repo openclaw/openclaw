@@ -155,7 +155,6 @@ function fixture(features: string[] = []) {
 }
 
 async function flush() {
-  // Drain the serialized command and postMessage microtasks, without timer polling.
   for (let i = 0; i < 24; i++) {
     await Promise.resolve();
   }
@@ -476,6 +475,21 @@ describe("native conversation contract", () => {
     f.expectMessage(result(false, "second", "navigate-timeout"));
   });
 
+  it("does not prematurely expire a queued command when the wall clock moves forward", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const f = fixture();
+    const gate = createDeferred();
+    f.navigateAndWait.mockReturnValueOnce(gate.promise);
+    f.followNavigation();
+    await f.go("agent:main:first");
+    await vi.advanceTimersByTimeAsync(5_000);
+    f.navigate("agent:main:next", "second");
+    vi.setSystemTime(Date.now() + 60_000);
+    gate.resolve();
+    await flush();
+    f.expectMessage(result(true, "second"));
+  });
+
   it("settles navigation when the host never acknowledges ready", async () => {
     vi.useFakeTimers();
     const f = fixture();
@@ -604,7 +618,8 @@ describe("native conversation contract", () => {
       f.bridge.interceptNavigation(location("/settings"));
       await flush();
       expect(showToast).toHaveBeenCalledWith({
-        message: "Couldn't open that page in the Dashboard",
+        severity: "error",
+        message: "Couldn't open that page",
       });
       expect(f.navigateAndWait).not.toHaveBeenCalled();
       expect(f.data.sessionKey).toBe("agent:main:main");

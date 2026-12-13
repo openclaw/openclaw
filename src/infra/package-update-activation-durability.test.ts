@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectBytesEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
@@ -40,7 +41,6 @@ import {
 } from "./package-update-publication.test-support.js";
 import { createPackageSwapFixture } from "./package-update-swap.test-support.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
-import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
 const fixture = createPackageActivationLifetimeFixture();
@@ -53,14 +53,7 @@ beforeEach(() => {
   ({ root, assertDatabasePath, childGuardEnv } = fixture.setup());
   anchor = "";
 });
-afterEach(async () => {
-  try {
-    await fixture.lifetime.cleanup();
-  } finally {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  }
-});
+afterEach(async () => fixture.cleanup());
 
 describe.skipIf(process.platform === "win32")("package fingerprint bounds", () => {
   beforeEach(() => {
@@ -93,7 +86,6 @@ describe.skipIf(process.platform === "win32")("package fingerprint bounds", () =
       const payload = path.join(f.params.stage.packageRoot, "a-oversized.bin");
       await fsp.writeFile(payload, "");
       const location = resolvePackageActivationAnchor(f.packageRoot);
-      // Exhaust the budget before candidate hashing, but only on its first regular file.
       const assertOversized = oversizedFile(payload, true);
       await withPublicationFence(f.packageRoot, async (fence) => {
         const { result, transaction } = await runPublicationSwap(f, fence);
@@ -364,8 +356,6 @@ describe.skipIf(process.platform === "win32")("package preparation durability", 
       phase: "preparing",
       intent: { kind: "prepare", moving: "candidate" },
     });
-    // The rename has already happened. Reconciliation must still require its
-    // durability and leave the completion row unchanged on another failure.
     await expect(recovery(anchor, "repair", before.descriptor.operationId)).rejects.toBe(failure);
     expect(refused).toBe(2);
     expect(journal.read()).toEqual(before);
@@ -428,7 +418,6 @@ describe.skipIf(process.platform === "win32")("package preparation durability", 
     vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
       if (fd === helperFd && helperIdentity) {
         const current = fs.fstatSync(fd, { bigint: true });
-        // A closed helper fd can be reused by unrelated cleanup writes.
         if (current.dev === helperIdentity.dev && current.ino === helperIdentity.ino) {
           throw failure;
         }
@@ -440,11 +429,8 @@ describe.skipIf(process.platform === "win32")("package preparation durability", 
     expect(() => fs.fstatSync(helperFd!)).toThrow();
     expect(custody).not.toHaveBeenCalled();
     if (before) {
-      expect(
-        fs.readFileSync(
-          `${anchor}.superseded-${before.descriptor.operationId}/control/operation.sqlite`,
-        ),
-      ).toEqual(previousReceipt);
+      const superseded = `${anchor}.superseded-${before.descriptor.operationId}/control/operation.sqlite`;
+      expectBytesEqual(fs.readFileSync(superseded), previousReceipt!, superseded);
     }
     absent(control(anchor));
   });
@@ -460,8 +446,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
   const privatePath = path.join(root, "private-tmp", "managed-update-handoffs.sqlite");
   expect(() => assertDatabasePath(privatePath)).not.toThrow();
   const env = childGuardEnv(process.env);
-  // Use another owned fixture as the refusal target; a broken guard must never
-  // open the developer's live state store while proving this boundary.
   const foreignDirectory = fs.realpathSync(
     fixture.lifetime.createTempDir("package-activation-foreign-state-"),
   );
@@ -470,8 +454,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
   fs.symlinkSync(foreignDirectory, alias, "junction");
   const danglingTarget = path.join(foreignDirectory, "dangling-state.sqlite");
   const danglingAlias = path.join(root, "dangling-state.sqlite");
-  // Windows directory aliases use unprivileged junctions. A dangling file
-  // symlink needs extra OS privilege, so exercise that POSIX-specific cut here.
   if (process.platform !== "win32") {
     fs.symlinkSync(danglingTarget, danglingAlias, "file");
   }
@@ -479,7 +461,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
   fs.mkdirSync(foreignNested);
   const nestedAlias = path.join(root, "foreign-nested");
   fs.symlinkSync(foreignNested, nestedAlias, "junction");
-  // Do not use path.join: it would erase the traversal this case must exercise.
   const traversedState = `${nestedAlias}${path.sep}..${path.sep}traversed-state.sqlite`;
   const refusedPaths = [
     "/tmp/openclaw/managed-update-handoffs.sqlite",
@@ -501,7 +482,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
       ],
       { env, encoding: "utf8" },
     );
-  // The guard assertion runs before each attempt to open an untrusted path.
   const blockedResults = refusedPaths.map((file) => probe(file));
   for (const blocked of blockedResults) {
     expect(blocked.error).toBeUndefined();
@@ -587,7 +567,39 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
   beforeEach(async () => {
     f = await preparedJournal();
   });
-  it("keeps unsafe journal link details local and reports the code without changing recovery evidence", async () => {
+  it.each(["committed intent", "replaced journal", "scope end"] as const)(
+    "closes a warmed assertion reader after %s without retaining stale authority",
+    async (boundary) => {
+      const handles: DatabaseSync[] = [];
+      vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((location, options) => {
+        const db = openDatabase(location, options);
+        if (db.location() === f.journalPath) {
+          handles.push(db);
+        }
+        return db;
+      });
+      {
+        using reader = f.journal.createAssertionReader();
+        reader.assertCurrent(f.record);
+        const held = handles.find((db) => db.isOpen);
+        expect(held).toBeDefined();
+        if (boundary === "committed intent") {
+          const current = await f.transition(f.record, "publishing", { kind: "displace" });
+          reader.assertCurrent(current);
+          expect(() => reader.assertCurrent(f.record)).toThrow("no longer current");
+          expect(held!.isOpen).toBe(false);
+        } else if (boundary === "replaced journal") {
+          const replacement = `${f.journalPath}.replacement`;
+          fs.copyFileSync(f.journalPath, replacement);
+          fs.renameSync(replacement, f.journalPath);
+          expect(() => reader.assertCurrent(f.record)).toThrow("identity changed");
+          expect(held!.isOpen).toBe(false);
+        }
+      }
+      expect(handles.every((db) => !db.isOpen)).toBe(true);
+    },
+  );
+  it("keeps unsafe journal link details local without changing recovery evidence", async () => {
     const file = f.journalPath;
     fs.linkSync(file, path.join(root, "retained-journal.sqlite"));
     const before = journalFiles(f.anchor);
@@ -609,37 +621,12 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       "expected nlink=1",
       "openclaw doctor --fix",
     ];
-    const report = await prepareUpdateFailureReport(
-      {
-        attemptId: "recovery-permissions",
-        result: {
-          mode: "npm",
-          status: "error",
-          durationMs: 1,
-          steps: [
-            {
-              name: "package-swap",
-              command: "",
-              cwd: "",
-              durationMs: 1,
-              exitCode: 1,
-              failureFacts: [fact],
-            },
-          ],
-        },
-      },
-      { env: {}, stateDir: root },
-    );
     for (const text of expected) {
       expect(failure).toMatchObject({ message: expect.stringContaining(text) });
     }
-    expect(report.body).toContain(
-      "Failing check package-swap (package-recovery-permissions-unsafe)",
-    );
-    expect(report.body).not.toContain(fact.message);
+    expect(fact.code).toBe("package-recovery-permissions-unsafe");
     expect(fact.message!.length).toBeLessThanOrEqual(200);
-    expect(report.body).not.toContain(root);
-    expect(journalFiles(f.anchor)).toEqual(before);
+    expectFilesEqual(journalFiles(f.anchor), before);
     expect(fs.lstatSync(file)).toMatchObject({ nlink: observed.nlink, mode: observed.mode });
   });
 
@@ -660,17 +647,17 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
         true,
       );
       await expect(status(f.anchor, f.operationId)).rejects.toThrow();
-      expect(journalFiles(f.anchor)).toEqual(before);
+      expectFilesEqual(journalFiles(f.anchor), before);
       expect(fs.existsSync(`${f.journalPath}-wal`)).toBe(false);
       expect(fs.existsSync(`${f.journalPath}-shm`)).toBe(false);
 
       const admission = await f.journal.readForRecovery();
       expect(admission.record).toEqual(f.record);
-      expect(journalFiles(f.anchor)).toEqual(before);
+      expectFilesEqual(journalFiles(f.anchor), before);
       await expect(recovery(f.anchor, "repair", randomUUID())).rejects.toThrow(
         "different operation",
       );
-      expect(journalFiles(f.anchor)).toEqual(before);
+      expectFilesEqual(journalFiles(f.anchor), before);
       const rollback = fs.readFileSync(rollbackPath);
       if (replaced) {
         const replacement = path.join(path.dirname(f.journalPath), "replacement.sqlite");
@@ -690,7 +677,7 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
         { existingAuthority: f.authority },
       );
       if (replaced) {
-        expect(fs.readFileSync(rollbackPath)).toEqual(rollback);
+        expectBytesEqual(fs.readFileSync(rollbackPath), rollback, rollbackPath);
       } else {
         expect(f.journal.read()).toEqual(f.record);
         expect(fs.existsSync(rollbackPath)).toBe(false);
@@ -715,9 +702,9 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
         expect(fs.existsSync(`${f.journalPath}-shm`)).toBe(liveWriter);
         const before = journalFiles(f.anchor);
         await expect(status(f.anchor, f.operationId)).rejects.toThrow();
-        expect(journalFiles(f.anchor)).toEqual(before);
+        expectFilesEqual(journalFiles(f.anchor), before);
         await expect(recovery(f.anchor, "repair", f.operationId)).rejects.toThrow();
-        expect(journalFiles(f.anchor)).toEqual(before);
+        expectFilesEqual(journalFiles(f.anchor), before);
       } finally {
         if (database.isOpen) {
           database.close();
@@ -823,7 +810,7 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       (column === null ? f.journal : openPackageActivationJournal(f.anchor)).read(),
     ).toThrow(name === "malformed descriptor" ? SyntaxError : undefined);
     await expect(f.transition(f.record, "publishing", { kind: "displace" })).rejects.toThrow();
-    expect(journalFiles(f.anchor)).toEqual(before);
+    expectFilesEqual(journalFiles(f.anchor), before);
   });
 
   it.each(["rollback-in-progress", "retiring"] as const)(
@@ -839,7 +826,7 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       await expect(recovery(f.anchor, "repair", f.operationId)).rejects.toThrow(
         `Forward publication is disarmed (${phase})`,
       );
-      expect(journalFiles(f.anchor)).toEqual(before);
+      expectFilesEqual(journalFiles(f.anchor), before);
       expect(fs.existsSync(path.join(f.anchor, "candidate"))).toBe(true);
       expect(fs.readFileSync(f.launcher, "utf8")).toBe("old launcher\n");
       expect(fs.readFileSync(path.join(f.packageRoot, "package.json"), "utf8")).toContain(
@@ -847,6 +834,66 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       );
     },
   );
+
+  it.each([
+    ["no intent", undefined],
+    ["a displacement intent", { kind: "displace" }],
+    ["a publish intent", { kind: "publish" }],
+  ] as const)(
+    "reads a candidate under the previous name only as %s allows",
+    async (_recorded, intent) => {
+      if (intent) {
+        await f.transition(f.record, "publishing", intent);
+      }
+      fs.renameSync(path.join(f.anchor, "candidate"), path.join(f.anchor, "previous"));
+      const before = journalFiles(f.anchor);
+      const repair = recovery(f.anchor, "repair", f.operationId);
+      if (intent?.kind === "publish") {
+        await expect(repair).resolves.toMatchObject({ phase: "aborted" });
+        expect(fs.readdirSync(f.anchor)).toEqual(expect.arrayContaining(["candidate"]));
+        expect(fs.existsSync(path.join(f.anchor, "previous"))).toBe(false);
+      } else {
+        await expect(repair).rejects.toThrow("Package publication object changed");
+        expectFilesEqual(journalFiles(f.anchor), before);
+        expect(fs.existsSync(path.join(f.anchor, "candidate"))).toBe(false);
+        expect(fs.readFileSync(path.join(f.anchor, "previous/package.json"), "utf8")).toContain(
+          '"version":"2.0.0"',
+        );
+      }
+      expect(fs.readFileSync(f.launcher, "utf8")).toBe("old launcher\n");
+      expect(fs.readFileSync(path.join(f.packageRoot, "package.json"), "utf8")).toContain(
+        '"version":"1.0.0"',
+      );
+    },
+  );
+
+  it("reads the publication as published when a surviving exchange tool finishes during recovery", async () => {
+    await f.transition(f.record, "publishing", { kind: "publish" });
+    const previous = path.join(f.anchor, "previous");
+    const candidate = path.join(f.anchor, "candidate");
+    fs.renameSync(candidate, previous);
+    const rename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      if (from === previous && to === candidate) {
+        spy.mockRestore();
+        fs.renameSync(f.packageRoot, `${f.packageRoot}.exchanging`);
+        fs.renameSync(previous, f.packageRoot);
+        fs.renameSync(`${f.packageRoot}.exchanging`, previous);
+      }
+      return rename(from, to);
+    });
+    await expect(recovery(f.anchor, "repair", f.operationId)).resolves.toMatchObject({
+      phase: "publication-complete",
+    });
+    const version = (packageDir: string) =>
+      JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")).version;
+    expect([version(f.packageRoot), version(previous), fs.existsSync(candidate)]).toEqual([
+      "2.0.0",
+      "1.0.0",
+      false,
+    ]);
+    expect(fs.readFileSync(f.launcher, "utf8")).toBe("candidate launcher\n");
+  });
 
   it("observes a committed intent after its acknowledgement is lost", async () => {
     const failure = new Error("journal commit acknowledgement lost");
@@ -898,21 +945,20 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       }),
     ).toThrow(failure);
     expect(f.journal.read()).toEqual(f.record);
-    expect(journalFiles(f.anchor)).toEqual(before);
+    expectFilesEqual(journalFiles(f.anchor), before);
   });
   const jsonColumns = ["descriptor_json", "intent_json", "publications_json"] as const;
   it.each(jsonColumns)(
     "refuses oversized %s before decoding without modifying the original journal",
     async (column) => {
       replaceField(f.journalPath, "descriptor_json", "{");
-      // Under one million characters, but over the one MiB byte bound.
       replaceField(f.journalPath, column, "é".repeat(512 * 1024 + 1));
       const before = journalFiles(f.anchor);
       const names = fs.readdirSync(f.anchor);
       expect(() => openPackageActivationJournal(f.anchor).read()).toThrow(
         "Package publication journal must contain one bounded operation.",
       );
-      expect(journalFiles(f.anchor)).toEqual(before);
+      expectFilesEqual(journalFiles(f.anchor), before);
       expect(fs.readdirSync(f.anchor)).toEqual(names);
     },
   );

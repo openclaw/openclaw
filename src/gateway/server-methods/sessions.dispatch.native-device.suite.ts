@@ -84,7 +84,6 @@ export function registerNativeDeviceDispatchTests({
         ensureNodeWorkerBundle,
       });
       const previousRegistry = getActivePluginRegistry();
-      // Core device placement must not require a fabricated plugin owner/manifest.
       setActivePluginRegistry(createEmptyPluginRegistry(), "named-native-device", "default");
       try {
         useDeviceSession();
@@ -104,8 +103,6 @@ export function registerNativeDeviceDispatchTests({
         getDispatchTestMocks().resolveTarget.mockImplementation(
           resolveGatewaySessionStoreTargetInWorker,
         );
-        // Exercise RPC admission and the real profile/provider lifecycle; workspace sync
-        // and placement activation remain the existing dispatch fixture boundary.
         const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(
           async (request, _onTransition, authorize) => {
             authorize?.();
@@ -184,7 +181,8 @@ export function registerNativeDeviceDispatchTests({
           undefined,
           expect.objectContaining({
             code: ErrorCodes.FORBIDDEN,
-            details: expect.objectContaining({ missingScope: "operator.admin" }),
+            message:
+              "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it.",
           }),
         );
         expect(dispatch).not.toHaveBeenCalled();
@@ -248,7 +246,7 @@ export function registerNativeDeviceDispatchTests({
         },
       }),
       expect.any(Function),
-      undefined,
+      expect.any(Function),
       undefined,
     );
     expect(respond).toHaveBeenCalledWith(

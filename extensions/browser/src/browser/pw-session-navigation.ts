@@ -1,7 +1,7 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { Page, Request, Response, Route } from "playwright-core";
+import type { Page, Response } from "playwright-core";
 import {
   assertBrowserNavigationAllowed,
   assertBrowserNavigationRedirectChainAllowed,
@@ -16,45 +16,17 @@ import {
   markTargetBlocked,
   pageTargetInfo,
 } from "./pw-session-connection.js";
-import { installNavigationAuthorityFence } from "./pw-session-navigation-fence.js";
-import { isConnectionScopedPage } from "./pw-session-page-target.js";
+import {
+  installNavigationAuthorityFence,
+  type NavigationDocumentRoute as Route,
+  type NavigationDocumentRequest as Request,
+} from "./pw-session-navigation-fence.js";
+import { pageCloseClosesConnection } from "./pw-session-page-target.js";
 
-type BrowserDocumentNavigationRequestKind = "top-level" | "subframe";
-
-/** Classify requests that can navigate the selected page or one of its frames. */
-function classifyBrowserDocumentNavigationRequest(
-  page: Page,
-  request: Request,
-): BrowserDocumentNavigationRequestKind | null {
-  let kind: BrowserDocumentNavigationRequestKind;
-  let frameResolutionFailed = false;
-  try {
-    kind = request.frame() === page.mainFrame() ? "top-level" : "subframe";
-  } catch {
-    // Preserve the navigate-owner fail-closed contract during renderer churn:
-    // an unresolved document request may be the selected main frame.
-    kind = "top-level";
-    frameResolutionFailed = true;
-  }
-
-  if (request.isNavigationRequest() || request.resourceType() === "document") {
-    return kind;
-  }
-  // Match the previous two-step classifier: known non-doc requests fall
-  // through, while an unresolved frame remains guarded as a subframe.
-  return frameResolutionFailed ? "subframe" : null;
-}
-
-/** Return true when an error is a browser navigation policy denial. */
 export function isPolicyDenyNavigationError(err: unknown): boolean {
   return err instanceof SsrFBlockedError || err instanceof InvalidBrowserNavigationUrlError;
 }
 
-// Mark a page (and its CDP target id when resolvable) as blocked so subsequent
-// OpenClaw operations short-circuit instead of re-running the SSRF check on a
-// page we have already proven is non-compliant. This is a pure bookkeeping
-// step; it does NOT close the tab. Read-only paths can call this safely on a
-// user-owned tab without losing the user's content.
 export async function quarantineBlockedNavigationTarget(opts: {
   cdpUrl: string;
   page: Page;
@@ -69,19 +41,13 @@ export async function quarantineBlockedNavigationTarget(opts: {
   }
 }
 
-// Quarantine and close a tab that OpenClaw itself navigated to a blocked URL.
-// Only callers that own the navigation lifecycle (gotoPageWithNavigationGuard
-// and the navigate-style entry points that wrap it) may invoke this — closing
-// a tab is a destructive action that must not happen on user-owned tabs from
-// read-only operations like snapshot/screenshot/interactions.
-/** Quarantine and close a tab that OpenClaw navigated to a blocked URL. */
 export async function closeBlockedNavigationTarget(opts: {
   cdpUrl: string;
   page: Page;
   targetId?: string;
 }): Promise<void> {
   await quarantineBlockedNavigationTarget(opts);
-  if (isConnectionScopedPage(opts.page)) {
+  if (pageCloseClosesConnection(opts.page)) {
     const browser = opts.page.context().browser();
     if (browser) {
       await closeConnectionScopedPageBrowser(opts.cdpUrl, browser);
@@ -91,9 +57,6 @@ export async function closeBlockedNavigationTarget(opts: {
   }
 }
 
-// On policy denial: quarantines and rethrows (never closes).
-// Navigate-style callers catch the rethrow and close via closeBlockedNavigationTarget.
-/** Validate a completed page navigation and quarantine policy-denied targets. */
 export async function assertPageNavigationCompletedSafely(
   opts: {
     cdpUrl: string;
@@ -106,6 +69,7 @@ export async function assertPageNavigationCompletedSafely(
   const navigationPolicy = withBrowserNavigationPolicy(opts.ssrfPolicy, {
     browserProxyMode: opts.browserProxyMode,
     assertNavigationCurrent: opts.assertNavigationCurrent,
+    allowOperatorPages: opts.allowOperatorPages,
   });
   const policySignal = opts.signal ? { signal: opts.signal } : {};
   try {
@@ -143,29 +107,10 @@ async function resumeRouteSafely(route: Route, method: "continue" | "fallback"):
 
 const sourcePreservedPolicyDenials = new WeakSet<object>();
 
-async function removePageNavigationRequestGuard(
-  page: Page,
-  handler: (route: Route, request: Request) => Promise<void>,
-): Promise<unknown> {
-  try {
-    await page.unroute("**", handler);
-  } catch (err) {
-    // A closed page owns no remaining route. Preserve close-triggering actions,
-    // but surface cleanup failures while the page is still usable.
-    if (page.isClosed()) {
-      return undefined;
-    }
-    return err;
-  }
-  return undefined;
-}
-
-/** Return true when policy denial left the selected page on its source document. */
 export function wasBrowserNavigationSourcePreservedAfterPolicyDenial(err: unknown): boolean {
   return typeof err === "object" && err !== null && sourcePreservedPolicyDenials.has(err);
 }
 
-/** Run one selected-page action while guarding document requests. */
 export async function withPageNavigationRequestGuard<T>(
   opts: {
     action: (baselineUrl: string) => Promise<T>;
@@ -182,6 +127,7 @@ export async function withPageNavigationRequestGuard<T>(
   const navigationPolicy = withBrowserNavigationPolicy(opts.ssrfPolicy, {
     browserProxyMode: opts.browserProxyMode,
     assertNavigationCurrent: opts.assertNavigationCurrent,
+    standingSsrfPolicy: opts.standingSsrfPolicy,
   });
   if (
     !navigationPolicy.ssrfPolicy &&
@@ -217,9 +163,7 @@ export async function withPageNavigationRequestGuard<T>(
   ) => {
     try {
       opts.onPolicyDenied?.(event);
-    } catch {
-      // Notification only exposes state already owned by this guard.
-    }
+    } catch {}
   };
   const updateSourcePreservation = (notify = true) => {
     if (typeof firstGuardError !== "object" || firstGuardError === null) {
@@ -265,15 +209,12 @@ export async function withPageNavigationRequestGuard<T>(
       deniedDocumentCount += 1;
       pendingDeniedDocumentCount += 1;
       try {
-        // A synthetic 204 stops the document load while Chromium keeps the
-        // selected page's current document. route.abort() commits an error page.
-        await route.fulfill({ status: 204, body: "" });
+        await route.preserve();
         pendingDeniedDocumentCount -= 1;
         updateSourcePreservation();
         return;
       } catch {
         pendingDeniedDocumentCount -= 1;
-        // Abort still stops the document load, but the source may no longer be usable.
       }
     }
     if (preserveDocument) {
@@ -283,7 +224,7 @@ export async function withPageNavigationRequestGuard<T>(
     await route.abort().catch(() => {});
   };
   const handleRoute = async (route: Route, request: Request) => {
-    const preserveDocument = Boolean(classifyBrowserDocumentNavigationRequest(opts.page, request));
+    const preserveDocument = true;
     if (preserveDocument) {
       const policyCheck = assertBrowserNavigationAllowed({
         url: request.url(),
@@ -292,9 +233,7 @@ export async function withPageNavigationRequestGuard<T>(
       });
       try {
         opts.onPolicyCheckStarted?.(policyCheck);
-      } catch {
-        // Observation cannot change the policy decision owned by this guard.
-      }
+      } catch {}
       try {
         await policyCheck;
       } catch (err) {
@@ -322,16 +261,7 @@ export async function withPageNavigationRequestGuard<T>(
     return operation;
   };
 
-  try {
-    await opts.page.route("**", handler);
-  } catch (err) {
-    // Playwright can register the client handler before browser-side setup
-    // rejects, so roll back that exact handler even on setup failure.
-    await removePageNavigationRequestGuard(opts.page, handler);
-    throw err;
-  }
-
-  let removeAuthorityFence: (() => Promise<unknown>) | undefined;
+  let removeAuthorityFence: Awaited<ReturnType<typeof installNavigationAuthorityFence>> | undefined;
   let result: T | undefined;
   let actionFailed = false;
   let actionError: unknown;
@@ -345,6 +275,7 @@ export async function withPageNavigationRequestGuard<T>(
         unpreservedDocumentCount += 1;
         updateSourcePreservation();
       },
+      handler,
     );
     let baselineUrl = opts.page.url();
     await assertBrowserNavigationResultAllowed({
@@ -354,8 +285,6 @@ export async function withPageNavigationRequestGuard<T>(
     });
     const latestUrl = opts.page.url();
     if (latestUrl !== baselineUrl) {
-      // The route is already installed, so any later document request remains
-      // intercepted. Revalidate the one URL that could commit during preflight.
       await assertBrowserNavigationResultAllowed({
         url: latestUrl,
         ...navigationPolicy,
@@ -369,8 +298,6 @@ export async function withPageNavigationRequestGuard<T>(
     actionFailed = true;
     actionError = err;
     if (isPolicyDenyNavigationError(err)) {
-      // Preflight/postflight policy errors describe committed or otherwise
-      // unpreserved state. Notify before cleanup can stall on active routes.
       recordGuardError(err);
       notifyPolicyDeniedDetected();
       unpreservedDocumentCount += 1;
@@ -378,18 +305,15 @@ export async function withPageNavigationRequestGuard<T>(
     }
   }
 
-  // The independent fence retains active redirect chains while Page routes drain.
-  const routeCleanupError = await removePageNavigationRequestGuard(opts.page, handler);
   while (inFlight.size > 0) {
     await Promise.allSettled(inFlight);
   }
-  const authorityCleanupError = await removeAuthorityFence?.();
-  const cleanupError = routeCleanupError ?? authorityCleanupError;
+  const authorityCleanupError = await removeAuthorityFence?.({
+    stopLoading: actionFailed || hasGuardError || opts.signal?.aborted,
+  });
+  const cleanupError = authorityCleanupError;
 
-  // Request-policy denial wins over locator/action/cleanup errors. Only 204
-  // responses prove that every denied document was intercepted and source-preserved.
   if (hasGuardError) {
-    // Failed fulfillments and action-policy failures already mark the source unpreserved.
     updateSourcePreservation(false);
     throw toErrorObject(firstGuardError, "Non-Error thrown");
   }
@@ -402,7 +326,6 @@ export async function withPageNavigationRequestGuard<T>(
   return result as T;
 }
 
-/** Navigate a page while guarding requested URL and redirect chain. */
 export async function gotoPageWithNavigationGuard(
   opts: {
     cdpUrl: string;
@@ -417,6 +340,8 @@ export async function gotoPageWithNavigationGuard(
   const navigationPolicy = withBrowserNavigationPolicy(opts.ssrfPolicy, {
     browserProxyMode: opts.browserProxyMode,
     assertNavigationCurrent: opts.assertNavigationCurrent,
+    standingSsrfPolicy: opts.standingSsrfPolicy,
+    allowOperatorPages: opts.allowOperatorPages,
   });
   let blockedError: unknown = null;
 
@@ -425,7 +350,7 @@ export async function gotoPageWithNavigationGuard(
       await route.abort().catch(() => {});
       return;
     }
-    const requestKind = classifyBrowserDocumentNavigationRequest(opts.page, request);
+    const requestKind = request.isTopLevel() ? "top-level" : "subframe";
     try {
       if (requestKind) {
         await assertBrowserNavigationAllowed({
@@ -452,15 +377,7 @@ export async function gotoPageWithNavigationGuard(
     await resumeRouteSafely(route, "continue");
   };
 
-  try {
-    await opts.page.route("**", handler);
-  } catch (err) {
-    // Playwright registers the client route before browser-side setup can fail.
-    // Remove this exact handler without replacing the original setup error.
-    await removePageNavigationRequestGuard(opts.page, handler);
-    throw err;
-  }
-  let removeAuthorityFence: (() => Promise<unknown>) | undefined;
+  let removeAuthorityFence: Awaited<ReturnType<typeof installNavigationAuthorityFence>> | undefined;
   let response: Response | null = null;
   let navigationFailed = false;
   let navigationError: unknown;
@@ -471,8 +388,8 @@ export async function gotoPageWithNavigationGuard(
       (error) => {
         blockedError ??= error;
       },
+      handler,
     );
-    // Synchronous authority must not yield between its final fence and navigation.
     const assertion = opts.assertPageCurrent?.();
     if (assertion) {
       await assertion;
@@ -484,9 +401,8 @@ export async function gotoPageWithNavigationGuard(
     navigationError = err;
   }
 
-  const authorityCleanupError = await removeAuthorityFence?.();
-  const cleanupError =
-    (await removePageNavigationRequestGuard(opts.page, handler)) ?? authorityCleanupError;
+  const authorityCleanupError = await removeAuthorityFence?.({ stopLoading: navigationFailed });
+  const cleanupError = authorityCleanupError;
   if (blockedError) {
     if (isPolicyDenyNavigationError(blockedError)) {
       await closeBlockedNavigationTarget({
@@ -497,8 +413,6 @@ export async function gotoPageWithNavigationGuard(
     }
     throw toErrorObject(blockedError, "Non-Error thrown");
   }
-  // A live-page cleanup failure is observable, but the original navigation
-  // error owns the result and must not lose its precedence.
   if (navigationFailed) {
     throw navigationError;
   }

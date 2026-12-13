@@ -532,13 +532,12 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
       }
       return result;
     });
-    const authMethod: ProviderAuthMethod = {
+    resolveMethod.mockResolvedValue({
       id: "token",
       label: "Synthetic token",
       kind: "token",
       run: async () => ({ profiles: [] }),
-    };
-    resolveMethod.mockResolvedValue(authMethod);
+    } satisfies ProviderAuthMethod);
     vi.spyOn(providerAuth, "runProviderPluginAuthMethodUnpersisted").mockResolvedValue({
       profiles: [{ profileId: "ignored-shared-id", credential }],
     });
@@ -560,9 +559,7 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
         provider: "synthetic",
         method: "token",
       });
-      if (!isRecord(started) || typeof started.connectId !== "string") {
-        throw new Error("personal account sign-in did not start");
-      }
+      assert(isRecord(started) && typeof started.connectId === "string");
       await settlement.checkpoint(
         committed.promise,
         "Personal account sign-in settled before committing",
@@ -576,13 +573,11 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
         "Personal account sign-in settled without publishing a connected account",
       );
       const connected = await rpc("users.authConnect.status", { connectId: started.connectId });
-      if (
-        !isRecord(connected) ||
-        connected.status !== "connected" ||
-        typeof connected.authProfileId !== "string"
-      ) {
-        throw new Error("personal account did not connect");
-      }
+      assert(
+        isRecord(connected) &&
+          connected.status === "connected" &&
+          typeof connected.authProfileId === "string",
+      );
       const { authProfileId } = connected;
       const link = { provider: "synthetic", authProfileId };
       expect(connected.links).toMatchObject([link]);
@@ -654,7 +649,6 @@ it.each(["transaction", "commit"] as const)(
           profileId: owner,
           authProfileId: first.authProfileId,
         });
-        // The real RPC mapper recognizes the authority error after worker transport.
         expect(respond).toHaveBeenCalledWith(
           false,
           undefined,
@@ -714,7 +708,6 @@ it.each(["credential", "selection"] as const)(
         matchesCredential(current) {
           expect(current).toEqual(credential);
           order.push("compare");
-          // A real competing commit here also proves the provider callback does not hold BEGIN.
           if (race === "credential") {
             updateUserModelAuthProfile(first.authProfileId, (profile) => {
               profile.credential = { ...credential, token: "synthetic-concurrent-refresh" };

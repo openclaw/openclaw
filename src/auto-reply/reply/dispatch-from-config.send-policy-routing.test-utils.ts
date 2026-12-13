@@ -1,4 +1,3 @@
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import {
@@ -26,6 +25,7 @@ import {
   globalBeforeAll0,
   describe2BeforeEach0,
   requireBlockReplyHandler,
+  createMessageToolOnlyDispatchArgs,
 } from "./dispatch-from-config.test-support.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
@@ -566,15 +566,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     );
     const ctx = buildTestCtx({ SessionKey: "test:session" });
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(ctx, dispatcher, replyResolver),
+    );
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(result.queuedFinal).toBe(false);
@@ -941,9 +935,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       providerOverride: "anthropic",
       modelOverride: "claude-sonnet-4.6",
     };
-    // Scope the parent-key override to this test; the describe's beforeEach does
-    // not reset loadSessionStoreEntry, so leaving it in place would resolve a
-    // stale "parent" sessionId for a sibling reusing this session key.
     const defaultLoadSessionStoreEntry = () => sessionStoreMocks.currentEntry;
     sessionStoreMocks.loadSessionStoreEntry.mockImplementation(((params: unknown) =>
       (params as { sessionKey?: string }).sessionKey === parentSessionKey
@@ -1093,4 +1084,3 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

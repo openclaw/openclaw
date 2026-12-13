@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -137,7 +137,6 @@ it.each(
         expect(getChatSessionProjection(state).entries.some((entry) => entry.pending)).toBe(false);
       }
     } finally {
-      // The Gateway refuses A's held history after its selected session changes.
       initialHistory.reject(
         new GatewayRequestError({ code: "UNAVAILABLE", message: "session changed while reading" }),
       );

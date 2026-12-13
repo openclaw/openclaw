@@ -1,4 +1,3 @@
-// Owns the published index state and the isolated lifetime of shadow reindex work.
 import type { DatabaseSync } from "node:sqlite";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
@@ -54,6 +53,7 @@ import type { loadMemorySourceFileState } from "./manager-source-state.js";
 
 type PublicationScope = Pick<SqliteWorkerStore<MemoryPublicationOperations>, "execute">;
 type CachePruneInput = MemoryPublicationOperations["cache.prune"]["input"];
+type CacheRetireInput = MemoryPublicationOperations["cache.retire"]["input"];
 const log = createSubsystemLogger("memory");
 type PublicationWorker = {
   store: Pick<
@@ -145,7 +145,6 @@ export class MemoryIndexDatabase {
       }
       return database;
     } catch (error) {
-      // Failed worker cleanup retains its own borrow with the agent lifecycle.
       try {
         await initialized?.worker.close();
       } finally {
@@ -208,6 +207,7 @@ export class MemoryIndexDatabase {
     invalidatedSources: [],
     hasVectorTable: false,
     vectorState: { state: "empty" },
+    embeddingRefusal: null,
   };
   searchSchema: MemoryPublicationSchema = { fts: null, paths: null, vector: null };
   vectorDegradedWriteWarningShown = false;
@@ -233,11 +233,9 @@ export class MemoryIndexDatabase {
   }
 
   get supportsReindexSuspension(): boolean {
-    // PostgreSQL's TEMP stage cannot outlive its pooled connection lease.
     return this.admission?.engine !== "postgres";
   }
 
-  /** Released synchronous status compatibility; runtime callers use worker reads. */
   get db(): DatabaseSync {
     if (!this.isOpen) {
       throw new Error("Memory database owner is closed");
@@ -323,8 +321,6 @@ export class MemoryIndexDatabase {
       queues: this.privateQueues,
       storePath: this.shadow?.path ?? "memory-index",
       label: "private memory index access",
-      // A Worker callback may inherit ALS, but it does not own a native write
-      // permit. It must queue until the actual Worker operation settles.
       reentrant: options.reentrant === true && !this.nativeWriterActive,
       fn: async () => {
         if (!this.isOpen) {
@@ -432,8 +428,6 @@ export class MemoryIndexDatabase {
       }
       return this.bindShadowWorker(store);
     })().catch((error: unknown) => {
-      // Open failure has already drained its native owner, or retained failed
-      // cleanup with the agent lifecycle. It must not poison future attempts.
       this.publicationWorker = undefined;
       throw error;
     });
@@ -479,7 +473,7 @@ export class MemoryIndexDatabase {
         const worker = await this.getPublicationWorker();
         return await operation(worker.store);
       } catch (error) {
-        const [cleanup] = await Promise.allSettled([this.closePublicationWorker()]);
+        const [cleanup] = await Promise.allSettled([this.retirePublicationWorker()]);
         if (cleanup.status === "rejected") {
           throw new AggregateError(
             [error, cleanup.reason],
@@ -490,9 +484,7 @@ export class MemoryIndexDatabase {
         throw error;
       }
     };
-    return this.isShadow
-      ? this.withPrivateAccess(run, { nativeWriter: true, reentrant: true })
-      : run();
+    return this.withPrivateAccess(run, { nativeWriter: true, reentrant: true });
   }
 
   private runPublication<T>(
@@ -582,6 +574,14 @@ export class MemoryIndexDatabase {
       this.executePublication({ type: "cache.prune", input }, assertCurrent),
     );
     return pruned ?? false;
+  }
+
+  async retireEmbeddingCache(input: CacheRetireInput, assertCurrent: () => void) {
+    assertCurrent();
+    const next = await this.settlePublication(() =>
+      this.executePublication({ type: "cache.retire", input }, assertCurrent),
+    );
+    return next ?? null;
   }
 
   async mutateEmbeddingCache(
@@ -697,10 +697,19 @@ export class MemoryIndexDatabase {
     );
   }
 
-  async closePublicationWorker(): Promise<void> {
+  private async retirePublicationWorker(): Promise<void> {
     const worker = await this.publicationWorker;
     await worker?.store.close();
     this.publicationWorker = undefined;
+  }
+
+  closePublicationWorker(): Promise<void> {
+    return runQueuedStoreWrite({
+      queues: this.privateQueues,
+      storePath: this.shadow?.path ?? "memory-index",
+      label: "memory publication worker retirement",
+      fn: () => this.retirePublicationWorker(),
+    });
   }
 
   async withPublicationGeneration(run: () => Promise<void>): Promise<void> {
@@ -720,8 +729,6 @@ export class MemoryIndexDatabase {
     this.shadowClose ??= (async () => {
       await this.drainPrivateAccess();
       await this.closePublicationWorker();
-      // Each accepted pool task has closed its native database or joined Worker
-      // termination before its promise releases this private admission.
       this.release();
       this.shadowReleased = true;
     })().catch((error: unknown) => {

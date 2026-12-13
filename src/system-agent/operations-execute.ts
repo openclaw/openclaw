@@ -28,7 +28,6 @@ import {
   type ExecuteOptions,
 } from "./operations-execution-helpers.js";
 import type { SystemAgentOperation, SystemAgentOperationResult } from "./operations-parse.js";
-import { validateSystemAgentPluginInstallSpec } from "./plugin-install-spec.js";
 
 const INTERACTIVE_SETUP_GUIDANCE = {
   "skills-setup": [
@@ -53,8 +52,6 @@ const INTERACTIVE_SETUP_GUIDANCE = {
   ],
 };
 
-// Plugin CLI commands also serve terminals; this operation boundary owns the
-// smaller model budget across every write, without changing human CLI output.
 function boundedPluginReadRuntime(runtime: RuntimeEnv): RuntimeEnv {
   let remaining = CONFIG_GET_OUTPUT_MAX_CHARS;
   const write = (sink: RuntimeEnv["log"], args: unknown[]) => {
@@ -77,7 +74,6 @@ function boundedPluginReadRuntime(runtime: RuntimeEnv): RuntimeEnv {
   };
 }
 
-/** Execute a parsed OpenClaw operation after applying approval gates and audit logging. */
 export async function executeSystemAgentOperation(
   operation: SystemAgentOperation,
   runtime: RuntimeEnv,
@@ -88,6 +84,11 @@ export async function executeSystemAgentOperation(
     run: Parameters<typeof applyPersistentOperation>[0]["run"],
   ) => applyPersistentOperation({ auditOperation, operation, runtime, opts, run });
   switch (operation.kind) {
+    case "template-review":
+    case "template-install": {
+      const { executeSystemAgentTemplateOperation } = await import("./template-operations.js");
+      return await executeSystemAgentTemplateOperation(operation, runtime, opts);
+    }
     case "none":
       runtime.log(operation.message);
       return { applied: false, exitsInteractive: operation.message.includes("Bye.") };
@@ -163,7 +164,6 @@ export async function executeSystemAgentOperation(
         return { applied: false };
       }
       const cfg = snapshot.sourceConfig;
-      // Redact before selecting a subtree so wildcard channel/plugin hints retain full paths.
       const lookup = readConfigValueAtPath(
         redactSystemAgentConfig(cfg, { config: cfg, valid: snapshot.valid }),
         operation.path,
@@ -235,9 +235,6 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "channel-list": {
-      // Use the same discovery as channel setup (bundled plugins + trusted
-      // catalog), so the listing matches what `connect <channel>` can configure
-      // even before any plugin registry is active.
       const { resolved } = await resolveChannelSetupState();
       const entries = resolved.entries.toSorted((a, b) => a.id.localeCompare(b.id));
       runtime.log(
@@ -283,9 +280,6 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "channel-setup":
-      // Channel setup is a multi-step wizard; only interactive OpenClaw (TUI
-      // chat bridge or the gateway chat) can host it. One-shot mode points at
-      // the guided paths.
       runtime.log(
         [
           `Connecting ${operation.channel} needs an interactive session.`,
@@ -365,29 +359,8 @@ export async function executeSystemAgentOperation(
         },
       );
     case "plugin-install": {
-      // Reject an untrusted plugin source before proposing or installing it, not
-      // only on the approved apply — a formatted "plan" must never surface an
-      // arbitrary npm/url/file spec that bypassed the ClawHub trust boundary.
-      const validationError = validateSystemAgentPluginInstallSpec(operation.spec);
-      if (validationError) {
-        throw new Error(validationError);
-      }
-      const { runPluginInstallCommand } = await import("../cli/plugins-install-command.js");
-      return await apply("plugin.install", async (ctx) => {
-        await ctx.commit(() =>
-          runPluginInstallCommand({
-            raw: operation.spec,
-            opts: {},
-            runtime: createNoExitRuntime(ctx.runtime),
-            allowInstallPolicyWarningPrompt: false,
-            applyRuntime: ctx.deps?.applyPluginRuntime,
-            ...(ctx.assertPersistentApply
-              ? { beforePersistentApply: ctx.assertPersistentApply }
-              : {}),
-          }),
-        );
-        return { summary: `Installed plugin ${operation.spec}`, details: { spec: operation.spec } };
-      });
+      const { executeSystemAgentPluginInstall } = await import("./plugin-install.js");
+      return await executeSystemAgentPluginInstall(operation, runtime, opts);
     }
     case "plugin-activate-artifact": {
       const { executePluginArtifactActivation } = await import("./plugin-artifact.js");
@@ -404,9 +377,6 @@ export async function executeSystemAgentOperation(
       }
       const result = await apply("plugin.uninstall", async (ctx) => {
         const { runPluginUninstallCommand } = await import("../cli/plugins-uninstall-command.js");
-        // A concurrent config write can retarget the default route between
-        // the pre-approval check and this commit; re-verify before the
-        // command's asynchronous preparation starts.
         if (await isPluginBackingDefaultInferenceRoute(operation.pluginId)) {
           throw new Error(
             `Uninstall aborted: ${operation.pluginId} now backs the active inference route. Removing it has to happen with OpenClaw stopped: run \`openclaw plugins uninstall ${operation.pluginId}\` on the machine running it.`,
@@ -603,8 +573,6 @@ export async function executeSystemAgentOperation(
       }
       const session = agentId ? buildAgentMainSessionKey({ agentId }) : undefined;
       const { runTui } = await import("../tui/tui.js");
-      // A reachable Gateway owns the state lock, so embedded mode would fail during hatch.
-      // Keep embedded mode only as the no-Gateway fallback for standalone sessions.
       const useEmbeddedTui = !overview.gateway.reachable;
       const result = await runTui({
         local: useEmbeddedTui,

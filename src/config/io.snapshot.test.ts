@@ -182,7 +182,7 @@ it.each([
   {
     mode: "full",
     config: { skills: { workshop: { approvalPolicy: "pending" } } },
-    issue: { path: "skills.workshop", message: expect.stringContaining("approvalPolicy") },
+    issue: { path: "skills", message: expect.stringContaining("workshop") },
     legacy: "skills.workshop.approvalPolicy",
     spy: () => vi.spyOn(doctorLegacy, "findDoctorLegacyConfigIssues"),
   },
@@ -220,7 +220,7 @@ it("keeps best-effort core-only materialization independent of plugin metadata",
     configDiagnostics: null,
     config: {
       models: { providers: { "fixture-external": { baseUrl: provider.baseUrl } } },
-      agents: { defaults: { compaction: { mode: "safeguard" } } },
+      messages: { ackReactionScope: "group-mentions" },
     },
   });
   expect(discovery.mock.calls.length).toBe(0);

@@ -83,8 +83,6 @@ export function createCodexAttemptServerRequestController(
       refreshStopping = true;
       state.pendingTerminalDynamicToolRelease = undefined;
       turnRuntime.steeringQueueRef.current?.cancel();
-      // Replies resume the old model. Persist every admitted result before stopping;
-      // Codex's interrupt completion does not depend on receiving these replies.
       void turnRuntime
         .interruptTurn(turnId, { locallyCompleted: true })
         .then(async (confirmed) => {
@@ -201,11 +199,13 @@ export function createCodexAttemptServerRequestController(
         name: call.tool,
         arguments: call.arguments,
       });
+      const hideFromChannelProgress = toolBridge.hideFromChannelProgressForTool(call.tool);
       projector?.recordDynamicToolCall({
         callId: call.callId,
         namespace: call.namespace,
         tool: call.tool,
         arguments: call.arguments,
+        hideFromChannelProgress,
       });
       emitExecutionPhaseOnce(`tool:${call.callId}`, {
         phase: "tool_execution_started",
@@ -217,7 +217,8 @@ export function createCodexAttemptServerRequestController(
       });
       const toolArgs = asCodexToolArguments(call.arguments);
       const commandBearing = isCodexCommandBearingToolCall(call.tool, toolArgs);
-      const shouldEmitDynamicToolProgress = shouldEmitTranscriptToolProgress(call.tool);
+      const shouldEmitDynamicToolProgress =
+        shouldEmitTranscriptToolProgress(call.tool) && hideFromChannelProgress !== true;
       if (shouldEmitDynamicToolProgress) {
         const activity = projectAgentToolActivity({
           toolCallId: call.callId,
@@ -266,8 +267,6 @@ export function createCodexAttemptServerRequestController(
       );
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
-          // Publish the execution claim before persistence yields, so a replay
-          // cannot become another owner of this call's progress or result.
           await projector?.transcriptCheckpoint.flush();
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({
@@ -309,8 +308,6 @@ export function createCodexAttemptServerRequestController(
           suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
           params.onToolOutcome?.({
             toolName: call.tool,
-            argsHash: "",
-            resultHash: "",
             toolCallOrdinal,
             terminalPresentation: undefined,
             presentationOnly: true,
@@ -331,7 +328,11 @@ export function createCodexAttemptServerRequestController(
           compactionPlanState.recordProgressCardInput(progressCardInput);
         }
         if (shouldEmitDynamicToolProgress) {
-          const progressResponse = toCodexDynamicToolProgressResponse(response, protocolResponse);
+          const progressResponse = toCodexDynamicToolProgressResponse(
+            response,
+            protocolResponse,
+            call.tool,
+          );
           const activity = projectAgentToolActivity({
             toolCallId: call.callId,
             name: call.tool,

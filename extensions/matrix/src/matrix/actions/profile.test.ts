@@ -40,7 +40,10 @@ describe("matrix profile actions", () => {
       avatarPath: "  /tmp/avatar.png  ",
     };
     const result = await updateMatrixOwnProfile({ ...opts });
-    expect(withClientMock).toHaveBeenCalledExactlyOnceWith(opts, expect.any(Function));
+    expect(withClientMock).toHaveBeenCalledExactlyOnceWith(
+      { ...opts, readiness: "none" },
+      expect.any(Function),
+    );
     expect(actionClient.getUserProfile).toHaveBeenCalledExactlyOnceWith("@bot:example.org");
     expect(actionClient.setDisplayName).toHaveBeenCalledExactlyOnceWith("Ops Bot");
     expect(loadWebMediaMock).toHaveBeenCalledExactlyOnceWith("/tmp/avatar.png", {
@@ -69,7 +72,9 @@ describe("matrix profile actions", () => {
       });
       expect(loadWebMediaMock).toHaveBeenCalledExactlyOnceWith(
         source === "http" ? "https://cdn.example.org/avatar.png" : "/tmp/avatar.png",
-        source === "http" ? 10 * 1024 * 1024 : { maxBytes: 10 * 1024 * 1024, localRoots: ["/tmp"] },
+        source === "http"
+          ? { maxBytes: 10 * 1024 * 1024 }
+          : { maxBytes: 10 * 1024 * 1024, localRoots: ["/tmp"] },
       );
       expect(actionClient.setAvatarUrl).toHaveBeenCalledExactlyOnceWith(
         "mxc://example/uploaded-avatar",

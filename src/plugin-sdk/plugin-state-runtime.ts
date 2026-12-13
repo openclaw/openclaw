@@ -27,9 +27,7 @@ export function createPluginStateErrorReporter(
   return (error: unknown): void => {
     try {
       getRuntime()?.logging.getChildLogger({ plugin, feature }).warn(message, formatError(error));
-    } catch {
-      // State fallback must remain available even when logger setup or formatting fails.
-    }
+    } catch {}
   };
 }
 
@@ -63,11 +61,44 @@ export type {
   PluginBlobStoreWithReceipts,
 } from "../plugin-state/plugin-blob-store.js";
 
-/** Pin an owner-published read for a final effect guard; custom stores retain their own reader. */
 export async function preparePluginStateRead<T>(
   store: PluginStateKeyedStore<T>,
   key: string,
 ): Promise<{ read(): T | undefined; release(): void } | undefined> {
+  const facts = await preparePluginStateEntry(store, key);
+  return (
+    facts && {
+      // SAFETY: The store owns this namespace's JSON value type, as with lookup.
+      read: () => facts.read() as T | undefined,
+      release: () => facts.release(),
+    }
+  );
+}
+
+export async function preparePluginStateGuard<T>(
+  store: PluginStateKeyedStore<T>,
+  key: string,
+  assertValueCurrent: (value: T | undefined) => void,
+): Promise<{ assertCurrent: () => void; release: () => void } | undefined> {
+  const facts = await preparePluginStateEntry(store, key, (value) =>
+    // SAFETY: The namespace's JSON type is store-owned; predicates must validate its domain shape.
+    assertValueCurrent(value as T | undefined),
+  );
+  return (
+    facts && {
+      assertCurrent: () => {
+        facts.read();
+      },
+      release: () => facts.release(),
+    }
+  );
+}
+
+async function preparePluginStateEntry(
+  store: object,
+  key: string,
+  assertValueCurrent?: (value: unknown) => void,
+) {
   const binding = capturePluginStateNativeBindingStore(store);
   if (!binding) {
     return undefined;
@@ -80,15 +111,11 @@ export async function preparePluginStateRead<T>(
     binding,
     validateKey(key, "lookup"),
     true,
+    assertValueCurrent,
   );
-  return {
-    // SAFETY: The store owns this namespace's JSON value type, as with lookup.
-    read: () => facts.read() as T | undefined,
-    release: () => facts.release(),
-  };
+  return facts;
 }
 
-/** Deny pending or unknown owner writes before a retained synchronous effect guard reads. */
 export function assertPluginStateReadAvailable<T>(store: PluginStateKeyedStore<T>): void {
   capturePluginStateNativeBindingStore(store)?.assertReadable();
 }

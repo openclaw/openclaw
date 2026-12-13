@@ -1,16 +1,15 @@
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
-import { interruptCodexTurnAndWaitBestEffort } from "./attempt-client-cleanup.js";
-import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
-import { prepareCodexServerNotification } from "./protocol-validators.js";
-import {
-  CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
-  type JsonObject,
-  type CodexServerNotification,
-} from "./protocol.js";
+import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
+import {
+  createTerminalReleaseHarness,
+  dynamicToolResult,
+  rawCall,
+  scope,
+  terminalYieldResult,
+} from "./run-attempt-lifecycle-controller.test-harness.js";
 import { buildCodexLifecycleTerminalMeta } from "./run-attempt-lifecycle-terminal.js";
-import { createCodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
 import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import { createClientHarness } from "./test-support.js";
 import { getCodexAppServerTurnRouter } from "./turn-router.js";
@@ -26,176 +25,6 @@ const finalReply = (text: string) => ({
   toolAuthored: true as const,
   sourceReplyFinal: true,
 });
-const scope = { threadId: "thread-1", turnId: "turn-1" };
-const rawCall = (callId: string, name = callId, namespace?: string) => ({
-  type: "function_call",
-  call_id: callId,
-  name,
-  arguments: "{}",
-  ...(namespace ? { namespace } : {}),
-});
-
-function createTerminalReleaseHarness() {
-  const order: string[] = [];
-  const notificationHandlers = new Set<(notification: unknown) => void>();
-  const cancel = vi.fn(() => order.push("cancel"));
-  const request = vi.fn(async (method: string) => {
-    order.push(method);
-    return {};
-  });
-  const sourceReplies: NonNullable<CodexDynamicToolRuntimeResponse["toolAuthoredSourceReply"]>[] =
-    [];
-  const state = {
-    completed: false,
-    activeAppServerTurnRequests: 0,
-    activeLocalProjections: 0,
-    currentTurnHadNonTerminalDynamicToolResult: false,
-    pendingTerminalDynamicToolRelease: undefined,
-    terminalDynamicToolReleaseCheckScheduled: false,
-    resolveCompletion: vi.fn(),
-  };
-  const pendingOpenClawDynamicToolCompletionIds = new Set<string>();
-  const activeTurnItemIds = new Set<string>();
-  const client = {
-    request,
-    addNotificationHandler: (handler: (notification: unknown) => void) => {
-      notificationHandlers.add(handler);
-      return () => notificationHandlers.delete(handler);
-    },
-    addRequestHandler: () => () => undefined,
-    addCloseHandler: () => () => undefined,
-  };
-  const resources = {
-    prompt: {
-      turnState: { codexTurnPromptText: "test" },
-      context: {
-        attemptTools: {
-          toolBridge: { telemetry: { messagingToolSourceReplyPayloads: sourceReplies } },
-        },
-        runtime: {
-          connection: {
-            params: {},
-            attemptStartedAt: 0,
-            runAbortController: new AbortController(),
-            fastModeAutoProgressState: {},
-          },
-        },
-      },
-    },
-    state: { client, thread: { threadId: "thread-1" } },
-    projectorRef: {
-      current: { handleNotification: vi.fn(async () => {}), recordMcpToolCallReceipt: vi.fn() },
-    },
-  };
-  const turnRuntime = {
-    state,
-    turnIdRef: { current: "turn-1" },
-    noteProgress: vi.fn(),
-    activeTurnItemIds,
-    pendingOpenClawDynamicToolCompletionIds,
-    steeringQueueRef: { current: { cancel } },
-    interruptTurn: (turnId: string) =>
-      interruptCodexTurnAndWaitBestEffort(client as never, {
-        threadId: "thread-1",
-        turnId,
-      }),
-    completeTurn: () => {
-      state.completed = true;
-      state.resolveCompletion();
-    },
-  };
-  const controller = createCodexAttemptLifecycleController(
-    resources as never,
-    turnRuntime as never,
-  );
-  const notifications = createCodexAttemptNotificationController(
-    resources as never,
-    turnRuntime as never,
-    controller,
-  );
-  let responseIndex = 0;
-  const notify = async (notification: CodexServerNotification) => {
-    const prepared = prepareCodexServerNotification(notification, scope);
-    notifications.noteNotificationReceived(prepared, scope, 0);
-    await notifications.enqueueNotification(prepared);
-  };
-  const completeTurn = () => {
-    for (const handler of notificationHandlers) {
-      handler({
-        method: "turn/completed",
-        params: {
-          threadId: "thread-1",
-          turn: { id: "turn-1", status: "interrupted", items: [] },
-        },
-      });
-    }
-  };
-  const notifyRawItem = (item: JsonObject) =>
-    notify({ method: "rawResponseItem/completed", params: { ...scope, item } });
-  const notifyRawCall = (callId: string, name = callId) => notifyRawItem(rawCall(callId, name));
-  const finishResponse = () =>
-    notify({
-      method: "rawResponse/completed",
-      params: { ...scope, responseId: `response-${++responseIndex}` },
-    });
-  return {
-    async [Symbol.asyncDispose]() {
-      completeTurn();
-      await yieldImmediate();
-    },
-    activeTurnItemIds,
-    cancel,
-    sourceReplies,
-    completeTurn,
-    controller,
-    receive: (notification: CodexServerNotification) =>
-      notifications.noteNotificationReceived(
-        prepareCodexServerNotification(notification),
-        scope,
-        0,
-      ),
-    observeResponse: async (callIds: string[]) => {
-      for (const callId of callIds) {
-        await notifyRawCall(callId);
-      }
-      await finishResponse();
-    },
-    notifyRawItem,
-    notifyRawCall,
-    finishResponse,
-    notifyNativeItem: (
-      method: "item/started" | "item/completed",
-      status: string,
-      exitCode?: number,
-    ) =>
-      notifications.enqueueNotification(
-        prepareCodexServerNotification({
-          method,
-          params: {
-            threadId: "thread-1",
-            turnId: "turn-1",
-            item: {
-              id: "native",
-              type: "commandExecution",
-              status,
-              ...(exitCode !== undefined ? { exitCode } : {}),
-            },
-          },
-        }),
-      ),
-    order,
-    pendingOpenClawDynamicToolCompletionIds,
-    request,
-    resolveCompletion: state.resolveCompletion,
-    state,
-  };
-}
-
-const terminalYieldResult = (success: boolean) => ({
-  ...dynamicToolResult("call-yield", { success, terminate: true }),
-  call: { ...scope, callId: "call-yield", tool: "sessions_yield", arguments: {} },
-});
-
 describe("buildCodexLifecycleTerminalMeta", () => {
   it("marks sessions_yield as a paused parent continuation", () => {
     expect(
@@ -233,6 +62,41 @@ describe("buildCodexLifecycleTerminalMeta", () => {
 });
 
 describe("Codex terminal dynamic-tool release", () => {
+  it.each(["before", "after"] as const)(
+    "keeps a steered turn alive when consumption is %s the earlier final reply",
+    async (receipt) => {
+      await using h = createTerminalReleaseHarness();
+      const delivery = h.steeringQueue.queue("Answer the second question", { debounceMs: 0 });
+      const outcome = delivery.then(
+        () => "consumed",
+        (error: unknown) => error,
+      );
+      await yieldImmediate();
+      const clientId = "openclaw:turn-1:steer:1";
+      if (receipt === "before") {
+        expect(h.steeringQueue.confirmConsumed(clientId)).toBe(true);
+      }
+      h.controller.recordDynamicToolResult(
+        dynamicToolResult("first-answer", {
+          success: true,
+          terminate: true,
+          finalSourceReplyDelivered: true,
+        }),
+      );
+      await yieldImmediate();
+      expect(h.state.completed).toBe(false);
+      expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(false);
+      if (receipt === "after") {
+        expect(h.steeringQueue.confirmConsumed(clientId)).toBe(true);
+      }
+      await expect(outcome).resolves.toBe("consumed");
+      h.controller.scheduleTerminalDynamicToolReleaseCheck();
+      await yieldImmediate();
+      expect(h.state.completed).toBe(false);
+      expect(h.cancel).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps native yield cleanup alive after its subscription route is released", async () => {
     const physical = createClientHarness({
       onWrite: (line, send) => {
@@ -253,6 +117,7 @@ describe("Codex terminal dynamic-tool release", () => {
     const resources = {
       prompt: {
         context: {
+          attemptTools: { toolState: { yieldDetected: true } },
           runtime: {
             connection: {
               params: { timeoutMs: 60_000 },
@@ -270,7 +135,11 @@ describe("Codex terminal dynamic-tool release", () => {
       startupTimeoutMs: 1_000,
     };
     const runtime = createCodexAttemptTurnState(resources as never);
-    runtime.steeringQueueRef.current = { cancel: vi.fn() } as never;
+    runtime.steeringQueueRef.current = {
+      cancel: vi.fn(),
+      sealAdmission: vi.fn(),
+      drainBeforeCancel: vi.fn(),
+    } as never;
     const interrupt = vi.spyOn(runtime, "interruptTurn");
     const controller = createCodexAttemptLifecycleController(resources as never, runtime);
     try {
@@ -309,10 +178,7 @@ describe("Codex terminal dynamic-tool release", () => {
 
   it("completes a successful yield before native interrupt completion", async () => {
     const harness = createTerminalReleaseHarness();
-    // The RPC receives a remaining budget; keep this exact-value assertion on one clock tick.
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    // The deadline now reads performance.now(); alias it to the mocked wall clock so
-    // the exact-value timeoutMs assertion stays on a single tick.
     const monotonic = vi.spyOn(performance, "now").mockReturnValue(1_000);
     try {
       harness.controller.recordDynamicToolResult(terminalYieldResult(true));
@@ -358,9 +224,8 @@ describe("Codex terminal dynamic-tool release", () => {
         await vi.runOnlyPendingTimersAsync();
         expect(harness.request).not.toHaveBeenCalled();
         expect(harness.state.completed).toBe(false);
-        // Native activity delays interruption, but the accepted terminal response
-        // already fenced steering once its own response and siblings settled.
-        expect(harness.cancel).toHaveBeenCalledTimes(pending === "native-item" ? 1 : 0);
+        expect(harness.sealAdmission).toHaveBeenCalledTimes(pending === "native-item" ? 1 : 0);
+        expect(harness.cancel).not.toHaveBeenCalled();
 
         harness.state.activeAppServerTurnRequests = 0;
         harness.activeTurnItemIds.clear();
@@ -412,6 +277,35 @@ describe("Codex terminal dynamic-tool release", () => {
     },
   );
 
+  it.each(["yield", "read"] as const)(
+    "ends an accepted yield after a sibling read when %s finishes first",
+    async (first) => {
+      await using harness = createTerminalReleaseHarness({ yieldDetected: true });
+      const results = {
+        yield: terminalYieldResult(true),
+        read: dynamicToolResult("read", { success: true }),
+      };
+      await harness.observeResponse([results.yield.call.callId, results.read.call.callId]);
+      for (const result of Object.values(results)) {
+        harness.pendingOpenClawDynamicToolCompletionIds.add(result.call.callId);
+      }
+      for (const name of [first, first === "yield" ? "read" : "yield"] as const) {
+        const result = results[name];
+        harness.pendingOpenClawDynamicToolCompletionIds.delete(result.call.callId);
+        harness.controller.recordDynamicToolResult(result);
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+        expect(harness.state.completed).toBe(name !== first);
+      }
+      expect(harness.request).toHaveBeenCalledWith(
+        "turn/interrupt",
+        { threadId: "thread-1", turnId: "turn-1" },
+        expect.anything(),
+      );
+      expect(harness.request).toHaveBeenCalledOnce();
+    },
+  );
+
   it("keeps steering open when the yield result fails", async () => {
     const harness = createTerminalReleaseHarness();
 
@@ -428,24 +322,6 @@ describe("Codex terminal dynamic-tool release", () => {
   });
 });
 
-function dynamicToolResult(
-  callId: string,
-  response: Pick<
-    CodexDynamicToolRuntimeResponse,
-    | "success"
-    | "terminate"
-    | "toolAuthoredSourceReply"
-    | "asyncStarted"
-    | "finalSourceReplyDelivered"
-  >,
-) {
-  return {
-    call: { ...scope, callId, tool: callId, arguments: {} },
-    response: { contentItems: [], ...response },
-    durationMs: 1,
-  };
-}
-
 const authored = (callId: string) =>
   dynamicToolResult(callId, {
     success: true,
@@ -453,9 +329,6 @@ const authored = (callId: string) =>
     toolAuthoredSourceReply: finalReply(callId),
   });
 
-// One Codex model step ran a capable tool and an ordinary tool together. Each result
-// settles the way the server-request handler settles it: the call leaves the pending
-// set, the result is classified, and a release check runs once the request ends.
 async function settleBatch(
   order: Array<"reply" | "note">,
   reply: { toolAuthored: boolean; siblingSuccess?: boolean; siblingAsync?: boolean },
@@ -526,8 +399,6 @@ describe("Codex batch release after a tool-authored final reply", () => {
       expect(harness.state.completed).toBe(false);
       expect(harness.request).not.toHaveBeenCalled();
       expect(harness.sourceReplies).toEqual([]);
-      // The nonterminal batch has now settled. A later model step may finish
-      // normally; native work in an earlier batch is not a turn-wide veto.
       try {
         await harness.observeResponse(["later"]);
         harness.controller.recordDynamicToolResult(
@@ -755,12 +626,10 @@ describe("Codex authored model response boundary", () => {
       expect(h.state.completed).toBe(false);
       expect(h.cancel).not.toHaveBeenCalled();
       if (close === "after") {
-        // No candidate or raw sibling was known at the preceding idle gap.
         await h.notifyRawItem(replyCall);
         await h.finishResponse();
         await yieldImmediate();
       }
-      // The closed inventory, not request counters, owns this delayed call.
       expectUnreleased(h);
       h.pendingOpenClawDynamicToolCompletionIds.add("reply");
       h.controller.scheduleTerminalDynamicToolReleaseCheck();
@@ -891,8 +760,6 @@ describe("Codex authored model response boundary", () => {
     h.controller.recordDynamicToolResult(authored("reply"));
     await yieldImmediate();
     expect(h.state.completed).toBe(false);
-    // Receipt authority admits this closed response without waiting for its UI
-    // projection. Moving admission to reportExecutionNotification loses it.
     h.receive({
       method: "rawResponse/completed",
       params: { ...scope, responseId: "receipt-only" },

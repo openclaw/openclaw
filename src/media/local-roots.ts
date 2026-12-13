@@ -20,16 +20,12 @@ function resolveCanonicalRoot(root: string): string {
 function buildMediaLocalRoots(stateDir: string, configDir: string): string[] {
   const resolvedStateDir = path.resolve(stateDir);
   const resolvedConfigDir = path.resolve(configDir);
-  // Keep platform/env temp-root discovery stable for the lifetime of the process.
   cachedPreferredTmpDir ||= resolvePreferredOpenClawTmpDir();
   return Array.from(
     new Set([
       cachedPreferredTmpDir,
       path.join(resolvedConfigDir, "media"),
       path.join(resolvedStateDir, "media"),
-      // Queue-owned copies of undelivered attachments. Recovery replays in a
-      // process that never saw the original source, so it must be able to read
-      // this root; only the spool dir is granted, never the state dir at large.
       resolveDeliveryQueueMediaDir(resolvedStateDir),
       path.join(resolvedStateDir, "canvas"),
       path.join(resolvedStateDir, "workspace"),
@@ -38,20 +34,10 @@ function buildMediaLocalRoots(stateDir: string, configDir: string): string[] {
   );
 }
 
-/** Returns the process default roots where local media reads may resolve generated/cache files. */
 export function getDefaultMediaLocalRoots(): readonly string[] {
   return buildMediaLocalRoots(resolveStateDir(), resolveConfigDir());
 }
 
-/**
- * Drops shared isolation parents from a media root list.
- *
- * Roots overlapping the shared `<state>/sandboxes` parent are removed unless they live inside the
- * supplied session workspace, so sibling sandboxes and the shared parent itself never re-enter the
- * allowlist through base construction or source-parent expansion. The shared `<state>/workspace`
- * parent is removed only when the caller supplies a session workspace outside it (a sandboxed
- * session); callers without session context keep the legacy shared-workspace grant.
- */
 function filterSharedMediaLocalRoots(
   roots: readonly string[],
   context: { resolvedStateDir: string; sessionWorkspaceDir?: string },
@@ -61,8 +47,6 @@ function filterSharedMediaLocalRoots(
   const sessionWorkspaceDir = context.sessionWorkspaceDir
     ? resolveCanonicalRoot(context.sessionWorkspaceDir)
     : undefined;
-  // The shared sandboxes parent itself (or any ancestor of it) is never a valid session workspace:
-  // passing it must not re-admit the shared sandbox tree.
   const validSessionWorkspaceDir =
     sessionWorkspaceDir !== undefined && !isPathInside(sessionWorkspaceDir, sandboxesDir)
       ? sessionWorkspaceDir
@@ -90,12 +74,6 @@ function filterSharedMediaLocalRoots(
   return filtered;
 }
 
-/**
- * Default local media roots with shared isolation parents removed.
- *
- * Inbound attachment processing must not inherit sibling-sandbox grants from the process default
- * list; callers re-add their own session/agent workspace explicitly when one applies.
- */
 export function getSessionSafeDefaultMediaLocalRoots(
   sessionWorkspaceDir?: string,
 ): readonly string[] {
@@ -105,13 +83,6 @@ export function getSessionSafeDefaultMediaLocalRoots(
   });
 }
 
-/**
- * Adds exact agent/session workspaces without exposing shared agent or sandbox roots.
- *
- * Callers that need to send media from a sandbox must pass the authoritative active
- * session workspace, not a path derived from the requested media source. Omitting that
- * context intentionally denies sandbox files under workspace-only filesystem policy.
- */
 export function getAgentScopedMediaLocalRoots(
   cfg: OpenClawConfig,
   agentId?: string,
@@ -140,7 +111,6 @@ export function getAgentScopedMediaLocalRoots(
   return roots;
 }
 
-/** Adds only concrete local source parent directories to an existing root allowlist. */
 export function appendLocalMediaParentRoots(
   roots: readonly string[],
   mediaSources?: readonly string[],
@@ -163,10 +133,6 @@ export function appendLocalMediaParentRoots(
   return appended;
 }
 
-/**
- * Resolves outbound media roots, expanding for local sources only when filesystem policy allows it.
- * Pass `sessionWorkspaceDir` from trusted session context to retain access to that exact sandbox.
- */
 export function getAgentScopedMediaLocalRootsForSources(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -183,8 +149,6 @@ export function getAgentScopedMediaLocalRootsForSources(params: {
     return roots;
   }
   const expanded = appendLocalMediaParentRoots(roots, params.mediaSources);
-  // Source-parent expansion must not re-promote shared isolation parents (a shared workspace or
-  // sibling sandbox must not become readable just because the caller named a file there).
   const addedParents = expanded.filter((root) => !roots.includes(root));
   const confinedParents = filterSharedMediaLocalRoots(addedParents, {
     resolvedStateDir: path.resolve(resolveStateDir()),

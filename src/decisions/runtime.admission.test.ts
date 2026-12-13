@@ -8,9 +8,9 @@ import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { unavailable } from "./contract.test-support.js";
+import type { DecisionProviderV1 } from "./provider-types.js";
 import { evaluateDecisionInRegistry } from "./runtime.js";
 import { answer, batch, config, options, registered } from "./runtime.test-support.js";
-import type { DecisionProviderV1 } from "./types.js";
 
 afterEach(() => {
   resetPluginRuntimeStateForTest();
@@ -43,7 +43,6 @@ describe("registered decision consumer admission", () => {
         expect(dispatch).not.toHaveBeenCalled();
         if (change === "secrets-cleared") {
           clearSecretsRuntimeSnapshot();
-          // Keep selection identical so only the secret generation closes admission.
           setRuntimeConfigSnapshot(config);
         } else if (change === "selection-changed") {
           setRuntimeConfigSnapshot({
@@ -78,7 +77,6 @@ describe("registered decision consumer admission", () => {
       current = false;
       expect(context.isAdmissible?.()).toBe(false);
       current = true;
-      // A transport may sanitize its guard failure and await cleanup before returning.
       await Promise.resolve();
       expect(context.isAdmissible?.()).toBe(false);
       return unavailable("transport");

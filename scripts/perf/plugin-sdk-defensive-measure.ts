@@ -1,11 +1,3 @@
-// Owner microbenchmark; run unchanged on base and candidate, alternating their order:
-// node --import ./scripts/tsx.mjs scripts/perf/plugin-sdk-defensive-measure.ts --workload gemini
-// Workloads: gemini, deepseek, replay. --iterations 2000 is the total over five batches.
-// Append --allocations for a separate sampled allocation pass (its timing is diagnostic).
-// --provider-module /absolute/path.ts and --replay-module /absolute/path.ts select saved owners.
-// Accept lower allocation/CPU with identical diagnostics and replay ownership. This measures
-// SDK owners with 60 tools/12 nested fields or two replay keys, not whole-Gateway performance.
-// Replay storage is intentionally mocked; only claim-handle construction/release is measured.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
@@ -15,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Type } from "typebox";
 import type { ProviderNormalizeToolSchemasContext } from "../../src/plugin-sdk/plugin-entry.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -103,12 +96,7 @@ await run(100);
 checksum = 0;
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const hostLoadBefore = loadavg();
 const batches = [];

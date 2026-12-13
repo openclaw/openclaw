@@ -16,6 +16,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import { gatewayOwnerPayload } from "../../infra/gateway-owner-payload.test-support.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { heartbeatNotifications } from "../../infra/heartbeat-events.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
@@ -49,17 +50,9 @@ it.each([
   "sessions.abort keeps $mode acknowledgement behind its $outcome writer outcome",
   async ({ mode, outcome }) => {
     await withOpenClawTestState({ label: "abort-durability" }, async (state) => {
-      // Subscriptions and session writers share the serving Gateway's state custody.
       const stateOwner = acquireGatewayStateOwner({
         databasePath: resolveOpenClawStateSqlitePath(state.env),
-        payload: {
-          pid: process.pid,
-          processNamespace: readGatewayLockProcessNamespace(),
-          createdAt: new Date().toISOString(),
-          configPath: state.configPath,
-          stateDir: state.stateDir,
-          role: "gateway",
-        },
+        payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
       });
       await using _ = {
         [Symbol.asyncDispose]: () => state.restoreEnv().finally(stateOwner.release),
@@ -72,6 +65,7 @@ it.each([
         sessionKey: "agent:main:abort-durability",
       };
       const sessionId = "abort-durability-session";
+      await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
       const runId = "abort-durability-run";
       const identity = { sessionKey: target.sessionKey, sessionId, agentId: target.agentId };
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
@@ -166,7 +160,6 @@ it.each([
         expect(loadSessionEntry(target)?.status).toBeUndefined();
       };
       try {
-        await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
         const startEvent = {
           runId,
           sessionId,

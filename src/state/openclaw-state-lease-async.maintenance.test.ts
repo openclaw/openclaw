@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
@@ -121,7 +121,6 @@ function fixture(
             owner.runLifecycle("renew", async (scope) => {
               scope.assertCurrent();
               expiresAt = Date.now() + leaseMs;
-              // The independent child can renew while the actor is denied its writer turn.
               if (options.startupContention) {
                 throw busy;
               }
@@ -189,6 +188,7 @@ function fixture(
   };
   mocks.startHeartbeat.mockImplementation((params) => {
     expect(params.startupContext).toBe(context);
+    assert(params.expiryObservation);
     params.retainCleanup?.(cleanup);
     f.started.resolve();
     if (startup) {
@@ -205,6 +205,7 @@ function fixture(
     }
     return {
       ready: f.ready.promise,
+      expiryObservation: params.expiryObservation,
       assertRunning: assertCurrent,
       verify: async () => Date.now() + params.leaseMs,
       renew: async () => Date.now() + params.leaseMs,
@@ -216,7 +217,6 @@ function fixture(
       },
     };
   });
-  // Insert first: phase ordering, rather than insertion ordering, must protect it.
   maintenance.own({}, "shared-resources", f.closeActor);
   return f;
 }
@@ -256,7 +256,6 @@ describe("async lease maintenance ownership", () => {
       await finishCallback.promise;
       return "completed";
     });
-    // The caller borrows the captured context without enrolling its Promise in the other scope.
     const { operation } = other.run(() => ({
       operation: withOpenClawStateLeaseAsync(f.options, f.context, callback),
     }));

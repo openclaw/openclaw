@@ -1,4 +1,3 @@
-// Delivery checks run at drained workload checkpoints, independently of timing windows.
 export function createTeamStressFanoutReceipts(clientCount: number, injectionKeys: string[]) {
   const foregroundKeys = new Set<string>();
   const requiredEventKeys = new Set<string>();
@@ -8,6 +7,7 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
   const expectedInjections = new Set<string>();
   const foregroundEvents = new Set<string>();
   let observingSessions = false;
+  let lastWorkloadEventAt = performance.now();
   const messageKey = (sessionKey: string, messageId: string) =>
     JSON.stringify([sessionKey, messageId]);
   function record(receipts: Map<string, number[]>, key: string, client: number) {
@@ -18,10 +18,16 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
     }
     counts[client]!++;
   }
+  function pendingInjections() {
+    return [...expectedInjections].filter((identity) => {
+      const counts = injected.get(identity);
+      return !counts || counts.some((count) => count === 0);
+    });
+  }
   return {
     trackForeground(keys: string[], requireEvents = true) {
-      // Start after all clients subscribe; setup can publish before that boundary.
       observingSessions = true;
+      lastWorkloadEventAt = performance.now();
       for (const key of keys) {
         foregroundKeys.add(key);
         if (requireEvents) {
@@ -37,15 +43,16 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
         return;
       }
       const sessionKey = payload.sessionKey;
+      if (foregroundKeys.has(sessionKey)) {
+        lastWorkloadEventAt = performance.now();
+      }
       if (observingSessions) {
-        // Native child publications can precede the spawn response naming the session.
         let receipts = sessionReceipts.get(sessionKey);
         if (!receipts) {
           receipts = new Map();
           sessionReceipts.set(sessionKey, receipts);
         }
         foregroundEvents.add(JSON.stringify([sessionKey, event]));
-        // These publisher-owned fields survive recipient-specific row/body projection.
         record(
           receipts,
           JSON.stringify([
@@ -64,18 +71,23 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
         injectionSessions.has(sessionKey) &&
         typeof payload.messageId === "string"
       ) {
-        record(injected, messageKey(sessionKey, payload.messageId), client);
+        const identity = messageKey(sessionKey, payload.messageId);
+        record(injected, identity, client);
+        if (expectedInjections.has(identity)) {
+          lastWorkloadEventAt = performance.now();
+        }
       }
     },
     expectInjection(sessionKey: string, messageId: string) {
-      // Publication can arrive before chat.inject returns its committed message ID.
       expectedInjections.add(messageKey(sessionKey, messageId));
+      lastWorkloadEventAt = performance.now();
     },
-    pendingInjections() {
-      return [...expectedInjections].filter((identity) => {
-        const counts = injected.get(identity);
-        return !counts || counts.some((count) => count === 0);
-      });
+    pendingInjections,
+    isDrained(requireWorkloadQuiet = true) {
+      return (
+        (!requireWorkloadQuiet || performance.now() - lastWorkloadEventAt >= 1000) &&
+        pendingInjections().length === 0
+      );
     },
     assertComplete() {
       for (const key of requiredEventKeys) {

@@ -38,10 +38,11 @@ export function createCodexAttemptLifecycleController(
     closed: boolean;
     calls: Map<string, { direct: boolean; result?: TerminalToolRelease }>;
   };
-  // Raw model-call receipts precede dispatch; item/started and request registration
-  // can lag. Only rawResponse/completed closes the model's call inventory.
   let modelResponse: ModelResponse | undefined;
+  let independentTerminalRelease: TerminalToolRelease | undefined;
+  let acceptedYield: TerminalToolRelease | undefined;
   let lastClosedResponseId: string | undefined;
+  let terminalSteeringDrainPending = false;
   const resolveAuthoredResponse = () => {
     if (!modelResponse?.closed || modelResponse.calls.size === 0) {
       return undefined;
@@ -56,24 +57,27 @@ export function createCodexAttemptLifecycleController(
     const payloads = results.flatMap((result) =>
       result.response.toolAuthoredSourceReply ? [result.response.toolAuthoredSourceReply] : [],
     );
-    const value = results[0];
+    const value =
+      results.some(({ response }) => response.finalSourceReplyDelivered) &&
+      turnRuntime.steeringQueueRef.current?.hasSubmittedMessages()
+        ? independentTerminalRelease
+        : results[0];
     return value && payloads.length > 0 ? { value, payloads } : undefined;
   };
   const scheduleTerminalDynamicToolReleaseCheck = () => {
     if (
       state.terminalDynamicToolReleaseCheckScheduled ||
+      terminalSteeringDrainPending ||
       (!state.pendingTerminalDynamicToolRelease &&
+        !acceptedYield &&
         !state.currentTurnHadNonTerminalDynamicToolResult &&
         !resolveAuthoredResponse())
     ) {
       return;
     }
-    // The JSON-RPC response must flush before the terminal tool interrupts its turn.
     state.terminalDynamicToolReleaseCheckScheduled = true;
     const immediate = setImmediate(() => {
       state.terminalDynamicToolReleaseCheckScheduled = false;
-      // An idle gap cannot finish an open inventory or skip a direct call whose
-      // request has not registered yet: either may still contribute an authored reply.
       if (
         modelResponse &&
         (!modelResponse.closed ||
@@ -81,19 +85,27 @@ export function createCodexAttemptLifecycleController(
       ) {
         return;
       }
-      const deliveredFinal =
-        state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered === true;
+      if (
+        state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered === true &&
+        turnRuntime.steeringQueueRef.current?.hasSubmittedMessages()
+      ) {
+        state.pendingTerminalDynamicToolRelease = [...(modelResponse?.calls.values() ?? [])].some(
+          (call) => call.result?.response.toolAuthoredSourceReply,
+        )
+          ? undefined
+          : independentTerminalRelease;
+      }
+      const pendingRelease = state.pendingTerminalDynamicToolRelease ?? acceptedYield;
+      const deliveredFinal = pendingRelease?.response.finalSourceReplyDelivered === true;
       const authored = deliveredFinal ? undefined : resolveAuthoredResponse();
       if (
         !authored &&
-        (deliveredFinal || state.pendingTerminalDynamicToolRelease?.response.success === true) &&
-        (deliveredFinal || !state.currentTurnHadNonTerminalDynamicToolResult) &&
+        (deliveredFinal || pendingRelease?.response.success === true) &&
+        (deliveredFinal || acceptedYield || !state.currentTurnHadNonTerminalDynamicToolResult) &&
         state.activeAppServerTurnRequests === 0 &&
         pendingOpenClawDynamicToolCompletionIds.size === 0
       ) {
-        // Tool response flush plus sibling classification commits terminal release.
-        // Fence steering now; active Codex items may delay the actual interrupt.
-        turnRuntime.steeringQueueRef.current?.cancel();
+        turnRuntime.steeringQueueRef.current?.sealAdmission();
       }
       if (
         state.activeAppServerTurnRequests > 0 ||
@@ -102,12 +114,18 @@ export function createCodexAttemptLifecycleController(
       ) {
         return;
       }
-      if (!authored && !deliveredFinal && state.currentTurnHadNonTerminalDynamicToolResult) {
+      if (
+        !authored &&
+        !deliveredFinal &&
+        !acceptedYield &&
+        state.currentTurnHadNonTerminalDynamicToolResult
+      ) {
         state.pendingTerminalDynamicToolRelease = undefined;
+        independentTerminalRelease = undefined;
         state.currentTurnHadNonTerminalDynamicToolResult = false;
         return;
       }
-      const value = authored?.value ?? state.pendingTerminalDynamicToolRelease;
+      const value = authored?.value ?? pendingRelease;
       if (
         !value ||
         state.completed ||
@@ -116,7 +134,18 @@ export function createCodexAttemptLifecycleController(
       ) {
         return;
       }
+      const steeringDrain = turnRuntime.steeringQueueRef.current?.drainBeforeCancel();
+      if (steeringDrain) {
+        terminalSteeringDrainPending = true;
+        void steeringDrain.then(() => {
+          terminalSteeringDrainPending = false;
+          scheduleTerminalDynamicToolReleaseCheck();
+        });
+        return;
+      }
       state.pendingTerminalDynamicToolRelease = undefined;
+      independentTerminalRelease = undefined;
+      acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
         prompt.context.attemptTools.toolBridge.telemetry.messagingToolSourceReplyPayloads.push(
@@ -137,11 +166,6 @@ export function createCodexAttemptLifecycleController(
         tool: value.call.tool,
         durationMs: value.durationMs,
       });
-      // Interrupt drops accepted pending input. Reject unconsumed steering first so
-      // completion delivery can use its fallback path instead of reporting success.
-      turnRuntime.steeringQueueRef.current?.cancel();
-      // Foreground yield may complete immediately, but subscription transfer must
-      // join the exact native turn's stop before another parent turn can start.
       state.abortCleanup = turnRuntime
         .interruptTurn(value.call.turnId, { locallyCompleted: true })
         .then(() => {});
@@ -150,20 +174,33 @@ export function createCodexAttemptLifecycleController(
     immediate.unref?.();
   };
   const recordDynamicToolResult = (value: TerminalToolRelease) => {
+    if (
+      value.response.success &&
+      value.response.terminate === true &&
+      !value.response.finalSourceReplyDelivered &&
+      !value.response.toolAuthoredSourceReply
+    ) {
+      independentTerminalRelease = value;
+    }
+    if (
+      value.call.tool === "sessions_yield" &&
+      value.response.success &&
+      value.response.terminate &&
+      prompt.context.attemptTools.toolState.yieldDetected
+    ) {
+      acceptedYield = value;
+    }
     const modelCall = modelResponse?.calls.get(value.call.callId);
     if (modelCall) {
       modelCall.result = value;
     }
     if (value.response.toolAuthoredSourceReply) {
-      // Once this raw batch has an authored candidate, only whole-batch admission
-      // can finish it. An ordinary sibling cannot leave a fallback that drops it.
       if (
         modelCall &&
         !state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered
       ) {
         state.pendingTerminalDynamicToolRelease = undefined;
       }
-      // A nested or unobserved call cannot borrow the outer model call's authority.
       scheduleTerminalDynamicToolReleaseCheck();
       return;
     }
@@ -187,6 +224,7 @@ export function createCodexAttemptLifecycleController(
       state.currentTurnHadNonTerminalDynamicToolResult = true;
       if (!state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered) {
         state.pendingTerminalDynamicToolRelease = undefined;
+        independentTerminalRelease = undefined;
       }
     }
   };
@@ -202,6 +240,7 @@ export function createCodexAttemptLifecycleController(
       }
       lastClosedResponseId = responseId;
       if (!modelResponse || modelResponse.closed) {
+        independentTerminalRelease = undefined;
         modelResponse = { closed: false, calls: new Map() };
       }
       modelResponse.closed = true;
@@ -223,9 +262,8 @@ export function createCodexAttemptLifecycleController(
     if (!startsModelResponse) {
       return;
     }
-    // Tool output receipts are deliberately excluded: they arrive after the raw
-    // response closes and must not reopen or retire that response's admission.
     if (!modelResponse || modelResponse.closed) {
+      independentTerminalRelease = undefined;
       modelResponse = { closed: false, calls: new Map() };
     }
     if (callId && !modelResponse.calls.has(callId)) {
@@ -241,8 +279,7 @@ export function createCodexAttemptLifecycleController(
       startedAtMs: attemptStartedAt,
       state,
       emitEvent: (event) => emitCodexAppServerEvent(params, event),
-      shouldSuppressTerminal: () =>
-        Boolean(state.permissionChangeRestart || params.pluginRuntimeRefreshPending?.()),
+      shouldSuppressTerminal: () => Boolean(params.pluginRuntimeRefreshPending?.()),
     });
   const buildLifecycleTerminalMeta = (input: {
     aborted: boolean;

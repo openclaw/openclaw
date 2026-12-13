@@ -1,4 +1,5 @@
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   createProviderHttpError,
@@ -6,26 +7,103 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
+import type { MSTeamsSdkCloudOptions } from "./cloud.js";
+import type { StoredConversationReference } from "./conversation-store.js";
 import {
   resolveMSTeamsSharePointUploadTimeoutMs,
   withMSTeamsAbortableRequestTimeout,
   withMSTeamsRequestDeadline,
 } from "./request-timeout.js";
+import { getMSTeamsTeamDetailsWithReference } from "./sdk-proactive.js";
+import type { MSTeamsApp } from "./sdk.js";
 import { assertMSTeamsSendHandoff, type MSTeamsSendHandoff } from "./send-handoff.js";
+import { resolveTeamGroupId } from "./team-identity.js";
 import { buildUserAgent } from "./user-agent.js";
 
 const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 const GRAPH_BETA = "https://graph.microsoft.com/beta";
 const GRAPH_SCOPE = "https://graph.microsoft.com";
 
-export function requireMSTeamsSharePointSiteId(siteId?: string): string {
-  const normalized = siteId?.trim();
-  if (!normalized) {
+const teamSiteIds = new Map<string, string>();
+const TEAM_SITE_CACHE_MAX_ENTRIES = 500;
+
+export async function resolveMSTeamsSharePointSiteId(
+  params: {
+    siteId?: string;
+    accountId?: string | null;
+    app: MSTeamsApp;
+    conversationRef: StoredConversationReference;
+    tokenProvider: MSTeamsAccessTokenProvider;
+    serviceUrlBoundary?: MSTeamsSdkCloudOptions;
+  } & MSTeamsSendHandoff,
+): Promise<string> {
+  if (params.siteId !== undefined) {
+    const siteId = params.siteId.trim();
+    if (!siteId) {
+      throw new Error("channels.msteams.sharePointSiteId must not be blank");
+    }
+    return siteId;
+  }
+  const ref = params.conversationRef;
+  const conversation = ref.conversation;
+  const conversationId = conversation?.id;
+  if (
+    conversation?.conversationType?.toLowerCase() !== "channel" ||
+    !conversationId ||
+    !ref.teamId
+  ) {
     throw new Error(
       "channels.msteams.sharePointSiteId is required to send files to group chats or channels",
     );
   }
-  return normalized;
+  assertMSTeamsSendHandoff(params);
+  const teamId = await resolveTeamGroupId({
+    conversationTeamId: ref.teamId,
+    getTeamDetails: (conversationTeamId) =>
+      getMSTeamsTeamDetailsWithReference(
+        params.app,
+        { ...ref, conversation: { ...conversation, id: conversationId } },
+        conversationTeamId,
+        params,
+      ),
+  });
+  if (!teamId) {
+    throw new Error("Unable to resolve the Teams group; set channels.msteams.sharePointSiteId");
+  }
+  const channelId = conversationId.split(";")[0] ?? conversationId;
+  const channel = await requestSharePointJson<{ membershipType?: string }>(params, {
+    url: `${GRAPH_ROOT}/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}?$select=membershipType`,
+    error: "Get Teams channel failed; verify the existing ChannelSettings.Read.Group RSC grant",
+    label: "msteams.graph-upload.channel",
+  });
+  if (channel.membershipType !== "standard") {
+    throw new Error(
+      "Automatic SharePoint site discovery supports standard channels only; set channels.msteams.sharePointSiteId",
+    );
+  }
+  const cacheKey = JSON.stringify([
+    params.accountId ?? "default",
+    ref.tenantId ?? conversation.tenantId,
+    (ref.agent ?? ref.bot)?.id,
+    teamId,
+  ]);
+  const cached = teamSiteIds.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const site = await requestSharePointJson<{ id?: string }>(params, {
+    url: `${GRAPH_ROOT}/groups/${encodeURIComponent(teamId)}/sites/root`,
+    error: "Resolve Teams SharePoint site failed",
+    label: "msteams.graph-upload.teamSite",
+  });
+  if (!site.id?.trim()) {
+    throw new Error(
+      "Teams SharePoint site response missing id; set channels.msteams.sharePointSiteId",
+    );
+  }
+  teamSiteIds.set(cacheKey, site.id);
+  pruneMapToMaxSize(teamSiteIds, TEAM_SITE_CACHE_MAX_ENTRIES);
+  return site.id;
 }
 
 const SHAREPOINT_REQUEST_TIMEOUT_LABEL = "MS Teams SharePoint request";
@@ -71,8 +149,6 @@ async function requestSharePointJson<T>(
         },
         mode: "trusted_env_proxy",
         beforeRequest: () => assertMSTeamsSendHandoff(params),
-        // Preserve fetch's redirect limit, method/body replay, and cross-origin
-        // credential stripping while checking authority again before each hop.
         maxRedirects: 20,
         allowCrossOriginUnsafeRedirectReplay: true,
         auditContext: "msteams.graph-upload",
@@ -91,10 +167,6 @@ async function requestSharePointJson<T>(
   });
 }
 
-/**
- * Properties needed for native Teams file card attachments.
- * The eTag is used as the attachment ID and webDavUrl as the contentUrl.
- */
 export interface DriveItemProperties {
   eTag: string;
   webDavUrl: string;
@@ -125,12 +197,6 @@ export async function getDriveItemProperties(
   };
 }
 
-/**
- * Upload a file to SharePoint and create a sharing link.
- *
- * For group chats, this creates a per-user sharing link scoped to chat members.
- * For channels, this creates an organization-wide sharing link.
- */
 export async function uploadAndShareSharePoint(
   params: {
     buffer: Buffer;
@@ -143,9 +209,6 @@ export async function uploadAndShareSharePoint(
   } & MSTeamsSendHandoff,
 ) {
   const uploadPath = `/OpenClawShared/${encodeURIComponent(params.filename)}`;
-  // Graph's default conflictBehavior=replace overwrites a same-named file in place. Bot assets
-  // reuse names (image-1.png each generation) and Teams caches file cards by driveItem URL, so
-  // replace clobbers history and shows stale images; "rename" mints a unique driveItem instead.
   const uploadUrl = `${GRAPH_ROOT}/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`;
   const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
   const data = await requestSharePointJson<{ id?: string }>(params, {
@@ -169,8 +232,6 @@ export async function uploadAndShareSharePoint(
   if (params.usePerUserSharing && params.chatId) {
     const members = await requestSharePointJson<{ value?: Array<{ userId?: string }> }>(params, {
       url: `${GRAPH_ROOT}/chats/${params.chatId}/members`,
-      // Graph 403 covers permissions, licensing, and conditional access. RSC
-      // grants are not token roles, so no local signal can safely widen access.
       error: (res) =>
         res.status === 403
           ? "Get chat members failed; verify Graph chat-member permissions and tenant access policies"
@@ -185,7 +246,6 @@ export async function uploadAndShareSharePoint(
     }
   }
 
-  // Per-user links use the beta API with AAD recipients; organization links use v1.0.
   const apiRoot = recipientObjectIds ? GRAPH_BETA : GRAPH_ROOT;
   const body: Record<string, unknown> = {
     type: "view",

@@ -1,4 +1,3 @@
-/** Shared sender identity helpers for authorization checks. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -56,6 +55,14 @@ export function normalizeAllowFromEntry(params: AllowFromParams & { value: strin
   return formatAllowFromList({ ...params, allowFrom: [params.value] }).filter((entry) =>
     Boolean(entry.trim()),
   );
+}
+
+export function isWildcardAllowFromEntry(entry: string): boolean {
+  return entry.trim() === "*";
+}
+
+export function stripWildcardAllowFrom(list: string[]): string[] {
+  return list.filter((entry) => !isWildcardAllowFromEntry(entry));
 }
 
 export function resolveSenderCandidates(

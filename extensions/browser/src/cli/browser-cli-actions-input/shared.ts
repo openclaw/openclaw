@@ -20,7 +20,6 @@ import {
 
 type BrowserActionResult = Awaited<ReturnType<typeof browserAct>>;
 
-/** Execute and present an action, preserving recorded interruptions and child failures. */
 export async function runBrowserAction(params: {
   parent: BrowserParentOpts;
   body: BrowserActRequest;
@@ -98,9 +97,11 @@ export async function readFields(opts: {
   if (opts.fields !== undefined && opts.fieldsFile !== undefined) {
     throw new Error("Specify only one of --fields or --fields-file");
   }
-  const payload = opts.fieldsFile
-    ? decodeJsonInput(await fs.readFile(opts.fieldsFile), "--fields-file")
-    : (opts.fields ?? "");
+  let payload = opts.fields ?? "";
+  if (opts.fieldsFile) {
+    const { buffer } = await readRegularFile({ filePath: await fs.realpath(opts.fieldsFile) });
+    payload = decodeJsonInput(buffer, "--fields-file");
+  }
   return normalizeBrowserFormFields(parseBrowserInputArray(payload, "fields"));
 }
 
@@ -144,7 +145,6 @@ export async function readActionsPayload(opts: {
     }
     const filePath = opts.actionsFile;
     try {
-      // Preserve existing symlinked inputs while rejecting oversized files and FIFOs.
       const { buffer } = await readRegularFile({
         filePath: await fs.realpath(filePath),
         maxBytes: ACTIONS_INPUT_MAX_BYTES,

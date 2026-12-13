@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
-import { getCapabilities } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { Errors } from "typebox/schema";
 import type { SourceInfo } from "../../../sessions/source-info.js";
 import { highlight, supportsLanguage } from "../../../utils/syntax-highlight.js";
+import { loadTuiRuntime } from "../tui-runtime.js";
 import { ThemeJsonSchema, type ColorValue, type ThemeJson } from "./theme-schema.js";
 import { isThemeJson } from "./theme-validator.generated.js";
 
@@ -43,10 +43,8 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   return { r, g, b };
 }
 
-// The 6x6x6 color cube channel values (indices 0-5)
 const CUBE_VALUES = [0, 95, 135, 175, 215, 255];
 
-// Grayscale ramp values (indices 232-255, 24 grays from 8 to 238)
 const GRAY_VALUES = Array.from({ length: 24 }, (_, i) => 8 + i * 10);
 
 function findClosestPaletteIndex(value: number, palette: readonly number[]): number {
@@ -70,7 +68,6 @@ function colorDistance(
   g2: number,
   b2: number,
 ): number {
-  // Weighted Euclidean distance (human eye is more sensitive to green)
   const dr = r1 - r2;
   const dg = g1 - g2;
   const db = b1 - b2;
@@ -99,8 +96,6 @@ function rgbTo256(r: number, g: number, b: number): number {
   const grayIndex = 232 + grayIdx;
   const grayDist = colorDistance(r, g, b, grayValue, grayValue, grayValue);
 
-  // Check if color has noticeable saturation (hue matters)
-  // If max-min spread is significant, prefer cube to preserve tint
   const maxC = Math.max(r, g, b);
   const minC = Math.min(r, g, b);
   const spread = maxC - minC;
@@ -159,7 +154,6 @@ function resolveThemeColors<T extends Record<string, ColorValue>>(
   return resolved as Record<keyof T, string | number>;
 }
 
-// Keep formatting independent of overridable public ANSI getters.
 function getThemeAnsi(colors: ReadonlyMap<string, string>, color: string, label: string): string {
   const ansi = colors.get(color);
   if (!ansi) {
@@ -198,12 +192,12 @@ export class Theme {
 
   fg(color: ThemeColor, text: string): string {
     const ansi = getThemeAnsi(this.fgColors, color, "color");
-    return `${ansi}${text}\x1b[39m`; // Reset only foreground color
+    return `${ansi}${text}\x1b[39m`;
   }
 
   bg(color: ThemeBg, text: string): string {
     const ansi = getThemeAnsi(this.bgColors, color, "background color");
-    return `${ansi}${text}\x1b[49m`; // Reset only background color
+    return `${ansi}${text}\x1b[49m`;
   }
 
   bold(text: string): string {
@@ -300,7 +294,8 @@ function parseThemeJsonContent(label: string, content: string): ThemeJson {
 }
 
 function createTheme(themeJson: ThemeJson, mode?: ColorMode, sourcePath?: string): Theme {
-  const colorMode = mode ?? (getCapabilities().trueColor ? "truecolor" : "256color");
+  const colorMode =
+    mode ?? (loadTuiRuntime().getCapabilities().trueColor ? "truecolor" : "256color");
   const resolvedColors = resolveThemeColors(themeJson.colors, themeJson.vars);
   const fgColors: Record<ThemeColor, string | number> = {} as Record<ThemeColor, string | number>;
   const bgColors: Record<ThemeBg, string | number> = {} as Record<ThemeBg, string | number>;
@@ -324,7 +319,6 @@ export function loadThemeFromPath(themePath: string, mode?: ColorMode): Theme {
   return createTheme(themeJson, mode, themePath);
 }
 
-// Use globalThis to share theme across module loaders (tsx + jiti in dev mode)
 const THEME_KEY = Symbol.for("openclaw:agent-theme");
 
 export const interactiveAgentTheme: Theme = new Proxy({} as Theme, {
@@ -337,7 +331,6 @@ export const interactiveAgentTheme: Theme = new Proxy({} as Theme, {
   },
 });
 
-// Resolve the shared proxy at render time so replacing the global theme stays live.
 const cliHighlightTheme: Record<string, (s: string) => string> = {
   keyword: (s) => interactiveAgentTheme.fg("syntaxKeyword", s),
   built_in: (s) => interactiveAgentTheme.fg("syntaxType", s),
@@ -357,11 +350,7 @@ const cliHighlightTheme: Record<string, (s: string) => string> = {
 };
 
 export function highlightCode(code: string, lang?: string): string[] {
-  // Validate language before highlighting to avoid stderr spam from cli-highlight
   const validLang = lang && supportsLanguage(lang) ? lang : undefined;
-  // Skip highlighting when no valid language is specified. cli-highlight's
-  // auto-detection is unreliable and can misidentify prose as AppleScript,
-  // LiveCodeServer, etc., coloring random English words as keywords.
   if (!validLang) {
     return code.split("\n").map((line) => interactiveAgentTheme.fg("mdCodeBlock", line));
   }

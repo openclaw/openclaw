@@ -1,16 +1,25 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import type { ConfigSnapshotReadMeasure } from "../config/io.read.types.js";
+import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import type { DoctorProgressMeasure } from "../infra/doctor-progress.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
+import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
+import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
+import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
-import { stateEngineInput } from "../state/openclaw-state-db-engine.js";
+import { stateEngineInput } from "../state/openclaw-state-db-engine-input.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
-import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
+import {
+  backupDoctorMigrationDatabases,
+  needsSharedStateMigrationBackup,
+} from "./doctor-migration-backup.js";
 
-/** Version migrations settle before retirement captures its same-schema rollback group. */
 export async function prepareDoctorMigrationBackups(params: {
   schemas: DoctorDatabasePreflight;
   env: NodeJS.ProcessEnv;
@@ -18,29 +27,11 @@ export async function prepareDoctorMigrationBackups(params: {
   verifiedSnapshots: readonly BackupSqliteSnapshotFact[];
   automaticRepair: boolean;
   runtime: Pick<RuntimeEnv, "log">;
-  measure: ConfigSnapshotReadMeasure;
+  measure: DoctorProgressMeasure;
 }) {
   const { schemas, env, check, verifiedSnapshots, automaticRepair, runtime, measure } = params;
   const { prepareDoctorDatabaseMigrations } = await import("./doctor-schema-migrations.js");
-  const { createOpenClawAgentDatabasePathMatcher } =
-    await import("../state/openclaw-agent-db.paths.js");
-  const { normalizeAgentId } = await import("../routing/session-key.js");
-  const samePath = createOpenClawAgentDatabasePathMatcher();
-  const discovery = schemas.agentDatabaseMigrationDiscovery?.discovery;
-  const databaseTargets = discovery?.schemaTargets.filter(
-    ({ agentId, path: databasePath, realPath }) =>
-      !schemas.agentRefusals?.some(
-        (refusal) =>
-          normalizeAgentId(refusal.agentId) === normalizeAgentId(agentId) &&
-          refusal.paths.some((pathname) => samePath(pathname, databasePath)),
-      ) &&
-      !schemas.indeterminate.some(
-        (failure) =>
-          failure.kind === "agent" &&
-          (failure.path === databasePath ||
-            discovery.sourceIdentities.get(failure.path)?.realPath === realPath),
-      ),
-  );
+  const databaseTargets = await resolveMigrationDatabaseTargets(schemas);
   const backups = await measure("doctor.database-migrations", () =>
     prepareDoctorDatabaseMigrations({
       env,
@@ -66,15 +57,75 @@ export async function prepareDoctorMigrationBackups(params: {
       agentDatabaseTargets: databaseTargets,
       verifiedSnapshots,
       automaticRepair,
-      schemaPreparationPending:
-        Boolean(schemas.pendingMigrations?.length) ||
-        Boolean(schemas.agentRefusals?.length) ||
-        schemas.indeterminate.length > 0,
+      schemaPreparationPending: hasUnpreparedSchemas(schemas, backups.versionMigrations),
     }),
   );
   for (const message of [...heartbeatBackups.changes, ...heartbeatBackups.warnings]) {
     runtime.log(message);
   }
+}
+
+async function resolveMigrationDatabaseTargets(schemas: DoctorDatabasePreflight) {
+  const { createOpenClawAgentDatabasePathMatcher } =
+    await import("../state/openclaw-agent-db.paths.js");
+  const { normalizeAgentId } = await import("../routing/session-key.js");
+  const samePath = createOpenClawAgentDatabasePathMatcher();
+  const discovery = schemas.agentDatabaseMigrationDiscovery?.discovery;
+  return discovery?.schemaTargets.filter(
+    ({ agentId, path: databasePath, realPath }) =>
+      !schemas.agentRefusals?.some(
+        (refusal) =>
+          normalizeAgentId(refusal.agentId) === normalizeAgentId(agentId) &&
+          refusal.paths.some((pathname) => samePath(pathname, databasePath)),
+      ) &&
+      !schemas.indeterminate.some(
+        (failure) =>
+          failure.kind === "agent" &&
+          (failure.path === databasePath ||
+            discovery.sourceIdentities.get(failure.path)?.realPath === realPath),
+      ),
+  );
+}
+
+export async function checkDoctorDatabaseMigrationsPending(params: {
+  schemas: DoctorDatabasePreflight;
+  env: NodeJS.ProcessEnv;
+  automaticRepair: boolean;
+}): Promise<DoctorMaintenancePending> {
+  const { schemas, env } = params;
+  if (hasUpdateDoctorMigrationCapture() || isArtifactPreservingStateRead()) {
+    return "undecidable";
+  }
+  if (hasUnpreparedSchemas(schemas, undefined) || params.automaticRepair) {
+    return "work";
+  }
+  const sharedPath = resolveOpenClawStateSqlitePath(env);
+  const targets = await resolveMigrationDatabaseTargets(schemas);
+  return decideDoctorPendingFromLiveStores(
+    [sharedPath, ...(targets?.map((target) => target.path) ?? [])],
+    async () =>
+      (await needsSharedStateMigrationBackup(sharedPath)) ||
+      (await needsHeartbeatMigrationBackup({
+        env,
+        agentDatabaseTargets: targets,
+        automaticRepair: false,
+        schemaPreparationPending: false,
+      }))
+        ? "work"
+        : "none",
+  );
+}
+
+function hasUnpreparedSchemas(
+  schemas: Pick<DoctorDatabasePreflight, "pendingMigrations" | "agentRefusals" | "indeterminate">,
+  committedVersionMigrations: readonly { path: string }[] | undefined,
+): boolean {
+  const committed = new Set(committedVersionMigrations?.map((migration) => migration.path));
+  return (
+    Boolean(schemas.pendingMigrations?.some((migration) => !committed.has(migration.path))) ||
+    Boolean(schemas.agentRefusals?.length) ||
+    schemas.indeterminate.length > 0
+  );
 }
 
 async function hasPendingHeartbeatMigration(
@@ -100,16 +151,45 @@ async function hasPendingHeartbeatMigration(
     pluginValidation: "core-only",
   }).readConfigFileSnapshot();
   const projected = tryProjectRetiredHeartbeatConfig(sourceConfig);
-  return Boolean(
-    projected &&
-    (!isDeepStrictEqual(projected, sourceConfig) ||
-      hasPendingHeartbeatCadenceMigration(sourceConfig, env) ||
-      (await collectHeartbeatScratchMigrationFindings(sourceConfig, env)).length > 0 ||
-      hasPendingHeartbeatOutcomes(targets, env)),
+  try {
+    return Boolean(
+      projected &&
+      (!isDeepStrictEqual(projected, sourceConfig) ||
+        (await hasPendingHeartbeatCadenceMigration(sourceConfig, env)) ||
+        (await collectHeartbeatScratchMigrationFindings(sourceConfig, env)).length > 0 ||
+        (await hasPendingHeartbeatOutcomes(targets, env))),
+    );
+  } catch (error) {
+    if (
+      error instanceof CronStoreSelectionRequiredError ||
+      (error instanceof Error && isTerminalSqliteIntegrityError(error))
+    ) {
+      return true;
+    }
+    throw error;
+  }
+}
+
+async function needsHeartbeatMigrationBackup(params: {
+  env: NodeJS.ProcessEnv;
+  agentDatabaseTargets?: readonly AgentDatabaseMigrationTarget[];
+  automaticRepair: boolean;
+  schemaPreparationPending: boolean;
+}): Promise<boolean> {
+  return (
+    params.schemaPreparationPending ||
+    params.automaticRepair ||
+    (await hasPendingHeartbeatMigration(
+      params.agentDatabaseTargets?.map((database) => ({
+        agentId: database.agentId,
+        storePath: database.path,
+        sqlitePath: database.path,
+      })) ?? [],
+      params.env,
+    ))
   );
 }
 
-/** Heartbeat retirement changes current-schema data too; preserve the complete rollback group. */
 async function backupHeartbeatMigrationDatabases(
   params: Omit<
     Parameters<typeof backupDoctorMigrationDatabases>[0],
@@ -119,19 +199,7 @@ async function backupHeartbeatMigrationDatabases(
     schemaPreparationPending: boolean;
   },
 ) {
-  // Older or refused stores cannot use canonical readers before schema repair.
-  if (
-    !params.schemaPreparationPending &&
-    !params.automaticRepair &&
-    !(await hasPendingHeartbeatMigration(
-      params.agentDatabaseTargets?.map((database) => ({
-        agentId: database.agentId,
-        storePath: database.path,
-        sqlitePath: database.path,
-      })) ?? [],
-      params.env,
-    ))
-  ) {
+  if (!(await needsHeartbeatMigrationBackup(params))) {
     return { changes: [], warnings: [] };
   }
   const sharedPath = resolveOpenClawStateSqlitePath(params.env);

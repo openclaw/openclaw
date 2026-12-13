@@ -58,11 +58,6 @@ function parseEnsureResult(value: unknown): GuestWelcomeEnsureResult | null {
   }
 }
 
-/**
- * Asks Visitor Access for the signed-in guest's welcome session after connect.
- * The plugin owns creation and idempotency; this owner polls, presents progress,
- * and lands a guest from Home on the session at most once per browser.
- */
 export class GuestWelcome {
   private current: GuestWelcomePresentation = { kind: "hidden" };
   private readonly listeners = new Set<() => void>();
@@ -71,7 +66,6 @@ export class GuestWelcome {
   private epoch = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingSince: number | null = null;
-  /** Ready or not applicable: nothing more to ask in this scope. */
   private settled = false;
 
   constructor(private readonly options: GuestWelcomeOptions) {}
@@ -95,7 +89,6 @@ export class GuestWelcome {
     };
   }
 
-  /** Try again after a failure; shows progress at once while the call runs. */
   retry(): void {
     if (!this.client || this.current.kind !== "failed") {
       return;
@@ -131,7 +124,6 @@ export class GuestWelcome {
     const { gateway } = this.options;
     const snapshot = gateway.snapshot;
     if (snapshot.phase !== "connected" || !snapshot.client) {
-      // A dropped connection abandons its call and poll; the next client asks again.
       if (this.client) {
         this.client = null;
         this.cancel();
@@ -152,7 +144,6 @@ export class GuestWelcome {
       return;
     }
     this.client = snapshot.client;
-    // Plugin off, older Gateway, or a non-guest caller: change nothing.
     if (
       isGatewayMethodAdvertised(snapshot, GUEST_WELCOME_ENSURE_METHOD) !== true ||
       !isRestrictedSessionGuest(snapshot.hello?.auth ?? null)
@@ -181,7 +172,6 @@ export class GuestWelcome {
     try {
       result = parseEnsureResult(await client.request(GUEST_WELCOME_ENSURE_METHOD, {}));
     } catch {
-      // A dropped connection retries on the next client instead.
       if (epoch === this.epoch && this.options.gateway.snapshot.client === client) {
         this.fail(null);
       }
@@ -202,7 +192,6 @@ export class GuestWelcome {
       case "pending": {
         const now = Date.now();
         this.pendingSince ??= now;
-        // Stop polling after three minutes; retry starts a fresh window.
         if (now - this.pendingSince >= 3 * 60_000) {
           this.fail(null);
           return;
@@ -220,51 +209,38 @@ export class GuestWelcome {
       case "failed":
         this.fail(result.message || null);
         return;
-      case "ready":
+      case "ready": {
         this.settled = true;
         this.pendingSince = null;
         this.publish({ kind: "hidden" });
-        await this.land(result, epoch);
-    }
-  }
-
-  private async land(
-    result: Extract<GuestWelcomeEnsureResult, { status: "ready" }>,
-    epoch: number,
-  ): Promise<void> {
-    const key =
-      VISITED_KEY_PREFIX +
-      gatewayOriginScope(this.options.gateway.connection.gatewayUrl) +
-      ":" +
-      encodeURIComponent(result.sessionKey);
-    try {
-      if (getSafeLocalStorage()?.getItem(key) === "1") {
-        return;
+        const key =
+          VISITED_KEY_PREFIX +
+          gatewayOriginScope(this.options.gateway.connection.gatewayUrl) +
+          ":" +
+          encodeURIComponent(result.sessionKey);
+        try {
+          if (getSafeLocalStorage()?.getItem(key) === "1") {
+            return;
+          }
+        } catch {}
+        let home = false;
+        try {
+          home = await this.options.isHomeLanding();
+        } catch {}
+        if (!home || epoch !== this.epoch) {
+          return;
+        }
+        let recorded = false;
+        try {
+          const storage = getSafeLocalStorage();
+          storage?.setItem(key, "1");
+          recorded = storage !== null;
+        } catch {}
+        if (!recorded && !result.created) {
+          return;
+        }
+        this.options.openSession(result.sessionKey, result.agentId);
       }
-    } catch {
-      // Unreadable storage cannot prove a visit; the write below decides.
     }
-    let home = false;
-    try {
-      home = await this.options.isHomeLanding();
-    } catch {
-      // An unresolved landing never redirects.
-    }
-    if (!home || epoch !== this.epoch) {
-      return;
-    }
-    let recorded = false;
-    try {
-      const storage = getSafeLocalStorage();
-      storage?.setItem(key, "1");
-      recorded = storage !== null;
-    } catch {
-      // Blocked or full storage leaves no record.
-    }
-    // Without a durable record, only the call that created the session lands the guest.
-    if (!recorded && !result.created) {
-      return;
-    }
-    this.options.openSession(result.sessionKey, result.agentId);
   }
 }

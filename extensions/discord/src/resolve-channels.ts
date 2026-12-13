@@ -1,7 +1,7 @@
 import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS, DiscordApiError, fetchDiscord } from "./api.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { listDiscordGuildChannels, listGuilds, type DiscordGuildChannel } from "./guilds.js";
-import { normalizeDiscordSlug } from "./monitor/allow-list.js";
+import { normalizeDiscordDisplaySlug, normalizeDiscordSlug } from "./monitor/allow-list.js";
 import {
   filterDiscordGuilds,
   parseDiscordAllowlistInput,
@@ -148,8 +148,13 @@ export async function resolveDiscordChannelAllowlist(params: {
         return ids;
       }
     }
-    const slug = normalizeDiscordSlug(query);
-    return channels.filter((channel) => normalizeDiscordSlug(channel.name) === slug);
+    const slug = normalizeDiscordDisplaySlug(query);
+    if (!slug) {
+      return [];
+    }
+    const matchSlug =
+      normalizeDiscordSlug(query) === slug ? normalizeDiscordSlug : normalizeDiscordDisplaySlug;
+    return channels.filter((channel) => matchSlug(channel.name) === slug);
   }
 
   const resolveEntry = async (input: string): Promise<DiscordChannelResolution> => {

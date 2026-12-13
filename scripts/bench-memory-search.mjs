@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-// Exact production memory-search benchmark with deterministic vectors and no provider calls.
-// Run with: node --import ./scripts/tsx.mjs scripts/bench-memory-search.mjs --help
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -135,7 +133,13 @@ try {
   db = openEngineStore({
     anchor,
     input: { connection, schemaPrefix: "pgmemsearch" },
-    schema: { id: "memory", version: 1, postgres: memoryDDL, sqlite: "" },
+    schema: {
+      id: "memory",
+      version: 1,
+      postgres: memoryDDL,
+      sqlite: "",
+      postgresVectorSearchVersion: 2,
+    },
     openSqlite() {
       throw new Error("PG required");
     },
@@ -257,7 +261,6 @@ try {
       ),
     );
   const excludedSessionPaths = [sources[1].entry.path, sources[2].entry.path];
-  // The measured production path never keeps the corpus embeddings in JavaScript.
   sources.length = 0;
   let variant = "baseline",
     active;

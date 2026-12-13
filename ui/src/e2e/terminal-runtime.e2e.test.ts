@@ -27,8 +27,6 @@ async function loadRuntime(page: Page): Promise<void> {
   const moduleUrl = new URL("src/components/terminal/terminal-runtime.ts", suite.server.baseUrl)
     .href;
 
-  // This suite exercises the real terminal runtime in a private document. The
-  // application router and dev-client reloads do not own this document's lifetime.
   const fixtureUrl = new URL("terminal-runtime-fixture", suite.server.baseUrl).href;
   await page.route(fixtureUrl, (route) =>
     route.fulfill({
@@ -37,8 +35,6 @@ async function loadRuntime(page: Page): Promise<void> {
     }),
   );
   await page.goto(fixtureUrl);
-  // addScriptTag resolves before the module body runs, so the global is not
-  // observable yet; wait for the assignment instead of racing page.evaluate.
   await page.addScriptTag({
     content: `globalThis.openclawTerminalRuntimeModule = import(${JSON.stringify(moduleUrl)});`,
     type: "module",
@@ -109,7 +105,6 @@ suite.define(() => {
         const panel = page
           .locator("openclaw-terminal-panel")
           .filter({ has: page.locator(".tp-host") });
-        await panel.locator(".tp-session.is-current").click();
         const canvas = panel.locator("canvas");
         await canvas.waitFor();
         await gateway.waitForRequest("terminal.open");
@@ -126,7 +121,6 @@ suite.define(() => {
           if (!bounds) {
             throw new Error("Terminal canvas is not visible");
           }
-          // The real terminal renderer owns cell metrics; use its public dimensions.
           const metrics = await readTerminalCanvasState(canvas);
           await page.mouse.move(bounds.x + 1, bounds.y + metrics.cellHeight * 1.5);
           await page.mouse.down();
@@ -176,8 +170,6 @@ suite.define(() => {
 
         await page.clock.runFor(2_500);
 
-        // Retain the real API for the first copy above; control only the transport
-        // outcomes below, not the terminal's selection/copy/notification handlers.
         await page.evaluate(() => {
           const state = {
             fallback: false,
@@ -235,18 +227,14 @@ suite.define(() => {
         expect(await toast.textContent()).toContain("Copied to clipboard");
         await page.clock.runFor(2_500);
         await drag();
-        // A clipboard write settling after its terminal is hidden must not notify
-        // whichever conversation/tool has replaced that terminal.
         await panel.getByRole("button", { name: "Hide terminal", exact: true }).click();
         await canvas.waitFor({ state: "hidden" });
         await page.evaluate(() => (window as ClipboardWindow).terminalClipboard.settle!());
         expect(await toast.count()).toBe(0);
 
-        // The chrome-free terminal has its own toast host, including narrow screens.
         await page.clock.resume();
         await page.setViewportSize({ width: 420, height: 800 });
         await page.emulateMedia({ colorScheme: "dark" });
-        // A fresh mock document has no server-side PTY roster to restore.
         await page.evaluate(() => sessionStorage.removeItem("openclaw.terminal.sessions.v1"));
         await page.goto(suite.server.baseUrl + "focus/terminal");
         await canvas.waitFor();
@@ -257,6 +245,7 @@ suite.define(() => {
           data: output,
         });
         await panel.locator(".tabstrip-tab.is-live").waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await pauseVirtualClock(page);
         await drag();
         expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("hello");
@@ -296,8 +285,6 @@ suite.define(() => {
         key("c", true);
         key("v", true);
         const controls = input.splice(0);
-        // Without an app handler (e.g. a focused terminal document), the same
-        // chord still belongs to the terminal rather than toggling a dock.
         key("`", true);
         const unhandled = input.splice(0);
         controller.setReadOnly(true);
@@ -361,7 +348,6 @@ suite.define(() => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page, context }) => {
       await loadRuntime(page);
       const cdp = await context.newCDPSession(page);
-      // Observe browser-owned roots without wrapping or retaining the callbacks.
       const documentListeners = async () => {
         try {
           const { result } = await cdp.send("Runtime.evaluate", {

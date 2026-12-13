@@ -1,4 +1,3 @@
-// Synthetic built-Gateway retention proof; forced snapshots do not measure GC throughput.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -91,31 +90,6 @@ if (values.prepare) {
             assessment: "Synthetic task complete",
             health: "done",
             planProgress: { completed: 3, total: 3 },
-          };
-          entry.restartRecoveryOperatorSource = {
-            version: 1,
-            sessionKey,
-            sessionId: entry.sessionId,
-            lifecycleRevision: entry.lifecycleRevision,
-            sourceRunId: runId,
-            agentId: "main",
-            snapshot: {
-              profileId: "synthetic-operator",
-              scopes: ["operator.read", "operator.write"],
-              assignedRole: null,
-              githubLogin: null,
-              grant: null,
-              aliasBindingIds: [],
-              authPolicy: {
-                generation: "",
-                grantGeneration: "synthetic",
-                role: "operator",
-                authMethod: "token",
-              },
-              controlUiAdmin: false,
-              localOperator: true,
-              sourceIngress: "internal",
-            },
           };
           writeSessionEntry(database, sessionKey, entry);
         }

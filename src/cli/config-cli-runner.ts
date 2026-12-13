@@ -1,23 +1,31 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveManagedUnsetPathsForWrite } from "../config/config-path-mutation.js";
+import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { replaceConfigFile } from "../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin-migration-config.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { coerceConfig } from "../config/io.read-helpers.js";
-import { isConfigValidationFailedError } from "../config/io.write-errors.js";
+import {
+  ConfigWritePostCommitError,
+  isConfigValidationFailedError,
+} from "../config/io.write-errors.js";
 import { prepareConfigWriteValues } from "../config/io.write-prepare.js";
 import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
+import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { visitConfigValueTree } from "../config/value-tree.js";
 import { diffConfigPaths } from "../gateway/config-diff.js";
 import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../gateway/config-reload-settings.js";
 import { danger, info } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -110,6 +118,10 @@ export async function runConfigOperations(params: {
   currentExpectation?: ConfigSetCurrentExpectation;
   beforePersistentApply?: () => void;
   databaseOnly?: true;
+  commit?: (
+    change: { previous: OpenClawConfig; next: OpenClawConfig },
+    replaceObjectPaths: PathSegment[][],
+  ) => Promise<{ hint?: string; warnings: readonly string[] }>;
 }) {
   const { runtime, operations, options } = params;
   if (
@@ -189,7 +201,6 @@ export async function runConfigOperations(params: {
       }
     };
   }
-  // Mutate resolved config so runtime defaults never leak into the authored file.
   const next = structuredClone(snapshot.resolved) as Record<string, unknown>;
   const modelNormalizationOptions = {
     pluginMetadataSnapshot: mutationStart.writeOptions.basePluginMetadataSnapshot,
@@ -213,6 +224,7 @@ export async function runConfigOperations(params: {
       .catch(() => undefined));
   const roster = new ConfigMutationAgentRoster(next, snapshot.sourceConfigBeforeMigrations);
   let unsetPaths: PathSegment[][] = [];
+  const allowedAgentRosterRemovals: string[] = [];
   let explicitSetPaths: PathSegment[][] = [];
   let suppliedValuePaths: PathSegment[][] = [];
   const appliedOperations: ConfigSetOperation[] = [];
@@ -223,8 +235,6 @@ export async function runConfigOperations(params: {
       writePath[1] === "entries" &&
       writePath.length === 4 &&
       writePath[3] === "id";
-    // Renaming moves the entire entry. Validate its surviving fields under the new
-    // identity, but retain the exact authored write path for persistence.
     const setPath = normalizeConfigMutationExplicitSetPath(
       renamesAgent ? writePath.slice(0, 3) : writePath,
     );
@@ -243,7 +253,6 @@ export async function runConfigOperations(params: {
     }
     if (operation.mutation === "delete") {
       const writePath = recordOperation(operation);
-      // Capture identity before the splice changes legacy roster positions.
       const deletesCanonicalAgent =
         operation.setPath.length === 3 &&
         operation.setPath[0] === "agents" &&
@@ -288,7 +297,9 @@ export async function runConfigOperations(params: {
         unsetPaths.push(writePath);
       }
       if (unsetResult.removed) {
-        // Canonical agent IDs (even numeric IDs) are keys, not list indices.
+        if (writePath.length === 3 && writePath[0] === "agents" && writePath[1] === "entries") {
+          allowedAgentRosterRemovals.push(String(writePath[2]));
+        }
         const arrayIndex =
           unsetResult.leafContainer === "array" &&
           !deletesCanonicalAgent &&
@@ -301,8 +312,6 @@ export async function runConfigOperations(params: {
           arrayIndex,
         );
         explicitSetPaths = remapSuppliedPathsAfterDelete(explicitSetPaths, writePath, arrayIndex);
-        // Validation follows surviving values after a splice, too. Keep removed
-        // operations in history for deletion policy and preview counts.
         for (const applied of appliedOperations) {
           const [survivingPath] = remapSuppliedPathsAfterDelete(
             [applied.setPath],
@@ -316,7 +325,6 @@ export async function runConfigOperations(params: {
       }
       continue;
     }
-    // Only ambiguous numeric segments need schema to distinguish missing maps from arrays.
     const needsMutationSchema =
       !params.databaseOnly &&
       params.successMode !== "patch" &&
@@ -353,8 +361,6 @@ export async function runConfigOperations(params: {
     explicitSetPaths.push(recordOperation(operation));
   }
   roster.finish();
-  // A later operation can recreate a deleted path, including through a roster alias.
-  // Only final deletions may be replayed by the persistence owner.
   unsetPaths = unsetPaths.filter((path) => !getAtPath(next, path).found);
   const removedGatewayAuthPaths: string[] = [];
   const touchedMode = operations.some(({ requestedPath }) =>
@@ -419,7 +425,6 @@ export async function runConfigOperations(params: {
     });
   }
   const normalizedExplicitSetPaths = explicitSetPaths.map(normalizeConfigMutationExplicitSetPath);
-  // Parent merge paths own policy, but inherited children are not caller-authored values.
   const resolutionEnv = mutationStart.writeOptions.envSnapshotForRestore ?? process.env;
   const preparedValues = prepareConfigWriteValues({
     snapshot,
@@ -457,6 +462,14 @@ export async function runConfigOperations(params: {
       previousEnv: preparedPreviousValues.resolutionEnv,
     };
   }
+  const workshopPolicyRefusal = findSkillWorkshopPolicyWriteRefusal({
+    previousConfig: authoredPreviousConfig,
+    nextConfig: authoredNextConfig,
+    writesPlugins: appliedOperations.some(({ setPath }) => setPath[0] === "plugins"),
+  });
+  if (workshopPolicyRefusal) {
+    throw new Error(workshopPolicyRefusal);
+  }
   const validation = await validateConfigMutation({
     config: nextConfig,
     modelValidation,
@@ -482,32 +495,63 @@ export async function runConfigOperations(params: {
     return;
   }
 
-  await replaceConfigFile({
-    sourceConfig: authoredNextConfig,
-    snapshot,
-    ...(snapshot.hash !== undefined ? { baseHash: snapshot.hash } : {}),
-    writeOptions: {
-      ...mutationStart.writeOptions,
-      auditOrigin: "cli",
-      ...(assertCurrentExpectation || params.beforePersistentApply
-        ? {
-            assertConfigPathForWrite: () => {
-              mutationStart.writeOptions.assertConfigPathForWrite?.();
-              assertCurrentExpectation?.();
-              params.beforePersistentApply?.();
-            },
-          }
-        : {}),
-      ...(unsetPaths.length > 0 ? { unsetPaths } : {}),
-      ...(normalizedExplicitSetPaths.length > 0
-        ? { explicitSetPaths: normalizedExplicitSetPaths }
-        : {}),
-    },
-  });
+  let committedHint: string | undefined;
+  if (params.commit) {
+    assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
+    assertCurrentExpectation?.();
+    params.beforePersistentApply?.();
+    const { prepareConfigOwnerChange } = await import("./config-cli-owner-patch.js");
+    const change = await prepareConfigOwnerChange({
+      snapshot,
+      pluginMetadataSnapshot: mutationStart.writeOptions.basePluginMetadataSnapshot,
+      previous: authoredPreviousConfig,
+      next: authoredNextConfig,
+      explicitSetPaths: normalizedExplicitSetPaths,
+      unsetPaths: resolveManagedUnsetPathsForWrite(unsetPaths),
+      env: resolutionEnv,
+    });
+    const replaceObjectPaths = appliedOperations
+      .filter(({ mutation, value }) => mutation === "replace" && isRecord(value))
+      .map(({ setPath }) => setPath);
+    const committed = await params.commit(change, replaceObjectPaths);
+    committedHint = committed.hint;
+    for (const warning of committed.warnings) {
+      runtime.error(warning);
+    }
+    if (change.clearedSessionStoreOwner) {
+      runtime.error(
+        "Cleared agents.defaults.sessionStore.agentId because session.store changed. Set that owner path explicitly to assign the destination store's owner.",
+      );
+    }
+  } else {
+    await replaceConfigFile({
+      sourceConfig: authoredNextConfig,
+      snapshot,
+      ...(snapshot.hash !== undefined ? { baseHash: snapshot.hash } : {}),
+      writeOptions: {
+        ...mutationStart.writeOptions,
+        auditOrigin: "cli",
+        ...(assertCurrentExpectation || params.beforePersistentApply
+          ? {
+              assertConfigPathForWrite: () => {
+                mutationStart.writeOptions.assertConfigPathForWrite?.();
+                assertCurrentExpectation?.();
+                params.beforePersistentApply?.();
+              },
+            }
+          : {}),
+        ...(unsetPaths.length > 0 ? { unsetPaths } : {}),
+        ...(allowedAgentRosterRemovals.length > 0 ? { allowedAgentRosterRemovals } : {}),
+        ...(normalizedExplicitSetPaths.length > 0
+          ? { explicitSetPaths: normalizedExplicitSetPaths }
+          : {}),
+      },
+    });
+  }
   if (removedGatewayAuthPaths.length > 0) {
     runtime.log(
       info(
-        `Removed inactive ${removedGatewayAuthPaths.join(", ")} for gateway.auth.mode=${nextConfig.gateway?.auth?.mode ?? "<unset>"}.`,
+        terminalText`Removed inactive ${removedGatewayAuthPaths.join(", ")} for gateway.auth.mode=${nextConfig.gateway?.auth?.mode ?? "<unset>"}.`,
       ),
     );
   }
@@ -533,8 +577,8 @@ export async function runConfigOperations(params: {
     paths.forEach((entry) => expanded.add(entry));
   }
   const paths = [...expanded];
-  let hint = "No gateway restart needed.";
-  if (paths.length > 0) {
+  let hint = committedHint ?? "No gateway restart needed.";
+  if (!committedHint && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
     if (
       plan.restartGateway ||
@@ -553,11 +597,11 @@ export async function runConfigOperations(params: {
       operation?.pathTokens,
       nextConfig,
     );
-    runtime.log(info(`${action} ${requestedPath}. ${hint}`));
+    runtime.log(info(terminalText`${action} ${requestedPath}. ${hint}`));
   } else if (params.successMode === "set") {
-    runtime.log(info(`Updated ${operations.length} config paths. ${hint}`));
+    runtime.log(info(terminalText`Updated ${operations.length} config paths. ${hint}`));
   } else {
-    runtime.log(info(`Applied ${operations.length} config update(s). ${hint}`));
+    runtime.log(info(terminalText`Applied ${operations.length} config update(s). ${hint}`));
   }
 }
 
@@ -594,20 +638,29 @@ export function handleConfigMutationError(params: {
       errors: [{ kind: conflict ? "conflict" : "schema", message }],
     };
     writeRuntimeJson(params.runtime, result);
-    params.runtime.error(danger(message));
+    params.runtime.error(danger(terminalText`${message}`));
     exitCliAfterOutput(params.runtime, 1);
   }
   if (params.jsonOutput) {
     writeRuntimeJson(params.runtime, formatCliJsonFailure(message));
   }
   if (isConfigValidationFailedError(params.err)) {
-    params.runtime.error("Config change declined. No settings were saved.");
-    params.runtime.error(message);
-    params.runtime.error(
-      `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
-    );
+    withoutFileLogging(() => {
+      params.runtime.error("Config change declined. No settings were saved.");
+      params.runtime.error(terminalText`${message}`);
+      params.runtime.error(
+        `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
+      );
+    });
   } else {
-    params.runtime.error(danger(message));
+    params.runtime.error(
+      danger(
+        params.err instanceof ConfigSetDryRunValidationError ||
+          params.err instanceof ConfigWritePostCommitError
+          ? params.err.humanOutput
+          : terminalText`${message}`,
+      ),
+    );
   }
   exitCliAfterOutput(params.runtime, 1);
 }

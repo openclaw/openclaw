@@ -38,7 +38,16 @@ type GuildActionParams = {
   values: Record<string, unknown>;
   accountId?: string;
   cfg: OpenClawConfig;
+  callerSignal?: AbortSignal;
 };
+
+function guildActionOptions(params: Pick<GuildActionParams, "cfg" | "accountId" | "callerSignal">) {
+  return createDiscordActionOptions({
+    cfg: params.cfg,
+    accountId: params.accountId,
+    ...(params.callerSignal ? { extra: { callerSignal: params.callerSignal } } : {}),
+  });
+}
 
 const expressionPermissions = [
   PermissionFlagsBits.ManageGuildExpressions,
@@ -69,7 +78,6 @@ const roleGuard = {
 } satisfies GuildAdminActionGuard;
 
 const guildActionGuards: Partial<Record<string, GuildAdminActionGuard>> = {
-  // Read-only actions have no guild-administration permission guard.
   memberInfo: undefined,
   roleInfo: undefined,
   emojiList: undefined,
@@ -133,7 +141,7 @@ async function resolveGuildIdForGuildAdminAction(
 
   const channel = await discordGuildActionRuntime.fetchChannelInfoDiscord(
     channelLikeId,
-    createDiscordActionOptions({ cfg: params.cfg, accountId: params.accountId }),
+    guildActionOptions(params),
   );
   return "guild_id" in channel ? channel.guild_id : undefined;
 }
@@ -152,7 +160,7 @@ async function resolveGuildAdminActionPermissions(
 
   const channel = await discordGuildActionRuntime.fetchChannelInfoDiscord(
     channelId,
-    createDiscordActionOptions({ cfg: params.cfg, accountId: params.accountId }),
+    guildActionOptions(params),
   );
   const channelType = "type" in channel ? channel.type : undefined;
   if (!isDiscordThreadChannelType(channelType)) {
@@ -162,7 +170,6 @@ async function resolveGuildAdminActionPermissions(
   const edit = readDiscordChannelEditParams(params.values);
   const onlyReopen =
     edit.archived === false &&
-    // Derive the exception from the normalized final payload so future edit fields fail closed.
     Object.entries(edit).every(
       ([field, value]) => value === undefined || field === "channelId" || field === "archived",
     ) &&
@@ -185,10 +192,7 @@ async function verifySenderGuildAdminPermission(params: GuildActionParams) {
     throw new Error(`Guild id required to authorize Discord guild action: ${params.action}`);
   }
 
-  const actionOptions = createDiscordActionOptions({
-    cfg: params.cfg,
-    accountId: params.accountId,
-  });
+  const actionOptions = guildActionOptions(params);
   const targetChannelId =
     guard?.permissionScope === "channel" || params.action === "eventCreate"
       ? readStringParam(
@@ -278,7 +282,13 @@ export async function handleDiscordGuildAction(
     }
   };
   assertActionEnabled();
-  await verifySenderGuildAdminPermission({ action, values: params, accountId, cfg });
+  await verifySenderGuildAdminPermission({
+    action,
+    values: params,
+    accountId,
+    cfg,
+    ...(options?.callerSignal ? { callerSignal: options.callerSignal } : {}),
+  });
   const readTargetGate = createDiscordMessagingActionContext({
     action,
     input: params,
@@ -286,12 +296,17 @@ export async function handleDiscordGuildAction(
     cfg,
     options,
   });
-  const withOpts = () => createDiscordActionOptions({ cfg, accountId });
-  // Sender-scoped media policy must reach every guild action that reads a host-local source.
+  const withOpts = () =>
+    createDiscordActionOptions({
+      cfg,
+      accountId,
+      ...(options?.callerSignal ? { extra: { callerSignal: options.callerSignal } } : {}),
+    });
   const mediaPolicyOptions = {
     mediaAccess: options?.mediaAccess,
     mediaLocalRoots: options?.mediaLocalRoots,
     mediaReadFile: options?.mediaReadFile,
+    ...(options?.callerSignal ? { callerSignal: options.callerSignal } : {}),
   };
   const readRequiredString = (key: string) => readStringParam(params, key, { required: true });
   const readMetadataGuildId = async (guildId = readRequiredString("guildId")) => {
@@ -328,7 +343,11 @@ export async function handleDiscordGuildAction(
       const member = await discordGuildActionRuntime.fetchMemberInfoDiscord(
         guildId,
         userId,
-        createDiscordActionOptions({ cfg, accountId: effectiveAccountId }),
+        guildActionOptions({
+          cfg,
+          accountId: effectiveAccountId,
+          ...(options?.callerSignal ? { callerSignal: options.callerSignal } : {}),
+        }),
       );
       const presence = getPresence(effectiveAccountId, userId);
       const activities = presence?.activities;
@@ -356,7 +375,12 @@ export async function handleDiscordGuildAction(
       if (!isActionEnabled("reactions")) {
         throw new Error("Discord reactions are disabled.");
       }
-      const guildId = await resolveGuildIdForGuildAdminAction({ values: params, accountId, cfg });
+      const guildId = await resolveGuildIdForGuildAdminAction({
+        values: params,
+        accountId,
+        cfg,
+        ...(options?.callerSignal ? { callerSignal: options.callerSignal } : {}),
+      });
       if (!guildId) {
         throw new Error("Discord emoji listing requires guildId or a server channel.");
       }
@@ -374,8 +398,6 @@ export async function handleDiscordGuildAction(
               left.name.localeCompare(right.name) ||
               left.identifier.localeCompare(right.identifier),
           );
-      // The account GatewayPlugin owns this bounded client cache and invalidates
-      // guild emoji entries on GuildEmojisUpdate; gateway-free CLI reads stay uncached.
       const gateway = getGateway(accountId ?? resolveDefaultDiscordAccountId(cfg));
       const emojis = gateway
         ? await gateway.fetchGuildEmojis(guildId, fetchEmojis)

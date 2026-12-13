@@ -107,7 +107,7 @@ suite.define(() => {
       await pollLocatorText(retained).toContain(message);
       const working = retained.locator(".chat-working-indicator");
       await pollLocatorText(working).toContain(
-        outcome === "pending" ? "Sending message" : "Provisioning environment",
+        outcome === "pending" ? "Starting" : "Provisioning environment",
       );
       expect(await retained.textContent()).not.toContain("temporary session was cleaned up");
       expect(page.url()).toBe(route);
@@ -175,17 +175,19 @@ suite.define(() => {
       const sessionKey = "agent:cloud:failed-startup-e2e";
       const message = "surface the failed startup";
       const diagnostic = `cloud profile was removed\n${"Enrollment detail. ".repeat(80)}\nFinal startup diagnostic.`;
+      const [session] = createdSessionListResult(sessionKey).sessions;
       const gateway = await installMockGateway(page, {
         defaultAgentId: "cloud",
+        subscriptionInitialHistory: !historyFails,
         deferredMethods: ["sessions.dispatch", ...(historyFails ? ["chat.startup"] : [])],
         featureMethods: ["sessions.create", "sessions.dispatch", "chat.startup"],
         workspaceGit: true,
         methodResponses: {
           ...startupResponses(sessionKey),
-          "sessions.describe": { session: {} },
+          "sessions.describe": { session },
           "chat.history": {
             messages: [],
-            sessionInfo: { hasActiveRun: false, status: "done" },
+            sessionInfo: { ...session, hasActiveRun: false, status: "done" },
           },
         },
       });
@@ -215,7 +217,7 @@ suite.define(() => {
         );
       }
       const working = page.locator('.chat-thread .chat-working-indicator[role="status"]');
-      await pollLocatorText(working).toContain("Provisioning environment…");
+      await pollLocatorText(working).toContain("Provisioning environment");
       expect(await working.locator(".chat-reading-indicator").count()).toBe(1);
       expect(
         await page
@@ -233,7 +235,7 @@ suite.define(() => {
       await pollCount(working).toBe(0);
       expect(await alert.locator("summary").count()).toBe(1);
       await alert.locator("summary").click();
-      const text = alert.locator("pre");
+      const text = alert.locator(".lazy-view-error__detail");
       await text.waitFor({ state: "visible" });
       expect(await text.textContent()).toContain(diagnostic);
       await alert.getByRole("button", { name: "Copy error", exact: true }).click();
@@ -252,18 +254,17 @@ suite.define(() => {
         }
         const pane = page.locator(".chat-pane-cache__pane--active");
         await expect.poll(() => chatState(pane)).toMatchObject({ connected: false });
-        // Use the public page action: non-composer callers must share admission.
         const offline = await sendOrdinaryTurn(pane);
         const composerDisabled = await chatComposer.isDisabled();
         await failedGroup.waitFor({ state: "visible" });
         await pollLocatorText(pane.locator(".chat-working-indicator")).toContain("Reconnecting");
-        expect(await pane.locator(".agent-chat__welcome").count()).toBe(0);
+        expect(await pane.locator(".agent-chat__welcome, .agent-chat__empty").count()).toBe(0);
         const outbox = pane.locator(".chat-queue__item");
         await outbox.getByText("later ordinary turn", { exact: true }).waitFor();
         await outbox.getByText("Waiting for reconnect", { exact: true }).waitFor();
         expect(await outbox.count()).toBe(1);
         await pollLocatorText(pane.locator(".agent-chat__composer-status-band")).toContain(
-          "The initial message is unresolved.",
+          "Follow-ups are on hold. Check the first message.",
         );
         await pollLocatorText(failedGroup.locator(".chat-send-status")).toContain(
           "Waiting for reconnect",
@@ -282,7 +283,6 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.dispatch")).toHaveLength(1);
       } else {
         if (coldScope) {
-          // Delay the real post-hello digest; do not override the client's readiness getter.
           await page.addInitScript(holdRecoveryDigest);
         }
         await page.reload();
@@ -304,8 +304,11 @@ suite.define(() => {
           expect(await pane.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
             "later ordinary turn",
           );
-          await pane.getByRole("status", { name: "Loading chat", exact: true }).waitFor();
-          expect(await pane.locator(".agent-chat__welcome").count()).toBe(0);
+          await pane.locator(".chat-thread-inner").waitFor({ state: "attached" });
+          expect(
+            await pane.getByRole("status", { name: "Loading conversation…", exact: true }).count(),
+          ).toBe(0);
+          expect(await pane.locator(".agent-chat__welcome, .agent-chat__empty").count()).toBe(0);
           expect(await pane.locator(".chat-topbar-notices .chat-error").count()).toBe(0);
 
           await page.evaluate(() =>

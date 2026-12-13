@@ -88,14 +88,6 @@ type FeishuDriveCommentPage<T> = FeishuOpenApiResponse<{
   page_token?: string;
 }>;
 
-type ResolvedCommentReplyContext = {
-  replyId?: string;
-  userId?: string;
-  createTime?: number;
-  isBotAuthored: boolean;
-  content: ParsedCommentContent;
-};
-
 type ResolvedWholeCommentTimelineEntry = {
   commentId: string;
   userId?: string;
@@ -396,9 +388,6 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
   }
   const configuredBotOpenId = botOpenId?.trim();
   const eventRecipientBotOpenId = event.notice_meta?.to_user_id?.open_id?.trim();
-  // Mentioned comment notices identify their recipient even when the startup
-  // identity probe is unavailable. Keep this fallback event-local so an
-  // unverified envelope can never seed process or persisted bot identity.
   const effectiveBotOpenId =
     configuredBotOpenId || (event.is_mentioned === true ? eventRecipientBotOpenId : undefined);
   if (!effectiveBotOpenId) {
@@ -529,7 +518,7 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     };
     const normalizedBotOpenIds = new Set(normalizeTrimmedStringList(botOpenIds));
     const resolvedReplies = await Promise.all(
-      replies.map(async (reply): Promise<ResolvedCommentReplyContext> => {
+      replies.map(async (reply) => {
         const userId = normalizeString(reply.user_id);
         return {
           replyId: normalizeString(reply.reply_id),
@@ -552,6 +541,8 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     const targetReplyContext =
       resolvedReplies.find((reply) => reply.replyId === normalizeString(targetReply?.reply_id)) ??
       (replyId ? undefined : (resolvedReplies.at(-1) ?? rootReplyContext));
+    const targetReplyText =
+      targetReplyContext?.content.semanticText ?? targetReplyContext?.content.plainText;
 
     let wholeCommentTimeline: ResolvedWholeCommentTimelineEntry[] = [];
     if (commentCard?.is_whole === true) {
@@ -603,8 +594,8 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
       quoteText: normalizeString(commentCard?.quote),
       rootCommentText:
         rootReplyContext?.content.semanticText ?? rootReplyContext?.content.plainText,
-      targetReplyText:
-        targetReplyContext?.content.semanticText ?? targetReplyContext?.content.plainText,
+      targetReplyText,
+      senderReplyText: targetReplyContext?.userId === senderId ? targetReplyText : undefined,
       targetReplyContent: targetReplyContext?.content,
       currentCommentThreadReplies: resolvedReplies,
       wholeCommentTimeline,
@@ -870,6 +861,7 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     quoteText: context.quoteText,
     rootCommentText: context.rootCommentText,
     targetReplyText: context.targetReplyText,
+    senderReplyText: context.senderReplyText,
     prompt,
     preview: truncateUtf16Safe(prompt.replace(/\s+/g, " "), 160),
   };
@@ -906,5 +898,3 @@ export function parseFeishuDriveCommentNoticeEventPayload(
     type: readString(value.type),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

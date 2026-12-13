@@ -1,6 +1,5 @@
 import path from "node:path";
 
-// Each fresh child uses one compiled graph for its authority and effect owners.
 const currentModuleUrl = import.meta.url;
 
 function entry<S extends string>(
@@ -16,6 +15,7 @@ export const updateExecutorNativeEntrypoints = {
   gatewayLock: entry("../../infra/gateway-lock"),
   databaseGenerations: entry("../../infra/update-physical-database-generations"),
   postUpdate: entry("update-command-post-update"),
+  resultOutput: entry("../update-result-output.test-support"),
   terminal: entry("update-command-terminal"),
   packageSwapFixture: entry("../../infra/package-update-swap.test-support"),
   packageSwap: entry("../../infra/package-update-swap"),
@@ -39,6 +39,8 @@ export const updateExecutorNativeEntrypoints = {
   commandTarget: entry("update-command-target"),
   retainedRecovery: entry("../../infra/update-retained-recovery.test-support"),
   executor: entry("update-command-executor"),
+  runLedger: entry("../../infra/update-run-ledger"),
+  runDriver: entry("../../infra/update-run-driver"),
   migratedFinalize: entry("../../infra/update-migrated-finalize.worker"),
   doctorResult: entry("../../infra/update-doctor-result"),
   doctorCustody: entry("../../infra/update-doctor-process-custody"),

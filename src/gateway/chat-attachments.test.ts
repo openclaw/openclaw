@@ -1,7 +1,11 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { createNoisyPngBuffer, createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { detectAndLoadPromptImages } from "../agents/embedded-agent-runner/run/images.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 
 const saveMediaBufferMock = vi.hoisted(() =>
@@ -36,7 +40,6 @@ import {
   DEFAULT_WORKER_PENDING_BYTES,
   getWorkerComputeCapacity,
 } from "../infra/worker-task-capacity.js";
-import { resizeToJpeg } from "../media/image-ops.js";
 import {
   canonicalizePersistedUserMessageMedia,
   readPersistedMediaFacts,
@@ -50,18 +53,16 @@ import {
   type ChatAttachment,
   discardPreparedInboundMedia,
   MediaOffloadError,
-  type OffloadedRef,
   parseMessageWithAttachments,
   persistInboundImagesForTranscript,
   stripImageMediaMarkers,
-  UnsupportedAttachmentError,
 } from "./chat-attachments.js";
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attachment-normalize.js";
 
 const PNG_1x1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
-// ISO-BMFF's generic brand identifies the container, not its audio/video tracks.
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const GENERIC_MP4 = Buffer.from(
   "0000001c6674797069736f6d0000020069736f6d69736f326d70343100000008",
   "hex",
@@ -91,44 +92,49 @@ function savedMedia(id: string, contentType: string, size: number) {
   return { id, path: `/media/inbound/${id}`, size, contentType };
 }
 
-function parseRpc(
-  message: string,
-  attachment: Parameters<typeof normalizeRpcAttachmentsToChatAttachments>[0],
+function boundedImageFixture(kind: string): Buffer {
+  const fixedHeaders: Record<string, string> = {
+    gif:
+      "47494638396120001000800000000000ffffff" +
+      "21f90400000000002c0000000001000100000202440100".repeat(2) +
+      "3b",
+    webp: "52494646b8d4010057454250565038200a0000000000009d012a20001000",
+    "webp-lossless": "52494646b8d40100574542505650384c0a0000002f1fc00300000000000000",
+    "webp-extended": "52494646b8d4010057454250565038580a000000000000001f00000f0000",
+  };
+  const exif = "ffe1002245786966000049492a0008000000010012010300010000000600000000000000";
+  const orientation =
+    kind === "jpeg-large-exif"
+      ? "ffe1ea6245786966000049492a0042ea0000" +
+        "00".repeat(59_962) +
+        exif.slice(36) +
+        "00".repeat(6)
+      : kind === "jpeg-rotated" || kind === "jpeg-fallback"
+        ? exif
+        : "";
+  const app2 = kind === "jpeg-fallback" ? ("ffe2ea62" + "00".repeat(60_000)).repeat(5) : "";
+  const frame = kind === "jpeg-progressive" ? "ffc2" : "ffc0";
+  const header = Buffer.from(
+    fixedHeaders[kind] ??
+      `ffd8${app2}${frame}000b080010002001011100${orientation}ffda0008010100003f00`,
+    "hex",
+  );
+
+  return Buffer.concat([header, Buffer.alloc(Math.max(0, 120_000 - header.length))]);
+}
+
+function persist(
+  media: Pick<Awaited<ReturnType<typeof parseMessageWithAttachments>>, "images" | "offloadedRefs">,
+  options: Partial<
+    Pick<Parameters<typeof persistInboundImagesForTranscript>[0], "log" | "assertCurrent">
+  > = {},
 ) {
-  return parseMessageWithAttachments(message, normalizeRpcAttachmentsToChatAttachments(attachment));
-}
-
-function pngBase64OfBytes(bytes: number): string {
-  const pngHeader = PNG_1x1.slice(0, 64);
-  let base64Length = Math.ceil((bytes * 4) / 3);
-  base64Length += (4 - (base64Length % 4)) % 4;
-  return `${pngHeader}${"A".repeat(base64Length - pngHeader.length)}`;
-}
-
-function persist({
-  images,
-  offloadedRefs,
-}: Pick<Awaited<ReturnType<typeof parseMessageWithAttachments>>, "images" | "offloadedRefs">) {
   return persistInboundImagesForTranscript({
-    images,
-    offloadedRefs,
+    ...media,
     log: { warn: vi.fn() },
     logContext: "chat.send",
+    ...options,
   });
-}
-
-async function expectUnsupportedAttachmentReason(
-  attachments: ChatAttachment[],
-  opts: Parameters<typeof parseMessageWithAttachments>[2],
-  reason: UnsupportedAttachmentError["reason"],
-) {
-  const caught = await parseMessageWithAttachments("x", attachments, {
-    log: { warn: () => {} },
-    ...opts,
-  }).catch((err: unknown) => err);
-  expect(caught).toBeInstanceOf(UnsupportedAttachmentError);
-  expect(caught).toMatchObject({ name: "UnsupportedAttachmentError", reason });
-  expect(saveMediaBufferMock).not.toHaveBeenCalled();
 }
 
 beforeEach(() => {
@@ -149,21 +155,11 @@ describe("discardPreparedInboundMedia", () => {
     const error = new Error("unlink denied");
     deleteMediaBufferMock.mockRejectedValueOnce(error);
     const warn = vi.fn();
-    const prepared: OffloadedRef = {
-      mediaRef: "media://inbound/managed-id",
-      id: "managed-id",
-      path: "/external/user-owned.png",
-      kind: "image",
-      mimeType: "image/png",
-      label: "user-owned.png",
-      sizeBytes: 42,
-      sourceIndex: 0,
-    };
+    const prepared = { id: "managed-id", path: "/external/user-owned.png" };
 
     await expect(discardPreparedInboundMedia([prepared], { warn })).resolves.toBeUndefined();
 
-    expect(deleteMediaBufferMock).toHaveBeenCalledOnce();
-    expect(deleteMediaBufferMock).toHaveBeenCalledWith("managed-id", "inbound");
+    expect(deleteMediaBufferMock).toHaveBeenCalledExactlyOnceWith("managed-id", "inbound");
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("failed to discard prepared inbound media managed-id: unlink denied"),
     );
@@ -183,26 +179,20 @@ describe("composer attachment origin", () => {
       saveMediaBufferMock.mockResolvedValueOnce(
         savedMedia("pasted-text-123.txt", "text/plain", bytes.length),
       );
-      const parsed = await parseRpc("Read this", [
+      const attachments = [
         { mimeType: "text/plain", fileName, origin, content: bytes.toString("base64") },
-      ]);
-      expect(parsed.message).toBe(
-        `Read this\n[media attached: ${parsed.offloadedRefs[0]?.mediaRef}]`,
+      ];
+      const parsed = await parseMessageWithAttachments(
+        "Read this",
+        normalizeRpcAttachmentsToChatAttachments(attachments),
       );
-      expect(parsed.images).toEqual([]);
       const persisted = await persist(parsed);
       const message = buildPersistedUserTurnMessage({
         text: "Read this",
-        timestamp: 123,
         media: persisted.entries.map((entry) => entry.fact),
       });
       const canonical = canonicalizePersistedUserMessageMedia(message).message;
       const recovered = buildPersistedUserTurnMediaInputsFromFields(canonical);
-      expect(recovered[0]).toMatchObject({
-        fileName,
-        contentType: "text/plain",
-        sizeBytes: bytes.length,
-      });
       const history = expectDefined(
         asOptionalRecord(sanitizeChatHistoryMessages([canonical])[0]),
         "projected history message",
@@ -214,44 +204,93 @@ describe("composer attachment origin", () => {
           expect(fact).toHaveProperty("origin", expected);
         }
       }
-      expect(canonical.content).toBe("Read this");
       expect(history).toMatchObject({ role: "user", content: "Read this" });
+      expect(recovered[0]).toMatchObject({
+        fileName,
+        contentType: "text/plain",
+        sizeBytes: bytes.length,
+      });
     },
   );
 });
 
+it.each([
+  String.raw`text/csv; charset=utf-8; HEADER="Abse\nt"`,
+  'text/csv; name=Q4-12".csv; header=absent',
+])("retains an explicit headerless CSV declaration in chat history for %s", async (mimeType) => {
+  const fileName = "names.csv";
+  const bytes = Buffer.from("Alice,42\nBob,17");
+  saveMediaBufferMock.mockResolvedValueOnce(savedMedia(fileName, "text/csv", bytes.length));
+  const parsed = await parseMessageWithAttachments("Read this", [
+    {
+      mimeType,
+      fileName,
+      content: bytes.toString("base64"),
+    },
+  ]);
+  const persisted = await persist(parsed);
+  const message = buildPersistedUserTurnMessage({
+    text: "Read this",
+    media: persisted.entries.map((entry) => entry.fact),
+  });
+  const history = expectDefined(
+    asOptionalRecord(sanitizeChatHistoryMessages([message])[0]),
+    "projected history message",
+  );
+  expect(readPersistedMediaFacts(history)?.[0]).toMatchObject({
+    fileName,
+    contentType: "text/csv; header=absent",
+  });
+});
+
 describe("persistInboundImagesForTranscript", () => {
-  it.each(["inline", "offloaded", "rotated", "unreadable"] as const)(
+  it.each([
+    ["inline", 32, 16],
+    ["worker", 32, 16],
+    ["offloaded", 32, 16],
+    ["unreadable", undefined, undefined],
+    ["mime-hint", 40, 30],
+    ["bounded-jpeg", 32, 16],
+    ["bounded-jpeg-progressive", 32, 16],
+    ["bounded-jpeg-rotated", 16, 32],
+    ["bounded-jpeg-large-exif", 16, 32],
+    ["jpeg-fallback", 16, 32],
+    ["bounded-gif", 32, 16],
+    ["bounded-webp", 32, 16],
+    ["bounded-webp-lossless", 32, 16],
+    ["bounded-webp-extended", 32, 16],
+  ] as const)(
     "persists byte-authoritative dimensions for %s images",
-    async (kind) => {
-      let bytes = createSolidPngBuffer(32, 16, { r: 12, g: 34, b: 56 });
-      if (kind === "offloaded") {
-        bytes = Buffer.concat([bytes, Buffer.alloc(2_000_000)]);
+    async (kind, width, height) => {
+      let bytes = createNoisyPngBuffer(32, 16);
+      const format = kind.startsWith("bounded-")
+        ? kind.slice(8).split("-")[0]
+        : kind === "jpeg-fallback"
+          ? "jpeg"
+          : "png";
+      const mimeType = `image/${format}`;
+      const fileName = `upload.${format}`;
+      if (format !== "png") {
+        bytes = boundedImageFixture(kind.replace("bounded-", ""));
+      } else if (kind === "offloaded" || kind === "worker") {
+        bytes = Buffer.concat([bytes, Buffer.alloc(kind === "worker" ? 1_900_000 : 2_000_000)]);
+      } else if (kind === "mime-hint") {
+        bytes = Buffer.alloc(70);
+        bytes.set(Buffer.from("ffd8e00032", "hex"));
+        bytes.set(Buffer.from("ffc0000b08001e0028", "hex"), 53);
       } else if (kind === "unreadable") {
         bytes = Buffer.from("89504e470d0a1a0a0000000000000000", "hex");
-      } else if (kind === "rotated") {
-        const jpeg = await resizeToJpeg({
-          buffer: bytes,
-          maxSide: 32,
-          quality: 92,
-          withoutEnlargement: true,
-        });
-        const orientation = Buffer.from(
-          "ffe1002245786966000049492a0008000000010012010300010000000600000000000000",
-          "hex",
-        );
-        bytes = Buffer.concat([jpeg.subarray(0, 2), orientation, jpeg.subarray(2)]);
       }
-      const mimeType = kind === "rotated" ? "image/jpeg" : "image/png";
-      const fileName = kind === "rotated" ? "portrait.jpg" : "upload.png";
-      const supplied = kind === "rotated" ? { width: 32, height: 16 } : { width: 999, height: 777 };
+      const supplied = { width: 999, height: 777 };
+      const base64 = bytes.toString("base64");
+      const from = vi.spyOn(Buffer, "from");
       const parsed = await parseMessageWithAttachments(
         "Inspect",
         normalizeRpcAttachmentsToChatAttachments([
           pngAttachment({
             fileName,
             mimeType,
-            content: bytes.toString("base64"),
+            content: `data:${mimeType};base64,${base64}`,
             ...(kind === "inline" ? {} : supplied),
           }),
         ]),
@@ -259,45 +298,51 @@ describe("persistInboundImagesForTranscript", () => {
       );
       const storage = kind === "offloaded" || kind === "unreadable" ? "offloaded" : "inline";
       expect(parsed.imageOrder).toEqual([storage]);
-      const parsedImage = storage === "inline" ? parsed.images[0] : parsed.offloadedRefs[0];
-      const dimensions =
-        kind === "unreadable" ? [undefined, undefined] : kind === "rotated" ? [16, 32] : [32, 16];
-      expect(parsedImage?.mimeType).toBe(mimeType);
-      expect([parsedImage?.width, parsedImage?.height]).toEqual(dimensions);
+      if (
+        kind === "inline" ||
+        kind === "worker" ||
+        kind === "offloaded" ||
+        kind.startsWith("bounded-")
+      ) {
+        expect(from).not.toHaveBeenCalledWith(base64, "base64");
+      }
       const persisted = await persist(parsed);
-      const fact = persisted.entries[0]?.fact;
-      expect([fact?.width, fact?.height]).toEqual(dimensions);
       const message = buildPersistedUserTurnMessage({
         text: "Inspect",
         media: persisted.entries.map((entry) => entry.fact),
       });
-      expect(message).toMatchObject({ __openclaw: { media: [{ kind: "image", fileName }] } });
       const recovered = readPersistedMediaFacts(message)?.[0];
-      expect([recovered?.width, recovered?.height]).toEqual(dimensions);
-      if (kind === "rotated") {
-        expect(saveMediaBufferMock.mock.calls[0]?.[0]).toEqual(bytes);
-      }
+      expect(recovered).toMatchObject({ kind: "image", fileName, contentType: mimeType });
+      expect([recovered?.width, recovered?.height]).toEqual([width, height]);
+      expect(saveMediaBufferMock.mock.calls[0]?.[0]?.equals(bytes), "saved image bytes").toBe(true);
     },
   );
 
-  it("does not turn a rejected upload commit into a best-effort omission after policy re-enables", async () => {
-    const denied = new SessionMutationAuthorizationChangedError({
-      code: "FORBIDDEN",
-      message: "File and image uploads are disabled",
-      details: { code: "UPLOADS_DISABLED" },
-    });
-    saveMediaBufferMock.mockRejectedValueOnce(denied);
+  it.each(["authorization", "disk"])("preserves %s upload failure semantics", async (failure) => {
+    const error =
+      failure === "authorization"
+        ? new SessionMutationAuthorizationChangedError({
+            code: "FORBIDDEN",
+            message: "File and image uploads are disabled",
+            details: { code: "UPLOADS_DISABLED" },
+          })
+        : new Error("disk unavailable");
+    saveMediaBufferMock.mockRejectedValueOnce(error);
     const warn = vi.fn();
-    await expect(
-      persistInboundImagesForTranscript({
-        images: [{ type: "image", data: PNG_1x1, mimeType: "image/png", sourceIndex: 0 }],
+    const result = persist(
+      {
+        images: [{ type: "image", data: PNG_1x1, mimeType: "image/png" }],
         offloadedRefs: [],
-        log: { warn },
-        logContext: "policy-test",
-        assertCurrent: () => {},
-      }),
-    ).rejects.toBe(denied);
-    expect(warn).not.toHaveBeenCalled();
+      },
+      { log: { warn }, assertCurrent: () => {} },
+    );
+    if (failure === "authorization") {
+      await expect(result).rejects.toBe(error);
+      expect(warn).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toEqual({ entries: [], omission: "inline-image-save-failed" });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
+    }
   });
 
   it("preserves original mixed-media order in claim-only transcript facts", async () => {
@@ -337,57 +382,33 @@ describe("persistInboundImagesForTranscript", () => {
         height: 1,
       },
     ]);
-    const persisted = buildPersistedUserTurnMessage({
-      text: parsed.message,
-      media: result.entries.map((entry) => entry.fact),
-    });
-    expect(readPersistedMediaFacts(persisted)?.map((fact) => fact.fileName)).toEqual([
-      "video.mp4",
-      fileName,
-    ]);
     expect(result.omission).toBe("none");
-  });
-
-  it("reports an inline image whose durable managed save fails", async () => {
-    saveMediaBufferMock.mockRejectedValueOnce(new Error("disk unavailable"));
-    const warn = vi.fn();
-
-    const result = await persistInboundImagesForTranscript({
-      images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/jpeg", sourceIndex: 0 }],
-      offloadedRefs: [],
-      log: { warn },
-      logContext: "test",
-    });
-
-    expect(result).toEqual({ entries: [], omission: "inline-image-save-failed" });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("disk unavailable"));
   });
 });
 
 describe("parseMessageWithAttachments", () => {
-  it("parses large clipboard data URL images without full base64 decoding on the caller thread", async () => {
-    const png = Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(1_900_000)]);
-    const base64 = png.toString("base64");
-    const fromSpy = vi.spyOn(Buffer, "from");
-    const parsed = await parseMessageWithAttachments(
-      "see screenshot",
-      [pngAttachment({ content: `data:image/png;base64,${base64}`, fileName: "screenshot.png" })],
-      { log: { warn: () => {} } },
-    );
-
-    expect(parsed.images).toEqual([expect.objectContaining({ mimeType: "image/png" })]);
-    expect(parsed.images[0]?.data).toBe(base64);
-    expect(
-      fromSpy.mock.calls.some((call) => {
-        const [value, encoding] = call as unknown[];
-        return value === base64 && encoding === "base64";
-      }),
-    ).toBe(false);
-    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  it("serializes warm inline images identically to cold historical images", async () => {
+    const workspaceDir = tempDirs.make("openclaw-warm-image-");
+    const imagePath = path.join(workspaceDir, "photo.png");
+    const bytes = createSolidPngBuffer(2, 1, { r: 12, g: 34, b: 56 });
+    await fs.writeFile(imagePath, bytes);
+    const warm = await parseMessageWithAttachments("inspect", [
+      pngAttachment({ fileName: "photo.png", content: bytes.toString("base64") }),
+    ]);
+    const cold = await detectAndLoadPromptImages({
+      prompt: "",
+      workspaceDir,
+      workspaceOnly: true,
+      model: { input: ["text", "image"] },
+      media: [{ path: imagePath, contentType: "image/png" }],
+    });
+    expect(warm.images).toEqual([
+      { type: "image", data: bytes.toString("base64"), mimeType: "image/png" },
+    ]);
+    expect(JSON.stringify(warm.images)).toBe(JSON.stringify(cold.images));
   });
 
   it("keeps mixed image/PDF markers in normal and image-stripped routing order", async () => {
-    // Non-image offloads must not enter imageOrder and reorder hydration.
     const bigPng = Buffer.alloc(2_100_000);
     bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
     const parsed = await parseMessageWithAttachments("x", [
@@ -395,14 +416,14 @@ describe("parseMessageWithAttachments", () => {
       pngAttachment(),
       pngAttachment({ fileName: "big.png", content: bigPng.toString("base64") }),
     ]);
-    expect(parsed.images).toHaveLength(1);
-    expect(parsed.offloadedRefs.map((ref) => ref.mimeType)).toEqual([
-      "application/pdf",
-      "image/png",
-    ]);
-    expect(parsed.imageOrder).toEqual(["inline", "offloaded"]);
-    expect(parsed.images[0]?.sourceIndex).toBe(1);
-    expect(parsed.offloadedRefs.map((ref) => ref.sourceIndex)).toEqual([0, 2]);
+    expect(parsed).toMatchObject({
+      images: [{ type: "image", mimeType: "image/png" }],
+      offloadedRefs: [
+        { mimeType: "application/pdf", sourceIndex: 0 },
+        { mimeType: "image/png", sourceIndex: 2 },
+      ],
+      imageOrder: ["inline", "offloaded"],
+    });
     const pdfRef = expectDefined(parsed.offloadedRefs[0], "offloaded PDF ref");
     const imageRef = expectDefined(parsed.offloadedRefs[1], "offloaded image ref");
     expect(parsed.message).toBe(
@@ -416,24 +437,30 @@ describe("parseMessageWithAttachments", () => {
 
 describe("parseMessageWithAttachments validation errors", () => {
   it.each([
-    { name: "an empty string", attachment: { content: "" } },
-    { name: "an empty typed array", attachment: { content: new Uint8Array(0) } },
-    { name: "an empty array buffer", attachment: { content: new ArrayBuffer(0) } },
-    {
-      name: "an empty nested base64 source",
-      attachment: { source: { type: "base64", media_type: "application/pdf", data: "" } },
-    },
-  ])("rejects normalized RPC attachments with $name", async ({ attachment }) => {
-    const normalized = normalizeRpcAttachmentsToChatAttachments([
-      {
-        type: "file",
-        mimeType: "application/pdf",
-        fileName: "empty.pdf",
-        ...attachment,
-      },
-    ]);
-
-    await expectUnsupportedAttachmentReason(normalized, {}, "empty-payload");
+    ["empty string", { content: "" }, {}, "empty-payload"],
+    ["empty typed array", { content: new Uint8Array(0) }, {}, "empty-payload"],
+    ["empty array buffer", { content: new ArrayBuffer(0) }, {}, "empty-payload"],
+    [
+      "empty source",
+      { source: { type: "base64", media_type: "application/pdf", data: "" } },
+      {},
+      "empty-payload",
+    ],
+    [
+      "ZIP disguised as PNG",
+      pngAttachment({ content: "UEsDBHppcC1hcmNoaXZlLWJ5dGVz" }),
+      { acceptNonImage: false },
+      "unsupported-non-image",
+    ],
+    ["inline images disabled", pngAttachment(), { supportsInlineImages: false }, "text-only-image"],
+  ] as const)("rejects %s without writing media", async (_name, attachment, options, reason) => {
+    const caught = await parseMessageWithAttachments(
+      "x",
+      normalizeRpcAttachmentsToChatAttachments([attachment]),
+      options,
+    ).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ name: "UnsupportedAttachmentError", reason });
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
   it("continues to omit RPC attachments without recognized content", () => {
@@ -445,32 +472,6 @@ describe("parseMessageWithAttachments validation errors", () => {
         { source: { type: "base64", media_type: "application/pdf", data: null } },
       ]),
     ).toEqual([]);
-  });
-
-  it("rejects generic-container payloads with image mime and image filename when acceptNonImage is false", async () => {
-    const zip = Buffer.from("PK\u0003\u0004zip-archive-bytes").toString("base64");
-    await expectUnsupportedAttachmentReason(
-      [pngAttachment({ fileName: "fake.png", content: zip })],
-      { acceptNonImage: false },
-      "unsupported-non-image",
-    );
-  });
-
-  it("throws UnsupportedAttachmentError on image when supportsInlineImages is false", async () => {
-    await expectUnsupportedAttachmentReason(
-      [pngAttachment()],
-      { supportsInlineImages: false },
-      "text-only-image",
-    );
-  });
-
-  it("passes through unchanged on text-only session with no attachments", async () => {
-    const parsed = await parseMessageWithAttachments("hello", [], { supportsInlineImages: false });
-    expect(parsed.message).toBe("hello");
-    expect(stripImageMediaMarkers(parsed.message, parsed.offloadedRefs)).toBe("hello");
-    expect(parsed.images).toHaveLength(0);
-    expect(parsed.offloadedRefs).toHaveLength(0);
-    expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -485,7 +486,6 @@ describe("parseMessageWithAttachments validation errors", () => {
   ])(
     "surfaces structured inbound %s facts %#",
     async (kind, mimeType, fileName, content, expectedMimeType) => {
-      // A probe augments the audio facts; unprobed video keeps its supplied duration.
       const durationMs = kind === "audio" ? 2345 : 1500;
       if (kind === "audio") {
         probeMediaFilesWithinBudgetMock.mockResolvedValueOnce([{ durationMs }]);
@@ -496,14 +496,14 @@ describe("parseMessageWithAttachments validation errors", () => {
         { supportsInlineImages: false },
       );
 
-      expect(parsed.offloadedRefs).toEqual([
-        expect.objectContaining({
+      expect(parsed.offloadedRefs).toMatchObject([
+        {
           kind,
           mimeType: expectedMimeType,
           label: fileName,
           durationMs,
           mediaRef: expect.stringMatching(/^media:\/\/inbound\//u),
-        }),
+        },
       ]);
       expect(parsed.media[0]).toMatchObject({ kind, contentType: expectedMimeType, durationMs });
     },
@@ -527,19 +527,80 @@ describe("parseMessageWithAttachments validation errors", () => {
       "see these\n[image attachment omitted: text-only attachment limit reached]",
     );
   });
-});
 
-describe("advertised attachment policy matches enforcement", () => {
-  it("rejects images above the advertised maxImageBytes when the hydration cap is the smaller limit", async () => {
-    const policy = resolveChatAttachmentPolicy({ agents: { defaults: { mediaMaxMb: 20 } } });
-    expect(policy.maxImageBytes).toBe(MAX_IMAGE_BYTES);
+  it("accepts only byte-confirmed images for a model that reads them before saving anything", async () => {
+    const imagesForModelOnly = { refusal: "images only" };
+    const untyped = pngAttachment({ fileName: "shot", mimeType: "application/octet-stream" });
+    const mislabeled = pngAttachment({ fileName: "shot.txt", mimeType: "text/plain" });
+    const parsed = await parseMessageWithAttachments(
+      "see",
+      [pngAttachment(), untyped, mislabeled],
+      { imagesForModelOnly },
+    );
+    expect(parsed.images).toHaveLength(3);
+    expect(parsed.offloadedRefs).toEqual([]);
+    probeMediaFilesWithinBudgetMock.mockClear();
+
+    const text = Buffer.from("plain notes").toString("base64");
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const png = Buffer.from(PNG_1x1, "base64");
+    const padded = Buffer.concat([png, Buffer.alloc(9001 + ((4 - ((png.length + 9001) % 3)) % 3))]);
+    const encoded = padded.toString("base64");
+    const offCanonical = pngAttachment({ content: `${encoded.slice(0, -3)}B==` });
+    for (const [attachments, options] of [
+      [[offCanonical], {}],
+      [[offloadSized, pdfAttachment()], {}],
+      [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
+      [[pngAttachment({ fileName: "notes.txt", content: text, mimeType: "text/plain" })], {}],
+      [[pngAttachment(), pdfAttachment()], {}],
+      [[pngAttachment()], { supportsImages: false }],
+      [[{ type: "video", videoUploadId: "upload-1" }], { claimVideo: vi.fn() }],
+    ] as const) {
+      await expect(
+        parseMessageWithAttachments("see", [...attachments], { ...options, imagesForModelOnly }),
+      ).rejects.toThrow("images only");
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+    expect(probeMediaFilesWithinBudgetMock).not.toHaveBeenCalled();
+  });
+
+  it("claims and then deletes an uploaded video when a later attachment is invalid", async () => {
+    const video = savedMedia("clip.mp4", "video/mp4", 30);
+    const claimVideo = vi.fn(async () => video);
     await expect(
       parseMessageWithAttachments(
-        "x",
-        [pngAttachment({ fileName: "big.png", content: pngBase64OfBytes(MAX_IMAGE_BYTES + 3) })],
-        { maxBytes: policy.maxBytes, log: { warn: () => {} } },
+        "see",
+        [{ type: "video", videoUploadId: "upload-1" }, pngAttachment({ content: "" })],
+        { claimVideo },
       ),
-    ).rejects.toThrow(/image exceeds size limit/i);
+    ).rejects.toThrow();
+    expect(claimVideo).toHaveBeenCalledWith("upload-1");
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(video.id, "inbound");
+  });
+
+  it("saves nothing when a later attachment in the batch is invalid", async () => {
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const oversized = pngAttachment({
+      content: Buffer.concat([
+        Buffer.from(PNG_1x1, "base64"),
+        Buffer.alloc(MAX_IMAGE_BYTES + 1),
+      ]).toString("base64"),
+    });
+    for (const options of [{}, { imagesForModelOnly: { refusal: "images only" } }]) {
+      for (const later of [pngAttachment({ content: "" }), oversized]) {
+        await expect(
+          parseMessageWithAttachments("see", [offloadSized, later], options),
+        ).rejects.toThrow();
+      }
+    }
     expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 });
@@ -575,7 +636,7 @@ describe("attachment validation", () => {
     expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
-  it("cleans earlier offloads when cancelled capability resolution returns false", async () => {
+  it("saves nothing when capability resolution is cancelled", async () => {
     const controller = new AbortController();
     const reason = new Error("upload cancelled");
     await expect(
@@ -587,19 +648,38 @@ describe("attachment validation", () => {
         },
       }),
     ).rejects.toBe(reason);
-    expect(saveMediaBufferMock).toHaveBeenCalledOnce();
-    const saved = await saveMediaBufferMock.mock.results[0]?.value;
-    expect(deleteMediaBufferMock).toHaveBeenCalledWith(saved?.id, "inbound");
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
-  it("rejects images over limit without decoding base64", async () => {
-    const fromSpy = vi.spyOn(Buffer, "from");
+  it("deletes earlier offloads when a later save fails", async () => {
+    const first = savedMedia("first.pdf", "application/pdf", 8);
+    saveMediaBufferMock.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("disk full"));
     await expect(
-      parseMessageWithAttachments("x", [pngAttachment({ content: "A".repeat(10_000) })], {
-        maxBytes: 16,
-      }),
-    ).rejects.toThrow(/exceeds size limit/i);
-    const base64Calls = fromSpy.mock.calls.filter((args) => (args as unknown[])[1] === "base64");
-    expect(base64Calls).toHaveLength(0);
+      parseMessageWithAttachments("read these", [pdfAttachment(), pdfAttachment()]),
+    ).rejects.toThrow(/Failed to save intercepted media/);
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(first.id, "inbound");
   });
+
+  it.each(["image", "request"] as const)(
+    "enforces the %s byte ceiling before full decoding",
+    async (limit) => {
+      const policy = resolveChatAttachmentPolicy({ agents: { defaults: { mediaMaxMb: 20 } } });
+      expect(policy.maxImageBytes).toBe(MAX_IMAGE_BYTES);
+      const content =
+        limit === "image"
+          ? PNG_1x1.slice(0, 64) + "A".repeat(Math.ceil((MAX_IMAGE_BYTES + 3) / 3) * 4 - 64)
+          : "A".repeat(10_000);
+      const from = vi.spyOn(Buffer, "from");
+      await expect(
+        parseMessageWithAttachments("x", [pngAttachment({ content })], {
+          maxBytes: limit === "image" ? policy.maxBytes : 16,
+        }),
+      ).rejects.toThrow(limit === "image" ? /image exceeds size limit/i : /exceeds size limit/i);
+      if (limit === "request") {
+        expect(from).not.toHaveBeenCalledWith(expect.anything(), "base64");
+      }
+      expect(from).not.toHaveBeenCalledWith(content, "base64");
+      expect(saveMediaBufferMock).not.toHaveBeenCalled();
+    },
+  );
 });

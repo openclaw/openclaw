@@ -24,6 +24,7 @@ import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-rea
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import type { SkillSnapshot } from "../types.js";
 import { bumpSkillsSnapshotVersion, getSkillsSnapshotVersion } from "./refresh-state.js";
+import * as skillsRefresh from "./refresh.js";
 import {
   recordRemoteSkillNodeInfo,
   removeRemoteNodeSkills,
@@ -37,7 +38,6 @@ const missingTool = { metadata: '{"openclaw":{"requires":{"bins":["fixture-missi
 const temps = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     try {
-      // Reclamation workers retain the original shared database until lease cleanup settles.
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
       await closeStateDatabaseForTest();
@@ -204,12 +204,20 @@ it("does not revive an ineligible source during cold snapshot hydration", async 
   expect(names(original.discoverySkills)).toEqual(["env-probe", "visible"]);
   const saved = persist(original);
   vi.stubEnv("W8_SKILL_ENV_FIXTURE", undefined);
+  const project = skillsRefresh.projectSkillSnapshot;
+  let selectedSkills: SkillSnapshot["discoverySkills"];
+  vi.spyOn(skillsRefresh, "projectSkillSnapshot").mockImplementation(async (input) => {
+    const projected = await project(input);
+    selectedSkills = projected.discoverySkills;
+    return projected;
+  });
   const { snapshot } = await params.resolve({
     existingSnapshot: expectDefined(saved, "saved snapshot"),
   });
   expect(snapshot.prompt).toBe(original.prompt);
   expect(names(snapshot.resolvedSkills)).toEqual(["visible"]);
   expect(names(snapshot.discoverySkills)).toEqual(["visible"]);
+  expect(snapshot.discoverySkills).toBe(selectedSkills);
 });
 
 it("discovers newly installed dependencies for fresh sessions without rewriting active snapshots", async () => {
@@ -358,7 +366,6 @@ it("observes abort before applying a skill environment and leaves no override be
     await rejected;
     expect(process.env.ASYNC_SKILL_FIXTURE).toBeUndefined();
   } finally {
-    // Also release custody when this regression is run against the original synchronous owner.
     const prepared = await pending.catch(() => undefined);
     prepared?.restoreSkillEnv();
   }

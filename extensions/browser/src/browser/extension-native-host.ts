@@ -58,13 +58,9 @@ export function parseBrowserNativeHostOrigins(argv: string[]): {
   return { expectedOrigins, callerOrigin };
 }
 
-async function validateNativeManifest(params: {
-  manifestPath: string;
-  launcherPath: string;
-  callerOrigin: string;
-  expectedOrigins: string[];
-  stateDir?: string;
-}): Promise<void> {
+async function validateNativeManifest(
+  params: Parameters<typeof runBrowserNativeHost>[0],
+): Promise<void> {
   const manifestFile = await readPrivateNativeHostFile(params.manifestPath, false);
   const { realPath: launcherPath } = await readPrivateNativeHostFile(params.launcherPath, true);
   const managedRoot = path.resolve(
@@ -106,7 +102,6 @@ export async function runBrowserNativeHost(params: {
   expectedOrigins: string[];
   input: AsyncIterable<Buffer>;
   buildPairing: (boundProfile?: string) => Promise<{ pairingString: string; topology: string }>;
-  /** Ensure the standalone extension relay daemon is running (ensure_relay op). */
   ensureRelay: (port: number) => Promise<BrowserNativeRelayEnsureStatus>;
   stateDir?: string;
 }): Promise<BrowserNativeBootstrapResponse> {
@@ -121,7 +116,6 @@ export async function runBrowserNativeHost(params: {
         if (process.platform === "win32") {
           const { validateWindowsNativeContext } = await import("./extension-windows-host.js");
           boundProfile = await validateWindowsNativeContext(params);
-          // Windows was admitted against its fixed Known Folder generation, not the POSIX state root.
           if (!params.expectedOrigins.includes(params.callerOrigin)) {
             throw new Error("origin forbidden");
           }

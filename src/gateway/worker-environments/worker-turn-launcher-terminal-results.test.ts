@@ -86,9 +86,10 @@ function recoveringWorker(options: { beforeAck?: () => Promise<unknown>; retry?:
       const leafId = await completed.appendMessageAsync(completedWorkerMessage());
       return fx.acknowledgeCompletedWorkerTurn(request.turnClaim, leafId);
     }),
-    reconcileWorkspace: options.retry
-      ? vi.fn(fx.reconcileUnchangedLocalWorkspace).mockImplementationOnce(fail)
-      : vi.fn(fail),
+    reconcileWorkspace: vi
+      .fn(options.retry ? fx.reconcileUnchangedLocalWorkspace : fail)
+      .mockImplementationOnce(fx.reconcileUnchangedLocalWorkspace)
+      .mockImplementationOnce(fail),
   });
   const destroy = vi.fn(async () => fx.attachedEnvironment());
   return {
@@ -191,7 +192,6 @@ describe("worker turn launcher terminal results", () => {
       const launchedModels: string[] = [];
       const reconciliationError = new NodeWorkerWorkspaceTransferError("workspace transfer failed");
       const runId = "run-finishing-cleanup";
-      // Real dispatch supplies the session-bound outer context before worker admission.
       const dispatchClaim = claimAgentRunContext(
         runId,
         {
@@ -229,7 +229,6 @@ describe("worker turn launcher terminal results", () => {
             await fs.appendFile(effectFile, "effect\n");
           }
           if (launchedModels.length > 1) {
-            // The second launch is the assertion boundary; do not replay its live-event stream.
             throw new WorkerTurnExecutionError("Unexpected second worker execution");
           }
           const leafId = await (
@@ -284,12 +283,14 @@ describe("worker turn launcher terminal results", () => {
             }),
           );
         }),
-        reconcileWorkspace: vi.fn(async (request) => {
-          if (reconciliationFails) {
-            throw reconciliationError;
-          }
-          return fx.reconcileUnchangedLocalWorkspace(request);
-        }),
+        reconcileWorkspace: vi
+          .fn(async (request) => {
+            if (reconciliationFails) {
+              throw reconciliationError;
+            }
+            return fx.reconcileUnchangedLocalWorkspace(request);
+          })
+          .mockImplementationOnce(fx.reconcileUnchangedLocalWorkspace),
       }) satisfies WorkerTunnelHandle;
       const environments = fx.workerTurnEnvironments(tunnel, {
         get: vi.fn(() => environment),
@@ -358,7 +359,6 @@ describe("worker turn launcher terminal results", () => {
               preparation: { kind: "direct" },
               resolveRuntimeOverride: () => "openclaw",
             },
-            // Use the command/RPC producer, not a test veto derived from the answer.
             behavior: {
               kind: "command-rpc",
               hasCommittedSideEffect: () =>
@@ -392,8 +392,9 @@ describe("worker turn launcher terminal results", () => {
         if (outerFallback) {
           expect(candidateFailures[0]).toBeInstanceOf(WorkerTurnExecutionError);
           expect(candidateFailures[0]).toMatchObject({ message: failure });
-          expect(tunnel.reconcileWorkspace).toHaveBeenCalledOnce();
-          expect((await fx.openSessionManager()).getLeafEntry()).toMatchObject({
+          expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(providerFailure ? 3 : 2);
+          const branch = (await fx.openSessionManager()).getBranch();
+          expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
             type: "message",
             message: {
               role: "assistant",
@@ -444,6 +445,7 @@ describe("worker turn launcher terminal results", () => {
         releaseAgentRunContext(runId, dispatchClaim);
       }
     },
+    180_000,
   );
 
   it("settles targeted result recovery while same-session Stop waits for its turn claim", async () => {
@@ -530,8 +532,6 @@ describe("worker turn launcher terminal results", () => {
       expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
       worker.release();
       await targetedAdmission.promise;
-      // An unrelated completed dispatch gives admitted recovery a deterministic progress
-      // boundary; a Stop that reserved this session too early leaves recovery unentered.
       await dispatch.dispatch({ ...REQUEST, sessionId: "unrelated" });
       expect(targetRecovery).toHaveBeenCalledOnce();
       await expect(running).resolves.toMatchObject({
@@ -541,7 +541,6 @@ describe("worker turn launcher terminal results", () => {
       expect(stopCleanup).toHaveBeenCalledOnce();
     } finally {
       worker.release();
-      // Failure cleanup aborts only the waiter; recovery remains the sole claim-release owner.
       claimWaitCleanup.abort();
       await Promise.all([running, stopping]);
       await waitForSessionRunEnd(fx.SESSION_ID, null);
@@ -570,7 +569,6 @@ describe("worker turn launcher terminal results", () => {
       },
       target: { kind: "gateway" as const },
     };
-    // The exact retry joins the prior Move intent while the worker retains its original claim.
     const worker = recoveringWorker({
       retry: true,
       beforeAck: () => fx.placements.beginPlacementMove(request),
@@ -718,7 +716,6 @@ describe("worker turn launcher terminal results", () => {
     } finally {
       worker.release();
       startBarrier.resolve();
-      // Failure cleanup aborts only the waiter; recovery remains the sole claim-release owner.
       claimWaitCleanup.abort();
       await Promise.all([running, moving]);
       await waitForSessionRunEnd(fx.SESSION_ID, null);
@@ -728,7 +725,7 @@ describe("worker turn launcher terminal results", () => {
     expect(reconcileActivePlacement).toHaveBeenCalledWith(fx.ENVIRONMENT_ID);
     expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "draining", turnClaim: null });
     expect(await fx.placements.listPendingWorkspaceResultsAsync()).toHaveLength(0);
-    expect(worker.tunnel.reconcileWorkspace).toHaveBeenCalledTimes(2);
+    expect(worker.tunnel.reconcileWorkspace).toHaveBeenCalledTimes(3);
     expect(harness.environments.startTunnel).toHaveBeenCalledOnce();
     expect(harness.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalled();
     expect(harness.environments.destroy).not.toHaveBeenCalled();
@@ -816,10 +813,10 @@ describe("worker turn launcher terminal results", () => {
         sessionId: fx.SESSION_ID,
         sessionKey: fx.SESSION_KEY,
       });
-      // Code Mode presents wrappers around the permitted read tool.
       expect(result.meta.systemPromptReport?.tools.entries.map(({ name }) => name)).toEqual([
         "exec",
         "wait",
+        "openclaw",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);

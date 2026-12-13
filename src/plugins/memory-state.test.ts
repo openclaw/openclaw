@@ -58,7 +58,6 @@ const promptParams = () => ({
 
 afterEach(clearMemoryPluginState);
 const { agentIds: _agentIds, ...legacyArtifact } = memoryArtifact();
-// mem0 <= 1.0.14 supplied records without the file-backed sort fields.
 const malformed = { id: "mem0:memory:1", type: "memory" } as unknown as Artifact;
 const laterArtifact = memoryArtifact({
   workspaceDir: "/tmp/z",
@@ -146,7 +145,6 @@ it.each([
           ? { flushPlanResolver: () => ownerFilePlan }
           : {},
   };
-  // The sidecar offers both resolvers; neither may be combined with the owner's.
   const sidecar = {
     pluginId: "memory-sidecar",
     capability: {
@@ -154,14 +152,10 @@ it.each([
       providerFlushPlanResolver: () => sidecarToolsPlan,
     },
   };
-  registry.memoryCapabilities.push(
-    ...(testCase.ownerFirst ? [owner, sidecar] : [sidecar, owner]),
-    // A later merge must not relabel an inherited resolver as slot-owned.
-    {
-      pluginId: "artifacts-sidecar",
-      capability: { publicArtifacts: { listArtifacts: async () => [] } },
-    },
-  );
+  registry.memoryCapabilities.push(...(testCase.ownerFirst ? [owner, sidecar] : [sidecar, owner]), {
+    pluginId: "artifacts-sidecar",
+    capability: { publicArtifacts: { listArtifacts: async () => [] } },
+  });
   setActivePluginRegistry(registry);
 
   expect(flushPlan({})).toEqual(
@@ -200,6 +194,8 @@ it("prepares immutable prompt lines once per run before synchronous assembly", a
   expect(Object.isFrozen(preparedBefore)).toBe(true);
   expect(Object.isFrozen(preparedBefore.context)).toBe(true);
   expect(Object.isFrozen(preparedBefore.context.availableTools)).toBe(true);
+  expect(preparedBefore.context.availableTools).toEqual(["memory_search", "wiki_search"]);
+  expect([...params.availableTools]).toEqual(["wiki_search", "memory_search"]);
   expect(Object.isFrozen(preparedBefore.lines)).toBe(true);
   expect(buildPrompt(params, preparedBefore)).toEqual(["compiled before"]);
   params.availableTools.delete("wiki_search");
@@ -240,6 +236,26 @@ it("removes prompt preparations from future runs without mutating an in-flight s
   expect(buildPrompt(params, prepared)).toEqual(["prepared wiki"]);
   expect(buildPrompt(params, afterRemoval)).toEqual([]);
   expect(listMemoryPromptPreparations()).toEqual([]);
+});
+
+it("keeps current preparation order when a callback replaces the registrations", async () => {
+  registerSupplement("zeta", () => ["zeta guidance"]);
+  registerSupplement("beta", () => ["beta guidance"]);
+  registerPreparation("gamma", async () => {
+    clearMemoryPluginState();
+    registerPreparation("replacement", async () => ["replacement recall"]);
+    return ["gamma recall"];
+  });
+  registerPreparation("alpha", async () => ["alpha recall"]);
+  const params = promptParams();
+
+  expect(buildPrompt(params, await preparePrompt(params))).toEqual([
+    "alpha recall",
+    "beta guidance",
+    "gamma recall",
+    "zeta guidance",
+  ]);
+  expect(buildPrompt(params, await preparePrompt(params))).toEqual(["replacement recall"]);
 });
 
 it("does not adopt memory sidecars across conflicting plugin owners", () => {

@@ -12,7 +12,6 @@ export {
   type SessionPlacementState,
 } from "./session-placement-state.js";
 
-/** Durable gateway ownership states for one session execution placement. */
 export const SessionPlacementStateSchema = stringLiteralUnion(SESSION_PLACEMENT_STATES);
 
 const SessionPlacementTimingProperties = {
@@ -208,7 +207,6 @@ const FailedSessionPlacementSchema = closedObject({
   retryOnSend: Type.Optional(Type.Literal(true)),
 });
 
-/** Gateway-visible placement projection; `state` remains the closed discriminator. */
 export const SessionPlacementSchema = Type.Union([
   LocalSessionPlacementSchema,
   RequestedSessionPlacementSchema,
@@ -222,13 +220,6 @@ export const SessionPlacementSchema = Type.Union([
   FailedSessionPlacementSchema,
 ]);
 
-/**
- * Requests one-way dispatch to an explicit or automatically selected device (`operator.write`),
- * an explicit profile (`operator.admin`), or an `operator.admin`-only
- * `cloudWorkers.projectProfiles` lookup when no target is supplied. Target modes are exclusive.
- * An absent, unmatched, or invalid mapping is rejected with `INVALID_REQUEST` instead of
- * provisioning or falling back to another target.
- */
 export const SessionsDispatchParamsSchema = Type.Object(
   {
     key: NonEmptyString,
@@ -283,7 +274,6 @@ export const SessionsDispatchParamsSchema = Type.Object(
   },
 );
 
-/** Result returned once session dispatch reaches durable worker ownership. */
 export const SessionsDispatchResultSchema = closedObject({
   ok: Type.Literal(true),
   key: NonEmptyString,
@@ -291,7 +281,6 @@ export const SessionsDispatchResultSchema = closedObject({
   placement: ActiveWorkerSessionPlacementSchema,
 });
 
-/** Stops a worker or explicitly recovers one failed placement onto the Gateway. */
 export const SessionsReclaimParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -302,13 +291,11 @@ export const SessionsReclaimParamsSchema = closedObject({
   ),
 });
 
-/** Terminal placement returned after a worker reclaim operation. */
 export const SessionsReclaimResultPlacementSchema = Type.Union([
   LocalSessionPlacementSchema,
   ReclaimedSessionPlacementSchema,
 ]);
 
-/** Result returned once worker ownership is reclaimed or a failed placement is cleared. */
 export const SessionsReclaimResultSchema = closedObject({
   ok: Type.Literal(true),
   key: NonEmptyString,
@@ -316,19 +303,16 @@ export const SessionsReclaimResultSchema = closedObject({
   placement: SessionsReclaimResultPlacementSchema,
 });
 
-/** Exact active source observed before a session placement move. */
 export const SessionMoveExpectedSourceSchema = closedObject({
   generation: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   environmentId: WorkerIdentifierSchema,
   ownerEpoch: SessionPlacementOwnerEpochSchema,
 });
 
-/** Moves the session back to the Gateway without redispatching it. */
 export const SessionMoveGatewayTargetSchema = closedObject({
   kind: Type.Literal("gateway"),
 });
 
-/** Moves the session to one configured cloud worker profile. */
 export const SessionMoveProfileTargetSchema = closedObject({
   kind: Type.Literal("profile"),
   profileId: WorkerIdentifierSchema,
@@ -336,13 +320,11 @@ export const SessionMoveProfileTargetSchema = closedObject({
   os: Type.Optional(WorkerOperatingSystemIdSchema),
 });
 
-/** Moves the session to one paired device worker. */
 export const SessionMoveDeviceTargetSchema = closedObject({
   kind: Type.Literal("device"),
   deviceId: WorkerIdentifierSchema,
 });
 
-/** Closed destination union for session placement moves. */
 export const SessionMoveTargetSchema = Type.Union([
   SessionMoveGatewayTargetSchema,
   SessionMoveProfileTargetSchema,
@@ -365,7 +347,6 @@ const SessionMoveRequestProperties = {
   abandonSource: Type.Optional(Type.Literal(true)),
 };
 
-/** Durable progress and the original request facts needed after a failed move. */
 export const SessionPlacementMoveSchema = closedObject({
   target: SessionMoveTargetSchema,
   updatedAtMs: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
@@ -378,7 +359,6 @@ export const SessionPlacementMoveSchema = closedObject({
   ),
 });
 
-/** Requests one exact-source placement move without replaying active work. */
 export const SessionsMoveParamsSchema = Type.Object(
   {
     key: NonEmptyString,
@@ -387,22 +367,17 @@ export const SessionsMoveParamsSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep a concrete object for generated clients while JSON Schema `allOf`
-    // restricts explicit source abandonment to the Gateway target.
     allOf: [SessionsMoveTargetCorrelationSchema],
   },
 );
 
-/** Successful terminal states returned by sessions.move. */
 export const SessionMovePlacementStateSchema = stringLiteralUnion(["local", "active"]);
 
-/** Bounded placement state returned by sessions.move. */
 export const SessionMovePlacementSchema = closedObject({
   state: SessionMovePlacementStateSchema,
   generation: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 });
 
-/** Result returned after the requested placement move reaches its destination. */
 export const SessionsMoveResultSchema = closedObject({
   ok: Type.Literal(true),
   key: NonEmptyString,

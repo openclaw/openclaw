@@ -4,8 +4,10 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../app/context.ts";
 import { hasOperatorAdminAccess } from "../app/operator-access.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
+import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionCapability } from "../lib/sessions/session-capability.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
@@ -107,9 +109,10 @@ export async function changeSessionPlacement(params: {
   try {
     if (abandonSource) {
       const confirmed = await showConfirmDialog({
-        message: t("sessionsView.continueOnGatewayConfirm", {
-          session: params.row.label || params.row.key,
+        title: t("sessionsView.continueOnGatewayTitle", {
+          session: resolveSessionDisplayName(params.row.key, params.row),
         }),
+        message: t("sessionsView.continueOnGatewayConfirm"),
         confirmLabel: t("sessionsView.continueOnGatewayAction"),
         danger: true,
       });
@@ -123,8 +126,9 @@ export async function changeSessionPlacement(params: {
       const selectedRequiredProfile = params.requiredProfile();
       const presentation = params.presentation;
       const suppliedSource = params.source;
-      const { showSessionPlacementTargetDialog } =
-        await import("./session-placement-move-dialog.tsx");
+      const { showSessionPlacementTargetDialog } = await retryControlUiImport(
+        () => import("./session-placement-move-dialog.tsx"),
+      );
       const runtime = selectedRow.agentRuntime;
       const targetPlacement = selectedRow.placement;
       const source: SessionPlacementSource | undefined =
@@ -164,7 +168,7 @@ export async function changeSessionPlacement(params: {
         mode: selectionMode,
         presentation,
         source,
-        sessionLabel: selectedRow.label || selectedRow.key,
+        sessionLabel: resolveSessionDisplayName(selectedRow.key, selectedRow),
         activeRun: selectedRow.hasActiveRun === true,
         repositoryOnly: repositorySessionNeedsWorker(selectedRow),
         allowMachineOverrides: !selectedRequiredProfile,
@@ -198,9 +202,11 @@ export async function changeSessionPlacement(params: {
         loadCatalog: async () => {
           const catalog = await requestPlaceCatalog(client, runtime?.id);
           return {
-            profiles: hasOperatorAdminAccess(selectedGatewaySnapshot.hello?.auth ?? null)
-              ? catalog.profiles
-              : [],
+            profiles:
+              selectionMode !== "move" ||
+              hasOperatorAdminAccess(selectedGatewaySnapshot.hello?.auth ?? null)
+                ? catalog.profiles
+                : [],
             devices: projectDevicePlacements(catalog.environments, runtime?.devicePlacement),
           };
         },
@@ -271,7 +277,8 @@ export async function changeSessionPlacement(params: {
   const currentAccess = readSessionMethodAccess(snapshot, {
     method,
     params: targetParams,
-    requiredScope: target.kind === "profile" ? "operator.admin" : "operator.write",
+    requiredScope:
+      method === "sessions.move" && target.kind === "profile" ? "operator.admin" : "operator.write",
   });
   const requiredProfile = params.requiredProfile();
   const unavailableNow =

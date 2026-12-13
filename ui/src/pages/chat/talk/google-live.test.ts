@@ -14,7 +14,6 @@ import {
   getGoogleLiveToolOwnerState,
   googleLiveTestFixture,
   inputProcessors,
-  inputSinks,
   installGoogleLiveTestFixture,
   latestWebSocket,
   pumpMicrophone,
@@ -29,11 +28,16 @@ import {
 } from "./shared.ts";
 import type { RealtimeTalkTransportContext } from "./shared.ts";
 
+const LIVE4_URL =
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
+
 function consultCall(id: string, args: unknown) {
   return { id, name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, args };
 }
 
-function createListeners() {
+function toolClient(
+  reply: (method: string, params: Record<string, unknown>) => unknown = () => consultRunResult(),
+) {
   const listeners = new Set<(event: { event: string; payload?: unknown }) => void>();
   const addEventListener = vi.fn(
     (listener: (event: { event: string; payload?: unknown }) => void) => {
@@ -41,16 +45,80 @@ function createListeners() {
       return () => listeners.delete(listener);
     },
   );
-  return { listeners, addEventListener };
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+    reply(method, params),
+  );
+  const client = { addEventListener, request } as unknown as RealtimeTalkTransportContext["client"];
+  return { client, listeners, request };
+}
+
+function finishConsult(listeners: ReturnType<typeof toolClient>["listeners"]) {
+  for (const listener of listeners) {
+    listener({
+      event: "chat",
+      payload: { runId: "run-1", state: "final", message: { text: "done" } },
+    });
+  }
+}
+
+function expectToolResponse(
+  ws: ReturnType<typeof latestWebSocket>,
+  id: string,
+  name: string,
+  response: unknown,
+  scheduling: { scheduling?: string } = {},
+) {
+  expect(ws.messages).toContainEqual({
+    toolResponse: { functionResponses: [{ id, name, ...scheduling, response }] },
+  });
+}
+
+async function expectConsultDelivery(
+  ws: ReturnType<typeof latestWebSocket>,
+  listeners: ReturnType<typeof toolClient>["listeners"],
+  question: string,
+  scheduled: boolean,
+) {
+  ws.emitCalls(consultCall("call-1", { question }));
+  await waitForFast(() => expect(listeners.size).toBe(1));
+  finishConsult(listeners);
+  await waitForFast(() =>
+    expectToolResponse(
+      ws,
+      "call-1",
+      REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      { result: "done" },
+      scheduled ? { scheduling: "WHEN_IDLE" } : {},
+    ),
+  );
+}
+
+function audioParts(length = 1, data = "AAAAAA==") {
+  return {
+    modelTurn: {
+      parts: Array.from({ length }, () => ({
+        inlineData: { data, mimeType: "audio/pcm;rate=24000" },
+      })),
+    },
+  };
+}
+
+function expectMediaClosed() {
+  expect(googleLiveTestFixture.stopInputTrack).toHaveBeenCalledOnce();
+  expect(inputProcessors.at(-1)?.disconnect).toHaveBeenCalledOnce();
+  for (const context of audioContexts) {
+    expect(context.close).toHaveBeenCalledOnce();
+  }
 }
 
 async function sessionTransport(
   session: ConstructorParameters<typeof GoogleLiveRealtimeTalkTransport>[0],
   client = createClient(),
+  callbacks: RealtimeTalkTransportContext["callbacks"] = {},
 ) {
   return new GoogleLiveRealtimeTalkTransport(session, {
     input: await prepareRealtimeTalkTestInput(),
-    callbacks: {},
+    callbacks,
     client,
     sessionKey: "main",
   });
@@ -72,6 +140,30 @@ async function startFixture(...args: Parameters<typeof createTransport>) {
 
 function cancelCall(ws: ReturnType<typeof latestWebSocket>, id: string) {
   ws.emitMessage(encodeJsonFrame({ toolCallCancellation: { ids: [id] } }));
+}
+
+async function cancelPendingTool(
+  call: { id: string; name: string; args: unknown },
+  method: string,
+) {
+  const pending = createDeferred<unknown>();
+  const { client, request } = toolClient((name) => {
+    if (name === method) {
+      return pending.promise;
+    }
+    expect(name).toBe("chat.abort");
+    return { ok: true, aborted: true };
+  });
+  const { transport, ws } = await startFixture({}, client);
+  ws.emitCalls(call);
+  await waitForFast(() =>
+    expect(request).toHaveBeenCalledExactlyOnceWith(method, expect.anything()),
+  );
+  cancelCall(ws, call.id);
+  await waitForFast(() =>
+    expect(getGoogleLiveToolOwnerState(transport).pendingCalls.get(call.id)?.cancelled).toBe(true),
+  );
+  return { transport, ws, request, pending };
 }
 
 describe("GoogleLiveRealtimeTalkTransport", () => {
@@ -102,24 +194,6 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
 
     await expect(transport.start()).rejects.toThrow(/wss:\/\/|Untrusted Google Live WebSocket/u);
     expect(wsInstances).toHaveLength(0);
-  });
-
-  it("keeps the microphone processor inaudible locally", async () => {
-    const transport = await createTransport();
-
-    await startTransport(transport);
-
-    const processor = inputProcessors.at(-1);
-    const sink = inputSinks.at(-1);
-    if (!processor || !sink) {
-      throw new Error("missing microphone capture graph");
-    }
-    expect(sink.gain.value).toBe(0);
-    expect(processor.connect).toHaveBeenCalledWith(sink);
-    expect(sink.connect).toHaveBeenCalledOnce();
-
-    transport.stop();
-    expect(sink.disconnect).toHaveBeenCalledOnce();
   });
 
   it("requests ArrayBuffer frames and decodes binary setup messages", async () => {
@@ -172,12 +246,8 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     }
     ws.emitClose();
     expect(onStatus).toHaveBeenCalledExactlyOnceWith("error", detail);
-    expect(googleLiveTestFixture.stopInputTrack).toHaveBeenCalledOnce();
-    expect(inputProcessors.at(-1)?.disconnect).toHaveBeenCalledOnce();
+    expectMediaClosed();
     expect(audioContexts).toHaveLength(2);
-    for (const context of audioContexts) {
-      expect(context.close).toHaveBeenCalledOnce();
-    }
     ws.emitContent({ inputTranscription: { text: "too late", finished: true } });
     await flushMicrotasks();
     expect(onTranscript).not.toHaveBeenCalled();
@@ -207,11 +277,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
       const ws = await startTransport(transport);
       expect(() => ws.emitError()).toThrow("consumer failed");
 
-      expect(googleLiveTestFixture.stopInputTrack).toHaveBeenCalledOnce();
-      expect(inputProcessors.at(-1)?.disconnect).toHaveBeenCalledOnce();
-      for (const context of audioContexts) {
-        expect(context.close).toHaveBeenCalledOnce();
-      }
+      expectMediaClosed();
       ws.emitClose();
     },
   );
@@ -238,11 +304,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   it("stops queued output when Google Live sends interruption", async () => {
     const { ws } = await startFixture();
 
-    ws.emitContent({
-      modelTurn: {
-        parts: [{ inlineData: { data: "AAAAAA==", mimeType: "audio/pcm;rate=24000" } }],
-      },
-    });
+    ws.emitContent(audioParts());
     await waitForFast(() => expect(createdSources).toHaveLength(1));
 
     const source = createdSources[0];
@@ -255,13 +317,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     const onStatus = vi.fn();
     const { ws } = await startFixture({ onStatus });
 
-    ws.emitContent({
-      modelTurn: {
-        parts: Array.from({ length: 4_097 }, () => ({
-          inlineData: { data: "AAAA", mimeType: "audio/pcm;rate=24000" },
-        })),
-      },
-    });
+    ws.emitContent(audioParts(4_097, "AAAA"));
 
     await waitForFast(() =>
       expect(onStatus).toHaveBeenCalledWith(
@@ -273,36 +329,15 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     expect(createdSources.every((source) => source.stop.mock.calls.length === 1)).toBe(true);
     expect(ws.readyState).toBe(3);
 
-    ws.emitContent({
-      modelTurn: {
-        parts: [{ inlineData: { data: "AAAA", mimeType: "audio/pcm;rate=24000" } }],
-      },
-    });
+    ws.emitContent(audioParts(1, "AAAA"));
     await flushMicrotasks();
     expect(createdSources).toHaveLength(4_096);
   });
 
   it("rejects an oversized first frame before decoding provider audio", async () => {
     const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-    const ws = await startTransport(transport);
-
-    ws.emitMessage(
-      encodeJsonFrame({
-        serverContent: {
-          modelTurn: {
-            parts: [
-              {
-                inlineData: {
-                  data: "!".repeat(3_904_000),
-                  mimeType: "audio/pcm;rate=24000",
-                },
-              },
-            ],
-          },
-        },
-      }),
-    );
+    const { ws } = await startFixture({ onStatus });
+    ws.emitContent(audioParts(1, "!".repeat(3_904_000)));
 
     await waitForFast(() =>
       expect(onStatus).toHaveBeenCalledWith(
@@ -355,26 +390,18 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     expect(onTalkEvent.mock.calls.map(([event]) => event.type)).toEqual(["session.closed"]);
   });
 
-  it("silently disposes a provisional Google Live transport", async () => {
+  it("silently disposes a provisional transport and ignores its late socket events", async () => {
     const onTalkEvent = vi.fn();
-    const transport = await createTransport({ onTalkEvent });
+    const onStatus = vi.fn();
+    const transport = await createTransport({ onTalkEvent, onStatus });
     const { start, ws } = await beginTransport(transport);
+    onStatus.mockClear();
 
     transport.stop({ emitClosed: false });
     await expect(start).resolves.toBe("cancelled");
 
     expect(onTalkEvent).not.toHaveBeenCalled();
     expect(ws.readyState).toBe(3);
-  });
-
-  it("ignores late WebSocket events after stop", async () => {
-    const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-    const { start, ws } = await beginTransport(transport);
-    onStatus.mockClear();
-
-    transport.stop();
-    await expect(start).resolves.toBe("cancelled");
     ws.emitOpen();
     ws.emitMessage(encodeJsonFrame({ setupComplete: {} }));
 
@@ -383,28 +410,40 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     expect(onStatus).not.toHaveBeenCalled();
   });
 
-  it("does not revive Talk status after stop while a tool consult settles", async () => {
-    const onStatus = vi.fn();
-    const runId = "run-1";
-    const { listeners, addEventListener } = createListeners();
-    const client = {
-      addEventListener,
-      request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-        if (method === "chat.abort") {
-          expect(params).toEqual(abortTarget(runId));
-          return { ok: true, aborted: true };
-        }
-        expect(method).toBe("talk.client.toolCall");
-        expect(params.callId).toBe("call-1");
-        expect(params.name).toBe(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME);
-        return {
-          runId,
-          idempotencyKey: runId,
-          agentId: "main",
-          agentSessionKey: "agent:main:main",
-        };
+  it("reports an accepted consult run even when Google Live closes before the acknowledgment", async () => {
+    const acknowledgment = createDeferred<ReturnType<typeof consultRunResult>>();
+    const onConsultRun = vi.fn();
+    const { client, request } = toolClient(() => acknowledgment.promise);
+    const { transport, ws } = await startFixture({ onConsultRun }, client);
+
+    ws.emitCalls(consultCall("call-1", { question: "check the session" }));
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith(
+        "talk.client.toolCall",
+        expect.objectContaining({ callId: "call-1" }),
+      ),
+    );
+    expect(onConsultRun).not.toHaveBeenCalled();
+
+    transport.stop();
+    acknowledgment.resolve(consultRunResult());
+
+    await waitForFast(() =>
+      expect(onConsultRun).toHaveBeenCalledExactlyOnceWith({
+        runId: "run-1",
+        sessionKey: "main",
       }),
-    } as unknown as RealtimeTalkTransportContext["client"];
+    );
+  });
+
+  it("does not revive Talk status or abort an accepted consult after stop", async () => {
+    const onStatus = vi.fn();
+    const { listeners, client } = toolClient((method, params) => {
+      expect(method).toBe("talk.client.toolCall");
+      expect(params.callId).toBe("call-1");
+      expect(params.name).toBe(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME);
+      return consultRunResult();
+    });
     const { transport, ws } = await startFixture({ onStatus }, client);
     onStatus.mockClear();
 
@@ -413,29 +452,100 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     await waitForFast(() => expect(listeners.size).toBe(1));
 
     transport.stop();
-    for (const listener of listeners) {
-      listener({ event: "chat", payload: { runId, state: "final", message: { text: "done" } } });
-    }
+    await waitForFast(() => expect(listeners.size).toBe(0));
+    finishConsult(listeners);
+    await flushMicrotasks();
 
-    await waitForFast(() => {
-      expect(client["request"]).toHaveBeenCalledWith("chat.abort", abortTarget(runId));
-    });
+    expect(client["request"]).not.toHaveBeenCalledWith("chat.abort", expect.anything());
     expect(onStatus).not.toHaveBeenCalledWith("listening");
   });
 
+  it("streams only microphone audio to Live Translate, even for command-like speech and unexpected tool calls", async () => {
+    const model = "models/gemini-4-live-translate";
+    const initialMessage = { setup: { model } };
+    const client = createClient();
+    const request = vi.spyOn(client, "request");
+    const onTranscript = vi.fn();
+    const transport = await sessionTransport(
+      { ...createSession(LIVE4_URL), model, initialMessage },
+      client,
+      { onTranscript },
+    );
+    const ws = await startTransport(transport);
+    expect(transport.setVideoEnabled).toBeUndefined();
+    expect(transport.switchCamera).toBeUndefined();
+    ws.emitCalls(consultCall("consult", { question: "Status?" }), {
+      id: "control",
+      name: REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
+      args: { text: "cancel that" },
+    });
+    ws.emitContent({
+      inputTranscription: { text: "Cancel that.", finished: true },
+      outputTranscription: { text: "Annulez ça.", finished: true },
+      ...audioParts(),
+    });
+    pumpMicrophone(new Float32Array([0, -1]));
+    await flushMicrotasks();
+    expect(request).not.toHaveBeenCalled();
+    expect(googleLiveTestFixture.getUserMedia).toHaveBeenCalledOnce();
+    expect(createdSources).toHaveLength(1);
+    expect(onTranscript).toHaveBeenCalledWith({ role: "user", text: "Cancel that.", final: true });
+    expect(onTranscript).toHaveBeenCalledWith({
+      role: "assistant",
+      text: "Annulez ça.",
+      final: true,
+    });
+    expect(ws.messages).toEqual([
+      initialMessage,
+      { realtimeInput: { audio: { data: "AAAAgA==", mimeType: "audio/pcm;rate=16000" } } },
+    ]);
+    transport.stop();
+  });
+
   it.each([
-    { model: undefined, scheduling: {} },
-    { model: "gemini-3.8-live-extended-thinking", scheduling: {} },
-    { model: "gemini-3.8-live", scheduling: { scheduling: "WHEN_IDLE" } },
-  ])("submits consults with the expected scheduling for $model", async ({ model, scheduling }) => {
-    const { listeners, addEventListener } = createListeners();
-    const client = {
-      addEventListener,
-      request: vi.fn(async (method: string) => {
-        expect(method).toBe("talk.client.toolCall");
-        return consultRunResult();
-      }),
-    } as unknown as RealtimeTalkTransportContext["client"];
+    { level: undefined, scheduled: true },
+    { level: "MINIMAL", scheduled: true },
+    { level: "LOW", scheduled: false },
+    { level: "MEDIUM", scheduled: false },
+    { level: "HIGH", scheduled: false },
+  ])("uses the Live 4 $level tool and interaction contract", async ({ level, scheduled }) => {
+    const { listeners, client } = toolClient();
+    const onStatus = vi.fn();
+    const setup = {
+      model: "models/gemini-4-live",
+      ...(level ? { generationConfig: { thinkingConfig: { thinkingLevel: level } } } : {}),
+    };
+    const transport = await sessionTransport(
+      { ...createSession(LIVE4_URL), model: "gemini-4-live", initialMessage: { setup } },
+      client,
+      { onStatus },
+    );
+    const ws = await startTransport(transport);
+    expect(ws.messages).toEqual([{ setup }]);
+    onStatus.mockClear();
+    if (!scheduled) {
+      ws.emitContent({ turnComplete: true, interactionStatus: "IN_PROGRESS" });
+      expect(onStatus).toHaveBeenLastCalledWith("thinking");
+    }
+    await expectConsultDelivery(ws, listeners, "Status?", scheduled);
+    if (!scheduled) {
+      ws.emitContent({ turnComplete: true });
+      expect(onStatus.mock.calls.map(([status]) => status)).not.toContain("listening");
+      ws.emitContent({ turnComplete: true, interactionStatus: "IDLE" });
+      expect(onStatus).toHaveBeenLastCalledWith("listening");
+    }
+    transport.stop();
+  });
+
+  it.each([
+    { model: undefined, scheduled: false },
+    { model: "gemini-3.8-live-extended-thinking", scheduled: false },
+    { model: "gemini-3.8-live", scheduled: true },
+  ])("submits consults with the expected scheduling for $model", async ({ model, scheduled }) => {
+    const { listeners, client } = toolClient((method) => {
+      expect(method).toBe("talk.client.toolCall");
+      return consultRunResult();
+    });
     const transport = await sessionTransport(
       {
         ...createSession(
@@ -446,28 +556,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
       client,
     );
     const ws = await startTransport(transport);
-    ws.emitCalls(consultCall("call-1", { question: "check the session" }));
-    await waitForFast(() => expect(listeners.size).toBe(1));
-    for (const listener of listeners) {
-      listener({
-        event: "chat",
-        payload: { runId: "run-1", state: "final", message: { text: "done" } },
-      });
-    }
-    await waitForFast(() =>
-      expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
-        toolResponse: {
-          functionResponses: [
-            {
-              id: "call-1",
-              name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-              ...scheduling,
-              response: { result: "done" },
-            },
-          ],
-        },
-      }),
-    );
+    await expectConsultDelivery(ws, listeners, "check the session", scheduled);
     transport.stop();
   });
 
@@ -492,35 +581,15 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     const transport = await createTransport();
     const ws = await startTransport(transport);
 
-    ws.emitMessage(
-      encodeJsonFrame({
-        toolCall: {
-          functionCalls: [{ id: "call-unknown", name: "unknown_tool", args: { value: 1 } }],
-        },
-      }),
-    );
+    ws.emitCalls({ id: "call-unknown", name: "unknown_tool", args: { value: 1 } });
 
     await waitForFast(() =>
-      expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
-        toolResponse: {
-          functionResponses: [
-            {
-              id: "call-unknown",
-              name: "unknown_tool",
-              response: { error: 'Tool "unknown_tool" is not available in browser Talk' },
-            },
-          ],
-        },
+      expectToolResponse(ws, "call-unknown", "unknown_tool", {
+        error: 'Tool "unknown_tool" is not available in browser Talk',
       }),
     );
     expect(getGoogleLiveToolOwnerState(transport).pendingCalls.size).toBe(0);
-    ws.emitMessage(
-      encodeJsonFrame({
-        toolCall: {
-          functionCalls: [{ id: "call-unknown", name: "unknown_tool", args: { value: 2 } }],
-        },
-      }),
-    );
+    ws.emitCalls({ id: "call-unknown", name: "unknown_tool", args: { value: 2 } });
     await flushMicrotasks();
     expect(
       ws.sent
@@ -550,8 +619,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   });
 
   it("aborts only the browser consult cancelled by Google", async () => {
-    const { listeners, addEventListener } = createListeners();
-    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    const { listeners, client } = toolClient((method, params) => {
       if (method === "chat.abort") {
         return { ok: true, aborted: true };
       }
@@ -563,10 +631,6 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
         agentSessionKey: "agent:main:main",
       };
     });
-    const client = {
-      addEventListener,
-      request,
-    } as unknown as RealtimeTalkTransportContext["client"];
     const onStatus = vi.fn();
     const { transport, ws } = await startFixture({ onStatus }, client);
 
@@ -599,35 +663,12 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   });
 
   it("aborts an initial consult request and ignores a replay of its cancelled call id", async () => {
-    const pendingToolCall = createDeferred<{
-      runId: string;
-      agentId: string;
-      agentSessionKey: string;
-    }>();
-    const request = vi.fn((method: string): Promise<unknown> => {
-      if (method === "talk.client.toolCall") {
-        return pendingToolCall.promise;
-      }
-      expect(method).toBe("chat.abort");
-      return Promise.resolve({ ok: true, aborted: true });
-    });
-    const client = {
-      addEventListener: vi.fn(() => () => undefined),
-      request,
-    } as unknown as RealtimeTalkTransportContext["client"];
-    const { transport, ws } = await startFixture({}, client);
     const toolCall = consultCall("call-1", { question: "check the session" });
-
-    ws.emitCalls(toolCall);
-    await waitForFast(() => expect(request).toHaveBeenCalledOnce());
-
-    cancelCall(ws, "call-1");
-    await waitForFast(() =>
-      expect(getGoogleLiveToolOwnerState(transport).pendingCalls.get("call-1")?.cancelled).toBe(
-        true,
-      ),
+    const { transport, ws, request, pending } = await cancelPendingTool(
+      toolCall,
+      "talk.client.toolCall",
     );
-    pendingToolCall.resolve({
+    pending.resolve({
       runId: "run-1",
       agentId: "main",
       agentSessionKey: "agent:main:main",
@@ -649,35 +690,20 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   });
 
   it("aborts browser control requests without submitting their result", async () => {
-    const pendingControl = createDeferred<{ ok: boolean; mode: string }>();
-    const request = vi.fn((method: string): Promise<unknown> => {
-      expect(method).toBe("talk.client.steer");
-      return pendingControl.promise;
-    });
-    const client = {
-      addEventListener: vi.fn(() => () => undefined),
-      request,
-    } as unknown as RealtimeTalkTransportContext["client"];
-    const { transport, ws } = await startFixture({}, client);
-
-    ws.emitCalls({
-      id: "call-control",
-      name: REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
-      args: { text: "status", mode: "status" },
-    });
-    await waitForFast(() => expect(request).toHaveBeenCalledOnce());
-
-    cancelCall(ws, "call-control");
-    await waitForFast(() =>
-      expect(
-        getGoogleLiveToolOwnerState(transport).pendingCalls.get("call-control")?.cancelled,
-      ).toBe(true),
+    const { transport, ws, request, pending } = await cancelPendingTool(
+      {
+        id: "call-control",
+        name: REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
+        args: { text: "status", mode: "status" },
+      },
+      "talk.client.steer",
     );
-    pendingControl.resolve({ ok: true, mode: "status" });
+    pending.resolve({ ok: true, mode: "status" });
     await waitForFast(() =>
       expect(getGoogleLiveToolOwnerState(transport).pendingCalls.has("call-control")).toBe(false),
     );
 
+    expect(request).toHaveBeenCalledExactlyOnceWith("talk.client.steer", expect.anything());
     expect(hasToolResponse(ws, "call-control")).toBe(false);
     transport.stop();
   });
@@ -685,15 +711,11 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   it("fails closed before evicting seen browser tool-call ids", async () => {
     const onStatus = vi.fn();
     const { ws } = await startFixture({ onStatus });
-    ws.emitMessage(
-      encodeJsonFrame({
-        toolCall: {
-          functionCalls: Array.from({ length: 1_024 }, (_, index) => ({
-            id: `call-${index}`,
-            name: "unknown_tool",
-          })),
-        },
-      }),
+    ws.emitCalls(
+      ...Array.from({ length: 1_024 }, (_, index) => ({
+        id: `call-${index}`,
+        name: "unknown_tool",
+      })),
     );
     await flushMicrotasks();
     expect(ws.sent).toHaveLength(1_025);

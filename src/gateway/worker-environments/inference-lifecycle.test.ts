@@ -36,6 +36,7 @@ import {
   type Manager,
   REQUEST,
   SESSION_TARGET,
+  startInference,
   terminalFrames,
   waitForFast,
 } from "./inference.test-support.js";
@@ -60,19 +61,6 @@ function expectRejected(result: PromiseSettledResult<unknown>, failure: Error) {
     throw new Error("Expected original settlement failure");
   }
   expect(result.reason).toBe(failure);
-}
-
-function startInference(
-  instance: Manager,
-  overrides: Partial<Parameters<Manager["start"]>[0]> = {},
-) {
-  return instance.start({
-    identity: IDENTITY,
-    request: REQUEST,
-    sessionTarget: SESSION_TARGET,
-    sink: overrides.sink ?? createSink().sink,
-    ...overrides,
-  });
 }
 
 function expectCancelled(sink: ReturnType<typeof createSink>) {
@@ -135,7 +123,6 @@ describe("worker inference manager", () => {
               throw failure;
             }
           }
-          // The known refusal comes from the manager's actual pre-commit guard.
           assertCurrent?.();
           return input.outcome;
         });
@@ -299,7 +286,11 @@ describe("worker inference manager", () => {
               handler: (options) =>
                 handleChatAbortRequestWithLifecycle({
                   ...options,
-                  hasCurrentClientAuthority: () => current,
+                  sessionMutationCommitGuard: () => {
+                    if (!current) {
+                      throw new Error("Gateway requester authority changed");
+                    }
+                  },
                 }),
               context,
               request: { sessionKey: key, ...(explicit ? { runId: REQUEST.runId } : {}) },

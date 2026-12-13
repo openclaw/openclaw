@@ -26,11 +26,9 @@ import {
 } from "../../lib/sessions/catalog-key.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  createChatPageNavigationContext,
   settleChatPage,
   createSplitLayout,
   setNavigationContext,
@@ -38,6 +36,8 @@ import {
   stubMatchMedia,
 } from "./chat-page.test-support.ts";
 import "./chat-page.tsx";
+import { catalogList } from "./chat-pane-catalog.test-support.ts";
+import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { loadChatRoute } from "./route-loader.ts";
 
 const WORK_SESSION_KEY = "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef";
@@ -50,26 +50,9 @@ const CATALOG_KEY = {
 const CATALOG_SESSION_KEY = buildCatalogSessionKey(CATALOG_KEY, "research");
 const sessionPath = (sessionKey: string) =>
   sessionNavigationTarget({ face: "chat", sessionKey, fallbackAgentId: "main" }).options.pathname;
-import type { ChatMessageCache } from "./session-message-cache.ts";
 import { setPaneSession } from "./split-layout.ts";
 
-type RenderedPane = HTMLElement & {
-  paneId: string;
-  paneLabel: string;
-  focusComposer: boolean;
-  chatMessagesBySession: ChatMessageCache;
-  sessionKey: string;
-  presented: boolean;
-  active: boolean;
-  narrow: boolean;
-  mergedChrome: boolean;
-  onboarding: boolean;
-  onOpenSplitView?: () => void;
-  onFocusPane?: (paneId: string) => void;
-  onClosePane?: (paneId: string) => void;
-  onFaceChange?: (paneId: string, sessionKey: string, face: "chat" | "dashboard") => void;
-  captureNavigationFace?: () => "chat" | "dashboard";
-};
+type RenderedPane = HTMLElement & ChatPaneProps;
 
 type RenderedDivider = HTMLElement & { orientation: "horizontal" | "vertical"; splitRatio: number };
 
@@ -97,6 +80,7 @@ function command(detail: UiCommandDetail) {
 async function mountPage(
   data: HTMLElementTagNameMap["openclaw-chat-page"]["data"] = { sessionKey: "main" },
   layout?: ReturnType<typeof createSplitLayout>,
+  container: HTMLElement = document.body,
 ) {
   const page = document.createElement("openclaw-chat-page");
   const navigation = setNavigationContext(page);
@@ -104,7 +88,7 @@ async function mountPage(
   if (layout) {
     patchSettings({ chatSplitLayout: layout });
   }
-  document.body.append(page);
+  container.append(page);
   await settleChatPage(page);
   return { page, navigation };
 }
@@ -198,33 +182,18 @@ describe("chat page split layout host", () => {
       stubMatchMedia(true);
       const container = document.body.appendChild(document.createElement("div"));
       container.className = onboarding ? "shell shell--onboarding" : "shell";
-      const { context } = createChatPageNavigationContext();
-      const view = mountSolid(
-        () =>
-          Object.assign(document.createElement("openclaw-chat-page"), {
-            context,
-            data: { sessionKey: "main" },
-          }),
-        { container },
-      );
-      try {
-        const page = expectDefined(
-          container.querySelector("openclaw-chat-page"),
-          "openclaw-chat-page",
-        );
-        await settleChatPage(page);
-        const pane = paneAt(page, 0);
+      const { page } = await mountPage(undefined, undefined, container);
+      const pane = paneAt(page);
+      expect(pane).toMatchObject({ onboarding, viewport: { mergedChrome: !onboarding } });
 
-        expect(pane).toMatchObject({ onboarding, mergedChrome: !onboarding });
-
-        container.className = onboarding ? "shell" : "shell shell--onboarding";
-        page.data = { ...page.data };
-        await settleChatPage(page);
-        expect(paneAt(page)).toBe(pane);
-        expect(pane).toMatchObject({ onboarding: !onboarding, mergedChrome: onboarding });
-      } finally {
-        view.unmount();
-      }
+      container.className = onboarding ? "shell" : "shell shell--onboarding";
+      page.data = { ...page.data };
+      await settleChatPage(page);
+      expect(paneAt(page)).toBe(pane);
+      expect(pane).toMatchObject({
+        onboarding: !onboarding,
+        viewport: { mergedChrome: onboarding },
+      });
     },
   );
 
@@ -243,45 +212,39 @@ describe("chat page split layout host", () => {
     setNavigationContext(page);
     page.data = { sessionKey: "main" };
     document.body.append(page);
-    viewportMedia.matches = true;
-    navigationMedia.matches = true;
-    viewportMedia.dispatchEvent(new Event("change"));
-    await settleChatPage(page);
+    async function setNarrow(matches: boolean) {
+      viewportMedia.matches = matches;
+      navigationMedia.matches = matches;
+      viewportMedia.dispatchEvent(new Event("change"));
+      await settleChatPage(page);
+    }
+    await setNarrow(true);
     const pane = paneAt(page);
-    expect(pane).toMatchObject({ narrow: true, mergedChrome: true });
+    expect(pane.viewport).toMatchObject({ narrow: true, mergedChrome: true });
 
-    viewportMedia.matches = false;
-    navigationMedia.matches = false;
-    viewportMedia.dispatchEvent(new Event("change"));
-    await settleChatPage(page);
-    expect(pane).toMatchObject({ narrow: false, mergedChrome: false });
+    await setNarrow(false);
+    expect(pane.viewport).toMatchObject({ narrow: false, mergedChrome: false });
 
     navigationMedia.matches = true;
     navigationMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
 
     expect(paneAt(page)).toBe(pane);
-    expect(pane).toMatchObject({ narrow: false, mergedChrome: true });
+    expect(pane.viewport).toMatchObject({ narrow: false, mergedChrome: true });
 
     navigationMedia.matches = false;
     navigationMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
-    expect(pane.mergedChrome).toBe(false);
+    expect(pane.viewport?.mergedChrome).toBe(false);
 
-    viewportMedia.matches = true;
-    navigationMedia.matches = true;
-    viewportMedia.dispatchEvent(new Event("change"));
-    await settleChatPage(page);
-    expect(pane).toMatchObject({ narrow: true, mergedChrome: true });
+    await setNarrow(true);
+    expect(pane.viewport).toMatchObject({ narrow: true, mergedChrome: true });
     expect(paneAt(page)).toBe(pane);
 
     page.presented = false;
-    viewportMedia.matches = false;
-    navigationMedia.matches = false;
-    viewportMedia.dispatchEvent(new Event("change"));
-    await settleChatPage(page);
+    await setNarrow(false);
     expect(paneAt(page)).toBe(pane);
-    expect(pane).toMatchObject({ narrow: false, mergedChrome: false });
+    expect(pane.viewport).toMatchObject({ narrow: false, mergedChrome: false });
   });
 
   it("updates a retained pane label on a live locale change", async () => {
@@ -303,7 +266,7 @@ describe("chat page split layout host", () => {
     async (scenario) => {
       const { page } = await mountPage();
       const original = paneAt(page, 0);
-      original.onOpenSplitView?.();
+      original.viewport?.onOpenSplitView?.();
       await settleChatPage(page);
       const added = paneAt(page, 1);
       const header = original.appendChild(document.createElement("div"));
@@ -353,7 +316,7 @@ describe("chat page split layout host", () => {
   it("ignores ordinary pane focus while Chat is retained behind another page", async () => {
     const { page, navigation } = await mountPage();
     const first = paneAt(page, 0);
-    first.onOpenSplitView?.();
+    first.viewport?.onOpenSplitView?.();
     await settleChatPage(page);
     const activePaneId = loadSettings().chatSplitLayout?.activePaneId;
     expect(activePaneId).not.toBe(first.paneId);
@@ -399,7 +362,6 @@ describe("chat page split layout host", () => {
       command: { kind: "split", direction: "right", sessionKey: WORK_SESSION_KEY },
       sessionKey: "main",
     });
-    // Unhandled so the app host falls back to navigating to the session.
     expect(split.defaultPrevented).toBe(false);
     expect(loadSettings().chatSplitLayout).toBeUndefined();
   });
@@ -445,18 +407,12 @@ describe("chat page split layout host", () => {
 
   it("replaces into the canonical face namespace without adding history", async () => {
     window.history.replaceState({}, "", "/chat");
-    const page = document.createElement("openclaw-chat-page");
-    const navigation = setNavigationContext(page);
-    // The loader resolved this session to its stored dashboard face while the route was
-    // matched under /chat, so the replacement has to be routed by the resolved face.
-    page.data = {
+    const { navigation } = await mountPage({
       sessionKey: WORK_SESSION_KEY,
       face: "dashboard",
       canonicalLocation: location("/dashboard/main/deploy-monitor-12345678"),
       canonicalLocationSource: location("/chat"),
-    };
-    document.body.append(page);
-    await settleChatPage(page);
+    });
 
     expect(navigation.replace).toHaveBeenCalledWith(
       "dashboard",
@@ -476,6 +432,24 @@ describe("chat page split layout host", () => {
     window.history.replaceState({}, "", `/chat/research${expectedSearch}&draft=ship`);
     const page = document.createElement("openclaw-chat-page");
     const navigation = setNavigationContext(page);
+    Object.assign(navigation.context.gateway.snapshot, {
+      phase: "connected",
+      client: {
+        request: vi.fn(async (method: string) =>
+          method === "sessions.catalog.resolve"
+            ? null
+            : catalogList(CATALOG_KEY, [
+                {
+                  threadId: CATALOG_KEY.threadId,
+                  status: "idle",
+                  archived: false,
+                  canContinue: true,
+                  canArchive: false,
+                },
+              ]),
+        ),
+      },
+    });
     page.data = {
       sessionKey: CATALOG_SESSION_KEY,
       agentId: "research",
@@ -501,15 +475,12 @@ describe("chat page split layout host", () => {
 
   it("preserves a resolved long prefix through drafts and face changes", async () => {
     window.history.replaceState({}, "", "/chat/main/1234567890?draft=ship");
-    const page = document.createElement("openclaw-chat-page");
-    const navigation = setNavigationContext(page);
-    page.data = {
+    const { page, navigation } = await mountPage({
       sessionKey: WORK_SESSION_KEY,
       shortId: "1234567890",
       draft: "ship",
       face: "chat",
-    };
-    document.body.append(page);
+    });
     await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledOnce());
 
     expect(navigation.replace).toHaveBeenCalledWith("chat", location("/chat/main/1234567890"));
@@ -523,8 +494,6 @@ describe("chat page split layout host", () => {
   });
 
   it("passes an empty session key while route data is still unresolved", async () => {
-    // Regression: a fabricated fallback key here made the pane canonicalize
-    // against it and skip gateway startup entirely (chat.startup never sent).
     const page = document.createElement("openclaw-chat-page");
     setNavigationContext(page);
     document.body.append(page);
@@ -551,7 +520,7 @@ describe("chat page split layout host", () => {
         .querySelector(".chat-split-view__cell--active")
         ?.contains(itemAt(panes, 1, "rendered pane")),
     ).toBe(true);
-    expect(panes.every((pane) => pane.onOpenSplitView === undefined)).toBe(true);
+    expect(panes.every((pane) => pane.viewport?.onOpenSplitView === undefined)).toBe(true);
     expect(panes[0]?.chatMessagesBySession).toBe(panes[1]?.chatMessagesBySession);
 
     await resize(page, itemAt(dividers, 0, "split divider"), 0.7, ".chat-split-view__column");
@@ -639,29 +608,20 @@ describe("chat page split layout host", () => {
     expect(navigation.replace).not.toHaveBeenCalled();
   });
 
-  it("creates and persists a classic-mode edge drop on the chosen side", async () => {
-    const { page, navigation } = await mountPage();
-    dispatchSessionDrag(stubDropBounds(page), "drop", 105);
-
+  it.each([
+    ["classic", 105, 100, [[WORK_SESSION_KEY], ["main"]], "p2"],
+    ["split", 200, 145, [["main", WORK_SESSION_KEY], ["main"]], "p3"],
+  ] as const)("persists an edge drop in %s mode", async (mode, x, y, columns, activePaneId) => {
+    const { page, navigation } = await mountPage(
+      undefined,
+      mode === "split" ? createSplitLayout("main") : undefined,
+    );
+    dispatchSessionDrag(stubDropBounds(page), "drop", x, y);
     const layout = loadSettings().chatSplitLayout;
-    expect(layout?.columns.map((column) => column.panes.map((pane) => pane.sessionKey))).toEqual([
-      [WORK_SESSION_KEY],
-      ["main"],
-    ]);
-    expect(layout?.activePaneId).toBe("p2");
-    expect(navigation.replace).toHaveBeenCalledWith("chat", preferredChat(WORK_SESSION_KEY));
-  });
-
-  it("inserts and persists a dropped session at a layout edge", async () => {
-    const { page, navigation } = await mountPage(undefined, createSplitLayout("main"));
-    dispatchSessionDrag(stubDropBounds(page), "drop", 200, 145);
-
-    const layout = loadSettings().chatSplitLayout;
-    expect(layout?.columns.at(0)?.panes.map((pane) => pane.sessionKey)).toEqual([
-      "main",
-      WORK_SESSION_KEY,
-    ]);
-    expect(layout?.activePaneId).toBe("p3");
+    expect(layout?.columns.map((column) => column.panes.map((pane) => pane.sessionKey))).toEqual(
+      columns,
+    );
+    expect(layout?.activePaneId).toBe(activePaneId);
     expect(navigation.replace).toHaveBeenCalledWith("chat", preferredChat(WORK_SESSION_KEY));
   });
 
@@ -676,13 +636,8 @@ describe("chat page split layout host", () => {
   });
 
   it("does not reuse a sibling's drop indicator over an unbound target", async () => {
-    const page = document.createElement("openclaw-chat-page");
-    page.data = { sessionKey: "main" };
-    setNavigationContext(page);
     const layout = setPaneSession(createSplitLayout("main"), "p1", "global");
-    patchSettings({ chatSplitLayout: layout });
-    document.body.append(page);
-    await settleChatPage(page);
+    const { page } = await mountPage(undefined, layout);
     const bound = expectDefined(
       page.querySelector<RenderedPane>("openclaw-chat-pane.chat-pane-cache__pane--visible"),
       "openclaw-chat-pane.chat-pane-cache__pane--visible",
@@ -703,9 +658,20 @@ describe("chat page split layout host", () => {
       frame = callback;
       return 1;
     });
+    dispatchSessionDrag(bound, "dragenter", 300);
     dispatchSessionDrag(bound, "dragover", 300);
     frame?.(0);
+    const overlay = () => page.querySelector(".chat-split-view__drop-indicator");
+    await vi.waitFor(() => expect(overlay()).not.toBeNull());
     const target = unbound;
+    dispatchSessionDrag(target, "dragenter", 100);
+    dispatchSessionDrag(bound, "dragleave", 100);
+    await settleChatPage(page);
+    expect(overlay()).not.toBeNull();
+    dispatchSessionDrag(target, "dragleave", 100);
+    await settleChatPage(page);
+    expect(overlay()).toBeNull();
+    dispatchSessionDrag(target, "dragenter", 100);
     dispatchSessionDrag(target, "dragover", 100);
     frame?.(0);
     dispatchSessionDrag(target, "drop", 100);
@@ -730,8 +696,6 @@ describe("chat page split layout host", () => {
       const { page, navigation } = await mountPage(undefined, layout);
 
       const pane = stubDropBounds(page);
-      // This host test stubs the stateful chat pane; mirror its exact light-DOM
-      // header ownership while the E2E test proves the real component output.
       const header = document.createElement("div");
       header.className = "chat-pane__header";
       pane.prepend(header);
@@ -746,12 +710,13 @@ describe("chat page split layout host", () => {
       dispatchSessionDrag(header, "dragover", 200);
       frame?.(0);
       await settleChatPage(page);
-      const indicator = expectDefined(
-        page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
-        ".chat-split-view__drop-indicator--center",
+      const indicator = await vi.waitFor(() =>
+        expectDefined(
+          page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
+          ".chat-split-view__drop-indicator--center",
+        ),
       );
-      expect(indicator.style.left).toBe("0px");
-      expect(indicator.style.top).toBe("0px");
+      expect(indicator.style.transform).toBe("translate(0px, 0px)");
 
       dispatchSessionDrag(header, "dragover", 105);
       if (ending === "hidden") {
@@ -763,7 +728,6 @@ describe("chat page split layout host", () => {
         page.remove();
       }
       await settleChatPage(page);
-      // The hiding edge clears in updated(), scheduling one more render.
       await settleChatPage(page);
       expect(cancelFrame).toHaveBeenCalledWith(1);
       expect(page.querySelector(".chat-split-view__drop-indicator")).toBeNull();

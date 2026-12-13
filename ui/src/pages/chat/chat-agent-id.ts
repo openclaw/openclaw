@@ -2,7 +2,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import type { AgentIdentity } from "../../lib/identity-avatar-view.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
   normalizeAgentId,
   parseAgentSessionKey,
@@ -35,8 +35,6 @@ export function resolveChatAgentIdentity(
   const id = resolveChatAgentId(state);
   const roster = context.agents.state.agentsList;
   const agent = roster?.agents.find((entry) => entry.id === id);
-  // The pane's conversation owns identity, including direct links and split panes.
-  // Never borrow the globally selected agent while this target is loading or missing.
   const identity =
     !roster || agent
       ? (context.agentIdentity.get(id) ??

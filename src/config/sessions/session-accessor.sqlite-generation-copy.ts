@@ -135,7 +135,6 @@ function readSqliteSessionGenerationFacts(
     .update("\n")
     .update(JSON.stringify(coldArchive ?? null))
     .update("\n");
-  // Cleanup compares every stored fact; destination equality ignores ingestion and rewrite clocks.
   const contentFingerprint = createHash("sha256");
   if (coldArchive) {
     contentFingerprint.update(JSON.stringify(["cold", coldArchive])).update("\n");
@@ -153,28 +152,39 @@ function readSqliteSessionGenerationFacts(
       }
     }
   };
+  const events = getSessionKysely(database.db)
+    .selectFrom("transcript_events")
+    .where("session_id", "=", window.session_id)
+    .orderBy("seq");
+  if (coldArchive) {
+    hashRows("events", iterateSqliteQuerySync(database.db, events.selectAll()));
+  } else {
+    hashRows(
+      "events",
+      iterateSqliteQuerySync(
+        database.db,
+        events
+          .select(["session_id", "seq"])
+          .select(transcriptEventJsonSql(database.db).as("event_json"))
+          .select("created_at"),
+      ),
+      (row) => ["event", row.seq, row.event_json],
+    );
+  }
   hashRows(
-    "events",
-    iterateSqliteQuerySync(
-      database.db,
-      getSessionKysely(database.db)
-        .selectFrom("transcript_events")
-        .select(["session_id", "seq"])
-        .select(transcriptEventJsonSql(database.db).as("event_json"))
-        .select("created_at")
-        .where("session_id", "=", window.session_id)
-        .orderBy("seq"),
-    ),
-    (row) => ["event", row.seq, row.event_json],
+    "identities",
+    rows.identities,
+    coldArchive
+      ? undefined
+      : (row) => [
+          "identity",
+          row.event_id,
+          row.event_type,
+          row.parent_id,
+          row.seq,
+          row.message_idempotency_key,
+        ],
   );
-  hashRows("identities", rows.identities, (row) => [
-    "identity",
-    row.event_id,
-    row.event_type,
-    row.parent_id,
-    row.seq,
-    row.message_idempotency_key,
-  ]);
   hashRows("rewriteWatermarks", rows.rewriteWatermarks, () => ["rewrite"]);
   hashRows("trajectoryEvents", rows.trajectoryEvents, (row) => [
     "trajectory",
@@ -304,8 +314,6 @@ export function copySqliteSessionGenerationRows(params: {
       navigation_valid: parameter((row) => row.navigation_valid),
     }),
   );
-  // PostgreSQL receives plain JSON; UTF-16 SQLite retains native TEXT byte accounting.
-  // UTF-8 SQLite can preserve encoded payloads without another codec round trip.
   const destinationEncoding = isPostgresSqlConnection(params.destination.db)
     ? undefined
     : readTranscriptStorageEncoding(params.destination.db);
@@ -329,7 +337,6 @@ export function copySqliteSessionGenerationRows(params: {
       insertEvent(row);
     }
   }
-  // Preserve recorded idempotency ownership, which cannot be inferred from the JSON.
   const insertIdentity = createTranscriptIdentityInserter(
     params.destination,
     params.sessionId,
@@ -374,7 +381,6 @@ export function copySqliteSessionGenerationRows(params: {
       destinationDb.insertInto("acp_parent_stream_events").values(row),
     );
   }
-  // Cross-store repair must atomically finish copied projections before publishing the new owner.
   markSessionTranscriptIndexDirtyInTransaction(params.destination.db, params.sessionId);
   reconcileSessionTranscriptIndexInTransaction(params.destination.db, params.sessionId);
   const owner = executeSqliteQueryTakeFirstSync(

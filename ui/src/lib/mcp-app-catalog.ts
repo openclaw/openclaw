@@ -10,21 +10,24 @@ import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { t } from "../i18n/index.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
 import { projectAgentSelection, projectGateway } from "./reactive/application.ts";
+import { parseAgentSessionKey } from "./sessions/session-key.ts";
 
 const discoveryRequests = new WeakMap<
   GatewayBrowserClient,
   Map<string, Promise<McpAppDiscoverResult>>
 >();
 
-/** Presentation cache only. The Gateway remains the discovery and authorization owner. */
 export function createMcpAppCatalog(
   context: ApplicationContext,
-  target: () => McpAppExtensionTarget,
+  readTarget: () => McpAppExtensionTarget,
   prepareSession: () => boolean = () => false,
 ) {
   const gateway = projectGateway(context.gateway);
   const selection = projectAgentSelection(context.agentSelection);
-  // Retain accepted rows independently so a failed read does not replace focused controls.
+  const target = () => {
+    const value = readTarget();
+    return { ...value, agentId: parseAgentSessionKey(value.sessionKey)?.agentId ?? value.agentId };
+  };
   const [state, setState] = createStore<{
     servers: McpAppDiscoveredServer[];
     onboarding: NonNullable<McpAppDiscoverResult["onboarding"]>;
@@ -89,7 +92,6 @@ export function createMcpAppCatalog(
   function refresh() {
     const promise = discover();
     setRequest({ promise });
-    // Event-driven callers may outlive their status boundary. The read keeps the rejection.
     return promise.catch(() => undefined);
   }
 
@@ -114,7 +116,6 @@ export function createMcpAppCatalog(
       pending = new Map();
       discoveryRequests.set(client, pending);
     }
-    // A config change during discovery may show the older catalog until the next refresh.
     const requestKey = JSON.stringify([
       scope,
       connectionGeneration,
@@ -148,7 +149,6 @@ export function createMcpAppCatalog(
           if (!session) {
             throw new Error(context.sessions.state.error ?? t("mcpApp.errors.sessionUnavailable"));
           }
-          // A sibling's discovery may have observed the session before it existed.
           pending.delete(requestKey);
         }
         preparedSessionIdentity = identity;
@@ -180,12 +180,12 @@ export function createMcpAppCatalog(
   const snapshot = () => {
     const servers = state.servers;
     const onboarding = state.onboarding;
-    // Consumers can retain a launch during render, before the refresh effect clears old results.
     return discoveryIdentity() === identity && gateway.read().snapshot.client === identityClient
       ? { servers, onboarding }
       : { servers: [], onboarding: [] };
   };
   return {
+    target,
     snapshot,
     request,
     available,

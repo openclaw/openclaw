@@ -1,8 +1,4 @@
 import path from "node:path";
-/**
- * Process-local auth profile snapshots used by prepared runtimes and tests.
- * Snapshots are cloned at boundaries so callers cannot mutate shared state.
- */
 import { isDeepStrictEqual } from "node:util";
 import type { DiagnosticWorkerRetainedData } from "../../infra/diagnostic-process-types.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -17,7 +13,8 @@ import {
   recordRuntimeAuthProfileStorePersistedMutation,
   resolveRuntimeStoreKey,
 } from "./mutation-lineage.js";
-import { captureAuthProfileOwnerScope, prepareSharedAuthStoreOwnership } from "./path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
+import { captureAuthProfileOwnerScope } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { removePersonalAuthProfileReferences } from "./runtime-external-profile-references.js";
 import { createRuntimeAuthProfileFileObservation } from "./runtime-file-observation.js";
@@ -34,7 +31,7 @@ import {
   runtimeAuthProfileSnapshotSharesOwner,
   runtimeAuthSharedOwnerRebound,
   resolveRuntimeAuthSharedOwnerPath,
-  runtimeAuthMetadataState,
+  classifyRuntimeAuthProfileSnapshotChange,
   type RuntimeAuthSharedOwner,
   type RuntimeAuthProfileLegacyCandidates,
   type OwnedRuntimeAuthProfileStoreSnapshotEntry,
@@ -58,7 +55,6 @@ import type {
 
 const runtimeAuthStoreSnapshots = new Map<string, OwnedRuntimeSnapshot>();
 
-/** Anonymous store sizes only; do not materialize or clone credentials for diagnostics. */
 export function measureRuntimeAuthProfileStores(): DiagnosticWorkerRetainedData[] {
   return [...runtimeAuthStoreSnapshots.values()].map(({ store }) =>
     Object.assign(estimateRetainedDataSize([store]), {
@@ -76,6 +72,7 @@ export const {
   getRuntimeAuthProfileStoreSnapshotCore,
   getRuntimeAuthProfileStoreSnapshotAtDatabasePath,
   getPreparedRuntimeAuthProfileStoreSnapshotCore,
+  prepareRuntimeAuthProfileStoreSnapshotReader,
   hasRuntimeAuthProfileStoreSource,
   hasAnyRuntimeAuthProfileStoreSource,
   getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath,
@@ -90,17 +87,18 @@ type RuntimeAuthProfileStoreMutationListener = (event: {
   agentDir?: string;
   affectsInheritedStores: boolean;
   profileSetChanged: boolean;
+  availabilityOnly: boolean;
 }) => void;
 const runtimeAuthStoreMutationListeners = new Set<RuntimeAuthProfileStoreMutationListener>();
 let pendingSnapshotNotifications: Array<() => void> | undefined;
 let runtimeAuthStoreCredentialsRevision = 0;
 let runtimeAuthStoreSnapshotsRevision = 0;
-// Per-store generations isolate rollback ownership; the global counter remains
-// the deletion generation for keys no longer present in this map.
 const runtimeAuthStoreSnapshotRevisions = new Map<string, number>();
 const runtimeAuthStoreDeletedSnapshotRevisions = new Map<string, number>();
 let runtimeAuthStoreMetadataRevision = 0;
 const runtimeAuthStoreMetadataRevisions = new Map<string, number>();
+let runtimeAuthStoreCatalogRevision = 0;
+const runtimeAuthStoreCatalogRevisions = new Map<string, number>();
 
 const runtimeAuthFileObservation = createRuntimeAuthProfileFileObservation({
   snapshots: runtimeAuthStoreSnapshots,
@@ -171,21 +169,16 @@ function recordDeletedSnapshotRevision(key: string): void {
   pruneMapToMaxSize(runtimeAuthStoreDeletedSnapshotRevisions, 256);
 }
 
-function snapshotMetadataState(entry: OwnedRuntimeSnapshot | undefined) {
-  return (
-    entry && {
-      state: runtimeAuthMetadataState(entry.store),
-      owner: entry.owner,
-      legacyCandidates: entry.legacyCandidates,
-    }
-  );
-}
-
-function advanceRuntimeAuthStoreMetadataRevision(key: string): void {
+function advanceRuntimeAuthStoreMetadataRevision(key: string, availabilityOnly = false): void {
+  if (!availabilityOnly) {
+    runtimeAuthStoreCatalogRevision += 1;
+    runtimeAuthStoreCatalogRevisions.delete(key);
+    runtimeAuthStoreCatalogRevisions.set(key, runtimeAuthStoreCatalogRevision);
+    pruneMapToMaxSize(runtimeAuthStoreCatalogRevisions, 256);
+  }
   runtimeAuthStoreMetadataRevision += 1;
   runtimeAuthStoreMetadataRevisions.delete(key);
   runtimeAuthStoreMetadataRevisions.set(key, runtimeAuthStoreMetadataRevision);
-  // Keep unpublished and deleted owners fenced without retaining them indefinitely.
   pruneMapToMaxSize(runtimeAuthStoreMetadataRevisions, 256);
 }
 
@@ -193,24 +186,29 @@ function recordMetadataRevision(
   key: string,
   previous: OwnedRuntimeSnapshot | undefined,
   next: OwnedRuntimeSnapshot | undefined,
-): boolean {
-  if (isDeepStrictEqual(snapshotMetadataState(previous), snapshotMetadataState(next))) {
-    return false;
+) {
+  const change = classifyRuntimeAuthProfileSnapshotChange(previous, next);
+  if (change !== "unchanged") {
+    advanceRuntimeAuthStoreMetadataRevision(key, change === "availability");
   }
-  advanceRuntimeAuthStoreMetadataRevision(key);
-  return true;
+  return change;
 }
 
 function recordChangedSnapshotRevisions(next: ReadonlyMap<string, OwnedRuntimeSnapshot>) {
   const keys = new Set([...runtimeAuthStoreSnapshots.keys(), ...next.keys()]);
-  const mutations: Array<{ agentDir?: string; profileSetChanged: boolean }> = [];
+  const mutations: Array<{
+    agentDir?: string;
+    profileSetChanged: boolean;
+    availabilityOnly: boolean;
+  }> = [];
   for (const key of keys) {
     const previous = runtimeAuthStoreSnapshots.get(key);
     const candidate = next.get(key);
     if (isDeepStrictEqual(previous, candidate)) {
       continue;
     }
-    if (recordMetadataRevision(key, previous, candidate)) {
+    const change = recordMetadataRevision(key, previous, candidate);
+    if (change !== "unchanged") {
       const shared = [previous, candidate].some(
         (entry) =>
           entry &&
@@ -221,6 +219,7 @@ function recordChangedSnapshotRevisions(next: ReadonlyMap<string, OwnedRuntimeSn
       mutations.push({
         agentDir: shared ? undefined : path.dirname(key),
         profileSetChanged: authProfileSetChanged(previous?.store, candidate?.store),
+        availabilityOnly: change === "availability",
       });
     }
     runtimeAuthStoreSnapshotsRevision += 1;
@@ -235,11 +234,16 @@ function recordChangedSnapshotRevisions(next: ReadonlyMap<string, OwnedRuntimeSn
   return mutations;
 }
 
-function notifyRuntimeAuthStoreMutation(agentDir?: string, profileSetChanged = false): void {
+function notifyRuntimeAuthStoreMutation(
+  agentDir?: string,
+  profileSetChanged = false,
+  availabilityOnly = false,
+): void {
   const event = {
     ...(agentDir ? { agentDir } : {}),
     affectsInheritedStores: agentDir === undefined,
     profileSetChanged,
+    availabilityOnly,
   };
   const notify = () => {
     for (const listener of runtimeAuthStoreMutationListeners) {
@@ -270,7 +274,6 @@ function authProfileSetChanged(
   );
 }
 
-/** Observes credential, ownership, and availability changes, excluding usage bookkeeping. */
 export function registerRuntimeAuthProfileStoreMutationListener(
   listener: RuntimeAuthProfileStoreMutationListener,
 ): () => void {
@@ -292,7 +295,6 @@ export function replaceRuntimeAuthProfileStoreSnapshots(
   replaceRuntimeAuthProfileStoreSnapshotEntries(entries);
 }
 
-/** Resolve a default owner off-thread before publishing the supplied snapshot facts. */
 export async function replaceRuntimeAuthProfileStoreSnapshotsAsync(
   entries: Array<{ databasePath?: string; agentDir?: string; store: AuthProfileStore }>,
 ): Promise<void> {
@@ -306,7 +308,6 @@ function replaceRuntimeAuthProfileStoreSnapshotEntries(
   entries: Array<{ databasePath?: string; agentDir?: string; store: AuthProfileStore }>,
 ): void {
   const prepared = entries.map((entry): OwnedRuntimeAuthProfileStoreSnapshotEntry => {
-    // Enumeration already owns the canonical key; do not reconstruct it from a projected directory.
     const databasePath = entry.databasePath ?? resolveRuntimeStoreKey(entry.agentDir);
     return {
       databasePath,
@@ -352,8 +353,6 @@ export function replaceOwnedRuntimeAuthProfileStoreSnapshots(
         ] as const,
     ),
   );
-  // Cold producer facts are enough to fence stale preparation; do not open SQLite
-  // merely to avoid conservative invalidation for an irrelevant relocation.
   const reboundKeys = new Set(
     sharedEntries
       .filter((entry) => {
@@ -384,7 +383,6 @@ export function replaceOwnedRuntimeAuthProfileStoreSnapshots(
   for (const [key, entry] of next) {
     runtimeAuthStoreSnapshots.set(key, entry);
   }
-  // Publishing resolved credentials does not change their captured persisted rows.
   const sourcePaths = new Set<string>();
   for (const entry of sharedEntries) {
     sourcePaths.add(entry.databasePath);
@@ -393,20 +391,19 @@ export function replaceOwnedRuntimeAuthProfileStoreSnapshots(
     }
   }
   runtimeAuthProfileRowsCache.publishSnapshots(sourcePaths);
-  // Publish the complete roster before listeners refresh any changed local or inherited owner.
   if (mutations.some(({ agentDir }) => agentDir === undefined)) {
     notifyRuntimeAuthStoreMutation(
       undefined,
       mutations.some(({ profileSetChanged }) => profileSetChanged),
+      mutations.every(({ availabilityOnly }) => availabilityOnly),
     );
   } else {
-    for (const { agentDir, profileSetChanged } of mutations) {
-      notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged);
+    for (const { agentDir, profileSetChanged, availabilityOnly } of mutations) {
+      notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged, availabilityOnly);
     }
   }
 }
 
-/** Clears all runtime auth profile snapshots. */
 export function clearRuntimeAuthProfileStoreSnapshots(): void {
   runtimeAuthFileObservation.reset();
   closeAuthProfileReadPool();
@@ -419,8 +416,9 @@ export function clearRuntimeAuthProfileStoreSnapshots(): void {
   }
   runtimeAuthStoreSnapshotsRevision += 1;
   runtimeAuthProfileRowsCache.clear();
-  // Explicit lifecycle clears also fence in-flight reads without a published snapshot.
   runtimeAuthStoreMetadataRevision += 1;
+  runtimeAuthStoreCatalogRevision += 1;
+  runtimeAuthStoreCatalogRevisions.clear();
   runtimeAuthStoreSnapshots.clear();
   clearAllRuntimeAuthMaterializations();
   runtimeAuthStoreSnapshotRevisions.clear();
@@ -431,7 +429,6 @@ export function clearRuntimeAuthProfileStoreSnapshots(): void {
   }
 }
 
-/** Clears one runtime auth-profile snapshot without disturbing other active agents. */
 export function clearRuntimeAuthProfileStoreSnapshotCore(agentDir?: string): boolean {
   return clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(
     resolveRuntimeStoreKey(agentDir),
@@ -464,7 +461,6 @@ export function clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(
   return true;
 }
 
-/** Inputs are detached at public boundaries; private publications retain owned immutable facts. */
 function setRuntimeAuthProfileStoreSnapshotAtKey(
   store: RuntimeAuthProfileStore,
   key: string,
@@ -484,7 +480,8 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
     clearRuntimeAuthMaterializationsAtDatabasePath(key);
   }
   const changedMetadata = recordMetadataRevision(key, previous, { store, owner, legacyCandidates });
-  const snapshotChanged = changedMetadata || !isDeepStrictEqual(previousStore, store);
+  const snapshotChanged =
+    changedMetadata !== "unchanged" || !isDeepStrictEqual(previousStore, store);
   if (snapshotChanged) {
     runtimeAuthStoreSnapshotsRevision += 1;
     runtimeAuthStoreSnapshotRevisions.set(key, runtimeAuthStoreSnapshotsRevision);
@@ -495,12 +492,11 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
     owner,
     legacyCandidates,
   });
-  if (changedMetadata) {
-    notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged);
+  if (changedMetadata !== "unchanged") {
+    notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged, changedMetadata === "availability");
   }
 }
 
-/** Stores a cloned runtime auth profile snapshot for an agent dir. */
 export function setRuntimeAuthProfileStoreSnapshot(
   store: RuntimeAuthProfileStore,
   agentDir?: string,
@@ -514,7 +510,6 @@ export function setRuntimeAuthProfileStoreSnapshot(
   );
 }
 
-/** Restore the captured runtime owner independently of the persistence transaction. */
 export function restoreOwnedRuntimeAuthProfileStoreSnapshot(
   entry: OwnedRuntimeAuthProfileStoreSnapshotEntry,
   agentDir?: string,
@@ -528,7 +523,6 @@ export function restoreOwnedRuntimeAuthProfileStoreSnapshot(
   );
 }
 
-/** Materialization changes contents, not the existing producer's shared ownership. */
 export function updateRuntimeAuthProfileStoreSnapshot(
   store: RuntimeAuthProfileStore,
   agentDir?: string,
@@ -545,7 +539,6 @@ export function updateRuntimeAuthProfileStoreSnapshot(
   );
 }
 
-/** Stores a cloned snapshot under an already resolved canonical database owner. */
 export function setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
   store: RuntimeAuthProfileStore,
   databasePath: string,
@@ -577,12 +570,6 @@ export function setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
   );
 }
 
-/**
- * Invalidates prepared credential ownership after a persisted owner-store write.
- * Main-store credentials are inherited by custom-agent snapshots, so those
- * derived snapshots must be dropped even when no exact main snapshot exists.
- * State-only saves refresh them in the publisher without changing credential ownership.
- */
 export function noteRuntimeAuthProfileStorePersistedMutation(
   agentDir: string | undefined,
   mutation: SharedAuthProfileStoreMutation,
@@ -591,7 +578,7 @@ export function noteRuntimeAuthProfileStorePersistedMutation(
   persisted?: { store: AuthProfileStore | null; env: NodeJS.ProcessEnv },
 ): number {
   const ownerKey = owner?.databasePath ?? resolveRuntimeStoreKey(agentDir);
-  noteAuthProfileFileWrite(ownerKey);
+  noteAuthProfileFileWrite(ownerKey, owner?.databaseIdentity);
   if (!mutation.credentialsChanged && !mutation.profileSetChanged && !mutation.stateChanged) {
     return getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath(ownerKey);
   }
@@ -601,7 +588,7 @@ export function noteRuntimeAuthProfileStorePersistedMutation(
   }
   runtimeAuthProfileRowsCache.invalidateRows(ownerKey);
   if (mutation.selectionChanged) {
-    advanceRuntimeAuthStoreMetadataRevision(ownerKey);
+    advanceRuntimeAuthStoreMetadataRevision(ownerKey, true);
   }
   if (mutation.credentialsChanged || mutation.profileSetChanged) {
     clearRuntimeAuthMaterializationsAtDatabasePath(ownerKey);
@@ -640,7 +627,6 @@ export function noteRuntimeAuthProfileStorePersistedMutation(
   return revision;
 }
 
-/** Install one committed shared generation before listeners can observe any affected owner. */
 export function publishRuntimeAuthProfileSharedCredentialMutation(
   owner: PreparedAuthProfileStoreOwner,
   committedStore: AuthProfileStore,
@@ -683,7 +669,6 @@ export function publishRuntimeAuthProfileSharedCredentialMutation(
         entry.legacyCandidates,
       );
     }
-    // The shared snapshot itself is not evicted by ordinary derived invalidation.
     if (deferred.some((entry) => entry.databasePath === owner.databasePath)) {
       clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(owner.databasePath);
     }
@@ -716,11 +701,9 @@ export function publishRuntimeAuthProfileSharedCredentialMutation(
   return publication;
 }
 
-/** Stable token for credential ownership without coupling to usage bookkeeping. */
 export const getRuntimeAuthProfileStoreCredentialsRevision = () =>
   runtimeAuthStoreCredentialsRevision;
 
-/** Metadata generation; full snapshot revisions separately fence bookkeeping and rollback. */
 export function getRuntimeAuthProfileStoreMetadataRevision(agentDir?: string): number {
   return (
     runtimeAuthStoreMetadataRevisions.get(resolveRuntimeStoreKey(agentDir)) ??
@@ -728,16 +711,21 @@ export function getRuntimeAuthProfileStoreMetadataRevision(agentDir?: string): n
   );
 }
 
+export function getRuntimeAuthProfileStoreCatalogRevision(agentDir?: string): number {
+  return (
+    runtimeAuthStoreCatalogRevisions.get(resolveRuntimeStoreKey(agentDir)) ??
+    runtimeAuthStoreCatalogRevision
+  );
+}
+
 export function getRuntimeAuthProfileStoreSnapshotsRevision(): number {
   return runtimeAuthStoreSnapshotsRevision;
 }
 
-/** Process-local generation for one exact runtime snapshot rollback owner. */
 export function getRuntimeAuthProfileStoreSnapshotRevision(agentDir?: string): number {
   return getRuntimeAuthProfileStoreSnapshotRevisionAtDatabasePath(resolveRuntimeStoreKey(agentDir));
 }
 
-/** Process-local generation for an already resolved canonical snapshot owner. */
 export function getRuntimeAuthProfileStoreSnapshotRevisionAtDatabasePath(
   databasePath: string,
 ): number {

@@ -1,4 +1,3 @@
-// Gateway Protocol schemas for durable user profiles and email aliases.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import {
@@ -68,14 +67,22 @@ export const UserProfileSchema = closedObject({
   createdAt: Type.Integer({ minimum: 0 }),
   updatedAt: Type.Integer({ minimum: 0 }),
   emails: Type.Array(NonEmptyString),
-  // Display primary only; null does not disable profile-wide consent or host-selected credit.
   githubIdentity: Type.Union([UserProfileGitHubIdentitySchema, Type.Null()]),
+  gitCoauthorAvailable: Type.Optional(Type.Boolean()),
+  gitCoauthorIdentity: Type.Optional(
+    closedObject({
+      name: Type.String({ minLength: 1, maxLength: 256 }),
+      email: Type.String({ minLength: 1, maxLength: 254 }),
+    }),
+  ),
   hasAvatar: Type.Boolean(),
   role: Type.Optional(UserProfileRoleSchema),
   effectiveRole: Type.Optional(UserProfileRoleSchema),
+  isGuest: Type.Optional(Type.Boolean()),
   roleSource: Type.Optional(
     Type.Union([Type.Literal("assigned"), Type.Literal("githubLogin"), Type.Literal("default")]),
   ),
+  invitePending: Type.Optional(Type.Literal(true)),
 });
 
 export const UsersListParamsSchema = closedObject({
@@ -99,7 +106,6 @@ export const UsersListResultSchema = closedObject({
   ),
 });
 
-// The profile and relative path are derived from the authenticated connection.
 export const UsersPersonalFileGetParamsSchema = closedObject({ agentId: NonEmptyString });
 export const UsersPersonalFileSetParamsSchema = closedObject({
   agentId: NonEmptyString,
@@ -320,7 +326,6 @@ export const UsersPrefsGetResultSchema = Type.Union([
 ]);
 export const UsersPrefsSetParamsSchema = closedObject({
   entries: UserPreferenceSetEntriesSchema,
-  // JSON null expects an absent key, matching the null-as-removal write contract.
   expectedEntries: Type.Optional(UserPreferenceSetEntriesSchema),
 });
 export const UsersPrefsSetResultSchema = Type.Union([
@@ -458,3 +463,63 @@ export type PersonalGitHubStatus = Static<typeof PersonalGitHubStatusSchema>;
 export type UsersGitHubStatusResult = Static<typeof UsersGitHubStatusResultSchema>;
 export type UsersGitHubAuthorizeStartResult = Static<typeof UsersGitHubAuthorizeStartResultSchema>;
 export type UsersGitHubAuthorizePollResult = Static<typeof UsersGitHubAuthorizePollResultSchema>;
+
+const ChannelIdentityTarget = {
+  channelId: Type.String({ minLength: 1, maxLength: 64 }),
+  accountId: Type.String({ minLength: 1, maxLength: 128 }),
+};
+export const UsersChannelIdentityParamsSchema = Type.Union([
+  closedObject({
+    action: Type.Literal("status"),
+    channelId: Type.Optional(ChannelIdentityTarget.channelId),
+  }),
+  closedObject({
+    action: Type.Literal("start"),
+    ...ChannelIdentityTarget,
+    browserNonce: Type.String({
+      pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+    }),
+  }),
+  closedObject({
+    action: Type.Literal("poll"),
+    ...ChannelIdentityTarget,
+    requestId: NonEmptyString,
+  }),
+  closedObject({
+    action: Type.Literal("cancel"),
+    ...ChannelIdentityTarget,
+    requestId: NonEmptyString,
+  }),
+  closedObject({ action: Type.Literal("disconnect"), ...ChannelIdentityTarget }),
+  closedObject({ action: Type.Literal("code"), ...ChannelIdentityTarget }),
+]);
+export const UsersChannelIdentityResultSchema = closedObject({
+  status: Type.Union([
+    Type.Literal("ready"),
+    Type.Literal("pending"),
+    Type.Literal("linked"),
+    Type.Literal("failed"),
+    Type.Literal("cancelled"),
+  ]),
+  accounts: Type.Optional(
+    Type.Array(
+      closedObject({
+        channelId: NonEmptyString,
+        label: NonEmptyString,
+        accountId: NonEmptyString,
+        available: Type.Boolean(),
+        senderIds: Type.Array(NonEmptyString),
+        unreachable: Type.Optional(
+          Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
+        ),
+      }),
+    ),
+  ),
+  requestId: Type.Optional(NonEmptyString),
+  authorizationUrl: Type.Optional(NonEmptyString),
+  code: Type.Optional(NonEmptyString),
+  expiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
+  message: Type.Optional(NonEmptyString),
+});
+export type UsersChannelIdentityParams = Static<typeof UsersChannelIdentityParamsSchema>;
+export type UsersChannelIdentityResult = Static<typeof UsersChannelIdentityResultSchema>;

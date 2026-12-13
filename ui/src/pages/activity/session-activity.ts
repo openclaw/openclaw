@@ -21,6 +21,7 @@ import type { createSessionRowProvenance } from "../../lib/sessions/session-row-
 import type { CurrentWorkChange } from "./current-work.ts";
 
 export const ACTIVITY_TIME_FILTERS = ["24h", "7d", "30d", "all"] as const;
+export const ACTIVITY_PHONE_QUERY = "(max-width: 640px)";
 export type ActivityTimeFilter = (typeof ACTIVITY_TIME_FILTERS)[number];
 
 export const TIME_LABELS: Record<ActivityTimeFilter, string> = {
@@ -30,18 +31,11 @@ export const TIME_LABELS: Record<ActivityTimeFilter, string> = {
   all: "activityFeed.timeAll",
 };
 
-export type SessionActivityFilters = {
-  personId: string | null;
-  query: string;
-  time: ActivityTimeFilter;
-};
+export type SessionActivityFilters = ReturnType<typeof parseSessionActivityFilters>;
 
 const DEFAULT_ACTIVITY_TIME_FILTER: ActivityTimeFilter = "7d";
 
-export function parseSessionActivityFilters(
-  search: string,
-  pathPersonId?: string | null,
-): SessionActivityFilters {
+export function parseSessionActivityFilters(search: string, pathPersonId?: string | null) {
   const params = new URLSearchParams(search);
   const rawTime = params.get("time");
   return {
@@ -89,7 +83,6 @@ export function canonicalSessionActivityLocation(
     personId.replaceAll("-", "").startsWith(compactReference)
       ? compactReference.length
       : 32;
-  // Empty filtered pages carry no profile metadata; retain the readable incoming link.
   const pathname =
     pathReference && !label
       ? location.pathname
@@ -109,7 +102,6 @@ function compareSessionActivity(a: GatewaySessionRow, b: GatewaySessionRow): num
 
 type ActivityRowProvenance = ReturnType<typeof createSessionRowProvenance>;
 
-/** List reads own membership; events update the held window until the next read. */
 export function reconcileSessionActivityRead(
   incoming: SessionsListResult,
   previous: SessionsListResult | undefined,
@@ -137,7 +129,6 @@ export function reconcileSessionActivityRead(
   };
 }
 
-/** Unfiltered Activity holds its admitted window; aggregate facets refresh separately. */
 export function reconcileSessionActivity(
   result: SessionsListResult,
   changes: Iterable<CurrentWorkChange>,
@@ -239,7 +230,7 @@ export function projectSessionActivity(result: SessionsListResult | undefined) {
     matchedCount: result?.totalCount ?? visible.length,
     people,
     sessions: visible,
-    timeCount: result?.peopleSessionCount ?? visible.length,
+    timeCount: result ? (result.peopleSessionCount ?? visible.length) : undefined,
   };
 }
 

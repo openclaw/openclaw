@@ -1,10 +1,10 @@
 import { getOrCreatePromise } from "../../../../src/shared/lazy-promise.ts";
 import { registerLazyLocaleCatalog } from "./locale-catalog.ts";
+import { mergeCatalog } from "./merge-catalog.ts";
 import type { TranslationMap } from "./types.ts";
 
 type NamespaceLoader = () => Promise<{ default: TranslationMap }>;
 
-// Vite supplies the same base/page split as English, using canonical translation memory.
 export function createLazyLocaleCatalog(
   base: TranslationMap,
   loaders: Record<string, NamespaceLoader>,
@@ -28,8 +28,6 @@ export function createLazyLocaleCatalog(
   registerLazyLocaleCatalog(base, {
     load,
     async prepare(english) {
-      // A language change must translate already-loaded English surfaces before
-      // publishing. Empty English anchors keep unopened pages lazy.
       await Promise.all(
         Object.keys(loaders)
           .filter((namespace) => hasMissingEnglish(english[namespace], base[namespace]))
@@ -39,17 +37,6 @@ export function createLazyLocaleCatalog(
     },
   });
   return base;
-}
-
-function mergeCatalog(target: TranslationMap, source: TranslationMap): void {
-  for (const [key, value] of Object.entries(source)) {
-    if (typeof value === "string") {
-      target[key] = value;
-    } else {
-      const nested = target[key];
-      mergeCatalog((target[key] = typeof nested === "object" ? nested : {}), value);
-    }
-  }
 }
 
 function hasMissingEnglish(

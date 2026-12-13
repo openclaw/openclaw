@@ -1,8 +1,6 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { onTestFinished, vi } from "vitest";
-import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
+import { onTestFinished } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -15,10 +13,13 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
+import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
+import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
   constructor(
@@ -30,13 +31,21 @@ class NativeFixture {
 
 type NativeContent = JSX.Element | NativeFixture;
 const mounts = new WeakMap<HTMLElement, ReturnType<typeof mountSolid<{ value: NativeContent }>>>();
+const rowContent = (row: TranscriptRow) => (row.kind === "content" ? row.content : null);
 
 function Content(props: { value: NativeContent }) {
   const fixture = () => (props.value instanceof NativeFixture ? props.value : undefined);
   return (
     <>
       <Show when={fixture()?.search && fixture()}>
-        {(value) => <TranscriptSearch search={getTranscriptState(value().paneId).search} />}
+        {(value) => (
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
+        )}
       </Show>
       <Show when={fixture()?.thread}>
         {(value) => <ChatThread props={value().props} transcript={value().transcript} />}
@@ -58,7 +67,6 @@ export function renderTranscriptSearch(paneId: string) {
   return new NativeFixture(paneId, true);
 }
 
-/** Retain native components between commits, including moves of session-owned row roots. */
 export function render(value: NativeContent, container: HTMLElement): void {
   const transcript = value instanceof NativeFixture ? value.thread?.transcript : undefined;
   transcript?.start();
@@ -71,7 +79,8 @@ export function render(value: NativeContent, container: HTMLElement): void {
   if (existing) {
     existing.update({ value });
   } else {
-    mounts.set(container, mountSolid(Content, { value }, container));
+    const mount = () => mountSolid(Content, { value }, container);
+    mounts.set(container, transcript ? settleChatMount(mount) : mount());
   }
   transcript?.update();
 }
@@ -154,13 +163,8 @@ export async function mountTestTranscript(
   });
   container.scrollTo = (options?: ScrollToOptions | number) => {
     if (typeof options === "object") {
-      container.scrollTop = Math.max(
-        0,
-        Math.min(
-          options.top ?? container.scrollTop,
-          container.scrollHeight - container.clientHeight,
-        ),
-      );
+      const maximum = container.scrollHeight - container.clientHeight;
+      container.scrollTop = Math.max(0, Math.min(options.top ?? container.scrollTop, maximum));
     }
   };
   let currentRows = initialRows;
@@ -171,18 +175,8 @@ export async function mountTestTranscript(
   container.addEventListener("focusout", (event) => currentSession.handleFocusOut(event));
   const renderRows = (rows: readonly TestContentRow[]) => {
     currentRows = rows;
-    render(
-      transcript.renderSession(`agent:main:${paneId}`, (session) => {
-        currentSession = session;
-        return session.render(
-          rows,
-          (row) => (row.kind === "content" ? row.content : null),
-          null,
-          false,
-        );
-      }),
-      container,
-    );
+    currentSession = transcript.renderSession(`agent:main:${paneId}`, (session) => session);
+    render(currentSession.render(rows, rowContent, null, false), container);
     transcript.update();
     flush();
   };
@@ -203,8 +197,7 @@ export async function mountTestTranscript(
   });
   transcript.start();
   renderRows(initialRows);
-  await flushDeferredRowPrune();
-  return {
+  const mounted = {
     container,
     renderRows,
     transcript,
@@ -212,20 +205,15 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
-}
-
-export function stubMcpAppLifecycle(
-  container: ParentNode,
-  teardown: () => Promise<void> = () => Promise.resolve(),
-) {
-  const app = expectDefined(
-    container.querySelector<HTMLElement>("mcp-app-view"),
-    "mounted MCP app",
-  );
-  const lifecycle = { restartAfterTeardown: vi.fn(), teardown: vi.fn(teardown) };
-  const target = Object.assign(app, lifecycle);
-  onTestFinished(registerMcpAppUnmountTarget(target));
-  return { app: target, ...lifecycle };
+  const pruned = flushDeferredRowPrune();
+  const { session } = mounted;
+  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
+    while (session.initialRange.pending) {
+      await yieldChatTask();
+    }
+  }
+  await pruned;
+  return mounted;
 }
 
 export function numberedContentRows(
@@ -239,19 +227,15 @@ export function numberedContentRows(
   }));
 }
 
-export function mcpRangeRows(appContent: JSX.Element): TestContentRow[] {
-  return numberedContentRows(24, (index) => (index === 23 ? appContent : <div>row {index}</div>));
-}
-
-export const contact = (identifier: number, target: EventTarget): Touch => ({
+export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({
   identifier,
   target,
-  clientX: 0,
-  clientY: 100,
-  pageX: 0,
-  pageY: 100,
-  screenX: 0,
-  screenY: 100,
+  clientX: x,
+  clientY: y,
+  pageX: x,
+  pageY: y,
+  screenX: x,
+  screenY: y,
   radiusX: 1,
   radiusY: 1,
   rotationAngle: 0,
@@ -259,6 +243,6 @@ export const contact = (identifier: number, target: EventTarget): Touch => ({
 });
 
 export function renderReadyRows(session: ChatTranscriptSession, rows: readonly TranscriptRow[]) {
-  session.setContentReady(true);
-  return session.render(rows, (row) => (row.kind === "content" ? row.content : null), null, false);
+  session.layout.ready = true;
+  return session.render(rows, rowContent, null, false);
 }

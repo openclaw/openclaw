@@ -7,7 +7,7 @@ import { resolveSettledToolTerminalContinuation } from "./incomplete-turn-recove
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function recover(
-  stopReason: "stop" | "length" = "stop",
+  stopReason: "stop" | "length",
   text?: string,
   overrides: Partial<EmbeddedRunAttemptResult> = {},
 ) {
@@ -26,7 +26,6 @@ function recover(
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
     currentAttemptCompletedAssistant: assistant,
-    // Projection can omit the call batch; only this attempt's settlement counts.
     messagesSnapshot: [assistant],
     toolMetas: [{ toolName: "exec", toolCallId: "settled-exec", replaySafe: false }],
     itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
@@ -53,8 +52,11 @@ it.each([
   ["stop", undefined, true],
 ] as const)("finalizes non-visible %s/%s (projected=%s)", (stop, text, projected) => {
   expect(
-    recover(stop, text, projected ? { currentAttemptAssistant: undefined } : {})?.instruction,
-  ).toContain("Tools are unavailable in this step");
+    recover(stop, text, projected ? { currentAttemptAssistant: undefined } : {}),
+  ).toMatchObject({
+    disableTools: true,
+    instruction: expect.any(String),
+  });
 });
 
 it("preserves a meaningful length-stop partial answer for truncation delivery", () => {

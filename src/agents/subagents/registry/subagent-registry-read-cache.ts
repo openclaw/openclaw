@@ -28,13 +28,14 @@ import {
 } from "../../../state/openclaw-state-worker-error.js";
 import {
   freezeSubagentRunReadRecord,
+  getSubagentSessionReadLookup,
   immutableSubagentRun,
-  isSubagentRunPayloadEvicted,
   restoreSubagentRunPayload,
 } from "./subagent-registry-memory.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
 import { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
 
 type SubagentRunChange<T> = { entry: T | undefined };
@@ -129,7 +130,6 @@ function applySubagentRunChanges<T extends SubagentRunReadRecord>(
   return runs;
 }
 
-/** Selecting a read must not consume another database owner's publication. */
 export function selectSubagentCacheStateForRead<T extends SubagentRunReadRecord>(
   state: SubagentRunsCacheState<T>,
   context?: Pick<OpenClawStateReadContext, "admission">,
@@ -160,7 +160,6 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     if (!isStateDatabaseReadAdmissionInvalidatedError(error)) {
       throw error;
     }
-    // The write is committed; a closing reader can reload it after reopening.
     cache.state = {};
     return;
   }
@@ -193,7 +192,6 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     return;
   }
   if (!snapshot) {
-    // Until the first full read, named writes cannot account for durable-only rows.
     const changes = previous.changes ?? new Map<string, SubagentRunChange<T>>();
     for (const runId of changedRunIds) {
       const entry = runs.get(runId);
@@ -206,7 +204,6 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     return;
   }
   const lookup = previous.lookup;
-  // A failed projection/update cannot leave derived membership ahead of its Map.
   previous.lookup = undefined;
   for (const runId of new Set(changedRunIds)) {
     const entry = runs.get(runId);
@@ -280,7 +277,6 @@ export function getSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
   for (const [runId, entry] of scope?.liveRunIds
     ? selectedEntries(inMemoryRuns, scope.liveRunIds)
     : inMemoryRuns) {
-    // Live memory wins even when a run moved out of the persisted scope.
     setOrDeleteRun(
       merged,
       runId,
@@ -343,7 +339,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   prepared?: OpenClawStateWorkerContext,
 ): Promise<Map<string, T>> {
   const context = prepared ?? captureOpenClawStateWorkerContext();
-  // Admission adopts a newly created file; cached bytes still belong to the original source.
   const sourceIdentity = context.admission.identity.key;
   if (
     getActiveOpenClawStateDatabaseReadSnapshot({
@@ -351,7 +346,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
       env: context.environment,
     })
   ) {
-    // Private snapshot bytes never become canonical resident facts.
     return load(context);
   }
   const state = selectSubagentCacheStateForRead(cache.state, context);
@@ -367,7 +361,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
     state.pending = {
       promise: Promise.resolve().then(async () => {
         const runs = await load(context);
-        // Committed local publications win over an older worker snapshot.
         if (!cache.state.snapshot) {
           cache.state = {
             snapshot: applySubagentRunChanges(runs, cache.state.changes),
@@ -380,7 +373,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   }
   const fill = state.pending;
   try {
-    // Shared fill failures propagate; the next request retries.
     await fill.promise;
     return expectDefined(cache.state.snapshot, "prepared subagent registry snapshot");
   } finally {
@@ -390,7 +382,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   }
 }
 
-/** Apply local commits made during restore before publishing the durable rows. */
 export async function consumeFreshSubagentRuns<T>(
   cache: SubagentRunsCache<SubagentRunRecord>,
   context: OpenClawStateWorkerContext,
@@ -461,24 +452,27 @@ export function mergeSelectedFullRuns(
   {
     context,
     runIds,
+    select,
     freshPersisted = false,
   }: {
     context?: OpenClawStateWorkerContext;
     runIds?: ReadonlySet<string>;
+    select?: (
+      lookup: SubagentSessionReadLookup,
+      additionalKeys: readonly string[],
+    ) => readonly string[];
     freshPersisted?: boolean;
   } = {},
 ): Map<string, SubagentRunRecord> {
   const current = context && !freshPersisted ? acceptedFullSnapshot(cache, context) : undefined;
   const merged = new Map<string, SubagentRunRecord>();
-  const withPayload = (entry: SubagentRunRecord) => {
-    const payload = persisted.get(entry.runId);
-    return isSubagentRunPayloadEvicted(entry) && payload && !isSubagentRunPayloadEvicted(payload)
-      ? restoreSubagentRunPayload(entry, payload)
-      : entry;
-  };
-  for (const [runId, entry] of selectedEntries(current ?? persisted, runIds)) {
+  const durable = current ?? persisted;
+  for (const [runId, entry] of selectedEntries(
+    durable,
+    select ? select(getSessionListLookup(cache, durable), []) : runIds,
+  )) {
     if (matches(entry)) {
-      merged.set(runId, withPayload(entry));
+      merged.set(runId, entry);
     }
   }
   const state = selectSubagentCacheStateForRead(cache.state, context);
@@ -491,18 +485,27 @@ export function mergeSelectedFullRuns(
     })
   ) {
     for (const [runId, { entry }] of state.changes ? selectedEntries(state.changes, runIds) : []) {
-      setOrDeleteRun(merged, runId, entry && matches(entry) ? withPayload(entry) : undefined);
+      setOrDeleteRun(merged, runId, entry && matches(entry) ? entry : undefined);
     }
   }
-  for (const [runId, entry] of selectedEntries(inMemoryRuns, runIds)) {
-    setOrDeleteRun(merged, runId, matches(entry) ? withPayload(entry) : undefined);
+  for (const [runId, entry] of selectedEntries(
+    inMemoryRuns,
+    select ? select(getSubagentSessionReadLookup(inMemoryRuns), [...merged.keys()]) : runIds,
+  )) {
+    setOrDeleteRun(merged, runId, matches(entry) ? entry : undefined);
+  }
+  for (const [runId, entry] of merged) {
+    const payload = persisted.get(entry.runId);
+    if (isSubagentRunPayloadEvicted(entry) && payload && !isSubagentRunPayloadEvicted(payload)) {
+      merged.set(runId, restoreSubagentRunPayload(entry, payload));
+    }
   }
   return merged;
 }
 
 function* selectedEntries<T>(
   rows: ReadonlyMap<string, T>,
-  runIds?: ReadonlySet<string>,
+  runIds?: Iterable<string>,
 ): Iterable<[string, T]> {
   if (!runIds) {
     yield* rows;

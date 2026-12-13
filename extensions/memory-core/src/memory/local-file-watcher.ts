@@ -3,7 +3,7 @@ import {
   resolveWorkspaceWorkerExecArgv,
   resolveWorkspaceWorkerUrl,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
-import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { materializeErrorStack, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   createSubsystemLogger,
@@ -65,7 +65,7 @@ class MemoryWatchTransport {
       if (event.type === "shutdown") {
         if (event.error) {
           run.failure = new Error(event.error);
-          // Native close failed; joining termination releases any remaining handles.
+          materializeErrorStack(run.failure);
           void run.worker.terminate().catch((error: unknown) => run.exited.reject(error));
         }
       } else {
@@ -74,11 +74,13 @@ class MemoryWatchTransport {
     });
     run.worker.on("error", (error) => {
       run.failure = toErrorObject(error, "Memory file worker failed");
+      materializeErrorStack(run.failure);
     });
     run.worker.on("exit", (code) => {
       this.run = undefined;
       if (!this.retiring || code !== 0) {
         run.failure ??= new Error(`Memory file worker exited unexpectedly (${code})`);
+        materializeErrorStack(run.failure);
       }
       run.exited.resolve();
       if (!this.retiring && run.failure) {
@@ -87,8 +89,6 @@ class MemoryWatchTransport {
     });
     for (const [id, { watcher, closing }] of this.subscriptions) {
       if (!closing) {
-        // Rebuilding through the existing owner restores shared scopes and its
-        // baseline reconciliation catches edits missed while the worker was down.
         run.worker.postMessage(watcher.openCommand(id), []);
       }
     }
@@ -108,6 +108,7 @@ class MemoryWatchTransport {
         : `Memory file worker unavailable; restarting in ${delay} ms: ${error.message}`;
     log.warn(message);
     const failure = new Error(message);
+    materializeErrorStack(failure);
     this.failure = { error: failure, exhausted: delay === undefined };
     for (const { watcher, closing } of this.subscriptions.values()) {
       if (!closing) {
@@ -144,7 +145,6 @@ class MemoryWatchTransport {
         if (!run.failure) {
           run.worker.postMessage({ type: "close", id } satisfies LocalWatchCommand, []);
         }
-        // An unexpected exit also retires every native subscription it owned.
         await Promise.race([retired, run.exited.promise]);
         if (run.failure) {
           await run.exited.promise;
@@ -180,7 +180,6 @@ class MemoryWatchTransport {
   }
 }
 
-/** Local proxy; the shared file worker owns traversal, native watches and settling. */
 export class LocalMemoryFileWatcher {
   private facts: MemoryWatchFacts = { health: [], capacityDegraded: false };
   private readonly ready = createDeferred<void>();
@@ -195,7 +194,6 @@ export class LocalMemoryFileWatcher {
   private settled = false;
 
   constructor(private readonly options: MemoryFileWatcherOptions) {
-    // A worker failure may precede the caller joining start or close.
     void this.ready.promise.catch(() => undefined);
     void this.retired.promise.catch(() => undefined);
   }
@@ -213,7 +211,6 @@ export class LocalMemoryFileWatcher {
       return this.starting;
     }
     this.attachment = (async () => {
-      // Final retirement joins native cleanup and exit before a new owner starts.
       while (owner.transport?.retiring) {
         await owner.transport.waitForExit();
       }
@@ -238,6 +235,7 @@ export class LocalMemoryFileWatcher {
         agentId: this.options.agentId,
         settings: {
           extraPaths: this.options.settings.extraPaths,
+          excludePaths: this.options.settings.excludePaths,
           multimodal: this.options.settings.multimodal,
           sync: { watchDebounceMs: this.options.settings.sync.watchDebounceMs },
         },
@@ -249,6 +247,7 @@ export class LocalMemoryFileWatcher {
     if (event.type === "closed") {
       if (event.error) {
         const error = new Error(event.error);
+        materializeErrorStack(error);
         this.ready.reject(error);
         this.retired.reject(error);
       } else {
@@ -274,7 +273,6 @@ export class LocalMemoryFileWatcher {
             this.options.onState?.(event.facts);
             break;
           case "dirty":
-            // A newer edit invalidates a settled notification waiting behind indexing.
             this.settled = false;
             this.options.onDirty?.();
             break;

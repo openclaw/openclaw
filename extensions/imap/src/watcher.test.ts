@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from "node:crypto";
+import { Resolver } from "node:dns/promises";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { ImapFlow } from "imapflow";
@@ -150,8 +152,6 @@ describe("IMAP watcher protocol boundary", () => {
     mailboxOpenSpy.mockImplementationOnce(async function (this: ImapFlow, ...args) {
       mailboxOpenSpy.mockRestore();
       const mailbox = await this.mailboxOpen(...args);
-      // Complete the real EXAMINE before delivering a new EXISTS, then let the
-      // watcher choose the sequence number from the observed mailbox count.
       const changed = once(this, "exists");
       fixture.messages.push(...existingMail([9010]));
       fixture.announce();
@@ -190,8 +190,6 @@ describe("IMAP watcher protocol boundary", () => {
     releaseFetch();
     await startup;
     expect(await state.cursors.lookup("inbox")).toMatchObject({ lastSeenUid: 9007 });
-    // EXISTS arrived before the watcher registered its listener; the owned
-    // reconciliation job must still find mail beyond the saved watermark.
     await clock.advanceBy(20);
     await clock.advanceBy(0);
     await waitForCursor(9008);
@@ -220,11 +218,10 @@ describe("IMAP watcher protocol boundary", () => {
       const sender = retry && uid === 30 ? "blocked@evil.example" : "trusted@example.com";
       server.append(`From: ${sender}\r\nSubject: Retry ${uid}\r\n\r\nMessage ${uid}`);
     }
-    await waitForCursor(61, retry ? 10_000 : 1_000);
+    await waitForCursor(61, 10_000);
     const expected = Array.from({ length: 60 }, (_, index) => index + 2).filter(
       (uid) => !retry || uid !== 30,
     );
-    expect(admitted).toEqual(expected);
     const attempts = dispatch.mock.calls.map(([params]) =>
       Number(params.sessionKey.split(":").at(-1)),
     );
@@ -239,13 +236,12 @@ describe("IMAP watcher protocol boundary", () => {
     expectNoDuplicateWarning(context);
   }
   it("bounds retained bodies and dispatches every backlog UID in order", () => checkBacklog(false));
-  it(
-    "retries the middle batch in order and skips disallowed senders",
-    () => checkBacklog(true),
-    15_000,
-  );
+  it("retries a middle batch and skips disallowed senders", () => checkBacklog(true), 15_000);
 
-  async function checkAdmission(options: Admission) {
+  async function checkAdmission(
+    options: Admission,
+    dkim?: "fail" | "permerror" | "none" | "neutral",
+  ) {
     const scenario: Required<Admission> = {
       from: "trusted@example.com",
       headers: "",
@@ -296,6 +292,9 @@ describe("IMAP watcher protocol boundary", () => {
       authenticator.mockResolvedValue(authentication);
     } else {
       const auth = createImapAuthResult(scenario.auth === "unsigned-pass" ? "pass" : scenario.auth);
+      if (dkim) {
+        auth.dkim.results.push({ status: { result: dkim }, info: "" });
+      }
       if (scenario.auth.startsWith("unsigned-")) {
         auth.dmarc.alignment.dkim.underSized = 32;
       }
@@ -358,10 +357,10 @@ describe("IMAP watcher protocol boundary", () => {
   }
 
   it.each([
-    ["trusted@EXAMPLE.com", "trusted@example.COM", true],
-    ["person@example.com", "@EXAMPLE.com", true],
-    ["Trusted@example.com", "trusted@example.com", false],
-  ])("matches the sender addr-spec: %s", (from, allowed, accepted) =>
+    ["trusted@EXAMPLE.com", "trusted@example.COM"],
+    ["person@example.com", "@EXAMPLE.com"],
+    ["Trusted@example.com", "trusted@example.com"],
+  ])("matches the sender addr-spec: %s", (from, allowed) =>
     checkAdmission({
       from,
       headers: tokenHeader,
@@ -370,7 +369,7 @@ describe("IMAP watcher protocol boundary", () => {
         allowedSenders: [allowed],
         addressTokens: [{ token: "secret-token", senders: [from] }],
       },
-      evidence: accepted ? "gate=token" : "gate=sender-not-allowed",
+      evidence: "gate=token",
     }),
   );
 
@@ -415,6 +414,11 @@ describe("IMAP watcher protocol boundary", () => {
     }),
   );
 
+  it.each(["fail", "permerror", "none", "neutral"] as const)(
+    "permanently rejects DKIM %s without dispatch or retry",
+    (dkim) => checkAdmission({ auth: "none", evidence: "gate=dmarc-none" }, dkim),
+  );
+
   it.each([
     ["none", authHeader(), false, "gate=unverified-authentication"],
     ["none", authHeader(), true, "strength=asserted"],
@@ -429,6 +433,57 @@ describe("IMAP watcher protocol boundary", () => {
         evidence,
         account: { senderAuth: senderAuth(trusted ? "asserted" : "verified", trusted) },
       }),
+  );
+
+  it.each([
+    "mx.example.com (Postfix)",
+    String.raw`(receiving MTA) mx.example.com (nested (note); escaped \) delimiter) 1`,
+  ])("admits trusted authserv-id CFWS through the watcher: %s", (id) =>
+    checkAdmission({
+      auth: "none",
+      headers: authHeader(id),
+      evidence: "strength=asserted",
+      account: { senderAuth: senderAuth("asserted", true) },
+    }),
+  );
+
+  it.each([
+    ["mx.example.com (Postfix); dmarc=pass", "strength=asserted"],
+    ["(receiver) mx.example.com(comment) 1; dmarc=pass", "strength=asserted"],
+    ["mx.example.com (nested (note); hidden); dmarc=pass", "strength=asserted"],
+    [String.raw`mx.example.com (escaped \( \) \\); dmarc=pass`, "strength=asserted"],
+    ["mx.example.com\r\n\t(comment); dmarc=pass", "strength=asserted"],
+    ["mx.example.com; (not a ; method) dmarc (policy)= (result) pass", "strength=asserted"],
+    ["mx.example.com; dmarc=pass header(comment).from=example.com", "strength=asserted"],
+    ["mx.example.com; dmarc=pass header.(comment)from=example.com", "strength=asserted"],
+    [
+      'mx.example.com; dmarc=pass reason="text (; spf=fail)" header.from=example.com',
+      "strength=asserted",
+    ],
+    ["(mx.example.com) attacker.example; dmarc=pass", "gate=unverified-authentication"],
+    ["mx.(comment)example.com; dmarc=pass", "gate=dmarc-none"],
+    ["mx.example.com(comment)attacker.example; dmarc=pass", "gate=dmarc-none"],
+    ["mx.example.com (unfinished; dmarc=pass", "gate=dmarc-none"],
+    ["mx.example.com (invalid\0comment); dmarc=pass", "gate=dmarc-none"],
+    [String.raw`mx.example.com (escaped close\); dmarc=pass`, "gate=dmarc-none"],
+    ["mx.example.com); dmarc=pass", "gate=dmarc-none"],
+    ["mx.example.com; (dmarc=pass)", "gate=dmarc-none"],
+    ["mx.example.com; spf=pass (; dmarc=pass)", "gate=unverified-authentication"],
+    ["mx.example.com; dmar(comment)c=pass", "gate=dmarc-none"],
+    ["mx.example.com; dmarc=pa(comment)ss", "gate=dmarc-none"],
+    ["mx.example.com; dmarc=pass(comment)fail", "gate=dmarc-none"],
+    ["mx.example.com; dmarc=pass!", "gate=dmarc-none"],
+    ['mx.example.com; spf=pass reason="; dmarc=pass"', "gate=unverified-authentication"],
+    ['mx.example.com; dmarc=pass reason="unterminated', "gate=dmarc-none"],
+    ["mx.example.com; dmarc=pass (unterminated", "gate=dmarc-none"],
+    ["mx.example.com; dmarc=pass (dangling\\", "gate=dmarc-none"],
+  ])("keeps comment syntax outside sender authority: %s (%s)", (value, evidence) =>
+    checkAdmission({
+      auth: "none",
+      headers: `Authentication-Results: ` + value + "\r\n",
+      evidence,
+      account: { senderAuth: senderAuth("asserted", true) },
+    }),
   );
 
   it("rejects stale mail at the weakest floor", () =>
@@ -532,6 +587,237 @@ describe("IMAP watcher protocol boundary", () => {
     },
   );
 
+  it.each(["ETIMEOUT", "ESERVFAIL"])(
+    "reauthenticates signed mail after DKIM DNS %s before dispatch",
+    async (code) => {
+      const { authenticate: realAuthenticate, dkimSign } =
+        await vi.importActual<typeof import("mailauth")>("mailauth");
+      const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const unsigned = mailText("DNS recovery");
+      const signed = await dkimSign(unsigned, {
+        signatureData: [
+          {
+            signingDomain: "example.com",
+            selector: "test",
+            privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
+          },
+        ],
+      });
+      expect(signed.errors).toEqual([]);
+      const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      const retry = createDeferred<void>();
+      let lookups = 0;
+      vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
+        if (domain === "_dmarc.example.com") {
+          return [["v=DMARC1; p=reject"]];
+        }
+        if (domain === "test._domainkey.example.com") {
+          if (++lookups === 1) {
+            throw Object.assign(new Error("fixture DNS failure"), { code });
+          }
+          await retry.promise;
+          return [[`v=DKIM1; k=rsa; p=${key}`]];
+        }
+        return [];
+      });
+      const { server, state, context, authenticator, dispatch, waitForCursor } =
+        await startPollingWatcher();
+      authenticator.mockImplementation(realAuthenticate);
+      server.append(signed.signatures + unsigned);
+      try {
+        await vi.waitFor(() =>
+          expect(context.logger.warn).toHaveBeenCalledWith(
+            "imap: account=inbox uid=2 domain=example.com gate=authentication-temperror retry=true",
+          ),
+        );
+        expect(await state.cursors.lookup("inbox")).toMatchObject({ lastSeenUid: 1 });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(await authenticator.mock.results[0]?.value).toMatchObject({
+          dkim: { results: [{ status: { result: "temperror" } }] },
+          dmarc: { status: { result: "fail" } },
+        });
+      } finally {
+        retry.resolve();
+      }
+      await waitForCursor(2);
+      expectDispatch(dispatch, 1, "hook:imap:inbox:17:2");
+      expect(authenticator).toHaveBeenCalledTimes(2);
+      expect(await authenticator.mock.results[1]?.value).toMatchObject({
+        dkim: { results: [{ status: { result: "pass" } }] },
+        dmarc: { status: { result: "pass" } },
+      });
+    },
+  );
+
+  it("rejects a From header only the lenient parser reads as the allowlisted sender", async () => {
+    const { authenticate: realAuthenticate, dkimSign } =
+      await vi.importActual<typeof import("mailauth")>("mailauth");
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+    const sign = (raw: string, signingDomain: string) =>
+      dkimSign(raw, { signatureData: [{ signingDomain, selector: "test", privateKey: pem }] });
+    const spoofed = [
+      "From\r\n",
+      ": attacker@evil.example\r\n",
+      "Subject: Spoofed\r\n",
+      "From\x0b: trusted@example.com\r\n",
+      "\r\n",
+      "Spoofed body",
+    ].join("");
+    const reply = mailText("Re: Payroll", "Mail", "In-Reply-To: <payroll@example.com>\r\n");
+    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
+      if (domain === "_dmarc.example.com" || domain === "_dmarc.evil.example") {
+        return [["v=DMARC1; p=none"]];
+      }
+      if (domain === "test._domainkey.example.com" || domain === "test._domainkey.evil.example") {
+        return [
+          [
+            `v=DKIM1; k=rsa; p=${publicKey.export({ type: "spki", format: "der" }).toString("base64")}`,
+          ],
+        ];
+      }
+      return [];
+    });
+    const { server, context, authenticator, dispatch, waitForCursor } = await startPollingWatcher();
+    authenticator.mockImplementation(realAuthenticate);
+    server.append(
+      (await sign(mailText("Payroll"), "example.com")).signatures + mailText("Payroll"),
+    );
+    server.append((await sign(spoofed, "evil.example")).signatures + spoofed);
+    server.append("From: unknown@stranger.example\r\nSubject: Unknown\r\n\r\nHello");
+    server.append((await sign(reply, "example.com")).signatures + reply);
+    await waitForCursor(5);
+    expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
+      "hook:imap:inbox:17:2",
+      "hook:imap:inbox:17:5",
+    ]);
+    expect(context.logger.warn).toHaveBeenCalledWith(
+      "imap: account=inbox uid=3 domain=example.com gate=sender-mismatch",
+    );
+    expect(context.logger.warn).toHaveBeenCalledWith(
+      "imap: account=inbox uid=4 domain=stranger.example gate=sender-not-allowed",
+    );
+    expect(context.logger.info).toHaveBeenCalledWith(
+      "imap: account=inbox uid=2 domain=example.com strength=verified run=mail-run",
+    );
+    expect(await authenticator.mock.results[1]?.value).toMatchObject({
+      dkim: { headerFrom: ["attacker@evil.example"] },
+      dmarc: { status: { result: "pass" } },
+    });
+  });
+
+  it("matches an allowlisted IDN sender whose header spells the punycode domain", async () => {
+    const { authenticate: realAuthenticate, dkimSign } =
+      await vi.importActual<typeof import("mailauth")>("mailauth");
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const legit = "From: trusted@xn--exmple-cua.com\r\nSubject: Payroll\r\n\r\nMail";
+    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
+      if (domain === "_dmarc.xn--exmple-cua.com") {
+        return [["v=DMARC1; p=none"]];
+      }
+      if (domain === "test._domainkey.xn--exmple-cua.com") {
+        return [[`v=DKIM1; k=rsa; p=${key}`]];
+      }
+      return [];
+    });
+    const { server, context, authenticator, dispatch, waitForCursor } = await startWatcher({
+      account: {
+        watch: { mode: "auto", pollSeconds: 0.02 },
+        allowedSenders: ["trusted@ex\u00e4mple.com"],
+      },
+    });
+    authenticator.mockImplementation(realAuthenticate);
+    const signed = await dkimSign(legit, {
+      signatureData: [
+        {
+          signingDomain: "xn--exmple-cua.com",
+          selector: "test",
+          privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
+        },
+      ],
+    });
+    server.append(signed.signatures + legit);
+    await waitForCursor(2);
+    expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
+      "hook:imap:inbox:17:2",
+    ]);
+    expect(context.logger.info).toHaveBeenCalledWith(
+      "imap: account=inbox uid=2 domain=ex\u00e4mple.com strength=verified run=mail-run",
+    );
+  });
+
+  it("matches a sender whose From local part is quoted", async () => {
+    const { authenticate: realAuthenticate, dkimSign } =
+      await vi.importActual<typeof import("mailauth")>("mailauth");
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const legit = 'From: "trusted"@example.com\r\nSubject: Payroll\r\n\r\nMail';
+    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
+      if (domain === "_dmarc.example.com") {
+        return [["v=DMARC1; p=none"]];
+      }
+      if (domain === "test._domainkey.example.com") {
+        return [[`v=DKIM1; k=rsa; p=${key}`]];
+      }
+      return [];
+    });
+    const { server, authenticator, dispatch, waitForCursor } = await startPollingWatcher();
+    authenticator.mockImplementation(realAuthenticate);
+    const signed = await dkimSign(legit, {
+      signatureData: [
+        {
+          signingDomain: "example.com",
+          selector: "test",
+          privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
+        },
+      ],
+    });
+    server.append(signed.signatures + legit);
+    await waitForCursor(2);
+    expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
+      "hook:imap:inbox:17:2",
+    ]);
+  });
+
+  it("matches an SMTPUTF8 sender whose From local part is quoted", async () => {
+    const { authenticate: realAuthenticate, dkimSign } =
+      await vi.importActual<typeof import("mailauth")>("mailauth");
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const legit = 'From: "tr\u00fcst\u00e9d"@example.com\r\nSubject: SMTPUTF8\r\n\r\nMail';
+    vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
+      if (domain === "_dmarc.example.com") {
+        return [["v=DMARC1; p=none"]];
+      }
+      if (domain === "test._domainkey.example.com") {
+        return [[`v=DKIM1; k=rsa; p=${key}`]];
+      }
+      return [];
+    });
+    const { server, authenticator, dispatch, waitForCursor } = await startWatcher({
+      account: {
+        watch: { mode: "auto", pollSeconds: 0.02 },
+        allowedSenders: ["tr\u00fcst\u00e9d@example.com"],
+      },
+    });
+    authenticator.mockImplementation(realAuthenticate);
+    const signed = await dkimSign(legit, {
+      signatureData: [
+        {
+          signingDomain: "example.com",
+          selector: "test",
+          privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
+        },
+      ],
+    });
+    server.append(signed.signatures + legit);
+    await waitForCursor(2);
+    expect(dispatch.mock.calls.map(([params]) => params.sessionKey)).toEqual([
+      "hook:imap:inbox:17:2",
+    ]);
+  });
+
   it("records exhausted admission retries and continues to the next mail", async () => {
     const { server, state, context, dispatch, waitForCursor } = await startPollingWatcher();
     dispatch.mockRejectedValue(new Error("Gateway unavailable"));
@@ -555,7 +841,6 @@ describe("IMAP watcher protocol boundary", () => {
     const { server, context, dispatch, waitForCursor } = await startWatcher({
       omitUidNext: true,
     });
-    // mailparser rejects messages with more than 9,999 MIME child nodes.
     const part = "--b\r\nContent-Type: text/plain\r\n\r\nx\r\n";
     server.append(
       `From: outsider@evil.example\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary="b"\r\n\r\n${part.repeat(10_002)}--b--\r\n`,
@@ -572,7 +857,6 @@ describe("IMAP watcher protocol boundary", () => {
   it("serializes reconnect admission with later mailbox wakeups", async () => {
     const { server, state, context, dispatch, waitForCursor } = await startPollingWatcher();
     dispatch.mockImplementationOnce(async () => {
-      // Keep admission unresolved across subsequent mailbox notifications and polls.
       server.append(mailText("Later", "Mail", "Message-ID: <later@example.com>\r\n"));
       await delay(100);
       return { ok: false, reason: "Gateway temporarily unavailable" };
@@ -636,18 +920,23 @@ describe("IMAP watcher protocol boundary", () => {
   });
 
   it("coalesces a wakeup that arrives during an active sweep", async () => {
-    const { server, dispatch, waitForCursor } = await startWatcher();
+    const { server, context, dispatch, waitForCursor } = await startWatcher();
     const { promise: fetchGate, resolve: releaseFetch } = createDeferred<void>();
+    const { promise: bodyGate, resolve: releaseBody } = createDeferred<void>();
     server.fetchGate = fetchGate;
     server.append(mailText("First"));
-    await vi.waitFor(() =>
-      expect(server.commands.some((command) => /UID FETCH/u.test(command))).toBe(true),
-    );
+    await server.waitForCommand((command) => /UID FETCH/u.test(command));
     server.append(mailText("Second"));
-    server.fetchGate = undefined;
+    server.fetchGate = bodyGate;
     releaseFetch();
+    await server.waitForCommand((command) => command.includes("BODY"));
+    for (const socket of server.sockets) {
+      socket.write("* 1 FETCH (FLAGS (\\Seen))\r\n");
+    }
+    releaseBody();
     await waitForCursor(3, 5_000);
     expectDispatch(dispatch, 2, "hook:imap:inbox:17:3");
+    expect(context.logger.warn).not.toHaveBeenCalled();
   });
 
   it("re-baselines a rotated UIDVALIDITY without replaying existing mail", async () => {

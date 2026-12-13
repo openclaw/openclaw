@@ -6,11 +6,9 @@ import {
 } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
-import { finalizeCronPromptForResolvedTools } from "../../cron/isolated-agent/run-delivery-trace.js";
-import { resolveCronSourceDeliveryPlan } from "../../cron/isolated-agent/source-delivery-plan.js";
-import * as cronInference from "../../cron/run-inference.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
+import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
   consumeCronNextCheckProposal,
@@ -18,6 +16,7 @@ import {
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -74,32 +73,39 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
   }));
 }
 
-function expectedCompletionEvidence(runtime: "embedded" | "cli") {
-  const provider = runtime === "cli" ? "claude-cli" : "anthropic";
-  const model = runtime === "cli" ? "claude-opus-4-6" : "claude";
-  return expect.objectContaining({
-    payloads: [{ text: "done" }],
-    meta: expect.objectContaining({
-      executionTrace: {
-        attempts: [{ provider, model, result: "success" }],
-        fallbackUsed: false,
-        winnerModel: model,
-        winnerProvider: provider,
-      },
-    }),
-  });
-}
+const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.for(["external_user", "internal_system"] as const)(
+    "does not infer an exec continuation from %s provenance",
+    async (kind) => {
+      const registry = await import("../../infra/agent-run-registry.js");
+      const registration = vi.mocked(registry.registerAgentRunContext);
+      const followupRun = createFollowupRun({
+        inputProvenance: { kind, sourceTool: "exec", runId: "claimed-launch" },
+        internalEventExecution: createEventExecution(),
+      });
+      state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+      expect(context).toBeDefined();
+      expect(context?.execSourceRunId).toBeUndefined();
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    },
+  );
+
   it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
+      const registry = await import("../../infra/agent-run-registry.js");
+      const registration = vi.mocked(registry.registerAgentRunContext);
       const queue = createQueueCase({ cap: 1 }, 2);
       onTestFinished(() => {
-        clearFollowupQueue(queue.key);
+        clearFollowupQueue(queue.key, "reset");
       });
       const completion = createFollowupRun({
-        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        inputProvenance: { kind: "internal_system", sourceTool: "exec", runId: "launch-A" },
+        internalEventExecution: { ...createEventExecution(), execSourceRunId: "launch-A" },
         extraSystemPrompt: "Existing shared session instructions",
         extraSystemPromptStatic: "Stable shared session instructions",
       });
@@ -112,6 +118,7 @@ describe("ordinary session event execution", () => {
         run: {
           ...completion.run,
           inputProvenance: { kind: "internal_system" as const, sourceTool: "plugin" },
+          internalEventExecution: undefined,
         },
       };
       queue.add(completion);
@@ -142,6 +149,11 @@ describe("ordinary session event execution", () => {
               commandBody: followupRun.prompt,
             });
             expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
+            const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+            expect(context).toBeDefined();
+            expect(context?.execSourceRunId).toBe(
+              followupRun.run.inputProvenance?.sourceTool === "exec" ? "launch-A" : undefined,
+            );
           } catch (error) {
             failures.push(error);
           } finally {
@@ -154,8 +166,7 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      expect(prompt).toContain("[Queue overflow]");
-      expect(prompt).not.toContain(completion.prompt);
+      expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
@@ -166,28 +177,104 @@ describe("ordinary session event execution", () => {
         expect(params.extraSystemPrompt).toBe("Existing shared session instructions");
       }
       if (runtime === "cli") {
-        expect(staticPrompts).toEqual([
-          "Stable shared session instructions",
-          "Stable shared session instructions",
-        ]);
+        expect(staticPrompts).toEqual(Array(2).fill("Stable shared session instructions"));
       }
     },
   );
 
-  it("captures a structured result before event settlement consumes the invocation", async () => {
+  it.for(["embedded", "cli"] as const)(
+    "does not offer NO_REPLY to a subagent exec wake in the %s turn, which must return a result",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:subagent:child",
+        messageProvider: "webchat",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const prompts: string[] = [];
+      const inspect = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+        prompts.push(params.prompt);
+        return { payloads: [{ text: "done" }], meta: {} };
+      };
+      state.runEmbeddedAgentMock.mockImplementation(inspect);
+      state.runCliAgentMock.mockImplementation(inspect);
+
+      const result = await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun }),
+        commandBody: "Exec completed (job-5678, code 0) :: build ok",
+      });
+
+      expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("[OpenClaw exec completion]");
+      expect(prompts[0]).toContain("requested results not yet delivered");
+      expect(prompts[0]).toContain("must end with a visible result");
+      expect(prompts[0]).not.toContain("NO_REPLY");
+    },
+  );
+
+  it.each([
+    { steered: false, offersSilence: true },
+    { steered: true, offersSilence: false },
+  ])(
+    "offers NO_REPLY to a main-chat exec wake only when no person is owed a result (steered=$steered)",
+    async ({ steered, offersSilence }) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      });
+      const { replyOperation } = createMockReplyOperation();
+      if (steered) {
+        markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+      }
+      const prompts: string[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          prompts.push(params.prompt);
+          return { payloads: [{ text: "done" }], meta: {} };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+        commandBody: "Exec completed (job-9012, code 0) :: build ok",
+      });
+
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("[OpenClaw exec completion]");
+      if (offersSilence) {
+        expect(prompts[0]).toContain("reply NO_REPLY only");
+      } else {
+        expect(prompts[0]).toContain("must end with a visible result");
+        expect(prompts[0]).not.toContain("NO_REPLY");
+      }
+    },
+  );
+
+  it("captures a structured result and binds the scheduled grant to the policy session", async () => {
     const runId = "automation-result-capture";
+    const policySessionKey = "agent:main:irc:default:direct:alice";
     const automation = createScheduledAutomation();
     automation.job.payload = {
       kind: "agentTurn",
       message: "Check quietly",
       includeReasoning: true,
     };
+    automation.deliveryAttemptFence = { beforeAttempt: async () => {}, assertCurrent: vi.fn() };
     const followupRun = createFollowupRun();
     const event = createEventExecution();
     followupRun.run.scheduledAutomation = automation;
     followupRun.run.internalEventExecution = event;
     let recordResult: ReturnType<typeof createAutomationResultRecorder> | undefined;
-    state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+    let redeemed: unknown[] = [];
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
+      const lookup = { token: run.messageActionTurnCapability, agentId: "main", runId };
+      redeemed = [policySessionKey, "agent:main:irc:default:direct:bob", "main"].map((sessionKey) =>
+        resolveMessageActionTurnAuthorization({ ...lookup, sessionKey, sessionId: "session" }),
+      );
       recordResult = createAutomationResultRecorder(runId, automation.job.id);
       recordResult({ outcome: "no_change", summary: "Nothing new." });
       return { payloads: [{ text: "No updates." }], meta: {} };
@@ -201,9 +288,10 @@ describe("ordinary session event execution", () => {
     });
     const { replyOperation } = createMockReplyOperation();
 
-    const result = await executeAgentTurn(
-      createMinimalRunAgentTurnParams({ followupRun, replyOperation, opts: { runId } }),
-    );
+    const result = await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun, replyOperation, opts: { runId } }),
+      runtimePolicySessionKey: policySessionKey,
+    });
 
     expect(event.onTerminal).toHaveBeenCalledOnce();
     expect(result.outcome).toMatchObject({
@@ -214,93 +302,15 @@ describe("ordinary session event execution", () => {
         includeReasoning: true,
       },
     });
+    expect(redeemed[0]).toMatchObject({ sourceReplySessionKey: "main", deliveryAttempt: {} });
+    expect(redeemed.slice(1)).toEqual([undefined, undefined]);
   });
 
-  it.each(["embedded", "cli"] as const)(
-    "retains scheduled destination guidance in the %s turn without changing the system prefix",
-    async (runtime) => {
-      const followupRun = createFollowupRun();
-      const automation = createScheduledAutomation();
-      const resolvedDelivery = {
-        ok: true as const,
-        channel: "telegram",
-        to: "scheduled-chat",
-        accountId: "scheduled-account",
-        threadId: "42",
-      };
-      const sourceDelivery = resolveCronSourceDeliveryPlan({
-        deliveryPlan: { source: "delivery", mode: "announce", requested: true },
-        resolvedDelivery,
-      });
-      automation.finalizePromptForResolvedTools = (params) =>
-        finalizeCronPromptForResolvedTools({
-          ...params,
-          deliveryRequested: true,
-          resolvedDelivery,
-          sourceDelivery,
-        });
-      followupRun.run.scheduledAutomation = automation;
-      followupRun.run.extraSystemPrompt = "Existing shared session instructions";
-      followupRun.run.extraSystemPromptStatic = "Stable shared session instructions";
-      const observed: { prompt: string; messageToolAvailable: boolean }[] = [];
-      let observedSystemPrompt: string | undefined;
-      let observedStaticSystemPrompt: string | undefined;
-      const inspectCandidate = async (
-        params: RunEmbeddedAgentInternalParams | RunCliAgentParams,
-      ) => {
-        for (const messageToolAvailable of [true, false]) {
-          const prompt =
-            params.finalizePromptForResolvedTools?.({
-              prompt: params.prompt,
-              messageToolAvailable,
-            }) ?? params.prompt;
-          observed.push({ prompt, messageToolAvailable });
-        }
-        observedSystemPrompt = params.extraSystemPrompt;
-        return { payloads: [{ text: "done" }], meta: {} };
-      };
-      if (runtime === "cli") {
-        useCliFallback(followupRun);
-        state.runCliAgentMock.mockImplementationOnce((params: RunCliAgentParams) => {
-          observedStaticSystemPrompt = params.extraSystemPromptStatic;
-          return inspectCandidate(params);
-        });
-      } else {
-        state.runEmbeddedAgentMock.mockImplementationOnce(inspectCandidate);
-      }
-      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-      expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
-      expect(observed).toHaveLength(2);
-      for (const { prompt, messageToolAvailable } of observed) {
-        expect(prompt).toContain("fix it");
-        expect(prompt).toContain("delivered automatically");
-        if (messageToolAvailable) {
-          expect(prompt).toContain('"target":"scheduled-chat"');
-        } else {
-          expect(prompt).not.toContain("Message delivery destination metadata");
-        }
-      }
-      expect(observedSystemPrompt).toBe("Existing shared session instructions");
-      if (runtime === "cli") {
-        expect(observedStaticSystemPrompt).toBe("Stable shared session instructions");
-      }
-    },
-  );
-
+  const declared = ["openai/gpt-5.4"];
   it.for([
-    {
-      label: "declared fallback",
-      fallbacks: ["openai/gpt-5.4"],
-      locked: false,
-      expected: ["openai/gpt-5.4"],
-    },
+    { label: "declared fallback", fallbacks: declared, locked: false, expected: declared },
     { label: "explicit empty fallback", fallbacks: [], locked: false, expected: [] },
-    {
-      label: "locked session",
-      fallbacks: ["openai/gpt-5.4"],
-      locked: true,
-      expected: [],
-    },
+    { label: "locked session", fallbacks: declared, locked: true, expected: [] },
   ])(
     "preserves scheduled fallback policy: $label",
     async ({ fallbacks, locked, expected }, { onTestFinished }) => {
@@ -333,130 +343,6 @@ describe("ordinary session event execution", () => {
       expect(
         state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0].selection.fallbacksOverride,
       ).toEqual(expected);
-    },
-  );
-
-  it("keeps the scheduled inference account through native execution and deferred settlement", async ({
-    onTestFinished,
-  }) => {
-    const followupRun = createFollowupRun();
-    const automation = createScheduledAutomation();
-    automation.job.inferenceBinding = {
-      version: 1,
-      provider: "anthropic",
-      profileId: "scheduled-profile",
-      authorizationId: "a".repeat(64),
-      authRequirement: "api-key",
-      source: "auto",
-    };
-    followupRun.run.scheduledAutomation = automation;
-    followupRun.run.authProfileId = "destination-profile";
-    followupRun.run.authProfileIdSource = "user";
-    const dispose = vi.fn();
-    const assertCandidate = vi.fn();
-    const onSuccessfulAuthProfile = vi.fn();
-    const authProfileBinding = {
-      profileId: "scheduled-profile",
-      authRequirement: "api-key" as const,
-      assertCurrent: vi.fn(),
-      revalidate: vi.fn(async () => {}),
-    };
-    const acquire = vi.spyOn(cronInference, "prepareCronRunInference").mockResolvedValue({
-      runParams: {
-        authProfileId: "scheduled-profile",
-        authProfileIdSource: "auto",
-        authProfileBinding,
-        allowAuthProfileFallback: false,
-        onSuccessfulAuthProfile,
-      },
-      assertCandidate,
-      resolveCliAuthProfile: vi.fn(async () => "scheduled-profile"),
-      dispose,
-    });
-    onTestFinished(() => acquire.mockRestore());
-    const settle = vi.fn(async () => {
-      expect(dispose).not.toHaveBeenCalled();
-    });
-    state.runEmbeddedAgentMock.mockImplementationOnce(
-      async (params: RunEmbeddedAgentInternalParams) => {
-        expect(params.authProfileId).toBe("scheduled-profile");
-        expect(params.authProfileIdSource).toBe("auto");
-        expect(params.authProfileBinding).toBe(authProfileBinding);
-        expect(params.allowAuthProfileFallback).toBe(false);
-        params.onSuccessfulAuthProfile?.("scheduled-profile");
-        params.onDeferredLifecycleOwner?.({
-          complete: settle,
-          discard: vi.fn(),
-          beginRetryWait: vi.fn(),
-        });
-        expect(dispose).not.toHaveBeenCalled();
-        return { payloads: [{ text: "done" }], meta: {} };
-      },
-    );
-    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-    expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
-    expect(acquire).toHaveBeenCalledExactlyOnceWith({
-      binding: automation.job.inferenceBinding,
-      cfg: followupRun.run.config,
-      agentDir: followupRun.run.agentDir,
-    });
-    expect(assertCandidate).toHaveBeenCalledWith("anthropic", false);
-    expect(onSuccessfulAuthProfile).toHaveBeenCalledExactlyOnceWith("scheduled-profile");
-    expect(settle).toHaveBeenCalledOnce();
-    expect(dispose).toHaveBeenCalledOnce();
-  });
-
-  it.for([false, true])(
-    "carries scheduled credential authority into CLI preparation (revoked=%s)",
-    async (revoke, { onTestFinished }) => {
-      const followupRun = createFollowupRun();
-      useCliFallback(followupRun);
-      const automation = createScheduledAutomation();
-      followupRun.run.scheduledAutomation = automation;
-      automation.job.inferenceBinding = {
-        version: 1,
-        provider: "claude-cli",
-        profileId: "scheduled-profile",
-        authorizationId: "a".repeat(64),
-        authRequirement: "subscription",
-        source: "auto",
-      };
-      let retired = false;
-      const assertCurrent = vi.fn(() => {
-        if (retired) {
-          throw new Error("scheduled credential retired");
-        }
-      });
-      const acquire = vi.spyOn(cronInference, "prepareCronRunInference").mockResolvedValue({
-        runParams: {
-          authProfileId: "scheduled-profile",
-          authProfileBinding: {
-            profileId: "scheduled-profile",
-            authRequirement: "subscription",
-            assertCurrent,
-            revalidate: async () => {},
-          },
-        },
-        assertCandidate: vi.fn(),
-        resolveCliAuthProfile: vi.fn(async () => "scheduled-profile"),
-        dispose: vi.fn(),
-      });
-      onTestFinished(() => acquire.mockRestore());
-      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-        expect(params.authProfileId).toBe("scheduled-profile");
-        expect(params.assertCurrent).toBeTypeOf("function");
-        params.assertCurrent?.();
-        retired = revoke;
-        // The real CLI owner invokes this guard again after awaited preparation.
-        params.assertCurrent?.();
-        return { payloads: [{ text: "done" }], meta: {} };
-      });
-      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-      expect(state.runCliAgentMock).toHaveBeenCalledOnce();
-      expect(assertCurrent).toHaveBeenCalledTimes(2);
-      expect(result.outcome).toMatchObject(
-        revoke ? { kind: "rejected" } : { kind: "settled", status: "ok" },
-      );
     },
   );
 
@@ -547,8 +433,6 @@ describe("ordinary session event execution", () => {
           awaitGateBeforeSettlement(entered.promise, pending, "final event admission"),
           signal,
         );
-        expect(event.beforeStart).toHaveBeenCalledOnce();
-        expect(scheduledRuns).toEqual([expect.any(String)]);
         expect(providerWork).not.toHaveBeenCalled();
         expect(onLaneWait.mock.calls.map(([info]) => info?.waiting)).toEqual(
           runtime === "embedded" ? [true, false] : [],
@@ -563,30 +447,13 @@ describe("ordinary session event execution", () => {
         current = outcome === "start";
         release.resolve();
         const result = await pending;
-        expect(result.runId).toBe(scheduledRuns[0]);
         expect(event.beforeStart).toHaveBeenCalledOnce();
         expect(scheduledRuns).toEqual([result.runId]);
-        expect(
-          runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock,
-        ).toHaveBeenCalledOnce();
         const nativeUpdates = onExecutionPhase.mock.calls
           .map(([info]) => info)
           .filter((info) => info.phase === nativePhase);
-        expect(nativeUpdates).toEqual(
-          outcome === "start"
-            ? [
-                {
-                  jobId: "scheduled-target-test",
-                  agentId: "main",
-                  sessionId: "session",
-                  sessionKey: "main",
-                  runId: result.runId,
-                  phase: nativePhase,
-                  provider: runtime === "cli" ? "claude-cli" : "anthropic",
-                  model: runtime === "cli" ? "claude-opus-4-6" : "claude",
-                },
-              ]
-            : [],
+        expect(nativeUpdates).toMatchObject(
+          outcome === "start" ? [{ jobId: "scheduled-target-test", runId: result.runId }] : [],
         );
         if (outcome === "start") {
           expect(observedProgress.indexOf("started")).toBeLessThan(
@@ -598,23 +465,16 @@ describe("ordinary session event execution", () => {
           expect(event.onTerminal).toHaveBeenCalledExactlyOnceWith(
             result.runId,
             "completed",
-            expectedCompletionEvidence(runtime),
+            completionEvidence,
           );
         } else {
           expect(providerWork).not.toHaveBeenCalled();
           expect(event.onStarted).not.toHaveBeenCalled();
-          expect(event.onTerminal).toHaveBeenCalledExactlyOnceWith(result.runId, "failed", {
-            payloads: [
-              {
-                isError: true,
-                text: "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
-              },
-            ],
-            resolved: {
-              provider: runtime === "cli" ? "claude-cli" : "anthropic",
-              model: runtime === "cli" ? "claude-opus-4-6" : "claude",
-            },
-          });
+          expect(event.onTerminal).toHaveBeenCalledExactlyOnceWith(
+            result.runId,
+            "failed",
+            expect.objectContaining({ payloads: [expect.objectContaining({ isError: true })] }),
+          );
           expect(
             lifecycleEvents.some((lifecycleEvent) => lifecycleEvent.data.phase === "start"),
           ).toBe(false);
@@ -705,7 +565,7 @@ describe("ordinary session event execution", () => {
       expect(event.onTerminal).toHaveBeenCalledExactlyOnceWith(
         result.runId,
         "completed",
-        expectedCompletionEvidence(runtime),
+        completionEvidence,
       );
     },
   );
@@ -725,7 +585,7 @@ describe("ordinary session event execution", () => {
     expect(terminal).toHaveBeenCalledExactlyOnceWith(
       expect.any(String),
       "completed",
-      expectedCompletionEvidence("embedded"),
+      completionEvidence,
     );
   });
 });

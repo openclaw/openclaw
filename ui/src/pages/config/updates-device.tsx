@@ -49,7 +49,6 @@ export function DeviceUpdates(props: {
       setAutomatic(value);
       setSaving(true);
     }
-    // The async receipt owns errors; this action owns only the saving affordance.
     yield completion.catch(() => {});
     if (view.isCurrent()) {
       yield refresh(automatic);
@@ -73,6 +72,7 @@ export function DeviceUpdates(props: {
     <Show when={snapshot() && updates()}>
       <SettingsSection title={t(deviceSettingsGroupLabelKey(snapshot()!))}>
         <SettingsRow
+          info
           title={t("updates.device.version")}
           control={
             <SettingsValue
@@ -87,6 +87,7 @@ export function DeviceUpdates(props: {
           when={updates()!.available}
           fallback={
             <SettingsRow
+              info
               title={t("updates.device.unavailable")}
               description={updates()!.unavailableReason}
             />
@@ -95,6 +96,7 @@ export function DeviceUpdates(props: {
           <Errored
             fallback={(error, reset) => (
               <SettingsRow
+                info
                 title={t("updates.device.automatic")}
                 description={formatUiError(error())}
                 control={
@@ -114,15 +116,16 @@ export function DeviceUpdates(props: {
           >
             <Loading fallback={<SettingsValue value={t("common.saving")} />}>
               <SettingsToggleRow
+                setting="device.updates.automatic"
                 title={t("updates.device.automatic")}
                 checked={checked()}
                 saving={saving()}
-                description={saving() ? t("common.saving") : undefined}
                 onChange={(value) => void changeAutomatic(value)}
               />
             </Loading>
           </Errored>
           <SettingsRow
+            setting="updates.deviceCheck"
             title={t("updates.device.check")}
             control={
               <button

@@ -1,12 +1,3 @@
-/**
- * Synthetic tools.catalog owner microbenchmark: 40 plugins x 25 tools, no real
- * config, registry, credentials, transport, or Gateway latency measurement.
- * node --import ./scripts/tsx.mjs scripts/perf/tools-catalog-copy-measure.ts \
- *   --owner-file .local/base-tools-catalog.ts --iterations 3000 --mode timing
- * Omit --owner-file for the current source. Alternate base/candidate timing runs;
- * run allocation and counts separately because instrumentation changes timing.
- * --mode counts --expect-copies 0 proves removal; the baseline copies 41 arrays.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -16,6 +7,7 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { ToolsCatalogResult } from "../../packages/gateway-protocol/src/index.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -37,7 +29,6 @@ assert(
 );
 const ownerUrl = new URL("../../src/gateway/server-methods/tools-catalog.ts", import.meta.url);
 const ownerSource = readFileSync(values["owner-file"] ?? ownerUrl, "utf8");
-// Every owner import is a synthetic boundary; no runtime dependency tree loads.
 const fixtureUrl = `data:text/javascript,${encodeURIComponent(`
 export const sourceTools = Object.freeze(Array.from({length: 1000}, (_, i) => Object.freeze({
   name: 'tool_' + String(999-i).padStart(4, '0'),
@@ -49,6 +40,12 @@ export const resolvePluginTools = () => sourceTools;
 export const getPluginToolMeta = tool => ({pluginId: tool.pluginId});
 export const ensureStandalonePluginToolRegistryLoaded = () => registry;
 export const getActivePluginRegistry = () => registry;
+const acquisition = Object.freeze({registry, resolveTools: () => sourceTools, release: async () => {}});
+export const acquireStandalonePluginToolRegistry = async () => acquisition;
+export const retainRuntimePluginWork = () => () => {};
+export const capturePluginLifecycleAuthority = () => () => true;
+export const getPluginRuntimeGatewayRequestScope = () => undefined;
+export const getPluginRuntimeLoadContext = () => undefined;
 export const createPluginToolMetadataLookup = () => () => undefined;
 export const resolveAgentIdOrRespondError = () => ({cfg: {}, agentId: 'synthetic'});
 export const resolveAgentDir = () => '/synthetic/agent';
@@ -85,7 +82,7 @@ type CatalogOwner = {
       params: object;
       context: { getRuntimeConfig: () => object };
       respond: (ok: boolean, value: ToolsCatalogResult) => void;
-    }) => void;
+    }) => void | Promise<void>;
   };
 };
 const owner: CatalogOwner = await import(ownerUrl.href);
@@ -102,12 +99,12 @@ const request = {
     output = value;
   },
 };
-const run = (count: number) => {
+const run = async (count: number) => {
   for (let i = 0; i < count; i++) {
-    owner.toolsCatalogHandlers["tools.catalog"](request);
+    await owner.toolsCatalogHandlers["tools.catalog"](request);
   }
 };
-run(100);
+await run(100);
 let copies = 0;
 let copiedElements = 0;
 const originalSort = Array.prototype.toSorted;
@@ -119,12 +116,7 @@ const cpuUsage = (previous?: NodeJS.CpuUsage) =>
     : process.cpuUsage(previous);
 const cpuScope = typeof process.threadCpuUsage === "function" ? "main-thread" : "process";
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 try {
   if (values.mode === "counts") {
@@ -137,7 +129,7 @@ try {
   }
   const cpu = cpuUsage();
   const started = performance.now();
-  run(iterations);
+  await run(iterations);
   const wallMs = performance.now() - started;
   const used = cpuUsage(cpu);
   if (values.mode === "allocation") {

@@ -81,7 +81,7 @@ const memoryIssue = {
 function useInvalidConfig(
   config: Record<string, unknown>,
   legacyIssue: LegacyConfigIssue,
-  overrides: Partial<Awaited<ReturnType<typeof mocks.snapshot>>> = {},
+  overrides: Partial<Awaited<ReturnType<typeof mocks.snapshot>>>,
 ) {
   mocks.snapshot.mockResolvedValue({
     ...makePreflightConfigSnapshot(config),

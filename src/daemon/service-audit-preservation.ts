@@ -1,8 +1,15 @@
+import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
+import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
 import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
-import { resolveGatewayServiceDescription } from "./constants.js";
+import {
+  NODE_SERVICE_DESCRIPTION,
+  NODE_SERVICE_KIND,
+  resolveGatewayServiceDescription,
+} from "./constants.js";
 import { readServiceHeapExecArgv, resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
+import { isNodeRuntime } from "./runtime-binary.js";
 import type {
   GatewayServiceCommand,
   GatewayServiceExpectedCommand,
@@ -35,6 +42,9 @@ export function serviceDefinitionUnknown(
 }
 
 export function isInstallerServiceDescription(value: unknown, env: GatewayServiceEnv): boolean {
+  if (env.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND) {
+    return value === undefined || value === NODE_SERVICE_DESCRIPTION;
+  }
   const current = resolveGatewayServiceDescription({ env });
   if (value === undefined || value === current) {
     return true;
@@ -100,7 +110,6 @@ function describeEnvironmentValue(key: string, value: string | undefined): strin
   if (value === undefined) {
     return "<absent>";
   }
-  // Arbitrary operator environment values may be credentials, regardless of key name.
   if (
     key !== "PATH" &&
     !(key === "OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS" && /^\d+$/u.test(value))
@@ -111,7 +120,6 @@ function describeEnvironmentValue(key: string, value: string | undefined): strin
   return display.length > 240 ? `${truncateUtf16Safe(display, 240)}…` : display;
 }
 
-/** Compare prepared installer output; reporting-only audit never constructs a rewrite plan. */
 export function auditGatewayInstallPreservation(
   command: GatewayServiceCommand,
   expected: GatewayServiceExpectedCommand,
@@ -164,14 +172,48 @@ export function auditGatewayInstallPreservation(
       managed.has(upper) ||
       upper === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS" ||
       upper === "OPENCLAW_GATEWAY_PORT" ||
+      (platform === "linux" && key === "MALLOC_ARENA_MAX" && replacement !== undefined) ||
       (upper === "OPENCLAW_SERVICE_VERSION" && /^\d{4}\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(value))
     ) {
+      continue;
+    }
+    if (
+      platform === "darwin" &&
+      key === "NODE_EXTRA_CA_CERTS" &&
+      value.trim() &&
+      replacement === undefined &&
+      resolveNodeStartupTlsEnvironment({ env: current.environment, platform })
+        .NODE_EXTRA_CA_CERTS === undefined
+    ) {
+      findings.push({
+        kind: "outdated",
+        key: `Environment.${key}`,
+        current: "<redacted>",
+        expected: "<removed>",
+        sourcePath: command?.sourcePath,
+        message: `Gateway service Environment.${key} uses the outdated macOS CA bundle.`,
+      });
       continue;
     }
     if (upper === "PATH" && replacement !== undefined) {
       const paths = (text: string) =>
         text.split(":").map((part) => normalizeServicePathEntry(part, platform));
-      if (retains(paths(value), paths(replacement))) {
+      const previousPaths = paths(value);
+      const nextPaths = paths(replacement);
+      const previousNode = current.programArguments[0] ?? "";
+      const nextNode = expected.programArguments[0] ?? "";
+      if (
+        platform === "darwin" &&
+        path.posix.isAbsolute(previousNode) &&
+        path.posix.isAbsolute(nextNode) &&
+        isNodeRuntime(previousNode) &&
+        isNodeRuntime(nextNode) &&
+        previousPaths[0] === path.posix.dirname(previousNode) &&
+        nextPaths[0] === path.posix.dirname(nextNode)
+      ) {
+        previousPaths[0] = nextPaths[0]!;
+      }
+      if (retains(previousPaths, nextPaths)) {
         continue;
       }
     }

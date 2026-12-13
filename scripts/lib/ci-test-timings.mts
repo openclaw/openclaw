@@ -1,9 +1,9 @@
-// Committed CI measurements are advisory weights, never a test inventory.
 import fs from "node:fs";
 import {
   ciTestTimingsSchema,
   isRuntimePlacementIncludePatterns,
   type CiTestTimings,
+  type CiTimingProfile,
   type RuntimePlacementTiming,
 } from "./ci-test-timings-schema.mts";
 import { parseCompactSplitTimingKey } from "./vitest-shard-metadata.mts";
@@ -20,13 +20,9 @@ function readTestTimings(): CiTestTimings | null {
   if (process.env.OPENCLAW_CI_TEST_TIMINGS === "0") {
     return null;
   }
-  // Builtin export synchronization can replace the reader in a long-lived process.
-  // Cache one parse per reader so a replacement cannot inherit stale bytes.
   if (cachedTimings === undefined || cachedReadFileSync !== fs.readFileSync) {
     cachedReadFileSync = fs.readFileSync;
     try {
-      // Every independent shard must read the same checkout bytes, not a
-      // restored cache or downloaded artifact that may differ between jobs.
       cachedTimings = ciTestTimingsSchema.parse(
         JSON.parse(
           fs.readFileSync(new URL("../../config/ci-test-timings.json", import.meta.url), "utf8"),
@@ -48,7 +44,14 @@ export function readUiE2eFileTimings(): {
 
 function selectedTimingPrefix(): string {
   const policy = process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY;
-  return policy === "bun-all" || policy === "dual-all" ? `${policy}:` : "";
+  const runtime = process.env.OPENCLAW_CI_TEST_RUNTIME;
+  if (policy !== "bun-all" && policy !== "dual-all") {
+    return "";
+  }
+  if (policy === "dual-all" && runtime === "node") {
+    return "";
+  }
+  return runtime === "node" || runtime === "bun" ? `${policy}:${runtime}:` : `${policy}:`;
 }
 
 function runtimeSeconds(
@@ -61,12 +64,13 @@ function runtimeSeconds(
     return cached.get(prefix)!;
   }
   const entries = Object.entries(timings);
-  // Cold policies retain historical scheduling estimates until matching runtime
-  // samples arrive. These are never promoted to qualified runtime observations.
   const selected = Object.fromEntries([
     ...entries.filter(([key]) => !/^(?:bun-all|bun-native|node-subset|dual-all|bun):/u.test(key)),
     ...entries
-      .filter(([key]) => prefix && key.startsWith(prefix))
+      .filter(
+        ([key]) =>
+          prefix && key.startsWith(prefix) && !/^(?:node|bun):/u.test(key.slice(prefix.length)),
+      )
       .map(([key, seconds]) => [key.slice(prefix.length), seconds]),
   ]);
   cached.set(prefix, selected);
@@ -74,14 +78,12 @@ function runtimeSeconds(
   return selected;
 }
 
-export function readToolingFileTimings(
-  profile: "blacksmith" | "github",
-): Readonly<Record<string, number>> {
+export function readToolingFileTimings(profile: CiTimingProfile): Readonly<Record<string, number>> {
   return runtimeSeconds(readTestTimings()?.toolingFileSeconds[profile] ?? emptyGroupTimings);
 }
 
 export function readCompactGroupTimings(
-  profile: "blacksmith" | "github",
+  profile: CiTimingProfile,
 ): Readonly<Record<string, number>> {
   return runtimeSeconds(readTestTimings()?.compactGroupSeconds[profile] ?? emptyGroupTimings);
 }
@@ -91,20 +93,27 @@ export function readRepoE2eFileTimings(): Readonly<Record<string, number>> {
 }
 
 export function readRuntimePlacementTimings(
-  profile: "blacksmith" | "github",
+  profile: CiTimingProfile,
 ): readonly RuntimePlacementTiming[] {
-  const runtime = selectedTimingPrefix().slice(0, -1);
+  const prefix = selectedTimingPrefix();
+  const [policy = "", runtime = ""] = prefix.split(":");
   const observations = readTestTimings()?.runtimePlacementTimings[profile] ?? emptyRuntimeTimings;
   const cached =
     runtimePlacementCache.get(observations) ?? new Map<string, readonly RuntimePlacementTiming[]>();
-  if (cached.has(runtime)) {
-    return cached.get(runtime)!;
+  if (cached.has(prefix)) {
+    return cached.get(prefix)!;
   }
   const selected = observations.flatMap((observation) => {
-    const { OPENCLAW_CI_TEST_RUNTIME_POLICY: measuredRuntime = "", ...env } = observation.env;
-    return measuredRuntime === runtime ? [{ ...observation, env }] : [];
+    const {
+      OPENCLAW_CI_TEST_RUNTIME_POLICY: measuredPolicy = "",
+      OPENCLAW_CI_TEST_RUNTIME: measuredRuntime = "",
+      ...env
+    } = observation.env;
+    return measuredPolicy === policy && measuredRuntime === runtime
+      ? [{ ...observation, env }]
+      : [];
   });
-  cached.set(runtime, selected);
+  cached.set(prefix, selected);
   runtimePlacementCache.set(observations, cached);
   return selected;
 }
@@ -135,7 +144,6 @@ export function resolveRuntimePlacementSeconds(
     ) {
       continue;
     }
-    // A newer exact measurement can be faster than an older contained workload.
     if (observation.includePatterns.length === files.size) {
       return observation.seconds;
     }
@@ -149,7 +157,11 @@ export function readCompleteSplitGenerationSeconds(
   selectorKey: string,
 ): number | undefined {
   const generations = new Map<string, { expected: number; parts: Map<number, number> }>();
+  const prefix = `${selectorKey}#generation-`;
   for (const [key, seconds] of Object.entries(timings)) {
+    if (!key.startsWith(prefix)) {
+      continue;
+    }
     const parsed = parseCompactSplitTimingKey(key);
     if (!parsed || parsed.selectorKey !== selectorKey) {
       continue;

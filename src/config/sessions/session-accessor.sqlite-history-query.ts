@@ -4,20 +4,28 @@ import type {
   SessionTranscriptDisplayDeltaResult,
   SessionTranscriptMessageByIdOptions,
 } from "../../gateway/session-transcript-read.types.js";
-import { SOURCE_PAGE_MAX_BYTES } from "../../gateway/session-transcript-source-pages.js";
+import {
+  resolveTranscriptStandInThresholdBytes,
+  SOURCE_PAGE_MAX_BYTES,
+} from "../../gateway/session-transcript-source-pages.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import {
+  boundHistoryAnchorPageRange,
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
   type TranscriptAnchorPageOptions,
   type TranscriptRecentReadLimits,
 } from "../../sessions/transcript-anchor-page.js";
+import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+  oversizedTranscriptStandIn,
+} from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindowOptions } from "../../sessions/transcript-read-window.js";
-import { isVisibleTranscriptRecord } from "../../sessions/transcript-visible-record.js";
+import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import type {
   SessionTranscriptRawDeltaLimits,
   TranscriptEvent,
@@ -64,7 +72,6 @@ import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fen
 import { readTranscriptPayload } from "./transcript-payload.js";
 
 const recentHistory = {
-  // Bun weakly retains named channels, so the cache owner must keep its subscription alive.
   pressure: channel("openclaw.memory.critical"),
   windows: new Map<
     string,
@@ -83,7 +90,6 @@ function retainHistoryWindowOwner(database: CurrentTranscriptProjection["databas
     return;
   }
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
-    // Closed handles must release cached pages and their connection-owned facts.
     for (const [key, cached] of recentHistory.windows) {
       if (cached.database === database) {
         recentHistory.windows.delete(key);
@@ -96,17 +102,21 @@ function retainHistoryWindowOwner(database: CurrentTranscriptProjection["databas
 function readBoundaryEvents(
   projection: CurrentTranscriptProjection,
   boundaries: Iterable<VisibleHistoryBoundary>,
+  standInAboveBytes = Number.POSITIVE_INFINITY,
 ): Map<number, TranscriptEvent> {
-  const eventSeqs = Array.from(boundaries, (boundary) => boundary.eventSeq);
-  if (eventSeqs.length === 0) {
-    return new Map();
+  const events = new Map<number, TranscriptEvent>();
+  const whole: number[] = [];
+  for (const boundary of boundaries) {
+    if (boundary.serializedBytes > standInAboveBytes) {
+      events.set(boundary.eventSeq, oversizedTranscriptStandIn({ id: boundary.eventId }));
+    } else {
+      whole.push(boundary.eventSeq);
+    }
   }
-  return new Map(
-    readSnapshotEventRows(projection, eventSeqs).map((row) => [
-      row.seq,
-      parseStoredTranscriptEvent(readTranscriptPayload(row)),
-    ]),
-  );
+  for (const row of whole.length > 0 ? readSnapshotEventRows(projection, whole) : []) {
+    events.set(row.seq, parseStoredTranscriptEvent(readTranscriptPayload(row)));
+  }
+  return events;
 }
 
 function readVisibleHistoryRange(
@@ -114,13 +124,23 @@ function readVisibleHistoryRange(
   start: number,
   endExclusive: number,
   history: VisibleHistoryProjection,
+  standInAboveBytes?: number,
 ): SessionTranscriptMessageEvent[] {
   const range = resolveVisibleHistoryRange(history, start, endExclusive);
   if (range.boundedEnd <= range.boundedStart) {
     return [];
   }
-  const messages = readVisibleMessageRange(projection, range.messageStart, range.messageEnd);
-  const boundaryEvents = readBoundaryEvents(projection, range.boundaries.values());
+  const messages = readVisibleMessageRange(
+    projection,
+    range.messageStart,
+    range.messageEnd,
+    standInAboveBytes,
+  );
+  const boundaryEvents = readBoundaryEvents(
+    projection,
+    range.boundaries.values(),
+    standInAboveBytes,
+  );
   return positionTranscriptDisplayEvents(
     projection,
     history.displaySource,
@@ -169,8 +189,6 @@ function resolveRecentHistoryStart(
 ): { start: number; bytes: number } {
   const { boundedEnd, boundedStart, boundaries, messageEnd, messageStart } =
     resolveVisibleHistoryRange(history, start, endExclusive);
-  // No result can include more than maxMessages events, so older metadata would
-  // only add synchronous work before the backward scan stops.
   const metadataStart = Math.max(messageStart, messageEnd - maxMessages);
   const metadata = iterateVisibleMessageMetadata(projection, metadataStart, messageEnd, "desc");
   let nextMetadata: ReturnType<typeof metadata.next> | undefined;
@@ -200,17 +218,16 @@ function resolveRecentHistoryStart(
       if (serializedBytes === undefined) {
         continue;
       }
-      if (allowOversizedFirst && selectedCount === 0 && serializedBytes > SOURCE_PAGE_MAX_BYTES) {
-        throw new Error(
-          `Transcript history message exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte page limit`,
-        );
-      }
-      if ((!allowOversizedFirst || selectedCount > 0) && bytes + serializedBytes > maxBytes) {
+      const rowBytes =
+        serializedBytes > resolveTranscriptStandInThresholdBytes(maxBytes)
+          ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES
+          : serializedBytes;
+      if ((!allowOversizedFirst || selectedCount > 0) && bytes + rowBytes > maxBytes) {
         break;
       }
       selectedStart = displayPosition;
       selectedCount += 1;
-      bytes += serializedBytes;
+      bytes += rowBytes;
     }
   } finally {
     metadata.return?.();
@@ -282,7 +299,6 @@ function resolveHistoryEventById(
 
 export type { SessionTranscriptDisplayDeltaResult } from "../../gateway/session-transcript-read.types.js";
 
-/** Raw cursor progress carries the same reset-relative ordinals as pages and live messages. */
 export function readTranscriptDisplayDeltaFromProjection(
   projection: CurrentTranscriptProjection,
   readLimits: SessionTranscriptRawDeltaLimits = {},
@@ -373,7 +389,9 @@ function readRecentHistoryInSnapshot(
         ),
         maxMessages,
       );
-  const events = empty ? [] : readVisibleHistoryRange(projection, start, history.total, history);
+  const events = empty
+    ? []
+    : readVisibleHistoryRange(projection, start, history.total, history, SOURCE_PAGE_MAX_BYTES);
   const page: SessionTranscriptMessageEventPage = {
     activeLeafEntryId: projection.state.leafEventId,
     ...(deltaCursor ? { deltaCursor } : {}),
@@ -430,7 +448,6 @@ export function readRecentSessionTranscriptHistoryEventsFromProjection(
   }
   recentHistory.windows.delete(key);
   return read((page, bytes) => {
-    // Reuse the window's byte count, including a lone oversized event, without serializing again.
     if (bytes > 1024 * 1024) {
       return;
     }
@@ -443,9 +460,7 @@ export function readRecentSessionTranscriptHistoryEventsFromProjection(
         page: structuredClone(page),
       });
       pruneMapToMaxSize(recentHistory.windows, 16);
-    } catch {
-      // Deep legacy JSON can be readable even when cloning exceeds the stack.
-    }
+    } catch {}
   });
 }
 
@@ -496,12 +511,13 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
   }
   const maxMessages = resolveIntegerOption(options.maxMessages, 0, { min: 0 });
   const requestedStart = Math.max(0, endExclusive - maxMessages);
+  const maxBytes = resolveIntegerOption(options.maxBytes, SOURCE_PAGE_MAX_BYTES, { min: 1024 });
   const boundedStart = resolveRecentHistoryStart(
     projection,
     requestedStart,
     endExclusive,
     history,
-    resolveIntegerOption(options.maxBytes, SOURCE_PAGE_MAX_BYTES, { min: 1024 }),
+    maxBytes,
     maxMessages,
     options.allowOversizedFirst ?? options.maxBytes === undefined,
   ).start;
@@ -510,11 +526,15 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
       `Transcript history page exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte limit; request a smaller limit`,
     );
   }
-  // A single oversized event must not defeat the hard limit or trap pagination.
-  // Skip its source position explicitly; callers disclose the omission to readers.
   const omittedOversized = maxMessages > 0 && endExclusive > 0 && boundedStart === endExclusive;
   const consumedStart = omittedOversized ? endExclusive - 1 : boundedStart;
-  const events = readVisibleHistoryRange(projection, boundedStart, endExclusive, history);
+  const events = readVisibleHistoryRange(
+    projection,
+    boundedStart,
+    endExclusive,
+    history,
+    resolveTranscriptStandInThresholdBytes(maxBytes),
+  );
   return {
     activeLeafEntryId: projection.state.leafEventId,
     events,
@@ -561,7 +581,6 @@ export function readSessionTranscriptHistoryEventByIdFromProjection(
   ])[0];
 }
 
-/** Select ID candidates and projected-history presence from one admitted snapshot. */
 export function readSessionTranscriptHistoryEventLookupFromProjection(
   projection: CurrentTranscriptProjection,
   eventId: string,
@@ -572,8 +591,6 @@ export function readSessionTranscriptHistoryEventLookupFromProjection(
     !eventId.trim() ||
     hasUnindexedVisibleMessages(projection, range.messageStart, range.messageEnd)
   ) {
-    // Unindexed stored rows can retain message.__openclaw.id during projection.
-    // Let the full reader select those candidates; the caller matches projected IDs.
     const events = readVisibleHistoryRange(projection, 0, history.total, history);
     return {
       events,
@@ -596,8 +613,6 @@ export function readSessionTranscriptHistoryEventLookupFromProjection(
   }
   const resolved = resolveHistoryEventById(projection, eventId.trim(), history);
   const event = resolved && !("historical" in resolved) ? resolved : undefined;
-  // Nonempty history validates the current-turn admission even when the requested
-  // ID is absent. Keep that fence while positioning only the selected/first row.
   const positioned = positionTranscriptDisplayEvents(
     projection,
     history.displaySource,
@@ -628,7 +643,10 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
       true,
     );
     if (closedPage) {
-      return closedPage;
+      return {
+        ...closedPage,
+        ...(options.captureReadWindow ? { readWindow: captureHistoryReadWindow(history, []) } : {}),
+      };
     }
   }
   const windowChange = resolveHistoryReadWindowChange(
@@ -652,46 +670,66 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
     };
   }
   if (!anchor || anchorSeq === undefined) {
-    // Explicit anchors reopen the closed reset interval that still contains the
-    // active-path row. Unanchored history and current-display lookup stay
-    // latest-reset-relative; missing or off-path IDs stay not-found.
-    return (
-      (anchor &&
-        readHistoricalHistoryAnchorPage(projection, history.displaySource, anchor, options)) ?? {
-        events: [],
-        found: false,
-        hasOverreadContext: false,
-        offset: 0,
-        displaySource: history.displaySource,
-        totalMessages: history.total,
-      }
-    );
+    const historical =
+      anchor && readHistoricalHistoryAnchorPage(projection, history.displaySource, anchor, options);
+    if (historical) {
+      return {
+        ...historical,
+        ...(windowChange ? { windowReset: true } : {}),
+        ...(options.captureReadWindow ? { readWindow: captureHistoryReadWindow(history, []) } : {}),
+      };
+    }
+    return {
+      events: [],
+      found: false,
+      hasOverreadContext: false,
+      offset: 0,
+      displaySource: history.displaySource,
+      totalMessages: history.total,
+    };
   }
+
   const range = resolveHistoryAnchorPageRange(history.total, anchorSeq - 1, options);
   const limit = Math.min(options.maxBytes ?? SOURCE_PAGE_MAX_BYTES, SOURCE_PAGE_MAX_BYTES);
-  const { start } = resolveRecentHistoryStart(
+  const visible = resolveVisibleHistoryRange(history, range.readStart, range.endExclusive);
+  const sizes = new Map<number, number>();
+  let displayPosition = visible.boundedStart;
+  for (const row of iterateVisibleMessageMetadata(
     projection,
-    range.readStart,
-    range.endExclusive,
-    history,
-    Math.max(1024, limit),
-    range.endExclusive - range.readStart,
-    options.maxBytes === undefined,
-  );
-  if (options.maxBytes === undefined && start !== range.readStart) {
-    throw new Error(
-      `Transcript history page exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte limit; request a smaller limit`,
-    );
+    visible.messageStart,
+    visible.messageEnd,
+    "asc",
+  )) {
+    while (visible.boundaries.has(displayPosition)) {
+      displayPosition++;
+    }
+    sizes.set(displayPosition++, row.serialized_bytes);
   }
-  const events = readVisibleHistoryRange(projection, start, range.endExclusive, history);
+  const standInAboveBytes = resolveTranscriptStandInThresholdBytes(limit);
+  const { start, endExclusive } = boundHistoryAnchorPageRange(
+    range,
+    anchorSeq - 1,
+    Math.max(1024, limit),
+    (position) => visible.boundaries.get(position)?.serializedBytes ?? sizes.get(position) ?? 0,
+    false,
+    standInAboveBytes,
+  );
+  const events = readVisibleHistoryRange(
+    projection,
+    start,
+    endExclusive,
+    history,
+    standInAboveBytes,
+  );
   return {
     events,
-    ...(windowChange
-      ? { windowReset: true, readWindow: captureHistoryReadWindow(history, events) }
+    ...(windowChange ? { windowReset: true } : {}),
+    ...(windowChange || options.captureReadWindow
+      ? { readWindow: captureHistoryReadWindow(history, events) }
       : {}),
     found: true,
     hasOverreadContext: range.hasOverreadContext && start === range.readStart,
-    offset: range.offset,
+    offset: history.total - endExclusive,
     displaySource: history.displaySource,
     totalMessages: history.total,
   };

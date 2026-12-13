@@ -53,20 +53,8 @@ const HOME_ARCHIVE_DIRS = ["projects", "cache", "plans"] as const;
 const PROJECT_ARCHIVE_FILES = [".claude/scheduled_tasks.json"] as const;
 
 function defaultClaudeHome(): string {
-  // Preserve a nonempty CLAUDE_CONFIG_DIR verbatim (only an empty value is
-  // unset); trimming would change valid paths whose bytes include spaces.
   const configuredDir = process.env.CLAUDE_CONFIG_DIR;
   return configuredDir ? resolveHomePath(configuredDir) : path.join(os.homedir(), ".claude");
-}
-
-function defaultDesktopConfig(): string {
-  return path.join(
-    os.homedir(),
-    "Library",
-    "Application Support",
-    "Claude",
-    "claude_desktop_config.json",
-  );
 }
 
 async function addArchivePath(
@@ -162,10 +150,6 @@ function autoMemorySourceId(sourcePath: string): string {
 export async function discoverClaudeSource(input?: string): Promise<ClaudeSource> {
   const explicitInput = Boolean(input?.trim());
   const root = resolveHomePath(input?.trim() || defaultClaudeHome());
-  // Home detection stays on unambiguous signals only: the `.claude` basename or
-  // the resolved default (which honors CLAUDE_CONFIG_DIR). An explicit `--from`
-  // is treated as a project root otherwise — inferring a relocated home from
-  // generic markers like `projects/` or `settings.json` misreads ordinary repos.
   const rootIsHome =
     path.basename(root) === ".claude" || (!explicitInput && root === defaultClaudeHome());
   const inspectGlobal = !explicitInput || rootIsHome;
@@ -177,7 +161,15 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
   const userLocalSettingsPath = homeDir ? path.join(homeDir, "settings.local.json") : undefined;
   const userClaudeJsonPath = inspectGlobal ? path.join(os.homedir(), ".claude.json") : undefined;
   const userMemoryPath = homeDir ? path.join(homeDir, "CLAUDE.md") : undefined;
-  const desktopConfigPath = inspectGlobal ? defaultDesktopConfig() : undefined;
+  const desktopConfigPath = inspectGlobal
+    ? path.join(
+        os.homedir(),
+        "Library",
+        "Application Support",
+        "Claude",
+        "claude_desktop_config.json",
+      )
+    : undefined;
   const homeProjectsDir = homeDir ? path.join(homeDir, "projects") : undefined;
   const userSkillsDir = homeDir ? path.join(homeDir, "skills") : undefined;
   const userCommandsDir = homeDir ? path.join(homeDir, "commands") : undefined;
@@ -258,7 +250,6 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
   const customDirectory = userSettings.autoMemoryDirectory;
   if (typeof customDirectory === "string" && customDirectory.trim()) {
     const configuredPath = customDirectory.trim();
-    // Bare ~ would select the whole home tree; Claude only permits absolute or ~/-prefixed paths.
     if (!path.isAbsolute(configuredPath) && !configuredPath.startsWith("~/")) {
       throw new Error("Claude autoMemoryDirectory must be absolute or start with ~/.");
     }
@@ -285,8 +276,6 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
     if (!directoryExists) {
       continue;
     }
-    // A capped discovery probe must remain conservative: planning performs the
-    // full bounded scan and reports oversized trees instead of hiding them.
     const scan = await listMarkdownFiles(candidate.path, 0);
     if (scan.files.length === 0 && !scan.truncatedBy) {
       continue;

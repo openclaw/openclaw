@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -11,33 +12,34 @@ import {
 
 const log = createSubsystemLogger("browser").child("relay-daemon");
 
-/** Default grace before a daemon with no extension and no CDP clients exits. */
 const RELAY_DAEMON_IDLE_EXIT_MS = 10 * 60 * 1000;
 const IDLE_POLL_MS = 30 * 1000;
 
-type RelayDaemonExitReason = "port-in-use" | "no-credential" | "idle" | "stopped";
+type RelayDaemonExitReason = "port-in-use" | "no-credential" | "idle" | "superseded" | "stopped";
 
-/**
- * Run the standalone extension relay daemon: one loopback relay server with no
- * Gateway. The daemon stays alive while the paired extension holds its relay
- * connection or a CDP client is attached, and exits once both sides have been
- * gone for the idle grace so an idle daemon never outlives Chrome.
- * The caller awaits done and owns process.exit.
- * The returned port is null when startup was refused.
- */
+function readInstallationIdentity(file: string): string | null | undefined {
+  try {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` : null;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runExtensionRelayDaemon(params: {
   port: number;
-  /**
-   * Accept the legacy one-directional relay auth (Bearer/Basic/token
-   * subprotocol). Defaults to false: the standalone daemon is v2-only, so a
-   * process that squats the relay port cannot harvest the secret from a legacy
-   * client, and an operator's `extensionRelay.allowLegacyAuth=false` is never
-   * silently reverted. The extension and mcporter both speak v2.
-   */
   allowLegacyAuth?: boolean;
+  installationPath?: string;
 }) {
   const allowLegacyAuth = params.allowLegacyAuth ?? false;
   const now = Date.now;
+  const installationPath = params.installationPath;
+  const installation = installationPath ? readInstallationIdentity(installationPath) : null;
+  if (installationPath && !installation) {
+    log.warn(
+      `relay daemon cannot read its installation at ${installationPath}; update detection is off`,
+    );
+  }
   const completion = createDeferred<RelayDaemonExitReason>();
 
   const token = readExtensionRelayToken();
@@ -55,7 +57,6 @@ export async function runExtensionRelayDaemon(params: {
       const profile = resolveProfile(resolved, name);
       return profile?.driver === "extension" && profile.cdpPort === params.port;
     });
-    // The listener owns this fact. Ambiguous/unconfigured ports never advertise owner access.
     const profileName = profiles.length === 1 ? profiles[0] : undefined;
     handle = await startExtensionRelayServer({
       port: params.port,
@@ -84,6 +85,14 @@ export async function runExtensionRelayDaemon(params: {
     void handle.close().then(() => completion.resolve(reason), completion.reject);
   };
   const idleTimer = setInterval(() => {
+    if (installationPath && installation) {
+      const current = readInstallationIdentity(installationPath);
+      if (current !== undefined && current !== installation) {
+        log.info("relay daemon installation was replaced or removed; exiting");
+        finish("superseded");
+        return;
+      }
+    }
     if (handle.bridge.extensionConnected || handle.bridge.cdpClientCount > 0) {
       lastActiveAtMs = now();
       return;
@@ -93,7 +102,6 @@ export async function runExtensionRelayDaemon(params: {
       finish("idle");
     }
   }, IDLE_POLL_MS);
-  idleTimer.unref?.();
 
   return {
     done: completion.promise,

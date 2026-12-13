@@ -1,4 +1,3 @@
-// Serves channel-owned conversation images without exposing media-store paths.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { getRuntimeConfig } from "../config/io.js";
@@ -7,6 +6,7 @@ import { LruCache } from "../infra/lru-cache.js";
 import { resolveInboundMediaReference } from "../media/media-reference.js";
 import { readMediaBuffer } from "../media/store.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { matchesChannelAvatarSender } from "./channel-avatar-reference.js";
@@ -45,29 +45,25 @@ async function loadChannelAvatar(
     return cached.image;
   }
   const loadKey = JSON.stringify([sessionKey, reference]);
-  let pending = channelAvatarLoads.get(loadKey);
-  if (!pending) {
-    pending = (async () => {
+  return getOrCreatePromise(
+    channelAvatarLoads,
+    loadKey,
+    async () => {
       const resolved = await resolveInboundMediaReference(reference);
       if (!resolved) {
         return undefined;
       }
       const stored = await readMediaBuffer(resolved.id, "inbound", HTTP_IMAGE_MAX_BYTES);
       const image = await resolveHttpImageRepresentation(resolved.id, stored.buffer);
-      // A late older load can cause one cache miss, never return bytes for a different reference.
       if (image) {
         channelAvatarCache.set(sessionKey, { reference, image });
       }
       return image;
-    })().finally(() => {
-      channelAvatarLoads.delete(loadKey);
-    });
-    channelAvatarLoads.set(loadKey, pending);
-  }
-  return pending;
+    },
+    { evictOnSettled: true },
+  );
 }
 
-/** Serves the current channel-avatar snapshot for an owner-visible session. */
 export async function handleChannelAvatarHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -105,7 +101,6 @@ export async function handleChannelAvatarHttpRequest(
   if (!requestAuth) {
     return true;
   }
-  requestAuth.assertCurrent();
   if (!selected.ok) {
     throw selected.error;
   }
@@ -116,8 +111,8 @@ export async function handleChannelAvatarHttpRequest(
     return true;
   }
 
-  const serve = async (reference: string | undefined, assertCurrent: () => void) => {
-    assertCurrent();
+  const serve = async (reference: string | undefined, assertCurrent?: () => void) => {
+    assertCurrent?.();
     if (!reference) {
       res.setHeader("cache-control", "no-store");
       respondNotFound(res);
@@ -127,10 +122,8 @@ export async function handleChannelAvatarHttpRequest(
     let image: HttpImageRepresentation | undefined;
     try {
       image = await loadChannelAvatar(sessionKey, reference);
-    } catch {
-      // The media may have expired or been pruned after the session row was written.
-    }
-    assertCurrent();
+    } catch {}
+    assertCurrent?.();
     if (!image) {
       res.setHeader("cache-control", "no-store");
       respondNotFound(res);
@@ -141,8 +134,6 @@ export async function handleChannelAvatarHttpRequest(
   };
   if (source) {
     const entry = source.readCurrent();
-    // Visibility is settled once per request; a share revoked during the byte
-    // read is an accepted brief overlap, like the icon route.
     if (entry && !requestAuth.canReadSession(sessionKey, entry)) {
       sendSessionReadForbidden(res);
       return true;
@@ -150,14 +141,13 @@ export async function handleChannelAvatarHttpRequest(
     const origin = sessionDeliveryOrigin(entry);
     const reference = origin?.avatar;
     const assertCurrent = () => {
-      requestAuth.assertCurrent();
       const current = source.readCurrent();
       if (
         current?.sessionId !== entry?.sessionId ||
         current?.lifecycleRevision !== entry?.lifecycleRevision ||
         sessionDeliveryOrigin(current)?.avatar !== reference
       ) {
-        throw new Error("Channel avatar session authority changed");
+        throw new Error("Channel avatar session changed. Retry the request.");
       }
     };
     return serve(
@@ -172,7 +162,6 @@ export async function handleChannelAvatarHttpRequest(
     ).loadGatewaySessionEntryReadOnlyInWorker({
       cfg: getRuntimeConfig(),
       key: requestedKey,
-      assertActive: requestAuth.assertCurrent,
     });
     if (entry && !requestAuth.canReadSession(requestedKey, entry)) {
       sendSessionReadForbidden(res);
@@ -182,8 +171,6 @@ export async function handleChannelAvatarHttpRequest(
     reference = matchesChannelAvatarSender(requestUrl.searchParams, origin)
       ? origin?.avatar
       : undefined;
-  } catch {
-    // Invalid or missing session keys are ordinary route misses.
-  }
-  return serve(reference, requestAuth.assertCurrent);
+  } catch {}
+  return serve(reference);
 }

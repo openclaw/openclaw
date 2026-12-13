@@ -1,5 +1,30 @@
 import path from "node:path";
 
+const nativeInspectorLoggingAtStartup = Symbol.for("openclaw.nativeInspectorLoggingAtStartup");
+
+function enablesNativeInspectorLogging(value) {
+  return Boolean(
+    value &&
+    value
+      .replace(/,$/, "")
+      .split(",")
+      .some((category) => "inspector_server".includes(category.toLowerCase())),
+  );
+}
+
+if (!Object.hasOwn(globalThis, nativeInspectorLoggingAtStartup)) {
+  Object.defineProperty(globalThis, nativeInspectorLoggingAtStartup, {
+    value: enablesNativeInspectorLogging(process.env.NODE_DEBUG_NATIVE),
+  });
+}
+
+export function hasNodeInspectorLoggingConflict() {
+  return (
+    globalThis[nativeInspectorLoggingAtStartup] === true ||
+    enablesNativeInspectorLogging(process.env.NODE_DEBUG_NATIVE)
+  );
+}
+
 // Matches Node's NODE_OPTIONS grammar: literal-space delimiters, double quotes,
 // and backslash escapes only inside quotes.
 export function parseNodeOptionsEnvVar(value) {
@@ -40,16 +65,38 @@ export function parseNodeOptionsEnvVar(value) {
 }
 
 /** Preloads can install module hooks and start an independent compiler/reaper. */
+function isNodeStartupHook(arg) {
+  return /^(?:--(?:import|require|(?:experimental-)?loader)(?:=|$)|-r)/u.test(
+    arg.replaceAll("_", "-"),
+  );
+}
+
 export function hasNodeStartupHooks(execArgv, nodeOptions) {
   const envArgs = parseNodeOptionsEnvVar(nodeOptions);
-  return (
-    envArgs === null ||
-    [...execArgv, ...envArgs].some((arg) =>
-      /^(?:--(?:import|require|(?:experimental-)?loader)(?:=|$)|-r)/u.test(
-        arg.replaceAll("_", "-"),
-      ),
-    )
-  );
+  return envArgs === null || [...execArgv, ...envArgs].some(isNodeStartupHook);
+}
+
+/** Dedicated process owners must not inherit the caller's instrumentation loaders. */
+export function stripNodeStartupHooks(nodeOptions) {
+  const args = parseNodeOptionsEnvVar(nodeOptions);
+  if (args === null) {
+    throw new Error("Invalid NODE_OPTIONS for process owner");
+  }
+  if (!args.some(isNodeStartupHook)) {
+    return nodeOptions;
+  }
+  const retained = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (isNodeStartupHook(arg)) {
+      if (arg === "-r" || (arg.startsWith("--") && !arg.includes("="))) {
+        index += 1;
+      }
+    } else {
+      retained.push('"' + arg.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"');
+    }
+  }
+  return retained.join(" ");
 }
 
 export function nodeRuntimePathEntries(value) {
@@ -64,7 +111,8 @@ export function nodeRuntimePathEntries(value) {
 export function withNodeRuntimePath(env, nodePath, platform = process.platform) {
   const paths = platform === "win32" ? path.win32 : path.posix;
   const keys = Object.keys(env)
-    .toSorted()
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh keys before Node admission.
+    .sort()
     .filter((key) => (platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH"));
   const key = keys[0] ?? "PATH";
   const directory = paths.dirname(nodePath);

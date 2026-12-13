@@ -35,11 +35,7 @@ function agentExplicitlyReferencesCanonicalModel(agent: unknown, modelRef: strin
   if (modelConfigContainsRef(asMutableRecord(record.subagents)?.model, modelRef)) {
     return true;
   }
-  const compaction = asMutableRecord(record.compaction);
-  return (
-    modelConfigContainsRef(compaction?.model, modelRef) ||
-    asMutableRecord(record.models)?.[modelRef] !== undefined
-  );
+  return asMutableRecord(record.models)?.[modelRef] !== undefined;
 }
 
 function resolveCurrentRuntimeIdForCanonicalModel(params: {
@@ -133,22 +129,6 @@ function legacyEntryExplicitNonDefaultRuntimeId(
   }
   return undefined;
 }
-
-export function agentIdFromAgentPath(agentPath: string): string | undefined {
-  for (const prefix of ["agents.entries.", "agents.list."]) {
-    if (agentPath.startsWith(prefix)) {
-      return agentPath.slice(prefix.length);
-    }
-  }
-  return undefined;
-}
-
-type PreRepairRuntimePin = {
-  runtimeId: string;
-  // Resolver source "model" covers agent model maps and provider catalog entries;
-  // only provider-owned policy needs an eager canonical policy write.
-  source: "model" | "provider" | "provider-model";
-};
 
 function modelIdMatchesProviderModelEntry(params: {
   entryId: unknown;
@@ -245,7 +225,7 @@ function preRepairLegacyModelPolicyExplicitNonDefaultRuntimePin(params: {
   cfg: OpenClawConfig;
   legacyModelRef?: string;
   agentId?: string;
-}): PreRepairRuntimePin | undefined {
+}) {
   if (!params.legacyModelRef || !isOpenAICodexModelRef(params.legacyModelRef)) {
     return undefined;
   }
@@ -271,10 +251,10 @@ function preRepairLegacyModelPolicyExplicitNonDefaultRuntimePin(params: {
     });
     const agentModelRuntimeId = agentModelMapExactRuntimeId({ ...params, ...parsed });
     if (providerModelRuntimeId === runtimeId && !agentModelRuntimeId) {
-      return { runtimeId, source: "provider-model" };
+      return { runtimeId, source: "provider-model" as const };
     }
   }
-  return { runtimeId, source: resolved.source ?? "model" };
+  return { runtimeId, source: resolved.source ?? ("model" as const) };
 }
 
 export function ensureCodexRuntimePolicy(params: {

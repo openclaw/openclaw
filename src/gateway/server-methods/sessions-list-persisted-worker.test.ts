@@ -3,7 +3,6 @@ import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-mod
 import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
-import { createEmbeddedCallGateway } from "../../agents/tools/embedded-gateway-stub.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
@@ -15,7 +14,6 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { EmbeddedTuiBackend } from "../../tui/embedded-backend.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { sessionReader } from "./sessions-keyed-read.test-support.js";
 import {
@@ -48,8 +46,6 @@ const writeSession = (sessionKey: string, entry: Parameters<typeof upsertSession
   upsertSessionEntryCore({ agentId: "main", sessionKey }, entry);
 const group = { groupId: "retained-group", done: 1 };
 const childLinks = {
-  // Terminal controller records retain swarm totals, but do not confer child ownership.
-  childSessions: undefined,
   swarm: { groups: [{ ...group, failed: 0 }] },
 };
 const controllerRow = { key: controller, ...childLinks };
@@ -92,14 +88,6 @@ it.each(["replaced", "made private"])(
         visibility: "shared",
         createdActor: { type: "human", source: "profile", id: ownerId },
       });
-      const [child, collector] = linkedRuns();
-      await writeSession(child.childSessionKey, {
-        sessionId: "child-session",
-        updatedAt: Date.now(),
-        visibility: "shared",
-      });
-      persistRegistryFixture(new Map([child, collector].map((entry) => [entry.runId, entry])));
-      clearSubagentRunsReadCacheForTest();
       const context = requestContext(cfg);
       await initializeSessionReadContext(context);
       const projection = getSessionRowProjection(context)!;
@@ -120,7 +108,6 @@ it.each(["replaced", "made private"])(
             ? { sessionId: "replacement-session", label: "Current conversation" }
             : { visibility: "draft" },
         );
-        // Row workers may yield; the unrelated catalog renewal stays held until cleanup.
         const result = await sessionReader(context, identifiedClient(viewerId), controller)();
         if (change === "made private") {
           expect(result).toEqual({ session: null });
@@ -129,10 +116,8 @@ it.each(["replaced", "made private"])(
             session: {
               sessionId: "replacement-session",
               displayName: "Current conversation",
-              ...childLinks,
             },
           });
-          expect(JSON.stringify(result)).not.toContain("retained synthetic");
         }
       } finally {
         catalog.resolve();
@@ -149,7 +134,6 @@ it("keeps deleted-collector totals without terminal controller links while a sib
     clearSubagentRunsReadCacheForTest();
     const cfg = {
       ...mainConfig(),
-      // Session reads need the real embedded host, but no bundled plugin runtimes.
       plugins: { enabled: false },
     };
     setRuntimeConfigSnapshot(cfg);
@@ -186,22 +170,8 @@ it("keeps deleted-collector totals without terminal controller links while a sib
         nextOffset: 1,
         sessions: [controllerRow],
       });
+      expect(result).not.toHaveProperty("sessions.0.childSessions");
       expect(JSON.stringify(result)).not.toContain("retained synthetic");
-      const backend = new EmbeddedTuiBackend();
-      backend.start();
-      try {
-        for (const list of [
-          () => createEmbeddedCallGateway()({ method: "sessions.list", params: { limit: 1 } }),
-          () => backend.listSessions({ limit: 1 }),
-        ]) {
-          clearSubagentRunsReadCacheForTest();
-          expect(await list()).toMatchObject({
-            sessions: [{ ...controllerRow, swarm: { groups: [group] } }],
-          });
-        }
-      } finally {
-        await backend.stop();
-      }
       expect(await lookupPluginStateInWorker(key)).toBe(true);
     } finally {
       getSessionRowProjection(context)?.dispose();

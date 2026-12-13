@@ -6,6 +6,8 @@ import type {
 import { admitStoreSearch } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   ensureMemoryIndexSchema,
+  readRepairedMemoryIndexSchema,
+  publishRepairedMemoryIndexSchema,
   loadSqliteVecExtensionFromPath,
   MEMORY_INDEX_FTS_TABLE,
   MEMORY_INDEX_PATHS_FTS_TABLE,
@@ -36,10 +38,15 @@ import {
   tableExists,
   withSqliteDatabaseWriteScope,
   type SqliteWorkerBackend,
+  type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
 import { hasMemorySessionTombstone } from "../memory-session-tombstones.js";
 import { publishMemoryDatabaseTables } from "./manager-db-kernel.js";
+import {
+  retirePublishedMemoryEmbeddingCacheRows,
+  type MemoryEmbeddingCacheRetireCursor,
+} from "./manager-embedding-cache-retire.js";
 import {
   clearMemoryEmbeddingCacheIdentities,
   countMemoryEmbeddingCache,
@@ -49,15 +56,21 @@ import {
 } from "./manager-embedding-cache.js";
 import {
   upgradeMemoryIndexProviderKey,
+  writeMemoryEmbeddingRefusal,
   writeMemoryIndexMetadata,
 } from "./manager-index-metadata.js";
 import { readMemoryIndex } from "./manager-index-read.js";
 import { bindPostgresMemoryPublication } from "./manager-publication-postgres.js";
+import {
+  readPublicationRows,
+  readStagedRows,
+  stagePublicationRows,
+  type StagedPublication,
+} from "./manager-publication-rows.js";
 import type {
   MemoryEmbeddingCacheEntry,
   MemoryEmbeddingCacheHeader,
   MemoryPublicationConnection,
-  MemoryPublicationFragment,
   MemoryPublicationOperations,
   MemoryPublicationResult,
 } from "./manager-publication-task.js";
@@ -89,7 +102,6 @@ type PublicationConnection =
       pragmas: MemoryShadowConnection["pragmas"];
     };
 
-// Schema admission restores the foreign-key policy captured from the agent owner.
 const agentConnectionPragmas = new WeakMap<DatabaseSync, MemoryShadowConnection["pragmas"]>();
 const loadedExtensions = new WeakMap<DatabaseSync, string>();
 const embeddingCacheSizes = new WeakMap<
@@ -166,13 +178,15 @@ async function openShadowBackend(
   }
 }
 
-/** Agent publication borrows its executor connection; only private shadows open their own. */
 export function bindSqliteWorkerBackend(
   input: MemoryPublicationConnection,
   context: {
     databasePath: string;
     database: EngineConnection;
-    admitSearchExtensions?: (definitions: Readonly<Record<string, SearchSchema>>) => void;
+    admitSearchExtensions?: (
+      definitions: Readonly<Record<string, SearchSchema>>,
+      options?: { rebuild: true },
+    ) => void;
     admit(stage: "transaction" | "commit"): void;
   },
 ) {
@@ -214,19 +228,15 @@ function createPublicationBackend(
       );
     }
   }
-  // Agent handles are admitted by the database owner; private shadows are checked once on open.
   if (!("kind" in input)) {
     assertMemoryShadowIdentity(databasePath, input.fileIdentity);
   }
-  // Each agent run binds its own backend; shadow runs use the private writer queue.
-  // Large sources stay in worker memory without per-fragment SQLite I/O.
   let staged:
-    | ({
-        fragments: MemoryPublicationFragment[];
-      } & (
-        | { kind: "source"; header: MemorySourceIndexHeader }
-        | { kind: "cache"; header: MemoryEmbeddingCacheHeader }
-      ))
+    | (StagedPublication &
+        (
+          | { kind: "source"; header: MemorySourceIndexHeader }
+          | { kind: "cache"; header: MemoryEmbeddingCacheHeader }
+        ))
     | undefined;
   const loadExtension = (extensionPath: string | undefined) => {
     if (extensionPath && extensionPath !== loadedExtensions.get(db)) {
@@ -268,7 +278,7 @@ function createPublicationBackend(
     }
   };
   const write = <T>(
-    run: () => T,
+    run: SynchronousSqliteCallback<T>,
     scopes = [MEMORY_INDEX_WRITE_SCOPE],
   ): MemoryPublicationResult<T> =>
     transact((hooks) =>
@@ -276,17 +286,17 @@ function createPublicationBackend(
         db,
         () => {
           hooks.onBegin();
-          // Index writes do not change session facts. DDL still invalidates all scopes.
           return withSqliteDatabaseWriteScope(db, scopes, run);
         },
         { withCommit: hooks.withCommit },
       ),
     );
-  const writeSingleStatement = <T>(statement: () => T): MemoryPublicationResult<T> => {
+  const writeSingleStatement = <T>(
+    statement: SynchronousSqliteCallback<T>,
+  ): MemoryPublicationResult<T> => {
     let committed = false;
     try {
       admit("transaction");
-      // Autocommit makes the statement the effect boundary.
       admit("commit");
       const value = withSqliteDatabaseWriteScope(db, [MEMORY_INDEX_WRITE_SCOPE], () =>
         runSqliteSingleStatementSync(db, statement),
@@ -306,7 +316,6 @@ function createPublicationBackend(
       return result;
     }
     const facts = readMemoryDatabaseFacts(db);
-    // DDL receipts carry the admitted SQL verbatim, including sqlite-vec's exact declaration.
     const schema = includeSearchSchema && getAdmittedSqliteSchemaFacts(db)!.tableSql;
     return {
       ...result,
@@ -341,7 +350,6 @@ function createPublicationBackend(
     run: (size: MemoryEmbeddingCacheSize) => MemoryEmbeddingCacheSize,
     recountBelow?: number,
   ): MemoryPublicationResult<boolean> => {
-    // Register the scope before write decides whether this connection tracks scoped receipts.
     const token = readSqliteDatabaseScopedWriteToken(db, MEMORY_EMBEDDING_CACHE_WRITE_SCOPE);
     const result = write(
       () => run(cacheSize(recountBelow, token)),
@@ -366,8 +374,6 @@ function createPublicationBackend(
       if (loadedPath && (!extensionPath || extensionPath === loadedPath)) {
         return;
       }
-      // Module resolution can yield; the executor awaits preparation before
-      // entering its synchronous operation and transaction admission.
       const loaded = await loadSqliteVecExtension({ db, extensionPath });
       if (!loaded.ok || !loaded.extensionPath) {
         throw new Error(loaded.error ?? "unknown sqlite-vec load error");
@@ -406,15 +412,25 @@ function createPublicationBackend(
         return readMemoryIndex(db, command).value;
       }
       if (command.type === "schema.admit") {
-        // Storage/STRICT migration must disable foreign keys before BEGIN.
-        db.exec("PRAGMA foreign_keys = OFF");
+        admit("transaction");
+        const schema = { ...command.input, db };
+        const writeToken = readSqliteDatabaseScopedWriteToken(db, MEMORY_INDEX_WRITE_SCOPE);
+        const repaired = readRepairedMemoryIndexSchema(schema, writeToken);
+        if (!repaired) {
+          db.exec("PRAGMA foreign_keys = OFF");
+        }
         try {
-          const result = write(() => {
-            stageOpenClawAgentDatabaseSchemaExtension(db);
-            return ensureMemoryIndexSchema({ ...command.input, db });
-          });
-          if (result.ok) {
+          const result = repaired
+            ? { ok: true as const, value: repaired, writeToken }
+            : write(() => {
+                stageOpenClawAgentDatabaseSchemaExtension(db);
+                return ensureMemoryIndexSchema(schema);
+              });
+          if (result.ok && !repaired) {
             admitSqliteSchema(db);
+            if (!schema.ftsEnabled || result.value.ftsAvailable) {
+              publishRepairedMemoryIndexSchema(schema, result.writeToken);
+            }
           }
           const published = withFacts(result, true);
           return published.ok && "kind" in input
@@ -432,7 +448,7 @@ function createPublicationBackend(
               }
             : published;
         } finally {
-          if (db.isOpen) {
+          if (!repaired && db.isOpen) {
             db.exec(`PRAGMA foreign_keys = ${input.pragmas.foreign_keys}`);
           }
         }
@@ -448,6 +464,11 @@ function createPublicationBackend(
       if (command.type === "index.writeMetadata") {
         return withFacts(writeSingleStatement(() => writeMemoryIndexMetadata(db, command.input)));
       }
+      if (command.type === "index.writeEmbeddingRefusal") {
+        return withFacts(
+          writeSingleStatement(() => writeMemoryEmbeddingRefusal(db, command.input)),
+        );
+      }
       if (command.type === "source.refresh") {
         return withFacts(
           write(() => {
@@ -462,8 +483,8 @@ function createPublicationBackend(
       if (command.type === "stage.start" || command.type === "cache.stage.start") {
         staged =
           command.type === "stage.start"
-            ? { ...command.input, kind: "source", fragments: [] }
-            : { ...command.input, kind: "cache", fragments: [] };
+            ? { ...command.input, kind: "source", rows: [], tail: [] }
+            : { ...command.input, kind: "cache", rows: [], tail: [] };
         return undefined;
       }
       if (command.type === "stage.discard") {
@@ -474,7 +495,7 @@ function createPublicationBackend(
         if (!staged) {
           throw new Error("Memory publication input was not started");
         }
-        staged.fragments.push(...command.input.fragments);
+        stagePublicationRows(staged, command.input.fragments);
         return undefined;
       }
       if (command.type === "cache.prune") {
@@ -491,6 +512,15 @@ function createPublicationBackend(
           recount ? maxEntries : undefined,
         );
         return result.ok ? { ...result, value: exceedsCap } : result;
+      }
+      if (command.type === "cache.retire") {
+        let next: MemoryEmbeddingCacheRetireCursor | null = null;
+        const result = writeCache((size) => {
+          const page = retirePublishedMemoryEmbeddingCacheRows(db, command.input);
+          next = page.next ?? null;
+          return { ...size, size: size.size - page.removed };
+        });
+        return result.ok ? { ...result, value: next } : result;
       }
       if (command.type === "cache.clear") {
         return writeCache((size) => ({
@@ -510,8 +540,8 @@ function createPublicationBackend(
             throw new Error("Memory cache input was not started");
           }
           header = staged.header;
-          const fragments = staged.fragments;
-          readEntries = () => readPublicationRows<MemoryEmbeddingCacheEntry>(fragments);
+          const stage = staged;
+          readEntries = () => readStagedRows<MemoryEmbeddingCacheEntry>(stage);
         }
         const outcome = writeCache((size) => {
           const eligible = new Map<string, boolean>();
@@ -646,8 +676,8 @@ function createPublicationBackend(
         if (staged?.kind !== "source") {
           throw new Error("Memory publication input was not started");
         }
-        header = staged.header;
-        rows = readPublicationRows<MemorySourceIndexRow>(staged.fragments);
+        header = { ...staged.header, verifiedFile: command.input.verifiedFile };
+        rows = readStagedRows<MemorySourceIndexRow>(staged);
       }
       let facts: ReturnType<typeof readMemoryDatabaseFacts> | undefined;
       const outcome = write(() => {
@@ -664,22 +694,4 @@ function createPublicationBackend(
       discard();
     },
   });
-}
-
-function* readPublicationRows<Row extends MemorySourceIndexRow | MemoryEmbeddingCacheEntry>(
-  fragments: Iterable<MemoryPublicationFragment>,
-): Generator<Row> {
-  // SAFETY: Only the paired source/cache producer writes these sealed records.
-  const parse = (parts: string[]) => JSON.parse(parts.join("")) as Row;
-  let parts: string[] = [];
-  for (const fragment of fragments) {
-    parts.push(fragment.json);
-    if (fragment.last) {
-      yield parse(parts);
-      parts = [];
-    }
-  }
-  if (parts.length) {
-    yield parse(parts);
-  }
 }

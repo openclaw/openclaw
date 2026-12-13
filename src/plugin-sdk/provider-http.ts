@@ -1,6 +1,3 @@
-// Shared provider-facing HTTP helpers. Keep generic transport utilities here so
-// capability SDKs do not depend on each other.
-
 import { resolveProviderHttpRequestConfig } from "../media-understanding/shared.js";
 
 type ProviderApiKeyRequest = {
@@ -11,7 +8,6 @@ type ProviderApiKeyRequest = {
   >[0]["store"];
 };
 
-/** Resolve current provider auth and the common Bearer-authenticated HTTP request policy. */
 export async function resolveProviderApiKeyHttpRequestConfig(
   params: Omit<Parameters<typeof resolveProviderHttpRequestConfig>[0], "transport"> & {
     provider: string;
@@ -46,7 +42,7 @@ export {
   inspectTlsCertificateError,
   type TlsCertificateErrorDetails,
   type TlsCertificateErrorKind,
-} from "@openclaw/ai/internal/shared";
+} from "../infra/tls-certificate-errors.js";
 export {
   assertOkOrThrowHttpError,
   assertOkOrThrowProviderError,
@@ -93,6 +89,7 @@ export {
   sanitizeConfiguredModelProviderRequest,
   waitProviderOperationPollInterval,
 } from "../media-understanding/shared.js";
+export { transcribeOpenAiCompatibleAudio } from "../media-understanding/openai-compatible-audio.js";
 export { postJsonResponse } from "../media-understanding/provider-json-post.js";
 export { openProviderWebSocket } from "../infra/net/provider-websocket.js";
 export {

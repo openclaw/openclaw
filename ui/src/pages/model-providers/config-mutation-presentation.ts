@@ -1,9 +1,18 @@
-import { action, affects, createMemo, createSignal, onSettled, refresh } from "solid-js";
+import {
+  action,
+  affects,
+  createMemo,
+  createOptimisticStore,
+  createSignal,
+  onSettled,
+  refresh,
+} from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelDefaultsSaveField } from "./config-mutation.ts";
 import type { ModelProvidersData } from "./load.ts";
+import { showProfileActionError } from "./profiles-view.tsx";
 
-export type ModelProviderMutationScope = {
+type ModelProviderMutationScope = {
   client: GatewayBrowserClient | null;
   connectionEpoch: number;
   agentId: string;
@@ -28,11 +37,21 @@ export function createModelProviderMutationPresentation(deps: {
   const configObject = createMemo(deps.readConfigObject);
   const presentation = createMemo(() => {
     const owner = scope();
+    const [saving, setSaving] = createOptimisticStore<Record<string, boolean>>({});
     const [defaultsSaving, setDefaultsSaving] = createSignal<{
       field: ModelDefaultsSaveField;
       retired: Promise<void>;
     } | null>(null);
-    return { owner, defaultsSaving, setDefaultsSaving };
+    const [defaultsSaved, setDefaultsSaved] = createSignal(false);
+    return {
+      owner,
+      defaultsSaving,
+      setDefaultsSaving,
+      defaultsSaved,
+      setDefaultsSaved,
+      saving,
+      setSaving,
+    };
   });
   const isCurrent = (view: ReturnType<typeof presentation>, retired: Promise<void>) =>
     deps.isCurrent(view.owner) && retired === lifetime.promise;
@@ -49,7 +68,6 @@ export function createModelProviderMutationPresentation(deps: {
   ) {
     if (isCurrent(view, retired)) {
       if (kind === "apiKey") {
-        // Credential verification determines the accepted auth facts.
         affects(authStatus);
       } else {
         affects(configObject);
@@ -57,57 +75,88 @@ export function createModelProviderMutationPresentation(deps: {
     }
     yield Promise.race([pending, retired]);
     if (isCurrent(view, retired)) {
-      // The existing mutation already reconciles the owner's snapshot.
       yield refresh(kind === "apiKey" ? authStatus : configObject);
     }
   });
 
-  async function run<T>(
-    kind: "apiKey" | ModelDefaultsSaveField,
-    operation: (onAdmitted: () => void) => Promise<T>,
-    reportError: (error: unknown) => void,
-  ): Promise<T | undefined> {
-    const view = presentation();
-    const retired = lifetime.promise;
-    const defaultsSave = kind === "apiKey" ? null : { field: kind, retired };
-    try {
-      const pending = operation(() => {
-        if (defaultsSave && isCurrent(view, retired)) {
-          // Publish the initiating field with admission, before the owner's busy frame.
-          view.setDefaultsSaving(defaultsSave);
-        }
+  const presentLogout = action(function* (
+    view: ReturnType<typeof presentation>,
+    cardId: string,
+    completion: Promise<void>,
+    retired: Promise<void>,
+  ) {
+    if (isCurrent(view, retired)) {
+      view.setSaving((saving) => {
+        saving[cardId] = true;
       });
-      // Let owner publication and any just-opened modal settle before joining.
+      affects(authStatus);
+    }
+    yield Promise.race([completion, retired]);
+    if (isCurrent(view, retired)) {
+      yield refresh(authStatus);
+    }
+  });
+
+  return {
+    async logoutStarted(receipt: { cardId: string; completion: Promise<void> }) {
+      const view = presentation();
+      const retired = lifetime.promise;
       await new Promise<void>((resolve) => {
         onSettled(resolve);
       });
-      await present(view, kind, pending, retired);
-      return await pending;
-    } catch (error) {
-      if (isCurrent(view, retired)) {
-        reportError(error);
+      try {
+        await presentLogout(view, receipt.cardId, receipt.completion, retired);
+      } catch (error) {
+        if (isCurrent(view, retired)) {
+          showProfileActionError(error);
+        }
       }
-      return undefined;
-    } finally {
-      if (defaultsSave && isCurrent(view, retired) && view.defaultsSaving() === defaultsSave) {
-        view.setDefaultsSaving(null);
-      }
-    }
-  }
-
-  return {
-    scope,
-    isCurrent: deps.isCurrent,
+    },
+    logoutSaving: () => presentation().saving,
     authStatus,
     configObject,
-    retirement: () => lifetime.promise,
     retire() {
       presentation().setDefaultsSaving(null);
       lifetime.resolve();
       lifetime = Promise.withResolvers<void>();
     },
-    run,
+    async run<T>(
+      kind: "apiKey" | ModelDefaultsSaveField,
+      operation: (onAdmitted: () => void) => Promise<T>,
+      reportError: (error: unknown) => void,
+    ): Promise<T | undefined> {
+      const view = presentation();
+      const retired = lifetime.promise;
+      const defaultsSave = kind === "apiKey" ? null : { field: kind, retired };
+      try {
+        const pending = operation(() => {
+          if (defaultsSave && isCurrent(view, retired)) {
+            view.setDefaultsSaving(defaultsSave);
+            view.setDefaultsSaved(false);
+          }
+        });
+        await new Promise<void>((resolve) => {
+          onSettled(resolve);
+        });
+        await present(view, kind, pending, retired);
+        const result = await pending;
+        if (defaultsSave && isCurrent(view, retired) && view.defaultsSaving() === defaultsSave) {
+          view.setDefaultsSaved(result === true);
+        }
+        return result;
+      } catch (error) {
+        if (isCurrent(view, retired)) {
+          reportError(error);
+        }
+        return undefined;
+      } finally {
+        if (defaultsSave && isCurrent(view, retired) && view.defaultsSaving() === defaultsSave) {
+          view.setDefaultsSaving(null);
+        }
+      }
+    },
     defaultsSaving: () => currentDefaultsSave() !== null,
     defaultsSavingField: () => currentDefaultsSave()?.field ?? null,
+    defaultsSaved: () => presentation().defaultsSaved(),
   };
 }

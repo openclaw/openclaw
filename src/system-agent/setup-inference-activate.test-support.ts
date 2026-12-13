@@ -1,4 +1,3 @@
-// Shared setup activation fixture; the test file owns lifecycle cleanup.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -335,8 +334,6 @@ export async function fixture(
       },
     });
   }
-  // Credential checks must use the same prepared provider as setup authentication.
-  // Otherwise the real resolver cold-loads unrelated bundled setup plugins.
   const resolveAuth = (input: Parameters<typeof resolveApiKeyForProviderCore>[0]) =>
     withPluginRuntimeGenerationScope(
       {
@@ -397,19 +394,18 @@ export async function fixture(
             ...codexRuntimeArtifactAuth,
           }
         : {}),
-      modelId: "gpt-5.4-mini",
+      modelId: params.model,
       modelApi: options.subscription ? "openai-chatgpt-responses" : "openai-responses",
     });
     return {
       payloads: [{ text: "OK" }],
       meta: {
         durationMs: 1,
-        executionTrace: { winnerProvider: "openai", winnerModel: "gpt-5.4-mini" },
+        executionTrace: { winnerProvider: "openai", winnerModel: params.model },
       },
     };
   };
   const run = vi.fn<typeof embeddedAgent.runEmbeddedAgent>(async (params) => reply(params));
-  // Every setup generation resolves the same provider used by login and the probe.
   vi.spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle").mockReturnValue(pluginRegistry);
   vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(run);
   const resolvePluginMetadataSnapshot = vi
@@ -449,6 +445,8 @@ export async function fixture(
       | "modelTarget"
       | "modelRef"
       | "automaticSetup"
+      | "requireUnconfiguredPrimary"
+      | "assertCurrent"
     > = {},
   ) =>
     metadata.run(() =>

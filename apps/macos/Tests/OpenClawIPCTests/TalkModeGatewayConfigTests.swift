@@ -3,6 +3,14 @@ import Testing
 @testable import OpenClaw
 
 struct TalkModeGatewayConfigTests {
+    @Test func `configured ElevenLabs key takes precedence over the environment`() {
+        let snapshot = Self.snapshot(talk: [
+            "resolved": ["provider": "elevenlabs", "config": ["apiKey": "configured-key"]],
+        ])
+
+        #expect(Self.parse(snapshot, envApiKey: "env-key").apiKey == "configured-key")
+    }
+
     @Test func `mlx provider does not inherit elevenlabs defaults`() {
         let snapshot = ConfigSnapshot(
             path: nil,
@@ -129,6 +137,7 @@ struct TalkModeGatewayConfigTests {
 
     @Test func `missing gateway config uses speech defaults without a realtime selection`() {
         let parsed = TalkModeGatewayConfigParser.parse(
+            defaultProvider: TalkModeRuntime.defaultTalkProvider,
             defaultModelIdFallback: "eleven_v3",
             defaultSilenceTimeoutMs: TalkDefaults.silenceTimeoutMs,
             envVoice: "",
@@ -142,7 +151,6 @@ struct TalkModeGatewayConfigTests {
         #expect(parsed.outputFormat == nil)
         #expect(parsed.referenceAudioPath == nil)
         #expect(parsed.referenceText == nil)
-        #expect(parsed.seamColorHex == nil)
         #expect(parsed.snapshot.realtime.provider == nil)
         #expect(parsed.snapshot.realtime.modelId == nil)
         #expect(parsed.snapshot.realtime.speakerVoice == nil)
@@ -207,7 +215,7 @@ struct TalkModeGatewayConfigTests {
             issues: nil)
     }
 
-    private static func parse(_ snapshot: ConfigSnapshot) -> TalkModeGatewayConfigState {
+    private static func parse(_ snapshot: ConfigSnapshot, envApiKey: String? = nil) -> TalkModeGatewayConfigState {
         TalkModeGatewayConfigParser.parse(
             snapshot: snapshot,
             defaultProvider: "elevenlabs",
@@ -215,6 +223,6 @@ struct TalkModeGatewayConfigTests {
             defaultSilenceTimeoutMs: TalkDefaults.silenceTimeoutMs,
             envVoice: nil,
             sagVoice: nil,
-            envApiKey: nil)
+            envApiKey: envApiKey)
     }
 }

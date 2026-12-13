@@ -97,6 +97,7 @@ suite.define(() => {
       { key: deletedSession, kind: "direct", label: "Session C", updatedAt: 1 },
     ]);
     const gateway = await installMockGateway(page, {
+      subscriptionInitialHistory: false,
       methodResponses: {
         "chat.history": historyCases,
         "chat.startup": historyCases,
@@ -160,8 +161,6 @@ suite.define(() => {
       .poll(() => page.locator(".chat-thinking").textContent())
       .toContain("Checked the persisted session trace.");
     await expect.poll(() => page.locator(".chat-tool-msg-summary").textContent()).toContain("Read");
-    // Prefetch may warm C without reloading either retained pane. Request capture is
-    // append-only, so checking history after the startup window covers the same interval.
     await expectRequestCountStable(gateway, "chat.startup", startupRequestsBeforePeerDelete);
     expect(await retainedHistoryRequests()).toHaveLength(historyRequestsBeforePeerDelete);
   });
@@ -183,7 +182,7 @@ suite.define(() => {
       timestamp: baseTs + index,
     }));
     const gateway = await installMockGateway(page, {
-      // A stays fixed while B's shared history/startup snapshot grows below.
+      subscriptionInitialHistory: false,
       historyMessages: currentSessionMessages,
       sessionTranscripts: {
         "agent:main:session-a": { messages: currentSessionMessages },
@@ -205,7 +204,6 @@ suite.define(() => {
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
     await page.getByText("Current session placeholder").waitFor(wait);
 
-    // Keyboard navigation intent warms the short snapshot before startup expands it.
     const sessionBLink = sessionLink(page, "agent:main:session-b");
     await sessionBLink.focus();
     await waitForRequests(gateway, "chat.history", 1, { sessionKey: "agent:main:session-b" });
@@ -285,6 +283,7 @@ suite.define(() => {
       {
         hasMore: true,
         nextOffset: 100,
+        olderCursor: "older-session-b",
         thinkingLevel: null,
         totalMessages: 140,
       },
@@ -295,7 +294,7 @@ suite.define(() => {
         "chat.history": {
           cases: [
             {
-              match: { offset: 100, sessionKey: "agent:main:session-b" },
+              match: { cursor: "older-session-b", sessionKey: "agent:main:session-b" },
               response: {
                 hasMore: false,
                 messages: olderMessages,
@@ -356,8 +355,6 @@ suite.define(() => {
       )
       .toBe(true);
     await waitForChatScrollIdle(page);
-    // Prepending preserves the visible anchor. A renewed upward gesture
-    // reaches the newly loaded start instead of teleporting the reader.
     await page.mouse.wheel(0, -1_000_000);
     await page.getByText(/^older retained message 1\n/).waitFor(wait);
 
@@ -399,8 +396,6 @@ suite.define(() => {
     });
 
     await sessionB.click();
-    // Returning preserves the reading position at the loaded-history start;
-    // the user can still use the normal jump-to-end control for message 140.
     await page.getByText(/^older retained message 1\n/).waitFor(wait);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 800);

@@ -1,4 +1,5 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../runtime-api.js";
 import { resolveDefaultMSTeamsAccountId } from "./accounts.js";
 import { createMSTeamsConversationStoreState } from "./conversation-store-state.js";
@@ -24,12 +25,6 @@ function stripTargetPrefix(raw: string): string {
     .trim();
 }
 
-/**
- * Resolve a target to a Graph-compatible conversation ID.
- * `user:<aadId>` targets are looked up in the conversation store to find the
- * actual `19:xxx@thread.*` chat ID that Graph API requires.
- * Conversation IDs and `teamId/channelId` pairs pass through unchanged.
- */
 export async function resolveGraphConversationId(
   to: string,
   options?: { accountId?: string | null; cfg?: OpenClawConfig },
@@ -80,11 +75,6 @@ export function resolveConversationPath(to: string): {
       teamId,
     };
   }
-  // Conversation IDs like 19:xxx@thread.tacv2 may represent either group chats
-  // or channel threads. Without a teamId/channelId pair (format "teamId/channelId")
-  // we route through /chats/{id} which works for group chats and 1:1 DMs.
-  // Channel operations that require /teams/{teamId}/channels/{channelId} paths
-  // must be called with the explicit teamId/channelId target format.
   return {
     kind: "chat",
     basePath: `/chats/${encodeURIComponent(cleaned)}`,
@@ -96,7 +86,6 @@ type MSTeamsMessageTarget = {
   accountId?: string | null;
   to: string;
   messageId: string;
-  /** Thread root of a channel reply; Graph addresses replies only beneath it. */
   threadRootId?: string;
 };
 
@@ -155,7 +144,6 @@ export async function pinMessageMSTeams(
 ): Promise<{ ok: true; pinnedMessageId?: string }> {
   const { token, conversationId, basePath } = await resolveGraphPinContext(params, "modify");
 
-  // Graph API expects message@odata.bind with the full message resource URI
   const body = {
     "message@odata.bind": `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(params.messageId)}`,
   };
@@ -172,7 +160,6 @@ export async function unpinMessageMSTeams(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   to: string;
-  /** The pinned-message resource ID returned by pin or list-pins (not the message ID). */
   pinnedMessageId: string;
 }): Promise<{ ok: true }> {
   const { token, basePath } = await resolveGraphPinContext(params, "modify");
@@ -211,8 +198,6 @@ type ReactMessageMSTeamsParams = MSTeamsMessageTarget & {
   reactionType: string;
 };
 
-// Graph reaction writes use beta and prefer delegated auth, falling back to
-// app-only auth when delegated credentials are unavailable.
 async function mutateMessageReaction(
   params: ReactMessageMSTeamsParams,
   operation: "setReaction" | "unsetReaction",
@@ -237,10 +222,6 @@ export function unreactMessageMSTeams(params: ReactMessageMSTeamsParams): Promis
   return mutateMessageReaction(params, "unsetReaction");
 }
 
-/**
- * List reactions on a message, grouped by type.
- * Uses Graph v1.0 (reactions are included in the message resource).
- */
 export async function listReactionsMSTeams(params: MSTeamsMessageTarget) {
   const { token, ...conv } = await resolveGraphMessageContext(params);
   const path = resolveMessagePath(conv, params);
@@ -264,8 +245,6 @@ export async function listReactionsMSTeams(params: MSTeamsMessageTarget) {
       grouped.set(type, { count: 0, users: [] });
     }
     const group = grouped.get(type)!;
-    // Count every reaction regardless of whether the user ID is present
-    // (deleted accounts, guests, or anonymous users may lack a user ID)
     group.count++;
     const user = reaction.user?.user;
     if (user?.id) {
@@ -278,7 +257,6 @@ export async function listReactionsMSTeams(params: MSTeamsMessageTarget) {
 
   const reactions: {
     reactionType: string;
-    /** Display name for the reaction (matches reactionType for known types). */
     name: string;
     emoji?: string;
     count: number;
@@ -317,11 +295,6 @@ function matchesSearchSender(message: GraphMessage, from: string | undefined): b
   );
 }
 
-/**
- * Search messages within one already-authorized chat or channel.
- * Graph does not support collection `$search` here, so filter bounded pages
- * locally without widening the read to the account's global message index.
- */
 export async function searchMessagesMSTeams(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -336,7 +309,7 @@ export async function searchMessagesMSTeams(params: {
   const top = Number.isFinite(rawLimit)
     ? Math.min(Math.max(Math.floor(rawLimit), 1), SEARCH_MAX_LIMIT)
     : SEARCH_DEFAULT_LIMIT;
-  const query = params.query.trim().toLowerCase();
+  const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const messages: Awaited<ReturnType<typeof getMessageMSTeams>>[] = [];
   let nextUrl: string | undefined;
   let truncated = false;
@@ -351,7 +324,10 @@ export async function searchMessagesMSTeams(params: {
 
     for (const message of response.value ?? []) {
       const searchText = normalizeSearchText(message);
-      if (searchText.toLowerCase().includes(query) && matchesSearchSender(message, params.from)) {
+      if (
+        normalizeLowercaseStringOrEmpty(searchText).normalize("NFC").includes(query) &&
+        matchesSearchSender(message, params.from)
+      ) {
         if (messages.length >= top) {
           return { messages, truncated: true };
         }

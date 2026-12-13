@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Copilot's OpenAI-compatible `/responses` endpoint can emit replay item IDs
-// that encode upstream connection state. Those IDs are rejected after the
-// connection changes, so sanitize them at the provider boundary before send.
-
 function looksLikeConnectionBoundId(id: string): boolean {
   if (id.length < 24) {
     return false;
@@ -31,7 +27,6 @@ function isValidReasoningReplayId(id: unknown): id is string {
 function dropReasoningItem(input: unknown[], index: number): void {
   input.splice(index, 1);
   const dependentMessage = asOptionalObjectRecord(input[index]);
-  // Assistant replay IDs are signed with preceding reasoning; keeping one after a drop is invalid.
   if (
     dependentMessage &&
     dependentMessage.type === "message" &&
@@ -46,7 +41,6 @@ function sanitizeCopilotReplayResponseIds(input: unknown): boolean {
     return false;
   }
   let rewrote = false;
-  // Walk backward because dropping reasoning splices input and must not skip adjacent items.
   for (let index = input.length - 1; index >= 0; index -= 1) {
     const item = asOptionalObjectRecord(input[index]);
     if (!item) {
@@ -54,7 +48,6 @@ function sanitizeCopilotReplayResponseIds(input: unknown): boolean {
     }
     const id = item.id;
     if (item.type === "reasoning") {
-      // Cold reasoning is removed earlier; normalize null status and never synthesize active IDs.
       if (item.status === null) {
         delete item.status;
         rewrote = true;

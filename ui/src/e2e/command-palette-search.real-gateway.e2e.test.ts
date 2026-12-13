@@ -22,9 +22,11 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
+import type { SessionsListResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { selectAllSidebarSessions } from "./sidebar-navigation.test-support.ts";
 
@@ -38,6 +40,9 @@ const targetKey = "agent:fifth:search-proof-12345678-0000-4000-8000-000000000001
 const targetLabel = "Per-session communication controls in UI";
 const targetMessage =
   "The copperfinch observatory uses cross-agent message routing beside the violet lantern.";
+const untitledKey = "agent:fifth:search-without-stored-title";
+const untitledFirstMessage = "Plan the observatory opening";
+const untitledMatch = "The starlamp arrives on Friday.";
 const scope = {
   includeGlobal: false,
   includeUnknown: false,
@@ -49,6 +54,7 @@ const scope = {
 };
 const captureEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 let instance: OpenClawTestInstance | undefined;
+let client: Awaited<ReturnType<typeof connectChatGateway>>;
 
 type RpcObservation = {
   method: string;
@@ -90,10 +96,14 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       updatedAt: now - 7 * 86_400_000,
       text: targetMessage,
     },
+    {
+      agentId: "fifth",
+      key: untitledKey,
+      label: undefined,
+      updatedAt: now - 8 * 86_400_000,
+      text: untitledFirstMessage,
+    },
   ];
-  // Prepare canonical SQLite entries and synchronously indexed message appends
-  // before the child starts, so its resident projection sees the complete corpus.
-  // The database owner retains one idle writer; finish each agent before switching.
   const fixturesByAgent = fixtures.toSorted(
     (left, right) => agentIds.indexOf(left.agentId) - agentIds.indexOf(right.agentId),
   );
@@ -135,19 +145,20 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
         {
           config,
           cwd: owner.state.workspaceDir,
-          messages: [
-            {
-              message: {
-                role: "user",
-                content: [{ type: "text", text: fixture.text }],
-                timestamp: fixture.updatedAt,
-              },
-              now: fixture.updatedAt,
+          messages: (fixture.key === untitledKey
+            ? [fixture.text, untitledMatch]
+            : [fixture.text]
+          ).map((text, index) => ({
+            message: {
+              role: "user",
+              content: [{ type: "text", text }],
+              timestamp: fixture.updatedAt + index,
             },
-          ],
+            now: fixture.updatedAt + index,
+          })),
         },
       );
-      expect(appended).toHaveLength(1);
+      expect(appended).toHaveLength(fixture.key === untitledKey ? 2 : 1);
     }
   }
 }
@@ -155,18 +166,22 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
 const suite = createControlUiE2eSuite({
   name: "Control UI command palette search with a real Gateway",
   startServerBeforeBrowser: true,
+  resources: {
+    async run(signal) {
+      expect.assert(instance);
+      client = await connectChatGateway(instance, signal);
+    },
+    async close() {
+      await client?.stopAndWait();
+    },
+  },
   async startServer() {
     const owner = await createOpenClawTestInstance({
       name: "command-palette-search",
-      // Normal startup publishes the real catalog used by the palette. The
-      // instance still isolates HOME/state and suppresses external transports.
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
     });
     instance = owner;
     const proxyEnv = captureEnv(["NO_PROXY", "no_proxy"]);
-    // Node's env-proxy fetch also applies to the parent readiness probe. Exempt
-    // only this fixture's claimed loopback port, keeping external proxy routing
-    // and existing exclusions intact in both the fork and its Gateway/CLI child.
     const noProxy = [
       process.env.NO_PROXY,
       process.env.no_proxy,
@@ -188,7 +203,6 @@ const suite = createControlUiE2eSuite({
           controlUi: { enabled: true },
         },
         cron: { enabled: false },
-        // Core search proof must not depend on external plugin catalog refreshes.
         plugins: { enabled: false },
         agents: {
           ownership: "explicit",
@@ -248,7 +262,6 @@ const suite = createControlUiE2eSuite({
       return await runQaGatewayFixture(
         async (): Promise<never> => {
           await writeFile(diagnostics, sanitized);
-          // Keep all safe probe receipts, not only the last near-deadline attempt.
           await writeFile(
             path.join(suite.artifactDir, "gateway-readiness.json"),
             JSON.stringify(
@@ -278,7 +291,6 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
       ) {
         return;
       }
-      // Never retain connect/auth frames or unrelated RPC payloads.
       if (
         ![
           "sessions.search",
@@ -347,8 +359,6 @@ suite.define(() => {
     let passed = false;
     const artifactDir = suite.artifactDir;
     try {
-      // Gateway readiness precedes background UI preparation. The JSON handoff
-      // deliberately fails fast, so await its document prerequisite here.
       const uiDocument = await waitForControlUiDocument({
         url: suite.server.baseUrl,
         timeoutMs: 60_000,
@@ -400,8 +410,6 @@ suite.define(() => {
             .toBe(true);
           await expect.poll(() => rpc.every((metric) => metric.elapsedMs !== undefined)).toBe(true);
 
-          // Bind proof to the actual served production entry, not a Vite source
-          // server or an unrelated operator Gateway with stale UI bytes.
           const scripts = await page
             .locator('script[type="module"][src]')
             .evaluateAll((elements) =>
@@ -442,7 +450,7 @@ suite.define(() => {
           await page.keyboard.press("ControlOrMeta+K");
           const palette = page.locator(".cmd-palette");
           const input = palette.getByRole("textbox", {
-            name: "Search or start a task…",
+            name: "Search…",
             exact: true,
           });
           const results = palette.locator(".cmd-palette__results");
@@ -473,14 +481,12 @@ suite.define(() => {
               .allTextContents();
             const traffic = rpc.slice(start);
             const searches = traffic.filter((entry) => entry.method === "sessions.search");
-            // The sidebar can fetch lineage concurrently; identify this query
-            // by its metadata-search intent, not by arrival time alone.
             const listRequests = traffic.filter((entry) => entry.method === "sessions.list");
-            const metadata = listRequests.filter((entry) => entry.params.search === query);
+            const queryLists = listRequests.filter((entry) => entry.params.search === query);
+            const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
+            const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
             queryCount++;
-            // Capture the settled state before assertions too, retaining useful
-            // before-fix evidence when run against the original regression.
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
             expect(searches).toHaveLength(1);
             const response = searches[0]!;
@@ -491,14 +497,18 @@ suite.define(() => {
             expect(response.archivedTranscriptsExcluded).toBe(0);
             expect(response.sessionKeys?.length).toBeLessThanOrEqual(25);
             expect(new Set(response.sessionKeys)).toEqual(new Set(response.resultKeys));
-            // The query owns one bounded metadata lookup. The scoped transcript
-            // request above cannot be limited by any background roster window.
             expect(metadata).toHaveLength(1);
+            expect(archived).toHaveLength(1);
+            expect(archived[0]!.params).toMatchObject({
+              search: query,
+              source: "command-palette",
+              archived: true,
+              searchTitlesOnly: true,
+            });
             const metadataResponse = metadata[0]!;
             const previous = metadataReceipts.get(query);
             const { ifRowsRevision: requestedRevision, ...metadataParams } =
               metadataResponse.params;
-            // Eviction may require a full read; reuse must name this query's last receipt.
             expect(["", ...(previous ? [`delta:${previous.revision}`] : [])]).toContain(
               requestedRevision,
             );
@@ -537,7 +547,9 @@ suite.define(() => {
               revision,
               keys: metadataKeys,
             });
-            expect(notices).toEqual(noMatches ? [expect.stringContaining("No results found")] : []);
+            expect(notices).toEqual(
+              noMatches ? [expect.stringContaining("No results match your search.")] : [],
+            );
             expect(
               await palette
                 .getByText(/Search notices|incomplete|unavailable|indexing older/i)
@@ -558,6 +570,11 @@ suite.define(() => {
           expect(partial.resultKeys).toEqual([targetKey]);
           await results.getByRole("option").filter({ hasText: targetLabel }).waitFor();
           expect(await results.textContent()).toContain(targetMessage);
+
+          const untitled = await search("starlamp", 1, "cold-transcript-title.png");
+          expect(untitled.resultKeys).toEqual([untitledKey]);
+          await results.getByRole("option").filter({ hasText: untitledFirstMessage }).waitFor();
+          expect(await results.textContent()).toContain(untitledMatch);
 
           const common = await search(commonQuery, 25, "01-common-limited-search.png");
           expect(common.truncated).toBe(true);
@@ -605,16 +622,12 @@ suite.define(() => {
 
           const upper = await search(uniqueQuery.toUpperCase(), 1, "03-case-insensitive-match.png");
           expect(upper.resultKeys).toEqual([targetKey]);
-          // The public FTS contract ANDs whitespace-separated words; this proves
-          // multiword narrowing without inventing quoted exact-phrase semantics.
           const phrase = await search("copperfinch violet lantern", 1, "04-multiword-match.png");
           expect(phrase.resultKeys).toEqual([targetKey]);
           const absent = await search("copperfinch absentconstellation", 0, "05-no-match.png");
           expect(absent.truncated).toBe(false);
           expect(await results.getByRole("option").count()).toBe(0);
-          await emptyState
-            .getByRole("heading", { name: "No results found", exact: true })
-            .waitFor();
+          await emptyState.getByText("No results match your search.", { exact: true }).waitFor();
 
           await search("copperfinch observatory", 1, "06-selected-search-result.png");
           await results.getByRole("option").filter({ hasText: targetLabel }).click();
@@ -634,7 +647,6 @@ suite.define(() => {
             pane.locator(".chat-thread"),
           ]);
 
-          // Category membership spans accessible owners, beyond the default Mine scope.
           await selectAllSidebarSessions(page);
           const otherKey = "agent:fifth:search-roster-4";
           await page
@@ -649,20 +661,8 @@ suite.define(() => {
               ),
             )
             .toBe(otherKey);
-          const call = async (method: string, params: Record<string, unknown>) => {
-            const rpcResult = await owner.cli([
-              "gateway",
-              "call",
-              method,
-              "--json",
-              "--params",
-              JSON.stringify(params),
-            ]);
-            expect(rpcResult.code, rpcResult.stderr).toBe(0);
-            return requireRecord(JSON.parse(rpcResult.stdout));
-          };
           for (const category of ["Research", null, "HOME ASSISTANT"]) {
-            await call("sessions.patch", { key: targetKey, category });
+            await client.request("sessions.patch", { key: targetKey, category });
             const groupRows = page.locator(
               `[data-session-section^="category:"] [data-session-key="${targetKey}"]`,
             );
@@ -674,7 +674,7 @@ suite.define(() => {
                 )
                 .waitFor({ state: "visible" });
             }
-            const inventory = await call("sessions.list", {
+            const inventory = await client.request<SessionsListResult>("sessions.list", {
               ...scope,
               search: targetLabel,
               includePeople: true,
@@ -710,7 +710,6 @@ suite.define(() => {
       passed = true;
     } finally {
       if (!passed) {
-        // CI retains console output; identify pending request ownership without query values.
         console.error(
           "[search-proof] pending RPC",
           JSON.stringify(

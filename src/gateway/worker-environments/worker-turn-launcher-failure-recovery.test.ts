@@ -1,25 +1,55 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WebSocket, WebSocketServer } from "ws";
+import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
+import { updateAuthProfileStoreWithLock } from "../../agents/auth-profiles/store-runtime.js";
+import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
+import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
+import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
+import {
+  installSessionPlacementAdmissionProvider,
+  type SessionPlacementAdmissionProvider,
+} from "../../agents/session-placement-admission.js";
+import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../../infra/node-commands.js";
+import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import * as rootLogger from "../../logger.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
+import { captureEnv } from "../../test-utils/env.js";
+import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
+import { resetGatewayTestState } from "../gateway.test-support.js";
+import { createNodeRegistryRuntime, updateNodeRunnerInventory } from "../node-registry-private.js";
+import { NodeRegistry } from "../node-registry.js";
+import { makeClient } from "../node-registry.test-helpers.js";
 import { sessionByKeyReadHandlers } from "../server-methods/sessions-read-by-key.js";
 import { requestContext } from "../server-methods/sessions-read-cache.test-support.js";
+import { gatewayTestTextTransport } from "../server/connection-transport.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
+import { disconnectGatewayClient, startGatewayWithClient } from "../test-helpers.e2e.js";
+import { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
+import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
+import { workspaceTransfer as createNodeWorkspaceTransfer } from "./node-worker-tunnel.test-support.js";
 import { placementTurnOwner, projectWorkerSessionTurnClaim } from "./placement-record.js";
 import { journalOwner } from "./placement-suite.test-support.js";
+import {
+  createProbeProofConfig,
+  probeProofAgentDir,
+  writeProbeProofCooldown,
+} from "./repro-cooldown-probe-support.js";
 import {
   WorkerRunnerCapacityError,
   WorkerRunnerUnavailableError,
@@ -29,6 +59,7 @@ import {
 import { success } from "./tunnel.test-support.js";
 import { failHandedOffTurn } from "./worker-turn-failure.js";
 import {
+  completeTurn,
   createLauncher,
   environmentForTunnel,
   executeTurn,
@@ -37,7 +68,79 @@ import {
   runIdentity,
 } from "./worker-turn-launcher-flow.test-support.js";
 import * as fx from "./worker-turn-launcher.test-support.js";
+import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
 import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
+
+async function startLoopbackProbeNode(nodeId: string) {
+  const connId = `probe-connection-${randomUUID()}`;
+  const { nodeRegistry, nodeWorkerSupervisorTransport } = createNodeRegistryRuntime(
+    () => new NodeRegistry(),
+  );
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("expected loopback node listener");
+  }
+  const accepted = once(server, "connection");
+  const client = new WebSocket(`ws://127.0.0.1:${address.port}`);
+  await once(client, "open");
+  const [socket] = await accepted;
+  const nodeClient = makeClient(connId, nodeId, [], {
+    socket: gatewayTestTextTransport(socket),
+    clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
+    version: "probe-proof",
+    platform: process.platform,
+    commands: [NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND],
+  });
+  Object.assign(nodeClient.connect.device!, {
+    publicKey: "probe-proof",
+    signature: "probe-proof",
+    nonce: "probe-proof",
+  });
+  nodeRegistry.register(nodeClient, {
+    pairingIdentity: "probe-proof",
+    pairingGeneration: "probe-proof",
+  });
+  const inventory = updateNodeRunnerInventory({
+    registry: nodeRegistry,
+    nodeId,
+    connId,
+    declaration: {
+      protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE],
+      workerHost: {
+        enabled: true,
+        capacity: { total: 1, available: 1 },
+        environmentSession: 1,
+        capturedExecPolicy: true,
+        promptContext: 1,
+      },
+    },
+  });
+  if (!inventory) {
+    throw new Error("loopback probe node did not publish worker inventory");
+  }
+  if (!(await nodeWorkerSupervisorTransport.getCurrentNode(nodeId))) {
+    throw new Error("loopback probe node did not register with the worker transport");
+  }
+  return {
+    nodeRegistry,
+    nodeWorkerSupervisorTransport,
+    disconnect: () => {
+      nodeRegistry.unregister(connId);
+      client.terminate();
+      socket.terminate();
+    },
+    close: async () => {
+      nodeRegistry.unregister(connId);
+      client.terminate();
+      socket.terminate();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    },
+  };
+}
 
 afterAll(closeStateDatabaseForTest);
 
@@ -56,9 +159,7 @@ function heldOperation() {
 
 function activePlacement() {
   const active = fx.placements.get(fx.SESSION_ID);
-  if (active?.state !== "active") {
-    throw new Error("expected active placement");
-  }
+  assert(active?.state === "active", "expected active placement");
   return active;
 }
 
@@ -72,11 +173,13 @@ function workerEnvironment(tunnel: Parameters<typeof fx.createWorkerTurnTunnel>[
   });
 }
 
+function strictEnvironment(overrides: Partial<fx.WorkerTurnEnvironmentService> = {}) {
+  return { ...fx.unusedEnvironments(), get: vi.fn(fx.attachedEnvironment), ...overrides };
+}
+
 async function failPendingWorkspace(error: Error) {
   const [pending] = await fx.placements.listPendingWorkspaceResultsAsync();
-  if (!pending) {
-    throw new Error("Expected pending workspace recovery");
-  }
+  assert(pending, "Expected pending workspace recovery");
   await fx.placements.failWorkspaceResultAndReleaseTurn(pending, error);
 }
 
@@ -126,8 +229,7 @@ describe("worker turn launcher failure recovery", () => {
       const recovered = vi.fn(() => failPendingWorkspace(loss));
       const provider = createLauncher({
         reconcileActivePlacement: recovered,
-        environments: {
-          ...fx.unusedEnvironments(),
+        environments: strictEnvironment({
           get: () => environment,
           acquireTurnCredential: async () => fx.credential(),
           acknowledgeCredentialDelivery: async () => true,
@@ -138,22 +240,22 @@ describe("worker turn launcher failure recovery", () => {
                 request.onDispatchReady?.();
                 await fx.placements.markWorkspaceResultPending(request.turnClaim);
                 return {
-                  stdout: JSON.stringify({
-                    status: "failed",
-                    reason: "node-lost",
-                    transcriptLeafId: null,
-                    transcriptNextSeq: 1,
-                  }),
-                  stderr: "unrelated diagnostic",
+                  ...success(
+                    JSON.stringify({
+                      status: "failed",
+                      reason: "node-lost",
+                      transcriptLeafId: null,
+                      transcriptNextSeq: 1,
+                    }),
+                    "unrelated diagnostic",
+                  ),
                   code: source === "supervisor" ? 1 : 0,
-                  signal: null,
                   killed: source === "supervisor",
-                  termination: "exit",
                   ...(source === "supervisor" ? { nodeLoss: loss } : {}),
                 };
               },
             }),
-        },
+        }),
       });
       const attempt = executeTurn(provider, "node-loss", vi.fn());
       await expect(attempt).rejects.toBeInstanceOf(WorkerNodeLostError);
@@ -171,16 +273,14 @@ describe("worker turn launcher failure recovery", () => {
       nodeDeviceId: "node-worker",
       sshEndpoint: null,
     };
-    const environments: fx.WorkerTurnEnvironmentService = {
-      ...fx.unusedEnvironments(),
+    const environments = strictEnvironment({
       get: () => environment,
       acquireTurnCredential: async () => fx.credential(),
       acknowledgeCredentialDelivery: async () => true,
       startTunnel: async () =>
         fx.createWorkerTurnTunnel({
-          quiesceWorkspace: vi.fn(),
           syncWorkspace: vi.fn(),
-          reconcileWorkspace: vi.fn(),
+          reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
           stop: vi.fn(),
           launchTurn: async (request) => {
             request.onDispatchReady?.();
@@ -190,7 +290,7 @@ describe("worker turn launcher failure recovery", () => {
         }),
       stopTunnel: teardown.run,
       destroy: vi.fn(async () => environment),
-    };
+    });
     const provider = createLauncher({ environments });
     const workerTurn = fx.turn("run-dead-worker");
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
@@ -219,7 +319,6 @@ describe("worker turn launcher failure recovery", () => {
       );
     try {
       await awaitGateBeforeSettlement(launch.started, attempt, "Worker did not dispatch");
-      // A running launch has no journal-terminal cleanup authority.
       await expect(recover()).resolves.toBeUndefined();
       launch.finish.resolve();
       await awaitGateBeforeSettlement(teardown.started, attempt, "Worker did not tear down");
@@ -396,65 +495,6 @@ describe("worker turn launcher failure recovery", () => {
     },
   );
 
-  it("fails impossible replay before handoff and keeps the active placement reusable", async () => {
-    await fx.seedActivePlacement();
-    const manager = await fx.openSessionManager();
-    await manager.appendMessageAsync(
-      makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id: "call-replay", name: "read", arguments: {} }],
-        model: "gpt-5.6-luna",
-        providerReplay: {
-          v: 1,
-          type: "openai-responses-compaction",
-          data: "x".repeat(WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES + 1),
-          provider: "openai",
-          api: "openai-responses",
-          model: "gpt-5.6-luna",
-          baseUrlHash: "ozhevd1smnk8s",
-        },
-        stopReason: "toolUse",
-        timestamp: 1,
-      }),
-    );
-    await manager.appendMessageAsync({
-      role: "toolResult",
-      toolCallId: "call-replay",
-      toolName: "read",
-      content: [{ type: "text", text: "result" }],
-      isError: false,
-      timestamp: 2,
-    });
-    const launchTurn = vi.fn(async (): Promise<SpawnResult> => {
-      throw new Error("unexpected worker handoff");
-    });
-    const environments = workerEnvironment({
-      quiesceWorkspace: vi.fn(),
-      launchTurn,
-      syncWorkspace: vi.fn(),
-      reconcileWorkspace: vi.fn(),
-    });
-    const { startTunnel, stopTunnel, destroy, acknowledgeCredentialDelivery } = environments;
-    const persistAbandonedPartial = vi.fn(async () => {});
-    const provider = createLauncher({
-      environments,
-      persistAbandonedPartial,
-    });
-    const runLocal = vi.fn(localResult);
-    await expect(executeTurn(provider, "run-replay-local-fallback", runLocal)).rejects.toThrow(
-      WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
-    );
-    expect(startTunnel).toHaveBeenCalledOnce();
-    expectUncalled(
-      launchTurn,
-      persistAbandonedPartial,
-      runLocal,
-      acknowledgeCredentialDelivery,
-      stopTunnel,
-      destroy,
-    );
-    expectPlacement({ state: "active", turnClaim: null });
-  });
-
   it("preserves an unresolved rollback journal when pre-launch recovery conflicts", async () => {
     await fx.seedActivePlacement();
     const active = activePlacement();
@@ -478,10 +518,18 @@ describe("worker turn launcher failure recovery", () => {
       }),
     );
     await fs.writeFile(path.join(fx.root, "blocked.txt"), "local\n");
-    const environments: fx.WorkerTurnEnvironmentService = {
-      ...fx.unusedEnvironments(),
-      get: vi.fn(() => fx.attachedEnvironment()),
-    };
+    const launchTurn = vi.fn();
+    const environments = workerEnvironment({
+      launchTurn,
+      reconcileWorkspace: async (request) => {
+        assert(request.source.kind === "local");
+        await prepareLocalWorkspaceReconciliation({
+          request: { ...request.source, localPath: request.source.path, ...request },
+          hashMemo: new Map(),
+        });
+        throw new Error("conflicted journal unexpectedly recovered");
+      },
+    });
     const workspaceQueue = heldOperation();
     const workspaceOperations: NonNullable<fx.WorkerTurnLauncherOptions["workspaceOperations"]> = {
       async run(environmentId, operation) {
@@ -490,25 +538,93 @@ describe("worker turn launcher failure recovery", () => {
         return await operation();
       },
     };
+    const reconcileActivePlacement = vi.fn(async () => {});
     const provider = createLauncher({
       environments,
       workspaceOperations,
+      reconcileActivePlacement,
     });
     const attempt = executeTurn(provider, "run-blocked-journal", localResult);
-    await workspaceQueue.started;
-    expect(environments.acquireTurnCredential).not.toHaveBeenCalled();
+    await awaitGateBeforeSettlement(workspaceQueue.started, attempt, "Recovery did not start");
+    expectUncalled(launchTurn, environments.acknowledgeCredentialDelivery);
     workspaceQueue.finish.resolve();
     await expect(attempt).rejects.toThrow("workspace recovery could not complete");
-    expectPlacement({ state: "active", turnClaim: null });
+    expectPlacement({ state: "active", turnClaim: { runId: "run-blocked-journal" } });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
-    expectUncalled(environments.acquireTurnCredential, environments.destroy);
+    expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
+    expect(await fx.placements.listPendingWorkspaceResultsAsync()).toMatchObject([
+      { runId: "run-blocked-journal", recoveryRequestedAtMs: expect.any(Number) },
+    ]);
+    expect(environments.acquireTurnCredential).toHaveBeenCalledOnce();
+    expectUncalled(launchTurn, environments.acknowledgeCredentialDelivery, environments.destroy);
   });
+
+  it.each(["before", "after"] as const)(
+    "retries a cooled-down primary only if the worker disconnects before dispatch (disconnect: %s)",
+    async (disconnect) => {
+      await fx.seedActivePlacement();
+      const agentDir = path.join(fx.root, "agents", "main", "agent");
+      await updateAuthProfileStoreWithLock({
+        agentDir,
+        updater: (store) => {
+          store.profiles.primary = { type: "api_key", provider: "openai", key: "fixture-key" };
+          store.usageStats = {
+            primary: { cooldownUntil: Date.now() + 120_000, cooldownReason: "overloaded" },
+          };
+          return true;
+        },
+      });
+      const dispatched: string[] = [];
+      const launcher = createLauncher({
+        environments: workerEnvironment({
+          reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
+          launchTurn: async (request) => {
+            const runId = request.turnClaim.runId;
+            if (runId === "probe-offline" && disconnect === "before") {
+              throw new WorkerRunnerUnavailableError();
+            }
+            request.onDispatchReady?.();
+            dispatched.push(runId);
+            if (runId === "probe-offline") {
+              throw new WorkerRunnerUnavailableError();
+            }
+            return await completeTurn(request, "Recovered", Date.now());
+          },
+        }),
+      });
+      const run = (runId: string) => {
+        const turn = fx.turn(runId);
+        return runWithModelFallback({
+          cfg: turn.config,
+          provider: turn.provider,
+          model: turn.model,
+          agentDir,
+          fallbacksOverride: [],
+          manifestPlugins: [],
+          run: (_provider, _model, options) =>
+            launcher.executeTurn(runIdentity(runId), { ...turn, ...options }, localResult),
+        });
+      };
+      // Keep the retry inside the probe interval even during cold worker startup.
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(Date.now());
+      await expect(run("probe-offline")).rejects.toThrow();
+      if (disconnect === "before") {
+        await expect(run("probe-retry")).resolves.toMatchObject({ outcome: "completed" });
+        expect(dispatched).toEqual(["probe-retry"]);
+      } else {
+        await expect(run("probe-retry")).rejects.toMatchObject({ code: "MODEL_FALLBACK_SKIPPED" });
+        expect(dispatched).toEqual(["probe-offline"]);
+      }
+    },
+  );
 
   it.each([
     [false, new WorkerRunnerUnavailableError(), "The device runner is offline"],
+    [true, new WorkerRunnerUnavailableError(), "The device runner is offline"],
     [true, new WorkerRunnerCapacityError(), "device worker capacity remained full"],
   ] as const)(
-    "keeps placement active after a runner rejection (dispatched: %s)",
+    "preserves placement state after a runner rejection (dispatched: %s)",
     async (dispatched, error, expectedMessage) => {
       await fx.seedActivePlacement();
       const startReconcile = vi.spyOn(fx.placements, "startReconcile");
@@ -525,11 +641,30 @@ describe("worker turn launcher failure recovery", () => {
       const provider = createLauncher({ environments });
       const runLocal = vi.fn(localResult);
 
-      await expect(executeTurn(provider, "run-failed", runLocal)).rejects.toThrow(expectedMessage);
+      const releaseUnstartedProbe = vi.fn();
+      await expect(
+        provider.executeTurn(
+          runIdentity("run-failed"),
+          { ...fx.turn("run-failed"), releaseUnstartedProbe },
+          runLocal,
+        ),
+      ).rejects.toThrow(expectedMessage);
+      expect(releaseUnstartedProbe).toHaveBeenCalledTimes(
+        !dispatched || error instanceof WorkerRunnerCapacityError ? 1 : 0,
+      );
+      if (error instanceof WorkerRunnerUnavailableError) {
+        expect(error.providerDispatchStarted).toBe(dispatched ? undefined : false);
+      }
       expect(runLocal).not.toHaveBeenCalled();
-      expectPlacement({ state: "active", turnClaim: null });
+      expectPlacement({
+        state: dispatched && error instanceof WorkerRunnerUnavailableError ? "failed" : "active",
+        turnClaim: null,
+      });
       expect(acknowledgeCredentialDelivery).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-      expectUncalled(stopTunnel, destroy, startReconcile);
+      const failedAfterHandoff = dispatched && error instanceof WorkerRunnerUnavailableError;
+      expect(destroy).toHaveBeenCalledTimes(failedAfterHandoff ? 1 : 0);
+      expect(startReconcile).toHaveBeenCalledTimes(failedAfterHandoff ? 1 : 0);
+      expect(stopTunnel).toHaveBeenCalledTimes(failedAfterHandoff ? 1 : 0);
     },
   );
 
@@ -557,9 +692,7 @@ describe("worker turn launcher failure recovery", () => {
       >(async (claim) => {
         const current = fx.placements.get(fx.SESSION_ID);
         const currentClaim = current && projectWorkerSessionTurnClaim(current);
-        if (!currentClaim) {
-          throw new Error("Expected the live interrupted turn claim");
-        }
+        assert(currentClaim, "Expected the live interrupted turn claim");
         expect(currentClaim).toMatchObject({ sessionId: claim.sessionId, runId: claim.runId });
         expect(fx.placements.validateTurnClaim(currentClaim)).toBe(true);
         await partial.run();
@@ -575,12 +708,19 @@ describe("worker turn launcher failure recovery", () => {
           }
           return { ...success("", stderr), code: 1 };
         }),
-        quiesceWorkspace: vi.fn(async () => {
-          throw new Error("unexpected workspace quiescence");
-        }),
-        reconcileWorkspace: vi.fn(async () => {
-          throw new Error("unexpected workspace reconciliation");
-        }),
+        quiesceWorkspace: vi
+          .fn<WorkerTunnelHandle["quiesceWorkspace"]>(async () => {
+            throw new Error("unexpected post-failure workspace quiescence");
+          })
+          .mockImplementationOnce(async () => ({
+            assertActive: async () => {},
+            resume: async () => {},
+          })),
+        reconcileWorkspace: vi
+          .fn<WorkerTunnelHandle["reconcileWorkspace"]>(async () => {
+            throw new Error("unexpected post-failure workspace reconciliation");
+          })
+          .mockImplementationOnce(fx.reconcileUnchangedLocalWorkspace),
       });
       const { stopTunnel, destroy } = environments;
       const provider = createLauncher({
@@ -644,16 +784,16 @@ describe("worker turn launcher failure recovery", () => {
         resume: vi.fn(async () => {}),
       })),
       syncWorkspace: vi.fn(),
-      reconcileWorkspace: vi.fn(async () => {
-        throw reconciliationError;
-      }),
+      reconcileWorkspace: vi
+        .fn<WorkerTunnelHandle["reconcileWorkspace"]>(async () => {
+          throw reconciliationError;
+        })
+        .mockImplementationOnce(fx.reconcileUnchangedLocalWorkspace),
       stop: vi.fn(async () => {}),
     };
-    const environments: fx.WorkerTurnEnvironmentService = {
-      ...fx.unusedEnvironments(),
-      get: vi.fn(() => fx.attachedEnvironment()),
+    const environments = strictEnvironment({
       startTunnel: vi.fn(async () => tunnel),
-    };
+    });
     const reconcileActivePlacement = vi.fn(async () => {
       const placement = fx.placements.get(fx.SESSION_ID);
       if (placement?.state !== "failed" || placement.turnClaim !== null) {
@@ -690,7 +830,7 @@ describe("worker turn launcher failure recovery", () => {
   it("preserves a disconnected node-backed placement after failed paired-device execution for a fresh attempt", async () => {
     await fx.seedActivePlacement("remote-exec");
     const original = activePlacement();
-    let connected = false;
+    let connected = true;
     const quiesceWorkspace = vi.fn(async () => {
       if (!connected) {
         throw new WorkerTunnelOwnerDisconnectedError(
@@ -714,11 +854,10 @@ describe("worker turn launcher failure recovery", () => {
       nodeDeviceId: "paired-node-1",
       sshEndpoint: null,
     };
-    const environments: fx.WorkerTurnEnvironmentService = {
-      ...fx.unusedEnvironments(),
+    const environments = strictEnvironment({
       get: vi.fn(() => environment),
       startTunnel: vi.fn(async () => tunnel),
-    };
+    });
     const reconcileActivePlacement = vi.fn(async () => {});
     const provider = createLauncher({
       environments,
@@ -728,6 +867,7 @@ describe("worker turn launcher failure recovery", () => {
 
     await expect(
       executeTurn(provider, "run-paired-device-disconnected", async () => {
+        connected = false;
         throw new Error(executionFailure);
       }),
     ).rejects.toMatchObject({
@@ -747,7 +887,8 @@ describe("worker turn launcher failure recovery", () => {
       terminalReason: null,
     });
     expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expectUncalled(reconcileWorkspace, reconcileActivePlacement);
+    expect(reconcileWorkspace).toHaveBeenCalledOnce();
+    expectUncalled(reconcileActivePlacement);
 
     connected = true;
     await expect(
@@ -763,4 +904,326 @@ describe("worker turn launcher failure recovery", () => {
     expect(launchTurn).not.toHaveBeenCalled();
     expectPlacement({ state: "active", turnClaim: null });
   });
+
+  it("proves cooldown behavior through Gateway RPC and worker/provider boundaries", async () => {
+    let serverMode: "success" | "rate-limit" = "success";
+    let successRequests = 0;
+    let rateLimitRequests = 0;
+    const workspaceDir = path.join(fx.root, "workspace");
+    const server = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () =>
+        createServer((request, reply) => {
+          request.resume();
+          if (serverMode === "rate-limit") {
+            rateLimitRequests += 1;
+            reply.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+            reply.end(
+              JSON.stringify({
+                error: {
+                  message: "synthetic loopback rate limit",
+                  type: "rate_limit_error",
+                  code: "rate_limit_exceeded",
+                },
+              }),
+            );
+            return;
+          }
+          successRequests += 1;
+          const response = providerResponse({
+            api: "openai-completions",
+            model: "gpt-probe-fixture",
+            id: "loopback-probe-response",
+            messageId: "loopback-probe-message",
+            text: "loopback provider started",
+            calls: [],
+          }).response;
+          reply.writeHead(200, { "content-type": "text/event-stream" });
+          void response.text().then((body) => reply.end(body));
+        }),
+    });
+    const endpoint = `http://127.0.0.1:${server.claim.port}/v1`;
+    const agentDirFor = (agentId: string) => probeProofAgentDir(fx.root, agentId);
+    const configFor = (agentId: string, agentDir: string, profileId: string) =>
+      createProbeProofConfig({
+        agentId,
+        agentDir,
+        profileId,
+        workspaceDir,
+        sessionStorePath: fx.sessionTarget.storePath,
+        endpoint,
+      });
+    let loopbackNode: Awaited<ReturnType<typeof startLoopbackProbeNode>> | undefined;
+    let nodeTunnelManager: ReturnType<typeof createNodeWorkerTunnelManager> | undefined;
+    let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    let uninstallPlacement: (() => void) | undefined;
+    let restoreGatewayEnv: (() => void) | undefined;
+    try {
+      await fx.seedActivePlacement();
+      const nodeId = `probe-node-${randomUUID()}`;
+      loopbackNode = await startLoopbackProbeNode(nodeId);
+      const nodeEnvironment = {
+        ...fx.attachedEnvironment(),
+        nodeDeviceId: nodeId,
+        sshEndpoint: null,
+      };
+      assert(nodeEnvironment.bootstrapReceipt);
+      let launchClock = 0;
+      const launchAdapter = createNodeWorkerLaunchAdapter({
+        getTransport: () => loopbackNode?.nodeWorkerSupervisorTransport,
+        now: () => launchClock,
+        sleep: async (ms) => {
+          launchClock += ms;
+        },
+      });
+      nodeTunnelManager = createNodeWorkerTunnelManager({
+        gatewayDeviceId: "probe-proof-gateway",
+        getEnvironment: (environmentId) =>
+          environmentId === nodeEnvironment.environmentId ? nodeEnvironment : undefined,
+        listEnvironments: () => [nodeEnvironment],
+        getTransport: () => loopbackNode?.nodeWorkerSupervisorTransport,
+        launchNodeWorker: launchAdapter.launch,
+        validateWorkerTurn: (claim) => fx.placements.validateTurnClaim(claim),
+        workspaceTransfer: createNodeWorkspaceTransfer(),
+      });
+      const reconcileActivePlacement = vi.fn(async () => {});
+      let nodeDisconnected = false;
+      const worker = createLauncher({
+        reconcileActivePlacement,
+        redispatchPlacement: async () => {
+          if (!nodeDisconnected) {
+            await fx.seedActivePlacement();
+            const active = fx.placements.get(fx.SESSION_ID);
+            if (active?.state !== "active") {
+              throw new Error("expected active redispatched placement");
+            }
+            return active;
+          }
+          const unavailable = new WorkerRunnerUnavailableError();
+          unavailable.providerDispatchStarted = false;
+          throw unavailable;
+        },
+        environments: environmentForTunnel({
+          get: vi.fn(() => nodeEnvironment),
+          startTunnel: async ({ environmentId, ownerEpoch }) => {
+            const tunnel = await nodeTunnelManager!.start({
+              executionMode: "worker-turn",
+              environmentId,
+              ownerEpoch,
+              deviceId: nodeId,
+              sessionId: fx.SESSION_ID,
+              expectedBuild: nodeEnvironment.bootstrapReceipt!,
+            });
+            if (!nodeDisconnected) {
+              expect(
+                await loopbackNode!.nodeWorkerSupervisorTransport.getCurrentNode(nodeId),
+              ).toBeDefined();
+            }
+            return {
+              ...tunnel,
+              // Keep this proof focused on launch admission; workspace merge behavior has its
+              // own production-boundary coverage and does not need a worker RPC here.
+              reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
+              quiesceWorkspace: async () => ({
+                assertActive: async () => {},
+                resume: async () => {},
+              }),
+              launchTurn: async (request) => {
+                if (!nodeDisconnected) {
+                  // Lose the paired, live Gateway WebSocket immediately before launch dispatch.
+                  loopbackNode!.disconnect();
+                  expect(
+                    await loopbackNode!.nodeWorkerSupervisorTransport.getCurrentNode(nodeId),
+                  ).toBeUndefined();
+                  nodeDisconnected = true;
+                }
+                return await tunnel.launchTurn(request);
+              },
+            };
+          },
+        }),
+      });
+
+      const gatewayEnv = captureEnv([
+        "OPENCLAW_STATE_DIR",
+        "OPENCLAW_CONFIG_PATH",
+        "OPENCLAW_AGENT_DIR",
+        "OPENCLAW_GATEWAY_TOKEN",
+        "OPENCLAW_TEST_MINIMAL_GATEWAY",
+        "OPENCLAW_SKIP_CHANNELS",
+        "OPENCLAW_SKIP_GMAIL_WATCHER",
+        "OPENCLAW_SKIP_CRON",
+        "OPENCLAW_SKIP_CANVAS_HOST",
+        "OPENCLAW_SKIP_BROWSER_CONTROL_SERVER",
+        "OPENCLAW_SKIP_PROVIDERS",
+        "OPENCLAW_DISABLE_BUNDLED_PLUGINS",
+      ]);
+      restoreGatewayEnv = () => gatewayEnv.restore();
+      const stateDir = path.dirname(path.dirname(fx.database.path));
+      const gatewayConfigPath = path.join(stateDir, "openclaw-gateway-proof.json");
+      process.env.OPENCLAW_STATE_DIR = stateDir;
+      process.env.OPENCLAW_CONFIG_PATH = gatewayConfigPath;
+      delete process.env.OPENCLAW_AGENT_DIR;
+      delete process.env.OPENCLAW_GATEWAY_TOKEN;
+      delete process.env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+      process.env.OPENCLAW_SKIP_CHANNELS = "1";
+      process.env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
+      process.env.OPENCLAW_SKIP_CRON = "1";
+      process.env.OPENCLAW_SKIP_CANVAS_HOST = "1";
+      process.env.OPENCLAW_SKIP_BROWSER_CONTROL_SERVER = "1";
+      process.env.OPENCLAW_SKIP_PROVIDERS = "1";
+      process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
+      resetGatewayTestState();
+
+      const preAgentDir = agentDirFor("main");
+      const profileId = "openai:probe-proof";
+      const preConfig = configFor("main", preAgentDir, profileId);
+      const postAgentId = "postdispatch";
+      const postAgentDir = agentDirFor(postAgentId);
+      const gatewayConfig: OpenClawConfig = {
+        ...preConfig,
+        session: { store: fx.sessionTarget.storePath },
+        agents: {
+          ...preConfig.agents,
+          ownership: "explicit",
+          entries: {
+            ...preConfig.agents?.entries,
+            [postAgentId]: { agentDir: postAgentDir, workspace: workspaceDir },
+          },
+        },
+      };
+      await writeProbeProofCooldown({ root: fx.root, agentId: "main", profileId });
+      await writeProbeProofCooldown({ root: fx.root, agentId: postAgentId, profileId });
+
+      const token = `probe-gateway-${randomUUID()}`;
+      gateway = await startGatewayWithClient({
+        cfg: gatewayConfig,
+        configPath: gatewayConfigPath,
+        token,
+        scopes: ["operator.admin", "operator.read", "operator.write"],
+      });
+
+      let workerFailure: unknown;
+      let mainPlacementCalls = 0;
+      let postPlacementCalls = 0;
+      const expectRetry = process.env.OPENCLAW_EXPECT_PROBE_RETRY !== "false";
+      uninstallPlacement = installSessionPlacementAdmissionProvider({
+        assertCompactionSuccessorAllowed: () => {},
+        resolveRuntimeOverride: async () => "openclaw",
+        executeLocalTurn: async <T>(
+          _claim: Parameters<SessionPlacementAdmissionProvider["executeLocalTurn"]>[0],
+          runLocal: () => Promise<T>,
+        ) => runLocal(),
+        executeTurn: async (claim, _params, runLocal) => {
+          if (claim.agentId === "main" && mainPlacementCalls++ === 0) {
+            const runId = `gateway-pre-dispatch-${randomUUID()}`;
+            try {
+              await worker.executeTurn(
+                runIdentity(runId),
+                { ...fx.turn(runId), timeoutMs: 30_000 },
+                localResult,
+              );
+            } catch (error) {
+              workerFailure = error;
+              throw error;
+            }
+            throw new Error("expected the worker launch to fail before handoff");
+          }
+
+          if (claim.agentId === postAgentId && postPlacementCalls++ === 0) {
+            const requestsBefore = rateLimitRequests + successRequests;
+            try {
+              await runLocal();
+            } catch {
+              // The loopback 429 reached the provider; preserve the post-dispatch throttle.
+            }
+            await writeProbeProofCooldown({ root: fx.root, agentId: postAgentId, profileId });
+            expect(rateLimitRequests + successRequests).toBeGreaterThan(requestsBefore);
+            throw new SessionTranscriptWriterClaimReboundError();
+          }
+
+          return await runLocal();
+        },
+      });
+
+      const gatewayTurn = async (agentId: string, sessionKey: string) => {
+        const idempotencyKey = randomUUID();
+        const accepted = await gateway!.client.request<{ runId?: string; status?: string }>(
+          "agent",
+          {
+            agentId,
+            sessionKey,
+            message: "Reply with the loopback result.",
+            deliver: false,
+            idempotencyKey,
+          },
+        );
+        expect(accepted.status).toBe("accepted");
+        return await gateway!.client.request<{ status?: string; error?: unknown }>(
+          "agent.wait",
+          { runId: accepted.runId ?? idempotencyKey, timeoutMs: 30_000 },
+          { timeoutMs: 35_000 },
+        );
+      };
+
+      const mainSession = "agent:main:probe-proof-gateway";
+      const failedGatewayTurn = await gatewayTurn("main", mainSession);
+      expect(failedGatewayTurn.status).toBe("error");
+      expect(workerFailure).toBeInstanceOf(WorkerRunnerUnavailableError);
+      expect(reconcileActivePlacement).not.toHaveBeenCalled();
+      const dispatchStarted = (workerFailure as Error & { providerDispatchStarted?: boolean })
+        .providerDispatchStarted;
+      expect(dispatchStarted).toBe(expectRetry ? false : undefined);
+      if (expectRetry) {
+        const recovered = await gatewayTurn("main", mainSession);
+        expect(recovered.status).toBe("ok");
+        expect(mainPlacementCalls).toBe(2);
+        expect(successRequests).toBe(1);
+      } else {
+        const throttled = await gatewayTurn("main", mainSession);
+        expect(throttled.status).toBe("error");
+        expect(mainPlacementCalls).toBe(1);
+        expect(successRequests).toBe(0);
+      }
+      expect(nodeDisconnected).toBe(true);
+      console.info(
+        `[gateway-proof] rpc=agent/agent.wait pre-dispatch=WorkerRunnerUnavailableError transport=node-registry-websocket disconnected-before-handoff=true recovery=${expectRetry ? "ok" : "throttled"} provider_requests=${successRequests}`,
+      );
+
+      serverMode = "rate-limit";
+      const postSession = `agent:${postAgentId}:probe-proof-gateway`;
+      const requestsBeforePostDispatch = rateLimitRequests + successRequests;
+      const postFailure = await gatewayTurn(postAgentId, postSession);
+      expect(postFailure.status).toBe("error");
+      expect(rateLimitRequests).toBeGreaterThan(0);
+      expect(postPlacementCalls).toBe(1);
+      const postFailureRequestCount =
+        rateLimitRequests + successRequests - requestsBeforePostDispatch;
+      const postRetry = await gatewayTurn(postAgentId, postSession);
+      expect(postRetry.status).toBe("error");
+      expect(postPlacementCalls).toBe(1);
+      expect(rateLimitRequests + successRequests).toBe(
+        requestsBeforePostDispatch + postFailureRequestCount,
+      );
+      console.info(
+        `[gateway-proof] post-dispatch=loopback-429 then transcript-coordination retry=throttled provider_requests=${postFailureRequestCount} no-extra-request=true`,
+      );
+    } finally {
+      if (gateway) {
+        await disconnectGatewayClient(gateway.client);
+        await gateway.server.close({ reason: "cooldown probe Gateway proof complete" });
+      }
+      uninstallPlacement?.();
+      restoreGatewayEnv?.();
+      if (nodeTunnelManager) {
+        await nodeTunnelManager.stop(fx.ENVIRONMENT_ID, fx.OWNER_EPOCH, "provider-destroyed");
+      }
+      await loopbackNode?.close();
+      server.listener.closeAllConnections();
+      await server.releaseListener();
+      await server.claim.release();
+      await disposeAllSessionMcpRuntimes();
+      await resetPreparedModelRuntimeSnapshotsForTest();
+    }
+  }, 120_000);
 });

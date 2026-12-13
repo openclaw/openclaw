@@ -1,11 +1,9 @@
-/** Durable provisioning/cutover identity; no session or runner imports. */
 import { z } from "zod";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { updateConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state.js";
 import type { DefaultProactiveJobReceipt } from "./proactive-job-receipt.types.js";
-import { cronStoreKey } from "./store/key.js";
 export type { DefaultProactiveJobReceipt } from "./proactive-job-receipt.types.js";
 
 export function isProactiveJobMigrationPending(
@@ -45,7 +43,7 @@ function defaultProactiveJobReceiptKey(
   storePath: string,
   agentId: string,
 ): `automation-default:${string}:${string}` {
-  return `automation-default:${cronStoreKey(storePath)}:${normalizeAgentId(agentId)}`;
+  return `automation-default:${storePath}:${normalizeAgentId(agentId)}`;
 }
 
 export function readDefaultProactiveJobReceiptInDatabase(
@@ -60,7 +58,6 @@ export function readDefaultProactiveJobReceiptInDatabase(
   return decodeDefaultProactiveJobReceipt(row ? JSON.parse(row.value_json) : undefined);
 }
 
-/** Doctor may adopt an existing job; keep this receipt even after the job is deleted. */
 export function recordDefaultProactiveJobInDatabase(
   db: EngineConnection,
   storePath: string,
@@ -92,7 +89,6 @@ export function recordDefaultProactiveJobInDatabase(
   }
 }
 
-/** Converted tasks share the agent's one cutover; recording identity does not alter job bytes. */
 export function recordConvertedProactiveJobInDatabase(
   db: EngineConnection,
   storePath: string,

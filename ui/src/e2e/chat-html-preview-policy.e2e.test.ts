@@ -27,7 +27,6 @@ suite.define(() => {
   it("rejects descendant requests before network I/O in strict, scripts, and mode transitions", async (test) => {
     const received: string[] = [];
     const forbidden = createDeferred<never>();
-    // Observe the rejection even if fixture startup fails before the first race.
     void forbidden.promise.catch(() => {});
     const receiver = createServer((request, response) => {
       received.push(request.url ?? "");
@@ -85,7 +84,7 @@ suite.define(() => {
               fulfillWithControlUiCsp(route, "Content-Security-Policy"),
             );
             await page.goto(suite.server.baseUrl + "chat");
-            await gateway.waitForRequest("chat.startup");
+            await gateway.waitForRequest("sessions.messages.subscribe");
             const preview = page.locator("openclaw-chat-html-preview");
             for (const [index, mode] of (["strict", "scripts", "strict"] as const).entries()) {
               const rejection = page.waitForEvent("pageerror", {

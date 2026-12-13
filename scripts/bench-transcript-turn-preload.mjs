@@ -16,13 +16,12 @@ if (output) {
     } finally {
       record({
         engine: "sqlite",
+        source: "native",
         threadId: workerThreads.threadId,
         sql,
       });
     }
   };
-  // Read-only routing handles are raw DatabaseSync objects. Count native
-  // executions too, instead of counting only the writer's EngineConnection.
   for (const [prototype, methods] of [
     [StatementSync.prototype, ["all", "get", "run", "iterate"]],
     [DatabaseSync.prototype, ["exec"]],
@@ -38,8 +37,6 @@ if (output) {
           const iterator = Reflect.apply(target, receiver, args);
           const next = iterator.next;
           let counted = false;
-          // Creating an iterator does not execute SQL. Count its first step only;
-          // completion timing and outcomes are outside this work-count observer.
           iterator.next = function (...nextArgs) {
             const step = () => Reflect.apply(next, this, nextArgs);
             if (counted) {
@@ -67,8 +64,6 @@ if (output) {
   };
   syncBuiltinESMExports();
   channel("openclaw.database.statement").subscribe((value) => {
-    if (value.engine !== "sqlite") {
-      record(value);
-    }
+    record({ ...value, source: "diagnostic" });
   });
 }

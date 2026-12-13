@@ -1,26 +1,36 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachInternalToolExecutionPreparer,
+  getInternalToolExecutionPreparer,
+} from "../../packages/agent-core/src/internal-hooks.js";
+import {
   bindAgentToolAvailability,
   finalizeAgentToolAvailability,
 } from "./agent-tool-availability.js";
-import { isSchedulerSystemTurn, resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
+import { isHostSystemTurn, resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import { expectOwnerGated } from "./agent-tools.turn-authority.test-support.js";
+import { fakeTool } from "./test-helpers/fake-tool.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { prepareCronToolArguments } from "./tools/cron-tool-canonicalize.js";
 
 function tool(name: string): AnyAgentTool {
   return {
-    name,
-    label: name,
-    description: `${name} tool`,
-    parameters: { type: "object", properties: {} },
+    ...fakeTool(name, `${name} tool`),
     execute: async () => ({ content: [], details: { ran: name } }),
-  } as unknown as AnyAgentTool;
+  };
 }
+
+const surfaceFor = (turnTools: AnyAgentTool[], sessionTools = turnTools, hostSystemTurn = true) =>
+  resolveTurnToolSurface({
+    turnTools,
+    sessionTools,
+    hostSystemTurn,
+    ownerOnlyDenied: new Set(["automations", "gateway"]),
+  });
 
 describe("resolveTurnToolSurface", () => {
   it("keeps a gated dependency non-callable for dependent affordances", () => {
-    // A spawn tool may enable result collection only while its reader is callable.
     let readerCallable: boolean | undefined;
     const reader = bindAgentToolAvailability(tool("agents_wait"), { prepare: () => {} });
     const spawn = bindAgentToolAvailability(tool("sessions_spawn"), {
@@ -41,22 +51,14 @@ describe("resolveTurnToolSurface", () => {
 });
 
 describe("resolveTurnToolSurface on a system turn", () => {
-  const surface = (
-    schedulerSystemTurn: boolean,
-    prepareArguments?: AnyAgentTool["prepareArguments"],
-  ) =>
-    resolveTurnToolSurface({
-      turnTools: [{ ...tool("automations"), prepareArguments }, tool("gateway")],
-      ownerOnlyDenied: new Set(["automations", "gateway"]),
-      schedulerSystemTurn,
-    });
+  const surface = (hostSystemTurn: boolean, prepareArguments?: AnyAgentTool["prepareArguments"]) =>
+    surfaceFor(
+      [{ ...tool("automations"), prepareArguments }, tool("gateway")],
+      undefined,
+      hostSystemTurn,
+    );
   const run = (tools: AnyAgentTool[], name: string, args: object) => {
-    const target = tools.find((entry) => entry.name === name);
-    const execute = target?.execute as (
-      id: string,
-      input: object,
-    ) => Promise<{ details?: unknown }>;
-    return execute(`call-${name}`, args);
+    return tools.find((entry) => entry.name === name)!.execute(`call-${name}`, args);
   };
 
   it.each([undefined, prepareCronToolArguments])(
@@ -74,7 +76,6 @@ describe("resolveTurnToolSurface on a system turn", () => {
         expect(result.details).toMatchObject({ gated: true });
       }
       await expectOwnerGated(tools, "gateway");
-      // Descendants never inherit the system turn's partial access.
       expect(exportedTools.map((entry) => entry.name)).toEqual([]);
       expect(callableTools.map((entry) => entry.name)).toEqual([]);
     },
@@ -92,12 +93,7 @@ describe("resolveTurnToolSurface on a system turn", () => {
   });
 
   it("keeps a completion handoff's requester denial over the scheduler reads", async () => {
-    const { tools } = resolveTurnToolSurface({
-      turnTools: [tool("gateway")],
-      sessionTools: [tool("automations"), tool("gateway")],
-      ownerOnlyDenied: new Set(["automations", "gateway"]),
-      schedulerSystemTurn: true,
-    });
+    const { tools } = surfaceFor([tool("gateway")], [tool("automations"), tool("gateway")]);
 
     const result = await run(tools, "automations", { action: "list" });
     expect(result.details).toMatchObject({ gated: true });
@@ -105,14 +101,10 @@ describe("resolveTurnToolSurface on a system turn", () => {
 
   it("runs scheduler reads on the turn-policy instance, not the session one", async () => {
     const turnInstance = tool("automations");
-    const { tools } = resolveTurnToolSurface({
-      turnTools: [turnInstance],
-      sessionTools: [
-        { ...tool("automations"), execute: async () => ({ content: [], details: { session: 1 } }) },
-      ] as AnyAgentTool[],
-      ownerOnlyDenied: new Set(["automations"]),
-      schedulerSystemTurn: true,
-    });
+    const { tools } = surfaceFor(
+      [turnInstance],
+      [{ ...tool("automations"), execute: async () => ({ content: [], details: { session: 1 } }) }],
+    );
 
     await expect(run(tools, "automations", { action: "runs" })).resolves.toMatchObject({
       details: { ran: "automations" },
@@ -121,18 +113,17 @@ describe("resolveTurnToolSurface on a system turn", () => {
 
   it.each([
     ["event", "internal_system", "cron", true],
-    // Scheduled runs can carry hook-mapped external content.
+    ["event", "internal_system", "cron_failure_repair", true],
+    ["event", "internal_system", "exec", true],
     ["cron", "internal_system", "cron", false],
     ["user", "internal_system", "cron", false],
     [undefined, "internal_system", "cron", false],
-    ["event", "internal_system", "exec", false],
     ["event", "inter_session", "cron", false],
   ] as const)(
-    "recognizes trigger=%s provenance=%s/%s as a scheduler turn: %s",
+    "recognizes trigger=%s provenance=%s/%s as a host system turn: %s",
     (trigger, kind, sourceTool, expected) => {
-      expect(isSchedulerSystemTurn({ trigger, inputProvenance: { kind, sourceTool } })).toBe(
-        expected,
-      );
+      const inputProvenance: { kind: string; sourceTool: string } = { kind, sourceTool };
+      expect(isHostSystemTurn({ trigger, inputProvenance })).toBe(expected);
     },
   );
 
@@ -143,4 +134,43 @@ describe("resolveTurnToolSurface on a system turn", () => {
     const result = await run(tools, "automations", { action: "get", jobId: "job-1" });
     expect(result.details).toMatchObject({ gated: true });
   });
+});
+
+it.each([
+  [
+    "a turn policy",
+    (wrapped: AnyAgentTool) =>
+      resolveTurnToolSurface({
+        turnTools: [],
+        sessionTools: [wrapped],
+        outsideTurnReason: (name) => `${name} refused`,
+        ownerOnlyDenied: new Set(),
+      }).tools[0]!,
+  ],
+])("never hands the source's preparer to a tool %s refuses", async (_label, refuse) => {
+  let ran = false;
+  const source = fakeTool("exec", "exec");
+  source.execute = async () => {
+    ran = true;
+    return { content: [{ type: "text", text: "ran" }], details: {} };
+  };
+  const wrapped = wrapToolWithBeforeToolCallHook(source);
+  expect(getInternalToolExecutionPreparer(wrapped)).toBeDefined();
+  const refused = refuse(wrapped);
+  expect(getInternalToolExecutionPreparer(refused)).toBeUndefined();
+  expect((await refused.execute("call", {})).details).toMatchObject({ gated: true });
+  expect(ran).toBe(false);
+});
+
+it("keeps the scoped-reads split off the source preparer", () => {
+  const source = fakeTool("automations", "automations");
+  attachInternalToolExecutionPreparer(source, async () => {
+    throw new Error("source preparer ran");
+  });
+  const [split] = resolveTurnToolSurface({
+    turnTools: [source],
+    ownerOnlyDenied: new Set(["automations"]),
+    hostSystemTurn: true,
+  }).tools;
+  expect(getInternalToolExecutionPreparer(split!)).toBeUndefined();
 });

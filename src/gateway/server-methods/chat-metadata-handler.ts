@@ -8,21 +8,22 @@ import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { readUserProfileAliasRevision } from "../../state/user-profile-events.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
-import { readOperatorRolePolicyRevision } from "../operator-role-policy.js";
+import { operatorSessionCap } from "../operator-role-policy.js";
 import { SESSION_READ_SCOPE } from "../operator-scopes.js";
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { hiddenSessionNotFound } from "../session-sharing-policy.js";
+import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
 import { readWorkerPlacementIdentity } from "../worker-environments/placement-projector.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { prepareChatMetadataSessionRead } from "./chat-metadata-session-read.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -30,7 +31,6 @@ import { preparePersonalModelAccountSelection } from "./users-model-account-acce
 import { prepareAuthenticatedProfile } from "./users-profile-access.js";
 import { assertValidParams } from "./validation.js";
 
-/** Resolve saved-session grants or capture a new draft's current human authority. */
 export async function resolveChatMetadataReadParams(
   options: GatewayRequestHandlerOptions,
   params: ChatMetadataParams,
@@ -40,25 +40,13 @@ export async function resolveChatMetadataReadParams(
   const cfg = context.getRuntimeConfig();
   draftAccountSelection?.assertCurrent();
   const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
-  // Session mutations are checked against the retained target before publication.
-  const roleRevision = readOperatorRolePolicyRevision();
-  const aliasRevision = readUserProfileAliasRevision();
-  const profileInput = client?.authenticatedUserProfile?.profileId;
-  const userInput = client?.authenticatedUserId;
-  const isRequestCurrent = () =>
-    !signal?.aborted &&
-    readOperatorRolePolicyRevision() === roleRevision &&
-    readUserProfileAliasRevision() === aliasRevision &&
-    client?.authenticatedUserProfile?.profileId === profileInput &&
-    client?.authenticatedUserId === userInput;
+  const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
-    if (!isRequestCurrent() || context.getRuntimeConfig() !== cfg) {
+    if (!isRequestCurrent()) {
       throw new PreparedModelRuntimePublicationSupersededError(
-        "Chat metadata access changed while preparing its metadata. Retry the request.",
+        "Chat metadata request ended. Start a new request to retry.",
       );
     }
-    requester.assertCurrent();
     draftAccountSelection?.assertCurrent();
   };
   if (params.sessionKey) {
@@ -67,12 +55,12 @@ export async function resolveChatMetadataReadParams(
       cfg,
       params.sessionKey,
       normalizeOptionalString(params.agentId),
+      "read",
     );
     if (!requested.ok) {
       respond(false, undefined, requested.error);
       return undefined;
     }
-    // Persisted session state owns account pins; a caller cannot replace them with a draft id.
     const requesterProfileId = requester.profileId;
     const read = await prepareChatMetadataSessionRead({
       cfg,
@@ -81,11 +69,18 @@ export async function resolveChatMetadataReadParams(
       assertRequestCurrent,
     });
     const session = read.selected;
+    let sharing: Awaited<ReturnType<typeof prepareSessionSharingRead>> | undefined;
+    const release = () => {
+      sharing?.release();
+      read.release();
+    };
     const isCurrent = () => isRequestCurrent() && read.isCurrent();
     const assertVisible = () => {
+      const currentConfig = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
       const visible = createSessionListEntryFilter({
         client,
-        cfg: (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)(),
+        cfg: currentConfig,
+        membership: sharing?.readCurrent(currentConfig).membership,
       });
       if (
         session.entry &&
@@ -95,6 +90,9 @@ export async function resolveChatMetadataReadParams(
       }
     };
     try {
+      if (operatorSessionCap(client, cfg) === "invited") {
+        sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId: requested.agentId });
+      }
       assertVisible();
       const sessionId = session.entry?.sessionId;
       const placement =
@@ -123,17 +121,21 @@ export async function resolveChatMetadataReadParams(
           assertRequestCurrent();
           read.assertCurrent();
         },
-        withCurrent: (consume) => read.withCurrent(consume),
+        withCurrent: (consume) =>
+          read.withCurrent(() => {
+            assertVisible();
+            return consume();
+          }),
         beforeRequest: () => {
           assertVisible();
           assertRequestCurrent();
           read.beforeRequest();
         },
-        release: read.release,
+        release,
         requesterProfileId,
       };
     } catch (error) {
-      read.release();
+      release();
       throw error;
     }
   }
@@ -218,6 +220,14 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
     }
   },
   (error, { respond }) => {
+    if (error instanceof ChatMetadataStartingError) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true, retryAfterMs: 0 }),
+      );
+      return;
+    }
     if (error instanceof SessionMutationAuthorizationChangedError) {
       respond(false, undefined, error.error);
       return;

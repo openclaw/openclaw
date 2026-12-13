@@ -1,4 +1,3 @@
-// Owns core preparation and sync/async orchestration for config validation.
 import {
   listChannelIdsForOwnershipMigration,
   listChannelIdsForOwnershipMigrationAsync,
@@ -48,7 +47,6 @@ export async function validateConfigObjectWithPluginsAsync(
   return validateConfigObjectWithPluginsAsyncInternal(raw, params, false);
 }
 
-/** Explicit validation prepares source facts without changing ordinary snapshot reads. */
 export async function validateConfigObjectWithStrictFactsAsync(
   raw: unknown,
   params: ValidateConfigWithPluginsAsyncParams,
@@ -66,17 +64,15 @@ async function validateConfigObjectWithPluginsAsyncInternal(
   if (!prepared.ok) {
     return prepared.result;
   }
-  if (validationParams.pluginValidation === "core-only") {
+  if (validationParams.pluginValidation === "core-only" && !prepareStrictValidation) {
     return finishConfigObjectWithPlugins(prepared, validationParams, true);
   }
-  // Raw-reference checks and parsed defaults must describe the same input after the await.
   const pending: PreparedConfigWithPlugins = {
     ok: true,
     migrated: cloneConfigWithResolutionFacts(prepared.migrated),
     parsedConfig: prepared.parsedConfig,
   };
   const validate = (metadata?: PreparedConfigValidationPluginMetadata) => {
-    // Defaults normalize paths in place; a suspended attempt must not alter the source facts.
     const parsedConfig = cloneConfigWithResolutionFacts(pending.parsedConfig);
     const strictConfig = prepareStrictValidation
       ? cloneConfigWithResolutionFacts(parsedConfig)
@@ -100,14 +96,13 @@ async function validateConfigObjectWithPluginsAsyncInternal(
     const strict = validatePreparedConfigWithPlugins(pending.migrated, strictConfig, {
       ...preparedParams,
       applyDefaults: false,
-      pluginValidation: "full",
+      pluginValidation: validationParams.pluginValidation === "core-only" ? "core-only" : "full",
       semanticValidation: "strict",
       installedPluginRecordIds: metadata?.installedPluginRecordIds,
     });
     return { ...result, strictIssues: strict.ok ? [] : strict.issues };
   };
   try {
-    // The rule owner requests metadata only at the first plugin-dependent decision.
     return validate();
   } catch (error) {
     if (!(error instanceof PluginMetadataRequired)) {
@@ -157,9 +152,6 @@ function prepareConfigObjectWithPlugins(
   if (!base.ok) {
     return { ok: false, result: { ok: false, issues: base.issues, warnings: [] } };
   }
-  // Validate before cloning so malformed deep values return schema errors. Zod
-  // retains nested z.unknown() references; isolate them before runtime path expansion
-  // and restore the non-enumerable roster projection that structuredClone omits.
   const parsedConfig = attachAgentListProjection(cloneConfigWithResolutionFacts(base.config));
   return { ok: true, migrated, parsedConfig };
 }

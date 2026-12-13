@@ -18,7 +18,6 @@ import {
 const PHYSICAL_INDEX = "idx_audit_events_kind_sequence";
 const INDEX = "idx_skill_workshop_collection_reviews_workspace_time";
 const INDEX_SQL = `CREATE INDEX ${INDEX} ON skill_workshop_collection_reviews(workspace_dir, create_time DESC, review_id DESC)`;
-// Published 2026.9.4 DDL for the retired table that carries the malformed index.
 const COLLECTION_REVIEWS_SQL = `CREATE TABLE skill_workshop_collection_reviews (
   review_id TEXT NOT NULL PRIMARY KEY,
   owner_agent_id TEXT NOT NULL,
@@ -106,7 +105,6 @@ function hasMalformedWorkshopIndex(filename) {
       if (error.message.includes("malformed database schema") && error.message.includes(INDEX)) {
         return true;
       }
-      // Candidate Doctor retires the table that carries the malformed index.
       if (error.message.includes("no such table: skill_workshop_collection_reviews")) {
         return false;
       }
@@ -129,7 +127,6 @@ function inspectMalformedState(filename) {
       typeof index.rootpage === "number" && index.rootpage > 0,
       "Malformed index must retain its physical b-tree",
     );
-    // Compare logical state, including the ledger, without mistaking WAL housekeeping for writes.
     const digest = createHash("sha256").update(JSON.stringify(catalog));
     for (const pragma of ["user_version", "schema_version", "application_id"]) {
       digest.update(JSON.stringify(database.prepare(`PRAGMA ${pragma}`).get()));
@@ -162,7 +159,6 @@ export function seedWorkshopIndex(stateDir, artifactRoot, stage) {
   try {
     if (stage === "candidate") {
       assert.deepEqual(retiredTables(database), [], "Candidate reseeding requires retired tables");
-      // Restore published-build state (e.g. from a backup) onto the retired candidate schema.
       database.exec(COLLECTION_REVIEWS_SQL);
     }
     database
@@ -356,7 +352,6 @@ function restorePhysicalBaselineFixture(stateDir, artifactRoot) {
   }
   const bytes = fs.readFileSync(seeded.healthyPath);
   assert.equal(sha256(bytes), seeded.healthySha256);
-  // Restore only this stopped synthetic fixture; this is not a product repair claim.
   fs.writeFileSync(filename, bytes);
   assert.equal(sha256(fs.readFileSync(filename)), seeded.healthySha256);
   const restored = inspectPhysicalState(filename);
@@ -402,7 +397,6 @@ function assertPhysicalDoctorRepair(stateDir, artifactRoot, observations, logPat
   const log = fs.readFileSync(logPath, "utf8");
   assert(log.includes(`Rebuilt corrupt shared-state SQLite indexes: ${PHYSICAL_INDEX}`));
   assert(log.includes(`Saved pre-repair SQLite backup: ${backupPath}`));
-  // ARTIFACT_ROOT is host-mounted and survives successful container disposal.
   const retainedPath = path.join(artifactRoot, "physical-candidate-damaged.sqlite");
   fs.copyFileSync(backupPath, retainedPath);
   fs.chmodSync(retainedPath, 0o600);
@@ -419,7 +413,6 @@ function assertPhysicalDoctorRepair(stateDir, artifactRoot, observations, logPat
       physicalIndexCorruptAtStart: true,
     },
   );
-  // The first explicit candidate Doctor after the update must not touch retired Workshop state.
   const legacy = readJson(path.join(artifactRoot, "workshop-legacy-seeded.json"));
   assert.equal(doctor.legacyExitCaptureError, undefined, "Candidate Doctor exit capture failed");
   assert.deepEqual(
@@ -458,9 +451,7 @@ function observeProcess() {
     if (root) {
       identity = installedIdentity(root);
     }
-  } catch {
-    // Missing identity rejects the evidence without changing the observed CLI.
-  }
+  } catch {}
   const legacyFixture = process.env.OPENCLAW_UPGRADE_SURVIVOR_WORKSHOP_LEGACY_FIXTURE;
   const doctorResultPath = process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH;
   let malformedAtStart;
@@ -499,9 +490,7 @@ function observeProcess() {
   const filename = path.join(observations, `workshop-process-${process.pid}.json`);
   try {
     writeJson(filename, evidence);
-  } catch {
-    // The exit observer can still persist the captured facts if artifact storage recovers.
-  }
+  } catch {}
   process.once("exit", (exitCode) => {
     let legacyExit;
     if (role === "doctor" && legacySeed) {
@@ -518,9 +507,7 @@ function observeProcess() {
     }
     try {
       writeJson(filename, { ...evidence, exitCode, ...legacyExit });
-    } catch {
-      // Missing exit evidence rejects qualification without changing the observed CLI exit.
-    }
+    } catch {}
   });
 }
 
@@ -673,7 +660,6 @@ export function assertWorkshopDoctorRepair(stateDir, artifactRoot, observations,
   });
   let legacy;
   if (stage === "candidate") {
-    // Doctor repairs the index before retiring the restored table; exports stay untouched.
     const seeded = readJson(path.join(artifactRoot, "workshop-legacy-seeded.json"));
     assert.equal(doctor.legacyExitCaptureError, undefined, "Candidate Doctor exit capture failed");
     legacy = assertWorkshopProposalsRetired(seeded, doctor.legacyAtExit);

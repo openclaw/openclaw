@@ -1,6 +1,7 @@
-import { confirm, select } from "@clack/prompts";
+import { confirm, select, type SelectOptions } from "@clack/prompts";
 import { styleSelectParams } from "../../packages/terminal-core/src/prompt-select-styled-params.js";
 import { stylePromptMessage } from "../../packages/terminal-core/src/prompt-style.js";
+import { withDoctorPrompt } from "../infra/doctor-progress.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveDoctorRepairMode, shouldAutoApproveDoctorFix } from "./doctor-repair-mode.js";
 import type { DoctorOptions } from "./doctor.types.js";
@@ -28,18 +29,17 @@ export function createDoctorPrompter(params: {
     if (!repairMode.canPrompt) {
       return p.initialValue ?? false;
     }
-    // Exit 130 (SIGINT convention) so the installer can distinguish
-    // user cancellation from normal doctor failures.
-    const answer = await confirm({
-      ...p,
-      signal: params.signal
-        ? p.signal
-          ? AbortSignal.any([p.signal, params.signal])
-          : params.signal
-        : p.signal,
-      message: stylePromptMessage(p.message),
-    });
-    // Maintenance interruption declines new consent without abandoning restoration.
+    const answer = await withDoctorPrompt(() =>
+      confirm({
+        ...p,
+        signal: params.signal
+          ? p.signal
+            ? AbortSignal.any([p.signal, params.signal])
+            : params.signal
+          : p.signal,
+        message: stylePromptMessage(p.message),
+      }),
+    );
     return params.signal?.aborted ? false : guardCancel(answer, params.runtime, 130);
   };
   const confirmDefault = async (p: DoctorConfirmParams) => {
@@ -78,7 +78,20 @@ export function createDoctorPrompter(params: {
       if (!repairMode.canPrompt || repairMode.shouldRepair) {
         return fallback;
       }
-      return guardCancel(await select(styleSelectParams(p)), params.runtime, 130) as T;
+      return guardCancel(
+        await withDoctorPrompt(() => select(styleSelectParams(p))),
+        params.runtime,
+        130,
+      ) as T;
+    },
+    selectRuntimeRepair: async <T>(p: SelectOptions<T>, fallback: T | undefined) => {
+      if (!repairMode.canPrompt || repairMode.updateInProgress || params.signal?.aborted) {
+        return fallback;
+      }
+      const answer = await withDoctorPrompt(() =>
+        select<T>(styleSelectParams({ ...p, signal: params.signal ?? p.signal })),
+      );
+      return params.signal?.aborted ? fallback : guardCancel(answer, params.runtime, 130);
     },
     shouldRepair: repairMode.shouldRepair,
     shouldForce: repairMode.shouldForce,

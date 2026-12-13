@@ -2,12 +2,11 @@ import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { formatUiError } from "../format-error.ts";
 import { isAgentDatabaseInspectionPendingError } from "../gateway-availability.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
-/** Keeps one acknowledged broad session observer alive for its connection generation. */
 export function createSessionEventSubscriptionOwner(params: {
   isCurrent: (scope: SessionConnectionScope) => boolean;
   onError: (scope: SessionConnectionScope, error: string | null) => void;
@@ -53,8 +52,6 @@ export function createSessionEventSubscriptionOwner(params: {
         if (!params.isCurrent(scope)) {
           return;
         }
-        // A connected transport can outlive an application acknowledgement.
-        // Only this idempotent observer turns its typed deadline into a retry.
         const failure =
           error instanceof GatewayProtocolRequestTimeoutError
             ? new GatewayRequestError({
@@ -71,7 +68,6 @@ export function createSessionEventSubscriptionOwner(params: {
         if (delayMs === null || !params.isCurrent(scope)) {
           return;
         }
-        // A retired connection must never revive an observer on its replacement.
         retryTimer = globalThis.setTimeout(() => {
           retryTimer = null;
           if (params.isCurrent(scope)) {
@@ -89,7 +85,6 @@ export function createSessionEventSubscriptionOwner(params: {
   };
 
   const reset = () => {
-    // The connection owner retires its scope before reset or disposal.
     confirmed = null;
     pending = null;
     clearRetry();

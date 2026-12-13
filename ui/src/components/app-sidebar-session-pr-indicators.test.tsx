@@ -1,6 +1,9 @@
 import { createMemo, For } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS } from "../../../src/gateway/control-ui-contract.js";
+import {
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+  CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS,
+} from "../../../src/gateway/control-ui-contract.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
@@ -8,10 +11,7 @@ import {
   createGatewayHarness as createPullRequestGateway,
   createHello,
 } from "../lib/session-pull-requests.test-support.ts";
-import {
-  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-  sessionPullRequestsForGateway,
-} from "../lib/session-pull-requests.ts";
+import { sessionPullRequestsForGateway } from "../lib/session-pull-requests.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { createTestSessionCapability } from "../lib/sessions/session-capability.test-support.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -208,7 +208,6 @@ it("keeps session-only viewers passive and shows only their own conversation's c
   await host.updateComplete;
   expect(summary(host, row)).toEqual({ numbers: [7], state: "open" });
   expect(host.indicators.count(row.key)).toBe(1);
-  // Another checkout row keeps its catalog summary hidden: no own read confirmed it.
   expect(summary(host, other, other.pullRequest)).toBeUndefined();
 
   harness.publish(row.key, { status: "unavailable", discardPrevious: true });

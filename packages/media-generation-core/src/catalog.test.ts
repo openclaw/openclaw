@@ -11,7 +11,7 @@ describe("media-generation catalog", () => {
         id: "example",
         label: "Example",
         defaultModel: " default-image ",
-        models: ["default-image", "alternate-image", "  ", "alternate-image"],
+        models: [" alternate-image ", "default-image", "alternate-image", "  "],
         capabilities,
       },
     });
@@ -29,7 +29,7 @@ describe("media-generation catalog", () => {
     ]);
   });
 
-  it("uses per-model capabilities and modes when provided", () => {
+  it("uses per-model labels, capabilities, and modes when provided", () => {
     type VideoCapabilities = {
       generate?: { maxVideos: number };
       imageToVideo?: { enabled: boolean; maxInputImages: number };
@@ -45,11 +45,13 @@ describe("media-generation catalog", () => {
       kind: "video_generation",
       provider: {
         id: "example",
+        label: "Example",
         defaultModel: "default-video",
         models: ["default-video", "image-video"],
         capabilities: providerCapabilities,
         catalogByModel: {
           "image-video": {
+            label: "Image Video",
             capabilities: alternateCapabilities,
             modes: ["imageToVideo"],
           },
@@ -61,14 +63,59 @@ describe("media-generation catalog", () => {
     expect(rows).toEqual([
       expect.objectContaining({
         model: "default-video",
+        label: "Example",
         capabilities: providerCapabilities,
         modes: ["generate"],
       }),
       expect.objectContaining({
         model: "image-video",
+        label: "Image Video",
         capabilities: alternateCapabilities,
         modes: ["imageToVideo"],
       }),
+    ]);
+  });
+
+  it("synthesizes per-model capabilities from capabilitiesByModel with catalogByModel precedence", () => {
+    type ImageCapabilities = {
+      generate: { maxCount: number; supportsSize?: boolean };
+      edit: { enabled: boolean; maxInputImages?: number };
+    };
+    const defaultCaps: ImageCapabilities = {
+      generate: { maxCount: 9, supportsSize: false },
+      edit: { enabled: true, maxInputImages: 1 },
+    };
+    const h3Caps: ImageCapabilities = {
+      generate: { maxCount: 10, supportsSize: true },
+      edit: { enabled: true, maxInputImages: 16 },
+    };
+    const catalogCaps: ImageCapabilities = {
+      generate: { maxCount: 4, supportsSize: true },
+      edit: { enabled: true, maxInputImages: 4 },
+    };
+
+    const rows = synthesizeMediaGenerationCatalogEntries({
+      kind: "image_generation",
+      provider: {
+        id: "minimax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image", "catalog-override"],
+        capabilities: defaultCaps,
+        capabilitiesByModel: {
+          "MiniMax-H3-Image": h3Caps,
+          "catalog-override": h3Caps,
+        },
+        catalogByModel: {
+          "catalog-override": { capabilities: catalogCaps },
+        },
+      },
+      modes: ["generate", "edit"],
+    });
+
+    expect(rows).toEqual([
+      expect.objectContaining({ model: "image-01", capabilities: defaultCaps }),
+      expect.objectContaining({ model: "MiniMax-H3-Image", capabilities: h3Caps }),
+      expect.objectContaining({ model: "catalog-override", capabilities: catalogCaps }),
     ]);
   });
 });

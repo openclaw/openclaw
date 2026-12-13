@@ -35,7 +35,6 @@ export async function queueConversationDeliveryForTest(
   await markDurableDeliveryQueued(completion, queueId, undefined, undefined, undefined, target);
 }
 
-// Inspect committed state without joining the writer deliberately held by these tests.
 export function readConversationDeliveryStateForTest(
   scope: delivery.ConversationDeliveryStoreScope,
   operationId: string,
@@ -88,3 +87,13 @@ export async function createConversationDeliveryTestStore(agentId = "main") {
     markSuppressed: vi.fn(delivery.markConversationDeliverySuppressed),
   };
 }
+
+export const createClickClackConversationConfig = () => ({
+  channels: {
+    clickclack: {
+      baseUrl: "https://clickclack.example",
+      workspace: "wsp_synthetic",
+      token: "synthetic-token",
+    },
+  },
+});

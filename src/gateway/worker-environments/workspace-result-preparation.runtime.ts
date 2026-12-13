@@ -13,6 +13,8 @@ import {
   parseWorkerWorkspaceManifest,
   serializeWorkerWorkspaceManifest,
   MAX_RECONCILIATION_TOTAL_BYTES,
+  UnsafeWorkspaceManifestPathError,
+  type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
 import { readWorkspaceTreeFile } from "./workspace-reconcile-fs.js";
@@ -20,6 +22,7 @@ import type { WorkerWorkspaceGitHistory } from "./workspace-result-inventory.js"
 import {
   requireWorkerResultStorageRef,
   STAGED_RESULT_MESSAGE,
+  WorkspaceStageCurrentPathError,
 } from "./workspace-result-inventory.js";
 
 const bufferView = (bytes: Uint8Array) =>
@@ -109,7 +112,6 @@ async function publicationStageSource(
     baseManifestRef: `sha256:${sha256(baseManifestRaw)}`,
     currentManifestRef: `sha256:${sha256(currentManifestRaw)}`,
     readVerifiedContent: async (entry: WorkerWorkspaceManifestEntry) => {
-      // Keep only metadata between passes; never retain the complete blob inventory.
       const content =
         inline.get(entry.path) ??
         (await readGitHubRepositoryPublicationBlob(stagingRoot, entry.path.slice("blobs/".length)));
@@ -142,24 +144,32 @@ export async function buildWorkspaceStageInput(
               });
             }),
         };
-  const compared = parseChangedWorkspaceResult(
-    parseWorkerWorkspaceManifest(
-      bufferView(source.baseManifestRaw).toString("utf8"),
-      source.baseManifestRef,
-      params.buildCacheInputs,
-    ),
-    parseWorkerWorkspaceManifest(
+  const base = parseWorkerWorkspaceManifest(
+    bufferView(source.baseManifestRaw).toString("utf8"),
+    source.baseManifestRef,
+    params.buildCacheInputs,
+  );
+  let current: WorkerWorkspaceManifest;
+  try {
+    current = parseWorkerWorkspaceManifest(
       bufferView(source.currentManifestRaw).toString("utf8"),
       source.currentManifestRef,
       params.buildCacheInputs,
-    ),
-  );
-  // Deletions are represented by the authenticated manifests and need no blob.
+    );
+  } catch (error) {
+    if (error instanceof UnsafeWorkspaceManifestPathError) {
+      throw new WorkspaceStageCurrentPathError(error.message, { cause: error });
+    }
+    throw error;
+  }
+  const compared = parseChangedWorkspaceResult(base, current);
   await writeWorkspaceGitInput({
     assertBeforeMutation,
     inputPath: params.inputPath,
     ref: stagedResultRef,
+    result: params.blobsOnly ? "blobs" : undefined,
     entries: compared.entries,
+    existingObjects: "publication" in params ? undefined : new Map(params.existingObjects),
     message: stagedResultMessage({ ...source, gitHistory: params.gitHistory }),
     parentCommit:
       params.parentCommit ??
@@ -178,6 +188,7 @@ export async function buildWorkspaceTreeInput(
   const source = params.source;
   await writeWorkspaceGitInput({
     ...params,
+    result: "tree",
     assertBeforeMutation,
     readVerifiedContent: async (entry) =>
       source.tree === undefined

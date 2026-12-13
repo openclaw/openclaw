@@ -13,18 +13,15 @@ import { joinPresentTextSegments } from "../shared/text/join-segments.js";
 
 const log = createSubsystemLogger("agents/plugin-turn-context");
 
-// Draining consumes durable injections. Retain them for retries of the same run.
 const PROMPT_BUILD_DRAIN_CACHE_MAX = 256;
 const promptBuildDrainCache = new Map<string, PluginNextTurnInjectionRecord[]>();
 
-/** Release at run termination so active retries retain cache headroom. */
 export function forgetPromptBuildDrainCacheForRun(runId: string | undefined): void {
   if (runId) {
     promptBuildDrainCache.delete(runId);
   }
 }
 
-/** Collect queued context before prepare and prompt-build hooks. */
 export async function resolvePluginTurnContext(params: {
   config: OpenClawConfig;
   prompt: string;
@@ -35,7 +32,11 @@ export async function resolvePluginTurnContext(params: {
         hasHooks: (hookName: "agent_turn_prepare") => boolean;
       })
     | null;
+  refreshContinuation?: boolean;
 }): Promise<PluginAgentTurnPrepareResult> {
+  if (params.refreshContinuation) {
+    return {};
+  }
   const runId = params.hookCtx.runId;
   const cachedInjections = runId ? promptBuildDrainCache.get(runId) : undefined;
   const queuedContext = cachedInjections

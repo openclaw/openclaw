@@ -1,6 +1,3 @@
-/**
- * Shared resolver for bundled plugin facade module paths and registry fallbacks.
- */
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -12,7 +9,7 @@ import { parsePluginCacheJson, readPluginCacheFile } from "../plugins/plugin-cac
 import {
   resolveBundledPluginPublicSurfacePath,
   resolveBundledPluginSourcePublicSurfacePath,
-  resolvePluginRootPublicSurfacePath,
+  resolvePluginRootPublicSurfaceLocation,
 } from "../plugins/public-surface-runtime.js";
 import type { PluginRecord } from "../plugins/registry-types.js";
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
@@ -23,7 +20,6 @@ export type BundledPluginPublicSurfaceParams = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Resolved facade module path plus the package/plugin root that bounds imports. */
 export type FacadeModuleLocationLike = {
   modulePath: string;
   boundaryRoot: string;
@@ -33,7 +29,6 @@ export type FacadeModuleLocationLike = {
 
 const RUNTIME_FACADE_MATCH_TIERS = ["id", "folder", "channel"] as const;
 
-/** An executing instance wins over metadata and bundled fallbacks, including a missing surface. */
 export function resolveRuntimeFacadeModuleLocation(
   params: BundledPluginPublicSurfaceParams,
 ): FacadeModuleLocationLike | null | undefined {
@@ -44,6 +39,22 @@ export function resolveRuntimeFacadeModuleLocation(
   if (!records) {
     return undefined;
   }
+  const owner = resolveRuntimeFacadeOwner(records, params.dirName);
+  if (!owner) {
+    return undefined;
+  }
+  const location = resolvePluginRootPublicSurfaceLocation({
+    pluginRoot: owner.rootDir!,
+    pluginId: owner.id,
+    artifactBasename: params.artifactBasename,
+  });
+  return location ? { ...location, pluginId: owner.id, origin: owner.origin } : null;
+}
+
+export function resolveRuntimeFacadeOwner(
+  records: readonly PluginRecord[],
+  dirName: string,
+): PluginRecord | undefined {
   let owner: PluginRecord | undefined;
   for (const tier of RUNTIME_FACADE_MATCH_TIERS) {
     for (const record of records) {
@@ -52,16 +63,16 @@ export function resolveRuntimeFacadeModuleLocation(
       }
       const matches =
         tier === "id"
-          ? record.id === params.dirName
+          ? record.id === dirName
           : tier === "folder"
-            ? path.basename(record.rootDir) === params.dirName
-            : record.channelIds.includes(params.dirName);
+            ? path.basename(record.rootDir) === dirName
+            : record.channelIds.includes(dirName);
       if (!matches) {
         continue;
       }
       if (owner) {
         throw new Error(
-          `Plugin public surface ${params.dirName} has ambiguous runtime ownership; use its plugin id.`,
+          `Plugin public surface ${dirName} has ambiguous runtime ownership; use its plugin id.`,
         );
       }
       owner = record;
@@ -70,17 +81,7 @@ export function resolveRuntimeFacadeModuleLocation(
       break;
     }
   }
-  if (!owner) {
-    return undefined;
-  }
-  const modulePath = resolvePluginRootPublicSurfacePath({
-    pluginRoot: owner.rootDir!,
-    pluginId: owner.id,
-    artifactBasename: params.artifactBasename,
-  });
-  return modulePath
-    ? { modulePath, boundaryRoot: owner.rootDir!, pluginId: owner.id, origin: owner.origin }
-    : null;
+  return owner;
 }
 
 type FacadeRegistryRecordLike = {
@@ -90,7 +91,6 @@ type FacadeRegistryRecordLike = {
   channels: readonly string[];
 };
 
-/** Minimal manifest shape shared by facade identity tracking and activation checks. */
 export type FacadePluginManifestLike = Pick<
   PluginManifestRecord,
   "id" | "origin" | "enabledByDefault" | "enabledByDefaultOnPlatforms" | "rootDir" | "channels"
@@ -128,7 +128,6 @@ function readBundledPluginManifestRecordFromDir(rootDir: string): FacadePluginMa
   }
 }
 
-/** Resolve bundled facade metadata without importing activation or registry runtime. */
 export function resolveBundledMetadataManifestRecord(
   params: BundledPluginPublicSurfaceParams & {
     location: FacadeModuleLocationLike | null;
@@ -155,7 +154,6 @@ export function resolveBundledMetadataManifestRecord(
     : null;
 }
 
-/** Builds the cache key for one facade lookup under the current bundled-plugin mode. */
 export function createFacadeResolutionKey(
   params: BundledPluginPublicSurfaceParams & { bundledPluginsDir?: string | null },
 ): string {
@@ -165,7 +163,6 @@ export function createFacadeResolutionKey(
   }::${disabledKey}`;
 }
 
-/** Chooses the boundary root that should constrain a resolved facade module. */
 export function resolveFacadeBoundaryRoot(params: {
   modulePath: string;
   bundledPluginsDir?: string | null;
@@ -180,7 +177,6 @@ export function resolveFacadeBoundaryRoot(params: {
     : params.packageRoot;
 }
 
-/** Resolves a bundled facade from source in dev and built artifacts in dist installs. */
 export function resolveBundledFacadeModuleLocation(
   params: BundledPluginPublicSurfaceParams & {
     currentModulePath: string;
@@ -233,7 +229,6 @@ export function resolveBundledFacadeModuleLocation(
     : null;
 }
 
-/** Resolves a facade path from manifest registry records using id, folder, then channel matches. */
 export function resolveRegistryPluginModuleLocationFromRecords(params: {
   registry: readonly FacadeRegistryRecordLike[];
   dirName: string;
@@ -247,15 +242,14 @@ export function resolveRegistryPluginModuleLocationFromRecords(params: {
   for (const matchFn of tiers) {
     for (const record of params.registry.filter(matchFn)) {
       const rootDir = path.resolve(record.rootDir);
-      const modulePath = resolvePluginRootPublicSurfacePath({
+      const location = resolvePluginRootPublicSurfaceLocation({
         pluginRoot: rootDir,
         pluginId: record.id,
         artifactBasename: params.artifactBasename,
       });
-      if (modulePath) {
+      if (location) {
         return {
-          modulePath,
-          boundaryRoot: rootDir,
+          ...location,
           ...(record.origin ? { origin: record.origin } : {}),
         };
       }

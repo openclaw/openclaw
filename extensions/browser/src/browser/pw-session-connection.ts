@@ -1,9 +1,11 @@
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { cdpNetworkLogs } from "./cdp-network-log.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import {
   assertCdpEndpointAllowed,
@@ -15,6 +17,7 @@ import {
   type CdpEndpointPin,
 } from "./cdp.helpers.js";
 import { getChromeWebSocketEndpoint } from "./chrome.js";
+import { isExtensionRelayCdpUrl } from "./config.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { BrowserTabNotFoundError } from "./errors.js";
@@ -38,10 +41,11 @@ import {
   type ContextState,
   type PlaywrightConnectionRetirement,
 } from "./pw-session-contracts.js";
+import { prepareMeetPlaybackObservation } from "./pw-session-meet-playback.js";
 import {
   isConnectionScopedTargetId,
   markConnectionScopedBrowser,
-  pageTargetInfo,
+  pageTargetId,
 } from "./pw-session-page-target.js";
 import {
   bindRoleRefsTarget,
@@ -173,7 +177,6 @@ function takeCachedPlaywrightBrowserConnection(cdpUrl: string): ConnectedBrowser
   return cur;
 }
 
-/** Raised when a page target has been quarantined after policy denial. */
 class BlockedBrowserTargetError extends Error {
   constructor() {
     super("Browser target is unavailable after SSRF policy blocked its navigation.");
@@ -188,7 +191,12 @@ async function closeTrackedPlaywrightConnection(connection: ConnectedBrowser): P
   }
   const closing = connection.browser.close();
   closeConnectionPromises.set(connection, closing);
-  return await closing;
+  try {
+    return await closing;
+  } catch (error) {
+    materializeErrorStack(error);
+    throw error;
+  }
 }
 
 async function withPlaywrightCloseTimeout(task: Promise<void>): Promise<void> {
@@ -202,7 +210,6 @@ async function withPlaywrightCloseTimeout(task: Promise<void>): Promise<void> {
   );
 }
 
-/** Capture and retire only the adapter handles currently owned by one lifecycle transition. */
 export function retirePlaywrightBrowserConnectionExact(opts: {
   cdpUrl: string;
 }): PlaywrightConnectionRetirement {
@@ -244,7 +251,6 @@ export function retirePlaywrightBrowserConnectionExact(opts: {
     },
     refresh: capture,
     close: async () => {
-      // Failed disconnects are visible to the caller; a process restart is the recovery path.
       await withPlaywrightCloseTimeout(
         Promise.allSettled(closing).then((results) => {
           const failed = results.find((result) => result.status === "rejected");
@@ -271,7 +277,6 @@ export function evictStalePlaywrightBrowserConnection(
   }
 }
 
-/** Close a captured ephemeral browser without retiring a same-URL successor. */
 export async function closeConnectionScopedPageBrowser(
   cdpUrl: string,
   browser: Browser,
@@ -286,8 +291,6 @@ export async function closeConnectionScopedPageBrowser(
     }
     return;
   }
-  // The obsolete handle is already disconnected or owned by its retirement.
-  // Never look up and close the current adapter by endpoint alone here.
   if (browser.isConnected()) {
     await withPlaywrightCloseTimeout(browser.close());
   }
@@ -334,7 +337,7 @@ function observeBrowser(browser: Browser) {
 
 export async function connectBrowser(
   cdpUrl: string,
-  ssrfPolicy?: SsrFPolicy,
+  cdpPolicy: SsrFPolicy,
   relayReference?: RelayOperationReference,
   engine?: BrowserEngineId,
 ): Promise<ConnectedBrowser> {
@@ -355,9 +358,7 @@ export async function connectBrowser(
     }
     return cached;
   }
-  // Run SSRF policy check only on cache miss so transient DNS failures
-  // do not break active sessions that already hold a live CDP connection.
-  const configuredPin = await assertCdpEndpointAllowed(normalized, ssrfPolicy);
+  const configuredPin = await assertCdpEndpointAllowed(normalized, cdpPolicy);
   const connectedDuringPolicyCheck = cachedByCdpUrl.get(normalized);
   if (connectedDuringPolicyCheck) {
     return connectedDuringPolicyCheck;
@@ -375,7 +376,7 @@ export async function connectBrowser(
         let endpointDiscoveryError: unknown;
         const resolvedEndpoint = relay
           ? null
-          : await getChromeWebSocketEndpoint(normalized, timeout, ssrfPolicy).catch(
+          : await getChromeWebSocketEndpoint(normalized, timeout, cdpPolicy).catch(
               (err: unknown) => {
                 endpointDiscoveryError = err;
                 return null;
@@ -385,8 +386,6 @@ export async function connectBrowser(
         const configuredIsWebSocket = isWebSocketUrl(normalized);
         if (!relay && !resolvedEndpoint && !configuredIsWebSocket) {
           if (hasUrlCredentials) {
-            // Playwright preserves explicit headers across HTTP discovery redirects.
-            // Keep credentialed discovery in OpenClaw's guarded fetch path instead.
             throw new Error(
               "Authenticated CDP HTTP endpoint did not expose a usable WebSocket URL.",
             );
@@ -394,9 +393,7 @@ export async function connectBrowser(
           const detail = endpointDiscoveryError
             ? ` Reason: ${redactCdpErrorText(formatErrorMessage(endpointDiscoveryError))}`
             : "";
-          if (ssrfPolicy) {
-            throw new Error(`Guarded CDP endpoint did not expose a usable WebSocket URL.${detail}`);
-          }
+          throw new Error(`Guarded CDP endpoint did not expose a usable WebSocket URL.${detail}`);
         }
         const normalizedCdpHostname = new URL(normalized).hostname;
         const needsPinnedDependencyConnect =
@@ -408,18 +405,14 @@ export async function connectBrowser(
         const connectEndpoint = async (target: string, lookup?: CdpEndpointPin["lookup"]) => {
           const headers = getHeadersWithAuth(target);
           const connectionUrl = stripCdpUrlCredentials(target);
-          const resolveWebSocketUrl = isWebSocketUrl(connectionUrl)
-            ? undefined
-            : async () => (await getChromeWebSocketEndpoint(connectionUrl, timeout))?.url;
-          // Keep both loopback bypasses active until the Playwright handshake settles.
           return await withManagedProxyForCdpUrl(connectionUrl, () =>
             withNoProxyForCdpUrl(connectionUrl, async () => {
               return await connectOverCdpTransport(connectionUrl, {
                 timeout,
                 headers,
                 lookup,
-                resolveWebSocketUrl,
                 ...(engine ? { engine } : {}),
+                noDefaults: isExtensionRelayCdpUrl(normalized),
               });
             }),
           );
@@ -451,20 +444,17 @@ export async function connectBrowser(
             cachedByCdpUrl.delete(normalized);
           }
         };
-        // Listen before the awaited setup below, so a browser lost meanwhile is not cached.
         browser.on("disconnected", onDisconnected);
         const engineAdapter = resolveBrowserEngine(engine);
         if (engineAdapter.descriptor.sessionScope === "connection") {
-          markConnectionScopedBrowser(browser);
+          markConnectionScopedBrowser(browser, engineAdapter.closePageClosesConnection === true);
         }
-        // Relay connections drive the user's visible Chrome, which shows its own dialogs.
         const headless =
           !relay && engineAdapter.descriptor.id === "chromium"
             ? await isHeadlessChromium(browser)
             : false;
         observeBrowser(browser);
         if (headless) {
-          // Before any caller can load a document through this connection.
           await guardHeadlessContexts(browser.contexts());
         }
         if (disconnected) {
@@ -486,7 +476,6 @@ export async function connectBrowser(
         if (relay) {
           break;
         }
-        // Don't retry rate-limit errors; retrying worsens the 429.
         const errMsg = formatErrorMessage(err);
         if (err instanceof UnresponsiveCdpTargetError || errMsg.includes("rate limit")) {
           break;
@@ -495,8 +484,6 @@ export async function connectBrowser(
       }
     }
     const message = lastErr ? formatErrorMessage(lastErr) : "CDP connect failed";
-    // Never retain the raw dependency error as a cause: Playwright includes
-    // connection URLs in some HTTP and WebSocket failures.
     throw new Error(redactCdpErrorText(message));
   };
 
@@ -515,6 +502,7 @@ export async function getAllPages(browser: Browser): Promise<Page[]> {
 }
 
 async function getAccessiblePages(opts: {
+  browser: Browser;
   cdpUrl: string;
   pages: Page[];
 }): Promise<Array<{ page: Page; targetId: string | null }>> {
@@ -525,13 +513,11 @@ async function getAccessiblePages(opts: {
         return { page, targetId: null };
       }
       ensurePageState(page);
-      const targetId = (await pageTargetInfo(page).catch(() => null))?.targetId ?? null;
+      const targetId = await pageTargetId(page).catch(() => null);
       return { page, targetId };
     }),
   );
   for (const { page, targetId } of candidates) {
-    // Fail closed when we cannot resolve a target id while this session has
-    // quarantined targets; otherwise a blocked tab can become selectable.
     if (
       isBlockedPageRef(opts.cdpUrl, page) ||
       (targetId ? isBlockedTarget(opts.cdpUrl, targetId) : hasBlockedTargetsForCdpUrl(opts.cdpUrl))
@@ -539,6 +525,10 @@ async function getAccessiblePages(opts: {
       continue;
     }
     bindRoleRefsTarget(page, opts.cdpUrl, targetId);
+    const log = cdpNetworkLogs.get(opts.browser);
+    if (log && targetId) {
+      ensurePageState(page).readNetworkRequests = (clear) => log.read(targetId, clear);
+    }
     accessible.push({ page, targetId });
   }
   return accessible;
@@ -546,16 +536,16 @@ async function getAccessiblePages(opts: {
 
 async function getPageForTargetIdOnce(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
   relayReference?: RelayOperationReference;
 }): Promise<Page> {
   if (opts.targetId && isBlockedTarget(opts.cdpUrl, opts.targetId)) {
     throw new BlockedBrowserTargetError();
   }
-  const { browser, headless } = await connectBrowser(
+  const { browser, headless, engine } = await connectBrowser(
     opts.cdpUrl,
-    opts.ssrfPolicy,
+    opts.cdpPolicy,
     opts.relayReference,
   );
   const pages = await getAllPages(browser);
@@ -564,6 +554,7 @@ async function getPageForTargetIdOnce(opts: {
   }
 
   const accessible = await getAccessiblePages({
+    browser,
     cdpUrl: opts.cdpUrl,
     pages,
   });
@@ -575,8 +566,10 @@ async function getPageForTargetIdOnce(opts: {
     : accessible[0];
   if (found) {
     bindRoleRefsTarget(found.page, opts.cdpUrl, found.targetId);
+    if (!engine || engine === "chromium") {
+      await prepareMeetPlaybackObservation(found.page);
+    }
     if (headless) {
-      // Settled guards are cached; this only re-registers one that failed.
       void refuseHeadlessPasskeyDialogs(found.page.context());
     }
     return found.page;
@@ -584,11 +577,10 @@ async function getPageForTargetIdOnce(opts: {
   throw new BrowserTabNotFoundError();
 }
 
-/** Resolve a Playwright page by target id, reconnecting once on stale state. */
 export async function getPageForTargetId(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
   relayReference?: RelayOperationReference;
 }): Promise<Page> {
   const cachedBrowser = cachedByCdpUrl.get(normalizeCdpUrl(opts.cdpUrl))?.browser;

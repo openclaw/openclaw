@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
+import { WIDGET_SIZE_CONFIRMATION_HTML } from "../canvas/wrap.js";
 import { LruCache } from "../infra/lru-cache.js";
-import {
-  COMMAND_PALETTE_SHORTCUTS,
-  createKeyboardShortcutMatcher,
-} from "../shared/keyboard-shortcuts.js";
+import { KEYBOARD_SHORTCUT_MATCHER_SOURCE } from "../shared/keyboard-shortcuts.generated.js";
+import { COMMAND_PALETTE_SHORTCUTS } from "../shared/keyboard-shortcuts.js";
 import { WIDGET_THEME_MESSAGE_TYPE } from "../shared/widget-theme.js";
 import { buildSandboxWidgetScrollBridgeHtml } from "./sandbox-widget-scroll-bridge.js";
 
@@ -24,7 +23,6 @@ const SANDBOX_HOST_CSP_QUERY = "csp";
 const SANDBOX_HOST_CSP_MAX_JSON_BYTES = 5 * 1024;
 const SANDBOX_HOST_CSP_MAX_HEADER_BYTES = 6 * 1024;
 const SANDBOX_HOST_CSP_MAX_ENCODED_BYTES = Math.ceil(SANDBOX_HOST_CSP_MAX_JSON_BYTES / 3) * 4 + 4;
-// The complete policy keys immutable public URLs; shell code changes retire this process cache.
 const sandboxHostPaths = new LruCache<string>(64);
 
 function buildSandboxShortcutBridgeHtml(): string {
@@ -48,7 +46,7 @@ function buildSandboxShortcutBridgeHtml(): string {
   const fields=["key","code","keyCode","isComposing","metaKey","ctrlKey","altKey","shiftKey"];
   const getters=fields.map(name=>descriptor(KeyboardEvent.prototype,name).get);
   const combos=${JSON.stringify(COMMAND_PALETTE_SHORTCUTS)};
-  const matcher=(${createKeyboardShortcutMatcher.toString()})();
+  const matcher=(${KEYBOARD_SHORTCUT_MATCHER_SOURCE})();
   const applePlatform=matcher.isApplePlatform();
   let nonce="";
   let returnFocus=null;
@@ -83,9 +81,6 @@ function buildSandboxShortcutBridgeHtml(): string {
 })();</script>`;
 }
 
-// Best-effort mitigation of the documented WebRTC residual, not a security
-// boundary. Board widgets remove same-realm constructors and the common APIs
-// that create descendant browsing realms with pristine constructors.
 function buildSandboxDocumentGuardHtml(blockDescendantFrames: boolean): string {
   if (!blockDescendantFrames) {
     return "";
@@ -179,8 +174,6 @@ function normalizeDomains(
     ) {
       return [];
     }
-    // URL parsing validates bracketed IPv6. MCP Apps additionally support one
-    // leading wildcard label, while board declarations arrive as exact hosts.
     return /^\[[0-9A-Fa-f:.]+\]$/u.test(parsed.hostname) ||
       /^(?:\*\.)?[A-Za-z0-9.-]+$/u.test(parsed.hostname)
       ? [parsed.origin]
@@ -233,7 +226,6 @@ export function buildSandboxHostPath(csp?: SandboxHostCsp): string {
   return pathname;
 }
 
-/** Version the public shell and its security headers together, never widget content. */
 export function buildSandboxHostDocument(csp?: SandboxHostCsp, frameAncestors?: readonly string[]) {
   const html = buildSandboxHostProxyHtml(csp);
   const headers = {
@@ -267,10 +259,6 @@ export function resolveSandboxHostPort(gatewayPort: number, configuredPort?: num
   return sandboxPort;
 }
 
-// Malformed input must throw: the gateway sandbox endpoint relies on it to fail
-// closed with 400 instead of serving proxy HTML under a default policy. That
-// includes valid JSON that is not a usable CSP — buildSandboxHostPath omits the query
-// param entirely in that case, so a present-but-empty value is never legitimate.
 export function decodeSandboxHostCsp(value: string | null): SandboxHostCsp | undefined {
   if (value === null) {
     return undefined;
@@ -288,16 +276,13 @@ export function decodeSandboxHostCsp(value: string | null): SandboxHostCsp | und
   return normalized;
 }
 
-/** Trusted outer document. Untrusted content is written only into its inner iframe. */
-function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
+export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   const blockDescendantFrames = csp?.blockDescendantFrames === true;
-  // Runtime insertion reaches existing saved widgets without changing their
-  // approved bytes. Capture listeners consume private host state before stored
-  // scripts, including older wrappers whose scroll bridge must stay nonce-less.
   const serializedDocumentGuard = JSON.stringify(
     buildSandboxDocumentGuardHtml(blockDescendantFrames) +
       buildSandboxShortcutBridgeHtml() +
-      buildSandboxWidgetScrollBridgeHtml(),
+      buildSandboxWidgetScrollBridgeHtml() +
+      WIDGET_SIZE_CONFIRMATION_HTML,
   ).replaceAll("<", "\\u003c");
   return `<!doctype html>
 <meta charset="utf-8" />
@@ -308,16 +293,18 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   if (initialTheme === "light" || initialTheme === "dark") document.documentElement.style.colorScheme = initialTheme;
 </script>
 <title>MCP App sandbox</title>
-<style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}</style>
+<style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}@media (width:0px){iframe{width:var(--widget-slot-width,100%)}}</style>
 <body>
 <script>
 (() => {
   if (window.self === window.top) throw new Error("invalid MCP App sandbox host");
   let hostOrigin;
   try {
-    const referrer = new URL(document.referrer);
-    if (referrer.protocol !== "http:" && referrer.protocol !== "https:") throw new Error();
-    hostOrigin = referrer.origin;
+    // WebKit sends no referrer when an attached iframe is navigated later, so bind
+    // the browser-reported parent origin; browsers without it keep the referrer.
+    const parent = new URL(location.ancestorOrigins?.[0] ?? document.referrer);
+    if (parent.protocol !== "http:" && parent.protocol !== "https:") throw new Error();
+    hostOrigin = parent.origin;
   } catch { throw new Error("invalid MCP App sandbox parent"); }
   try { void window.top.document; throw new Error("MCP App sandbox isolation failed"); } catch (error) {
     if (error instanceof Error && error.message === "MCP App sandbox isolation failed") throw error;
@@ -330,6 +317,7 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
     return frame;
   };
   let inner = createInner();
+  let slotObserver;
   document.body.appendChild(inner);
   const widgetPortsOffered = new Set();
   const blockDescendantFrames = ${blockDescendantFrames};
@@ -360,19 +348,53 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
           // Replace the browsing context so a superseded document cannot race
           // the new wrapper's first private bridge-port offer.
           const nextInner = createInner(params.allowScripts !== false);
-          nextInner.addEventListener("load", () => {
-            if (inner !== nextInner || typeof params.renderId !== "string") return;
-            window.parent.postMessage({
-              jsonrpc: "2.0",
-              method: "ui/notifications/sandbox-resource-loaded",
-              params: { renderId: params.renderId },
-            }, hostOrigin);
-          }, { once: true });
+          const navigate = () => {
+            nextInner.addEventListener("load", () => {
+              if (inner !== nextInner || typeof params.renderId !== "string") return;
+              window.parent.postMessage({
+                jsonrpc: "2.0",
+                method: "ui/notifications/sandbox-resource-loaded",
+                params: { renderId: params.renderId },
+              }, hostOrigin);
+            }, { once: true });
+            nextInner.srcdoc = guardedHtml;
+          };
+          slotObserver?.disconnect();
+          slotObserver = undefined;
           widgetPortsOffered.clear();
-          nextInner.srcdoc = guardedHtml;
+          const fitToSlot = Number.isFinite(params.slotWidth) && params.slotWidth >= 0;
+          if (fitToSlot && params.slotWidth > 0) nextInner.style.setProperty("--widget-slot-width", params.slotWidth + "px");
+          if (!fitToSlot) navigate();
           inner.replaceWith(nextInner);
           inner = nextInner;
+          if (fitToSlot) {
+            // The host width is only a fallback for a zero viewport. Flush the
+            // new frame's layout so its first script sees the real slot width.
+            if (nextInner.clientWidth > 0) {
+              navigate();
+            } else {
+              slotObserver = new ResizeObserver(([entry], observer) => {
+                if (inner !== nextInner || !entry || entry.contentRect.width <= 0) return;
+                observer.disconnect();
+                slotObserver = undefined;
+                navigate();
+              });
+              slotObserver.observe(nextInner);
+            }
+          }
         }
+        return;
+      }
+      if (event.data?.method === "ui/notifications/sandbox-activation-query") {
+        // Transient activation reaches this frame only from input inside its own
+        // widget (activation propagates to ancestors), so the host can bind a
+        // widget request to a gesture in that widget. The widget cannot forge
+        // the answer: this proxy never relays its sandbox- notifications.
+        window.parent.postMessage({
+          jsonrpc: "2.0",
+          method: "ui/notifications/sandbox-activation",
+          params: { id: event.data.params?.id, active: navigator.userActivation?.isActive === true },
+        }, hostOrigin);
         return;
       }
       if (typeof event.data?.method === "string" && event.data.method.startsWith("ui/notifications/sandbox-")) return;
@@ -415,7 +437,6 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
 </body>`;
 }
 
-/** HTTP response policy for the isolated proxy and its inner about:blank content. */
 function buildSandboxHostContentSecurityPolicy(
   csp?: SandboxHostCsp,
   frameAncestors?: readonly string[],
@@ -434,8 +455,6 @@ function buildSandboxHostContentSecurityPolicy(
     `media-src 'self' data: ${media.join(" ")}`.trim(),
     `connect-src ${sources(connections)}`,
     "webrtc 'block'",
-    // This policy belongs to the trusted outer document, so frame-src also
-    // governs replacement navigations of its untrusted inner browsing context.
     `frame-src ${sources(frames)}`,
     `base-uri ${bases.length > 0 ? bases.join(" ") : "'self'"}`,
     "object-src 'none'",

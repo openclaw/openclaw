@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { captureClawInstallSchemaVersionFacts } from "../claws/provenance-runtime-read.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -21,6 +21,7 @@ import { catalogProvider } from "./clawrouter-catalog.test-support.js";
 import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { resolveBundledStaticCatalogModel } from "./embedded-agent-runner/model.static-catalog.js";
 import { createModelCatalogDecisions } from "./model-catalog-decisions.js";
+import { prepareModelCatalogWorkerContext } from "./prepared-model-catalog-fingerprints.js";
 import { createPreparedModelCatalogWorkerInput } from "./prepared-model-catalog-worker.js";
 import type {
   PreparedModelCatalogWorkerTask,
@@ -45,7 +46,6 @@ describe("ClawRouter cold prepared catalog", () => {
     await state.cleanup();
   });
 
-  // Publishes the real ClawRouter catalog through the prepared catalog worker.
   async function publishCatalog(params: {
     sibling: boolean;
     refreshedAuth: boolean;
@@ -128,41 +128,10 @@ describe("ClawRouter cold prepared catalog", () => {
       env: state.env,
       skipCredentials: true,
     };
-    // The E2E owner builds the real plugin artifacts before the catalog deadline starts.
     const prepared = await prepareWorkspaceBuildGroup([input], "static", {
       preferBuiltPluginArtifacts: true,
     });
-    const metadata = prepared.pluginGeneration.pluginMetadataSnapshot;
-    // The local catalog server stands in for the provider-owned endpoint. Match the
-    // fixture's manifest route to that endpoint without relaxing production policy.
-    const withLocalEndpoint = (plugin: (typeof metadata.plugins)[number]) => {
-      const catalog = plugin.modelCatalog;
-      const provider = catalog?.providers?.clawrouter;
-      if (plugin.id !== "clawrouter" || !catalog || !provider) {
-        return plugin;
-      }
-      return {
-        ...plugin,
-        modelCatalog: {
-          ...catalog,
-          providers: {
-            ...catalog.providers,
-            clawrouter: { ...provider, baseUrl },
-          },
-        },
-      };
-    };
-    const pluginMetadataSnapshot = {
-      ...metadata,
-      plugins: metadata.plugins.map(withLocalEndpoint),
-      manifestRegistry: {
-        ...metadata.manifestRegistry,
-        plugins: metadata.manifestRegistry.plugins.map(withLocalEndpoint),
-      },
-      byPluginId: new Map(
-        [...metadata.byPluginId].map(([id, plugin]) => [id, withLocalEndpoint(plugin)]),
-      ),
-    };
+    const pluginMetadataSnapshot = prepared.pluginGeneration.pluginMetadataSnapshot;
     expect(pluginMetadataSnapshot.byPluginId.get("clawrouter")).toMatchObject({
       modelCatalog: { discovery: { clawrouter: "runtime" }, runtimeAugment: true },
     });
@@ -172,8 +141,6 @@ describe("ClawRouter cold prepared catalog", () => {
       preferBuiltPluginArtifacts: true,
     });
     if (refreshedAuth) {
-      // The new credential must enter through the worker's durable auth refresh,
-      // without a configured model preloading its provider into the startup scope.
       expect(value.providerIds).not.toContain("clawrouter");
       await state.writeAuthProfiles(
         createAuthProfileStoreFixture({
@@ -193,11 +160,14 @@ describe("ClawRouter cold prepared catalog", () => {
     });
     const result = await pool.run(
       {
+        context: prepareModelCatalogWorkerContext(value),
         value,
         request: {
           kind: "catalog",
           syntheticAuth: [],
-          clawInstallSchemaVersions: captureClawInstallSchemaVersionFacts({ env: state.env }),
+          templateInstallSchemaVersions: captureTemplateInstallSchemaVersionFacts({
+            env: state.env,
+          }),
         },
       },
       { timeoutMs: 30_000 },
@@ -258,6 +228,9 @@ describe("ClawRouter cold prepared catalog", () => {
         baseUrl: `${baseUrl}/v1`,
       }),
     );
+    expect(result.runtimeModels.get("clawrouter")?.map((model) => model.id)).toEqual([
+      "codex-latest",
+    ]);
     const projector = createModelCatalogDecisions({
       cfg: config,
       agentId,
@@ -297,10 +270,7 @@ describe("ClawRouter cold prepared catalog", () => {
         catalogProvider("anthropic", ["claude-opus-5-5", "claude-haiku-4-5"], ["llm.messages"]),
       ],
     });
-    // Only ClawRouter is enabled: the native rows are manifest facts, not activated plugins.
     expect(config.plugins?.allow).toEqual(["clawrouter"]);
-    // Registry models drive Code Mode and request shaping. Image limits are resolved per
-    // turn; clawrouter-native-model-facts.test.ts covers that runtime path.
     const routed = (id: string) => {
       const model = result.runtimeModels.get("clawrouter")?.find((entry) => entry.id === id);
       if (!model) {
@@ -334,7 +304,6 @@ describe("ClawRouter cold prepared catalog", () => {
       const id = `${nativeProvider}/${upstream}`;
       expect(decisions("clawrouter", routed(id))).toEqual(decisions(nativeProvider, native));
     }
-    // Default tools.codeMode "auto" engages for preferred models and not for capable Haiku 4.5.
     expect(decisions("clawrouter", routed("openai/gpt-6.1-sol"))).toEqual({
       codeModeEngaged: true,
       supportsTemperature: false,

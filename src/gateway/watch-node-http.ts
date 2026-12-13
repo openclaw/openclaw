@@ -1,4 +1,3 @@
-// Apple Watch cannot use generic WebSockets on-device, so node events use bounded HTTPS polls.
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -35,6 +34,10 @@ import {
   recordPairedNodeConnection,
   recordPairedNodeDisconnection,
 } from "../infra/device-pairing-node.js";
+import {
+  deviceAuthTokenForWire,
+  isPersonDeviceAuthToken,
+} from "../infra/device-pairing-token-utils.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
@@ -92,6 +95,7 @@ import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { resolveConnectAuthDecision } from "./server/ws-connection/auth-context.js";
 import { resolveDeviceSignaturePayloadVersion } from "./server/ws-connection/handshake-auth-helpers.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
+import type { QueuedNodeEvent, WatchNodeSession } from "./watch-node-http.types.js";
 
 const BASE_PATH = "/api/nodes/watch";
 const CONNECT_PATH = `${BASE_PATH}/connect`;
@@ -112,24 +116,7 @@ const MAX_PENDING_CHALLENGES_PER_CLIENT = 8;
 const WATCH_COMMANDS = new Set(["device.info", "device.status", "system.notify"]);
 const WATCH_PERMISSIONS = new Set(["notifications"]);
 
-type QueuedNodeEvent = { json: string; byteLength: number };
-
 type PendingChallenge = { clientKey: string; expiresAtMs: number };
-
-type WatchNodeSession = {
-  token: string;
-  nodeId: string;
-  connId: string;
-  invalidatedReason?: string;
-  lastSeenAtMs: number;
-  expiresTimer?: ReturnType<typeof setTimeout>;
-  queue: QueuedNodeEvent[];
-  queuedBytes: number;
-  waiter?: {
-    res: ServerResponse;
-    timer: ReturnType<typeof setTimeout>;
-  };
-};
 
 type WatchNodeHttpRuntimeOptions = {
   nodeRegistry: NodeRegistry;
@@ -168,7 +155,6 @@ function resolveWatchClientAddress(
     config.gateway?.allowRealIpFallback === true,
   );
   if (hasForwardedRequestHeaders(req) && isLoopbackAddress(clientIp)) {
-    // Untrusted loopback proxies must not inherit the limiter's localhost exemption.
     return {
       rateLimitKey: buildRateLimitIdentityKey("watch-proxy", req.socket.remoteAddress ?? "unknown"),
     };
@@ -227,6 +213,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
   const challenges = new Map<string, PendingChallenge>();
   const sessionsByToken = new Map<string, WatchNodeSession>();
   const sessionsByNodeId = new Map<string, WatchNodeSession>();
+  const pendingDisconnections = new Set<Promise<unknown>>();
   let closed = false;
   const closeSession = (session: WatchNodeSession, reason: string) => {
     if (sessionsByToken.get(session.token) !== session) {
@@ -251,29 +238,33 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
             nodeId: nodeSession.nodeId,
             connectedAtMs: nodeSession.connectedAtMs,
             pairingGeneration: nodeSession.pairingGeneration,
+            ...(nodeSession.hostStats ? { hostStats: nodeSession.hostStats } : {}),
           }
         : undefined;
     const disconnectedNodeId = options.nodeRegistry.unregister(session.connId);
     if (disconnectedNodeId) {
       const disconnectedAtMs = now();
-      // Finish node-owned cleanup before persistence yields to a replacement connection.
       try {
         options.onNodeDisconnected?.(disconnectedNodeId, reason);
       } catch (error) {
         options.onError?.("watch node disconnect cleanup failed", error);
       }
       if (disconnectHistory && disconnectHistory.nodeId === disconnectedNodeId) {
-        void recordPairedNodeDisconnection({
+        const pending = recordPairedNodeDisconnection({
           nodeId: disconnectHistory.nodeId,
           connectedAtMs: disconnectHistory.connectedAtMs,
           disconnectedAtMs,
+          ...(disconnectHistory.hostStats ? { hostStats: disconnectHistory.hostStats } : {}),
           expectedPairingGeneration: {
             nodeId: disconnectHistory.nodeId,
             key: disconnectHistory.pairingGeneration,
           },
-        }).catch((error: unknown) =>
-          options.onError?.("watch node disconnect persistence failed", error),
-        );
+        })
+          .catch((error: unknown) =>
+            options.onError?.("watch node disconnect persistence failed", error),
+          )
+          .finally(() => pendingDisconnections.delete(pending));
+        pendingDisconnections.add(pending);
       }
     }
   };
@@ -283,12 +274,10 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
     session.expiresTimer = setTimeout(
       () => closeSession(session, "session expired"),
       SESSION_IDLE_MS,
-    );
-    session.expiresTimer.unref?.();
+    ).unref();
   };
 
   const sendQueuedEvent = (res: ServerResponse, queued: QueuedNodeEvent): boolean => {
-    // The socket can be destroyed before its response receives the close event.
     if (res.destroyed || res.socket?.destroyed || res.writableEnded) {
       return false;
     }
@@ -409,8 +398,6 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
     if (!session) {
       return;
     }
-    // Pairing verification yields. Commit only while both transport owners
-    // still hold this exact connection, without another await before the effect.
     if (
       session.invalidatedReason ||
       sessionsByToken.get(session.token) !== session ||
@@ -535,6 +522,9 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         authMethod: "token",
         sharedAuthOk: false,
         pendingSharedAuthFailure: false,
+        sharedSecretMatchesDeviceToken: false,
+        personalCredentialSupplied: isPersonDeviceAuthToken(deviceToken ?? undefined),
+        personalCredentialConflict: false,
         ...(bootstrapToken ? { bootstrapTokenCandidate: bootstrapToken } : {}),
         ...(deviceToken
           ? {
@@ -581,8 +571,6 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         sendUnauthorized(res);
         return;
       }
-      // Setup approval owns the entire handoff. Reusing an existing role token
-      // could skip a node-to-voice upgrade or hand out an older, broader grant.
       const pairing = await requestDevicePairing({
         deviceId: derivedDeviceId,
         publicKey,
@@ -612,7 +600,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           return;
         }
         bootstrapDeviceTokens.push({
-          deviceToken: operatorToken.token,
+          deviceToken: deviceAuthTokenForWire(operatorToken),
           role: operatorToken.role,
           scopes: operatorToken.scopes,
           issuedAtMs: operatorToken.rotatedAtMs ?? operatorToken.createdAtMs,
@@ -731,17 +719,12 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           role: "node",
           scopes: [],
         });
-        // Like hello-ok, this response hands off the entire bounded profile;
-        // consumeSetupHandoff retires its bearer even when only node connected.
         if (!redemption.recorded) {
           sendUnauthorized(res);
           return;
         }
       }
 
-      // Device lifecycle mutations run asynchronously after marking current sessions.
-      // Reverify after every pairing await, then publish without another yield so a
-      // concurrent revoke either fails admission or sees this registered transport.
       const finalTokenVerification = await verifyDeviceToken({
         deviceId: derivedDeviceId,
         token: issuedDeviceToken,
@@ -805,8 +788,6 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
       }
 
       const registeredConnect = connect as NodeSessionConnectParams;
-      // Retain the bounded declaration before policy narrows the active surface;
-      // reallow must restore only commands this connection actually declared.
       registeredConnect.sessionCapsCeiling = connect.caps ?? [];
       registeredConnect.sessionCommandsCeiling = connect.commands ?? [];
       registeredConnect.declaredCaps = reconciliation.declaredCaps;
@@ -856,8 +837,6 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         sessionsByNodeId.set(session.nodeId, session);
         armExpiry(session);
         if (previous) {
-          // The new registry entry is current, so unregistering the superseded
-          // transport rejects its work without emitting a false offline lifecycle.
           closeSession(previous, "replaced by a newer watch session");
         }
         options.onNodeConnected?.(nodeSession);
@@ -912,9 +891,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
                 handoff: bootstrapHandoff,
                 broadcast: options.broadcast,
               });
-            } catch {
-              // The durable uncertain row remains the status-reconciliation path.
-            }
+            } catch {}
           }
         }
         options.rateLimiter?.reset(clientKey, AUTH_RATE_LIMIT_SCOPE_WATCH_CHALLENGE);
@@ -977,8 +954,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         if (!res.writableEnded) {
           sendJson(res, 200, { ok: true, event: null });
         }
-      }, POLL_TIMEOUT_MS);
-      timer.unref?.();
+      }, POLL_TIMEOUT_MS).unref();
       session.waiter = { res, timer };
       res.once("close", () => {
         if (!res.writableEnded && session.waiter?.res === res) {
@@ -1074,8 +1050,6 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
       }
       const session = sessionsByNodeId.get(deviceId);
       if (session) {
-        // Match WebSocket invalidation: reject buffered work before the
-        // asynchronous transport teardown closes an outstanding long poll.
         session.invalidatedReason = opts?.reason ?? "device-invalidated";
       }
     },
@@ -1088,13 +1062,13 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         closeSession(session, session.invalidatedReason ?? "device removed");
       }
     },
-    close: () => {
+    close: async () => {
       closed = true;
       for (const session of sessionsByToken.values()) {
         closeSession(session, "gateway shutting down");
       }
       challenges.clear();
+      await Promise.all(pendingDisconnections);
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

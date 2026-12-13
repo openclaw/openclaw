@@ -1,10 +1,8 @@
-import { isDeepStrictEqual } from "node:util";
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
-import type { SessionTranscriptTurnMutation } from "../../config/sessions/goals-operations.types.js";
+import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import type { QualifiedSessionEntryAccessTarget } from "../../config/sessions/session-accessor.types.js";
 import {
   getSessionActorStorageBinding,
@@ -12,33 +10,33 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { acquireSessionInputActor } from "../../config/sessions/session-input-actor.js";
 import { withSessionPendingInputAuthorityGuard } from "../../config/sessions/session-pending-input-authority.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { withSessionTranscriptSourcePublication } from "../../config/sessions/transcript-write-context.js";
+import {
+  withOwnedSessionTranscriptWrites,
+  withSessionTranscriptSourcePublication,
+} from "../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isCompetingSessionControllerWorkActive,
+  captureSessionTarget,
   type SessionEffectRef,
 } from "../../sessions/session-controller.lifecycle.js";
+import { bindSessionEffectTransition } from "../../sessions/session-controller.owner-context.js";
 import {
   getRpcSourceIdentity,
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { registerChatAbortController } from "../chat-abort.js";
 import { ExpectedProfileMismatchError } from "../expected-profile.js";
-import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
-import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import { formatForLog } from "../ws-log.js";
 import { readPreRegisteredRun, writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
 import { broadcastChatError } from "./chat-broadcast.js";
-import {
-  terminalizeRestartSafeChatAdmission,
-  type RestartSafeChatTerminalState,
-} from "./chat-restart-recovery.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
 import {
   prepareChatSendRetryComparison,
@@ -50,7 +48,6 @@ import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import type { ChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { withCurrentChatSendSession, type PreparedChatSendSession } from "./chat-send-session.js";
-import { respondError } from "./response.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandlerOptions,
@@ -64,7 +61,6 @@ export function assertChatSendWorkAdmissionCurrent(params: {
   controller: AbortController;
   sourceRef: RpcSourceRef;
 }) {
-  // Collect retains admission after retiring source cancellation until aggregate settlement.
   if (
     !params.retainedWork.isActive() ||
     !params.admission.isActive() ||
@@ -79,7 +75,6 @@ export function assertChatSendWorkAdmissionCurrent(params: {
   }
 }
 
-/** Preparation returns facts; the caller consumes current retry ownership before reserving. */
 export function prepareChatSendAdmissionRetry(params: ChatSendPreAdmissionParams) {
   try {
     return prepareChatSendRetryComparison(params)?.catch((error: unknown) => ({ error }));
@@ -96,21 +91,7 @@ export function consumeChatSendAdmissionRetry(
     if (prepared && "error" in prepared) {
       throw prepared.error;
     }
-    const pending = readPreRegisteredRun({
-      key: params.session.pendingChatSendKey,
-      entry: params.context.dedupe.get(params.session.pendingChatSendKey),
-    });
-    if (pending?.payload.goalFingerprint) {
-      respondError(
-        params.respond,
-        ErrorCodes.INVALID_REQUEST,
-        "Run ID is reserved by a Goal request; use a new ID.",
-      );
-      return false;
-    }
-    return !params.request.goalOperation && respondChatSendRetry(params, prepared)
-      ? false
-      : prepared;
+    return respondChatSendRetry(params, prepared) ? false : prepared;
   } catch (error) {
     if (error instanceof SessionMutationAuthorizationChangedError) {
       throw error;
@@ -120,7 +101,6 @@ export function consumeChatSendAdmissionRetry(
   }
 }
 
-/** An awaited retry comparison must return to current rows before admission can consume it. */
 export async function withCurrentChatSendRetry(
   params: ChatSendPreAdmissionParams & {
     session: PreparedChatSendSession;
@@ -138,7 +118,6 @@ export async function withCurrentChatSendRetry(
       getRuntimeConfig: params.context.getRuntimeConfig,
       includeMembership: Boolean(params.withPreparedCurrent),
       includeActivePath: params.request.p.queueMode !== "steer",
-      includeLifecycle: true,
       consume: (latest, membership, assertSourceCurrent) => {
         const consumeCurrent = () => read(latest);
         if (params.withPreparedCurrent) {
@@ -176,7 +155,6 @@ export async function withCurrentChatSendRetry(
   }
 }
 
-/** Settle an invalid exact attempt before selecting its admission failure response. */
 export function respondChatSendWorkAdmissionFailure(
   params: ChatSendPreAdmissionParams,
   error: unknown,
@@ -200,7 +178,6 @@ export function respondChatSendWorkAdmissionFailure(
     !readChatSendDedupeResponse(context.dedupe, clientRunId) &&
     (!pendingAttempt || pendingAttempt === admission.attemptId)
   ) {
-    // The controller source exists before worker reads, so cancellation can win that read.
     const stopReason = admission.runAbort.controller.signal.aborted
       ? (admission.runAbort.entry?.adapter.abortStopReason ?? "rpc")
       : admission.lifecycleGeneration !== getAgentEventLifecycleGeneration()
@@ -208,7 +185,6 @@ export function respondChatSendWorkAdmissionFailure(
         : !pending || !isFutureDateTimestampMs(pending.payload.expiresAtMs, { nowMs: Date.now() })
           ? "timeout"
           : undefined;
-    // A pre-ACK restart leaves unstarted input with the client for retry.
     if (stopReason && stopReason !== "restart") {
       writePreRegisteredChatAbort({
         context,
@@ -225,9 +201,7 @@ export function respondChatSendWorkAdmissionFailure(
       respond(false, undefined, conflict);
       return;
     }
-  } catch {
-    // Preserve the original refusal when no current comparison evidence is available.
-  }
+  } catch {}
   const aborted =
     context.chatRunState.hasAbortMarker(clientRunId) &&
     readChatSendDedupeResponse(context.dedupe, clientRunId);
@@ -239,7 +213,6 @@ export function respondChatSendWorkAdmissionFailure(
     if (isProgressCardRefreshInputProvenance(params.request.systemInputProvenance)) {
       return;
     }
-    // Admission can fail before the transcript/setup error owner exists.
     broadcastChatError({
       context,
       terminalEntry: admission.runAbort.entry,
@@ -251,7 +224,6 @@ export function respondChatSendWorkAdmissionFailure(
   });
 }
 
-/** New input is checked only after the chat owner has reconciled prior receipts. */
 export function admitChatSendUploads({
   params,
   client,
@@ -276,13 +248,11 @@ export function admitChatSendUploads({
   }
 }
 
-/** Observe started work before the retained read releases; consuming still rethrows its error. */
 export function observeChatSendWork<T>(work: Promise<T>): () => Promise<T> {
   void work.catch(() => {});
   return () => work;
 }
 
-/** Queued and collected turns share the original session and caller admission until settlement. */
 export function createChatSendWorkAdmission(params: {
   admission: Pick<SessionEffectRef, "release">;
   followRegistration?: SessionMutationAuthorization["followRegistration"];
@@ -293,26 +263,27 @@ export function createChatSendWorkAdmission(params: {
     target: QualifiedSessionEntryAccessTarget;
     storePath: string;
     sourceRef: RpcSourceRef;
-    admittedSessionId: string;
-    runId: string;
-    lifecycleRevision: string | undefined;
+    lifecycleRevision?: string;
     isActive: () => boolean;
-    currentRegistration: () => RpcSourceRef | undefined;
   };
 }) {
+  const terminal = params.terminal;
   const storage =
-    params.terminal &&
+    terminal &&
     getSessionActorStorageBinding({
-      agentId: params.terminal.target.agentId,
-      sessionKey: params.terminal.target.canonicalKey,
-      storePath: params.terminal.storePath,
+      agentId: terminal.target.agentId,
+      sessionKey: terminal.target.canonicalKey,
+      storePath: terminal.storePath,
     });
   const inStorage = <T>(run: () => T): T =>
     storage ? runWithSessionActorStorage(storage, run) : run();
   let references = 1;
   const cleanup: Array<() => void> = [];
-  let admittedSource = params.terminal?.target.readSource;
-  let admittedLifecycleRevision = params.terminal?.lifecycleRevision;
+  let admittedSource = terminal?.target.readSource;
+  let lifecycleRevision = terminal?.lifecycleRevision;
+  let isCommittedDestinationCurrent: (() => boolean) | undefined;
+  let committedDestination: Pick<SessionEntry, "sessionId" | "lifecycleRevision"> | undefined;
+  let releaseCommittedDestination: (() => void) | undefined;
   let finishPendingInput: (() => void | Promise<void>) | undefined;
   let inputActor: ReturnType<typeof acquireSessionInputActor> | undefined;
   let actorLifetimeActive = true;
@@ -365,13 +336,9 @@ export function createChatSendWorkAdmission(params: {
     try {
       pending = inStorage(() => finishPendingInput?.());
     } catch (error) {
-      // The durable row remains recoverable; a failed disposition write must
-      // not strand session/root drain ownership during shutdown.
       warnCleanupFailure(error);
     }
     if (pending) {
-      // The existing admission's drain joins this write before releasing the
-      // session/root fence; prompt custody has already been revoked.
       void pending.then(finishRelease, (error: unknown) => {
         warnCleanupFailure(error);
         finishRelease();
@@ -397,51 +364,9 @@ export function createChatSendWorkAdmission(params: {
     references += 1;
     return hold();
   };
-  const retainSettlement = (assertOwnerCurrent: () => void) => {
-    const releaseSettlement = retain();
-    let active = true;
-    return {
-      assertCurrent() {
-        if (!active || references === 0) {
-          throw new Error("Chat settlement admission was released");
-        }
-        assertOwnerCurrent();
-      },
-      release() {
-        active = false;
-        releaseSettlement();
-      },
-    };
-  };
-  const retainTerminalSettlement = () => {
-    const terminal = params.terminal;
-    if (!terminal || !admittedSource) {
-      return undefined;
-    }
-    return {
-      ...retainSettlement(() => {
-        const registered = terminal.currentRegistration();
-        // Cancellation retires abortability first; retained settlement still owns cleanup.
-        if (!terminal.isActive() || (registered && registered !== terminal.sourceRef)) {
-          throw new Error("Chat terminal settlement no longer owns its admission");
-        }
-      }),
-      expectedLifecycleRevision: admittedLifecycleRevision,
-      target: {
-        agentId: terminal.target.agentId,
-        storePath: terminal.storePath,
-        readSource: admittedSource,
-        target: {
-          canonicalKey: terminal.target.canonicalKey,
-          storeKeys: [...terminal.target.storeKeys],
-        },
-      },
-    };
-  };
   return {
     acquireInputActor() {
       if (!inputActor) {
-        const terminal = params.terminal;
         if (!terminal || references === 0) {
           throw new Error("Chat input actor has no live admission");
         }
@@ -476,34 +401,70 @@ export function createChatSendWorkAdmission(params: {
     },
     addCleanup: (dispose: () => void) => cleanup.push(dispose),
     isActive: () => references > 0,
-    release: hold(),
-    retain,
-    async settleTerminal(
-      this: void,
-      state: RestartSafeChatTerminalState & { startedAt: number },
-    ): Promise<boolean> {
-      const terminal = params.terminal;
-      const settlement = retainTerminalSettlement();
-      if (!terminal || !settlement) {
-        return false;
-      }
-      try {
-        return await terminalizeRestartSafeChatAdmission({
-          ...state,
-          ...settlement,
-          admittedSessionId: terminal.admittedSessionId,
-          clientRunId: terminal.runId,
-        });
-      } finally {
-        settlement.release();
+    assertCommittedDestinationCurrent(this: void) {
+      if (
+        isCommittedDestinationCurrent &&
+        (references === 0 || !terminal?.isActive() || !isCommittedDestinationCurrent())
+      ) {
+        throw new Error("Committed chat input session changed");
       }
     },
+    recordFailureNotice(
+      this: void,
+      failure: Pick<
+        Parameters<typeof recordGatewaySessionRunFailure>[0],
+        "runId" | "error" | "errorKind" | "notice"
+      >,
+    ) {
+      if (!terminal) {
+        throw new Error("Failed input notice requires its original admission target");
+      }
+      const expectedLifecycleRevision = lifecycleRevision;
+      const target = {
+        agentId: terminal.target.agentId,
+        storePath: terminal.target.storePath,
+        sessionKey: terminal.target.storeKey,
+        sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
+        expectedOwner: { lifecycleRevision: expectedLifecycleRevision },
+      };
+      const assertCommitAllowed = () => {
+        if (references === 0 || !terminal.isActive()) {
+          throw new Error("Failed input notice admission ended");
+        }
+      };
+      return inStorage(() =>
+        withOwnedSessionTranscriptWrites(
+          { sessionTarget: target, assertCommitAllowed, withTranscriptWrite: trackAsyncWork },
+          () =>
+            recordGatewaySessionRunFailure({
+              ...failure,
+              target,
+              assertCommitAllowed,
+              sessionEntryCurrent: admittedSource
+                ? {
+                    source: { ...admittedSource, sessionKey: target.sessionKey },
+                    assertCurrent(facts) {
+                      assertCommitAllowed();
+                      if (
+                        facts?.sessionId !== target.sessionId ||
+                        facts.lifecycleRevision !== expectedLifecycleRevision
+                      ) {
+                        throw new Error("Failed input notice session changed");
+                      }
+                    },
+                  }
+                : undefined,
+            }),
+        ),
+      );
+    },
+    release: hold(),
+    retain,
     withInputCommitPublication<T>(
       this: void,
       run: () => Promise<T>,
       onCommitted?: Parameters<typeof withSessionTranscriptSourcePublication>[1],
     ): Promise<T> {
-      const terminal = params.terminal;
       if (!terminal) {
         throw new Error("Chat input publication requires its original admission target");
       }
@@ -526,7 +487,59 @@ export function createChatSendWorkAdmission(params: {
               throw new Error("Committed chat input changed its admitted physical source");
             }
             admittedSource ??= source;
-            admittedLifecycleRevision = committedEntry.lifecycleRevision;
+            if (!isCommittedDestinationCurrent) {
+              const bindDestination = (entry: SessionEntry) => {
+                releaseCommittedDestination?.();
+                committedDestination = entry;
+                const { sessionId, lifecycleRevision: committedRevision } = entry;
+                const matches = (current: SessionEntry | undefined) =>
+                  current !== undefined &&
+                  current.archivedAt === undefined &&
+                  current.lifecycleRevision === committedRevision &&
+                  (committedRevision !== undefined || current.sessionId === sessionId);
+                if (storage) {
+                  isCommittedDestinationCurrent = () =>
+                    matches(
+                      storage.actor.storage.readCurrent(
+                        {
+                          type: "session.entry.read",
+                          input: { sessionKey: terminal.target.storeKey },
+                        },
+                        storage.authority,
+                      ),
+                    );
+                } else {
+                  const retained = retainPreparedSessionEntryPredicate({
+                    databaseIdentity: `file:${source.databaseIdentity}`,
+                    sessionKey: terminal.target.storeKey,
+                    entry,
+                    matches: (_before, current) => matches(current),
+                  });
+                  releaseCommittedDestination = retained.release;
+                  isCommittedDestinationCurrent = retained.isCurrent;
+                }
+              };
+              bindDestination(committedEntry);
+              cleanup.push(() => releaseCommittedDestination?.());
+              bindSessionEffectTransition(
+                captureSessionTarget({
+                  storeScope: terminal.storePath,
+                  sessionKey: terminal.target.canonicalKey,
+                  agentId: terminal.target.agentId,
+                }),
+                terminal,
+                ({ previous, current }) => {
+                  if (
+                    previous?.sessionId === committedDestination?.sessionId &&
+                    previous?.lifecycleRevision === committedDestination?.lifecycleRevision
+                  ) {
+                    bindDestination({ ...committedEntry, ...current });
+                    lifecycleRevision = current.lifecycleRevision;
+                  }
+                },
+              );
+            }
+            lifecycleRevision = committedEntry.lifecycleRevision;
             onCommitted?.(source, committedEntry);
           },
           run,
@@ -539,12 +552,11 @@ export function createChatSendWorkAdmission(params: {
   };
 }
 
-/** Rechecked inside the session writer barrier before exclusive input is admitted. */
 export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalOperation && !request.providerReviewAcknowledgment) {
+  if (!request.goalContinuation && !request.providerReviewAcknowledgment) {
     return;
   }
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
@@ -583,24 +595,15 @@ export function createChatSendPendingInputAdmission({
   assertCustodyLifetimeCurrent: () => void;
   assertClientUploadAllowed?: () => void;
 }) {
-  const assertCustodyCurrent = () => {
-    assertCustodyLifetimeCurrent();
-    if (sessionMutationAuthorization?.assertAdmittedInputCurrent) {
-      sessionMutationAuthorization.assertAdmittedInputCurrent();
-    } else {
-      sessionMutationCommitGuard?.();
-      sessionMutationAuthorization?.assertCurrent();
-    }
-  };
   let preparationFailure: { cause: unknown } | undefined;
   const assertAdmittedCurrent =
     expectedProfileId === undefined
-      ? assertCustodyCurrent
+      ? assertCustodyLifetimeCurrent
       : createMessageInjectionAuthority(() => {
           if (preparationFailure) {
             throw preparationFailure.cause;
           }
-          assertCustodyCurrent();
+          assertCustodyLifetimeCurrent();
           return true;
         });
   return {
@@ -621,92 +624,8 @@ export function createChatSendPendingInputAdmission({
     assertCurrent: () => {
       assertClientUploadAllowed?.();
       sessionMutationCommitGuard?.();
-      assertCustodyCurrent();
+      assertCustodyLifetimeCurrent();
     },
     assertAdmittedCurrent,
   };
-}
-
-/** Goal and initial-session policy are revalidated in the same input writer barrier. */
-export function createChatSendGoalCommitGuard(
-  params: Pick<
-    GatewayRequestHandlerOptions,
-    "client" | "context" | "sessionMutationAuthorization" | "sessionMutationCommitGuard"
-  > & {
-    admission: {
-      initialSessionEntry?: SessionEntry;
-      workerGoalAdmission?: boolean;
-      assertInitialSkillSelection?: () => void;
-      activeRunAbort: Pick<ReturnType<typeof registerChatAbortController>, "controller">;
-      lifecycleGeneration: ReturnType<typeof getAgentEventLifecycleGeneration>;
-    };
-    session: Pick<
-      PreparedChatSendSession,
-      | "agentId"
-      | "sessionLoadKey"
-      | "sessionLoadOptions"
-      | "sessionKey"
-      | "storePath"
-      | "sessionRoutingChanged"
-    >;
-  },
-): Pick<SessionTranscriptTurnMutation, "assertCurrent" | "routingPredicate"> & {
-  assertCurrent: () => void;
-} {
-  const {
-    admission,
-    session,
-    client,
-    context,
-    sessionMutationAuthorization,
-    sessionMutationCommitGuard,
-  } = params;
-  const routingPredicate = admission.initialSessionEntry
-    ? {
-        config: structuredClone(context.getRuntimeConfig()),
-        key: session.sessionLoadKey,
-        agentId: session.sessionLoadOptions.agentId,
-        storePath: session.storePath,
-        canonicalKey: session.sessionKey,
-      }
-    : undefined;
-  const check = (assertSource: () => void) => {
-    assertSource();
-    const currentConfig = context.getRuntimeConfig();
-    const initialEntry = admission.initialSessionEntry;
-    if (initialEntry) {
-      admission.assertInitialSkillSelection?.();
-      // The executor checks rows; live configuration and creator authority remain host-owned.
-      if (!isDeepStrictEqual(currentConfig, routingPredicate?.config)) {
-        throw new Error("Session routing changed before Goal admission; refresh and retry.");
-      }
-      const creationError = authorizeGatewaySessionCreation({
-        cfg: currentConfig,
-        client,
-        agentId: session.agentId,
-      });
-      if (creationError) {
-        throw new SessionMutationAuthorizationChangedError(creationError);
-      }
-      const creation = resolveOperatorSessionCreation(client);
-      if (
-        creation.actor?.id !== initialEntry.createdActor?.id ||
-        resolveCreatorSandbox(currentConfig, creation) !== initialEntry.sandbox
-      ) {
-        throw new Error("Session creation policy changed before Goal admission; retry.");
-      }
-    }
-    if (
-      admission.activeRunAbort.controller.signal.aborted ||
-      admission.lifecycleGeneration !== getAgentEventLifecycleGeneration() ||
-      session.sessionRoutingChanged(currentConfig)
-    ) {
-      throw new Error("Goal admission changed before commit; refresh and retry.");
-    }
-  };
-  const sources = [sessionMutationCommitGuard, sessionMutationAuthorization?.assertCurrent];
-  const assertCurrent = admission.workerGoalAdmission
-    ? composeSessionSourceAssertion(sources, check)
-    : () => check(() => sources.forEach((source) => source?.()));
-  return { assertCurrent, routingPredicate };
 }

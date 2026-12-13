@@ -59,7 +59,6 @@ export async function admitWorkerStopChat(params: {
       capturedReadSources: [readSource],
       entry,
       sessionKey,
-      // Storage is mocked here; direct chat tests exercise physical source qualification.
       sessionTarget: {
         keyFormat: "agent-qualified",
         agentId,
@@ -81,11 +80,9 @@ export async function admitWorkerStopChat(params: {
       backingSessionId: sessionId,
       agentId,
       resolvedSessionModel: { provider: "openai", model: "gpt-5.6-luna" },
-      resolvedSessionAuthProvider: "openai",
       activeRunScopeKey: sessionKey,
       timeoutMs: 600000,
       now,
-      restartSafeRequest: undefined,
     },
     context,
     client: null,

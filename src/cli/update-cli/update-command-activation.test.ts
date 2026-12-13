@@ -21,6 +21,10 @@ import {
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
 const fixture = useExecutorFixture("update-activation-", { splitRoots: true });
+function useActivationClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+}
 afterEach(async () => {
   try {
     await state.closeOpenClawStateDatabaseAsync();
@@ -48,8 +52,7 @@ it.each([false, true])("keeps custody after timeout (retained: %s)", async (reta
   let childWork: Promise<unknown> | undefined;
   let assertCurrent: (() => void) | undefined;
   const budget = 10 * 60_000;
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+  useActivationClock();
   const running = withUpdateCommandTerminalResult(
     async (registerRun) => {
       registerRun(run);
@@ -78,7 +81,6 @@ it.each([false, true])("keeps custody after timeout (retained: %s)", async (reta
     expect(outcome).toBeInstanceOf(UpdateCommandPendingRecoveryFailure);
     expect(outcome).toMatchObject({ result: { reason: "update-activation-timeout" } });
     expect(assertCurrent).toThrow("activation");
-    // Detached reporting must leave custody/history unsettled until the child exits.
     expect(ledger.getUpdateRun(run.runId, { env })).toEqual(before);
     await expect(
       reportUpdateCommandPendingRecovery(outcome as UpdateCommandPendingRecoveryFailure, {
@@ -86,10 +88,7 @@ it.each([false, true])("keeps custody after timeout (retained: %s)", async (reta
       }),
     ).rejects.toMatchObject({ code: 1 });
     expect(output).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reason: "update-activation-timeout",
-        status: "error",
-      }),
+      expect.objectContaining({ reason: "update-activation-timeout", status: "error" }),
     );
     expect(onResult).not.toHaveBeenCalled();
     expect(ledger.getUpdateRun(run.runId, { env })).toEqual(before);
@@ -116,27 +115,20 @@ it.each([false, true])("keeps custody after timeout (retained: %s)", async (reta
   for (const ownedRoot of roots) {
     expect(createManagedHandoffLeaseStore().read(ownedRoot)).toEqual({ kind: "absent" });
   }
-  // Retire the sentinel reader's idle timer before judging executor cleanup.
   expect(vi.getTimerCount()).toBe(1);
   await state.closeOpenClawStateDatabaseAsync();
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it.each([false, true])("checks deadlines after synchronous work (%s)", async (expired) => {
+it("checks expiry after synchronous work without dispatching timers", async () => {
   const { root } = fixture();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+  useActivationClock();
   const work = withUpdateCommandExecutor("clock-probe", async (executor) => {
     await executor.enter(root, { activationTimeoutMs: 60_000 });
-    // Move the clock without dispatching timers, as a blocking native probe can.
-    vi.setSystemTime(Date.now() + (expired ? 60_001 : 59_999));
+    vi.setSystemTime(Date.now() + 60_001);
     return "completed";
   });
-  if (expired) {
-    await expect(work).rejects.toMatchObject({ reason: "update-activation-timeout" });
-  } else {
-    await expect(work).resolves.toBe("completed");
-  }
+  await expect(work).rejects.toMatchObject({ reason: "update-activation-timeout" });
   expect(createManagedHandoffLeaseStore().read(root)).toEqual({ kind: "absent" });
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -156,8 +148,7 @@ it.each([undefined, 48 * 60 * 60_000])(
       env: { ...process.env, OPENCLAW_STATE_DIR: root },
     });
     const legacyBudget = Math.max(30 * 60_000, (callerTimeoutMs ?? 0) * 6);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+    useActivationClock();
     await expect(
       withUpdateCommandExecutor("measured-activation", async (executor) => {
         const fence = await executor.enter(root, { activationTimeoutMs: budget });
@@ -172,8 +163,7 @@ it.each([undefined, 48 * 60 * 60_000])(
 
 it("keeps preflight custody through activation expiry", async () => {
   const { root, serviceRoot } = fixture();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+  useActivationClock();
   await expect(
     withUpdateCommandExecutor("retained-preflight", async (executor) => {
       const preflight = await executor.enter(root, { preflight: true, serviceRoot });

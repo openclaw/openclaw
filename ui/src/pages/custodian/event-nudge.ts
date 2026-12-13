@@ -1,5 +1,6 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CustodianSessionVariant } from "./session-lifecycle.ts";
 
 export type CustodianEventNudge = {
@@ -40,7 +41,6 @@ export function synchronizeCustodianHealthNudge(
     return;
   }
   const source = (owner.healthNudgeSource = { client, ownershipKey: key, pending: true });
-  // Hello omits health for the web UI; later events only report material changes.
   void client
     .request("health", {})
     .then((payload) => {
@@ -56,7 +56,6 @@ export function synchronizeCustodianHealthNudge(
       notify();
     })
     .catch(() => {
-      // Retry on the next tick unless a live event or new connection superseded this read.
       if (owner.healthNudgeSource === source && source.pending) {
         owner.healthNudgeSource = null;
       }
@@ -168,8 +167,6 @@ function classifyChannelAccount(
       (lastStartAt === undefined || lastStopAt >= lastStartAt) &&
       reconnectAttempts < 10
     ) {
-      // server-channels only leaves this low-count, non-retrying shape after a clean/manual stop.
-      // A newer start timestamp means a pre-handoff startup failed after an earlier clean stop.
       return null;
     }
   }
@@ -220,8 +217,6 @@ export function classifyCustodianHealthNudge(payload: unknown): CustodianEventNu
           .map(asRecord)
           .filter((value) => value !== null)
       : [];
-    // The channel-level record duplicates the preferred account. Per-account
-    // rows are authoritative when present and may have different enabled state.
     const candidates = accountCandidates.length > 0 ? accountCandidates : [channel];
     for (const account of candidates) {
       const nudge = classifyChannelAccount(channelId, label, account);

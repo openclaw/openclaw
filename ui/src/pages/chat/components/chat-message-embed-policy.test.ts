@@ -2,6 +2,7 @@
 
 import { createComponent, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { createTestSessionCapability } from "../../../lib/sessions/session-capability.test-support.ts";
 import { disposeSidebarContextLifecycles } from "../../../test-helpers/app-sidebar-context-lifecycle.ts";
@@ -14,7 +15,6 @@ import { groupMessages } from "../chat-thread-grouping.ts";
 import { buildMessageItems } from "../chat-thread-items.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { MessageGroup, MessageGroupContent } from "./chat-message-group-view.tsx";
-import { prepareChatMessageRender } from "./chat-message-markdown-view.tsx";
 import { StreamGroupParts, type StreamGroupPart } from "./chat-message-stream-view.tsx";
 import { createCanvasPreview } from "./chat-message.test-support.ts";
 
@@ -232,8 +232,6 @@ describe("assistant message embed policy", () => {
               message,
             ]
           : [message];
-        // Use production keys and grouping: recreated messages retain source identity
-        // even when their timestamps change or earlier replies are inserted.
         const [group] = groupMessages(buildMessageItems(messages));
         if (group?.kind !== "group") {
           throw new Error("expected a prepared assistant message group");

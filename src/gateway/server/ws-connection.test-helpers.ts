@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { Socket } from "node:net";
-import { expect, vi } from "vitest";
+import { vi } from "vitest";
 import type { WebSocketServer } from "ws";
+import { createMockSubsystemLogger } from "../../../test/helpers/mock-subsystem-logger.js";
 import type { ResolvedGatewayAuth } from "../auth.js";
 import { prepareGatewayIngressAttribution } from "../ingress-attribution.js";
 import type { SerializedGatewayFrame } from "../serialized-json.js";
@@ -16,7 +17,7 @@ type SendCallback = (error?: Error) => void;
 export type GatewayWsTestSocket = ReturnType<typeof createGatewayWsTestSocket>;
 
 export function createGatewayWsTestLogger() {
-  return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return vi.mocked(createMockSubsystemLogger("gateway-test"));
 }
 
 export function createResolvedGatewayTokenAuth(token: string): ResolvedGatewayAuth {
@@ -136,18 +137,16 @@ export function attachGatewayWsForTest(params: {
     gatewayMethods: [],
     events: [],
     refreshHealthSnapshot: vi.fn(async () => ({}) as never),
-    logGateway: createGatewayWsTestLogger() as never,
-    logHealth: createGatewayWsTestLogger() as never,
-    logWsControl: createGatewayWsTestLogger() as never,
+    logGateway: createGatewayWsTestLogger(),
+    logHealth: createGatewayWsTestLogger(),
+    logWsControl: createGatewayWsTestLogger(),
     extraHandlers: {},
     broadcast: vi.fn(),
     buildRequestContext: () => createGatewayWsTestRequestContext() as never,
     ...params.options,
   });
 
-  const onConnection = listeners.get("connection");
-  expect(onConnection).toBeTypeOf("function");
-  onConnection?.(socket, upgradeReq);
+  listeners.get("connection")!(socket, upgradeReq);
 
-  return { clients, listeners, socket, upgradeReq, wss };
+  return { clients, listeners, socket, upgradeReq };
 }

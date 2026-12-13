@@ -1,4 +1,3 @@
-/** Discovers agent models and auth storage with provider/plugin normalization hooks. */
 import path from "node:path";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -8,13 +7,13 @@ import {
   type DiscoverAuthStorageOptions,
 } from "./agent-auth-discovery.js";
 import { resolveModelPluginMetadataSnapshot } from "./model-discovery-context.js";
-import { normalizeDiscoveredAgentModel } from "./model-discovery-normalize.js";
+import { createDiscoveredAgentModelNormalizer } from "./model-discovery-normalize.js";
 import type {
   PluginModelCatalogMetadataSnapshot,
   PersistedPluginModelCatalog,
 } from "./plugin-model-catalog.js";
-import { AuthStorage } from "./sessions/auth-storage.js";
-import { ModelRegistry } from "./sessions/model-registry.js";
+import { AuthStorage } from "./sessions/auth-storage.core.js";
+import { ModelRegistry } from "./sessions/model-registry.core.js";
 
 const CAPTURED_MODELS_JSON_SOURCE_PATH = "captured:models.json";
 
@@ -23,6 +22,7 @@ type DiscoverModelsOptions = {
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
   pluginCatalogs?: readonly PersistedPluginModelCatalog[];
+  excludeGeneratedProviderIds?: readonly string[];
   staticProviderConfigs?: Readonly<Record<string, ModelProviderConfig>>;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
   workspaceDir?: string;
@@ -56,6 +56,7 @@ function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
       ? { modelsJsonContents: options.modelsJsonContents }
       : {}),
     ...(options?.pluginCatalogs !== undefined ? { pluginCatalogs: options.pluginCatalogs } : {}),
+    excludeGeneratedProviderIds: options?.excludeGeneratedProviderIds,
     staticProviderConfigs: options?.staticProviderConfigs,
   };
 }
@@ -73,28 +74,28 @@ function normalizeOpenClawModelRegistry(
   const refreshAsync = registry.refreshAsync.bind(registry);
   const shouldNormalize = options?.normalizeModels !== false;
   const findCache = new Map<string, Model | undefined>();
-  const normalizeEntry = (entry: Model) => {
+  const createNormalizer = () => {
     if (!shouldNormalize) {
-      return entry;
+      return (entry: Model) => entry;
     }
     if (!agentDir) {
       throw new Error("agent directory is required for model normalization");
     }
-    return normalizeDiscoveredAgentModel(entry, agentDir, {
+    return createDiscoveredAgentModelNormalizer(agentDir, {
       ...options,
       ...(providerMetadataOwners ? { providerMetadataOwners } : {}),
     });
   };
 
-  registry.getAll = () => getAll().map(normalizeEntry);
-  registry.getAvailable = () => getAvailable().map(normalizeEntry);
+  registry.getAll = () => getAll().map(createNormalizer());
+  registry.getAvailable = () => getAvailable().map(createNormalizer());
   registry.find = (provider: string, modelId: string) => {
     const key = `${provider}\0${modelId}`;
     if (findCache.has(key)) {
       return findCache.get(key);
     }
     const fallbackEntry = find(provider, modelId);
-    const resolved = fallbackEntry ? normalizeEntry(fallbackEntry) : undefined;
+    const resolved = fallbackEntry ? createNormalizer()(fallbackEntry) : undefined;
     findCache.set(key, resolved);
     return resolved;
   };
@@ -110,7 +111,6 @@ function normalizeOpenClawModelRegistry(
   return registry;
 }
 
-/** Captures the effective profile store and its AuthStorage projection as one generation. */
 export async function discoverAuthStorageFacts(
   agentDir: string,
   options?: DiscoverAuthStorageOptions,
@@ -126,7 +126,6 @@ export async function discoverAuthStorageFacts(
   return { ...facts, authStorage: AuthStorage.inMemory(facts.credentials) };
 }
 
-/** Discover persisted catalogs off the Gateway thread before publishing normalized models. */
 export async function discoverModelsAsync(
   authStorage: AuthStorage,
   agentDir: string,
@@ -140,10 +139,6 @@ export async function discoverModelsAsync(
   return normalizeOpenClawModelRegistry(registry, agentDir, options);
 }
 
-/**
- * Parses complete lifecycle-captured sources without retaining an agent-directory dependency.
- * Callers may share the resulting immutable catalog snapshot across exact source generations.
- */
 export function discoverModelsFromCapturedSources(
   authStorage: AuthStorage,
   options: DiscoverCapturedModelsOptions,

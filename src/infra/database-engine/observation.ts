@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { threadId } from "node:worker_threads";
-import type { SqlConnection } from "../sql-connection.js";
+import { observeGcSamples } from "../gc-observer.js";
+import type { SqlConnection, SqlStatement } from "../sql-connection.js";
 import type { DatabaseEngineId } from "./types.js";
 
 type Kind = "statement" | "request";
@@ -9,6 +11,116 @@ const channels = {
   request: channel("openclaw.database.request"),
 };
 const observedConnections = new WeakSet<SqlConnection>();
+let statementTiming:
+  | ((sql: string, durationMs: number, rows?: number, changes?: number) => void)
+  | undefined;
+
+export function attributesSqliteStatements(operationLabel: string): boolean {
+  return (
+    operationLabel.startsWith("session.transcript.") ||
+    operationLabel.startsWith("sessions.transcript-") ||
+    operationLabel.startsWith("session.metadata.") ||
+    operationLabel.startsWith("session.cold.") ||
+    operationLabel.startsWith("trajectory.") ||
+    operationLabel.startsWith("audit.writer.") ||
+    operationLabel.startsWith("knowledge.") ||
+    operationLabel === "session.lifecycle.delete" ||
+    operationLabel === "cold transcript selection" ||
+    operationLabel === "cold transcript snapshot" ||
+    operationLabel === "session transcript search" ||
+    operationLabel === "session context snapshot read"
+  );
+}
+
+export function startSqliteStatementTiming(collectGc = false) {
+  const previous = statementTiming;
+  let callbackGcMs: number | undefined;
+  let stopGc: (() => void) | undefined;
+  if (collectGc) {
+    try {
+      stopGc = observeGcSamples((samples) => {
+        for (const sample of samples) {
+          callbackGcMs = (callbackGcMs ?? 0) + sample.durationMs;
+        }
+      });
+      callbackGcMs = stopGc ? 0 : undefined;
+    } catch {}
+  }
+
+  const statements = new Map<
+    string,
+    {
+      count: number;
+      totalMs: number;
+      maxMs: number;
+      rows?: number;
+      changes?: number;
+    }
+  >();
+  let count = 0;
+  let totalMs = 0;
+  let maxMs = 0;
+  let slowestSql: string | undefined;
+  statementTiming = (sql, durationMs, rows, changes) => {
+    count++;
+    totalMs += durationMs;
+    if (slowestSql === undefined || durationMs > maxMs) {
+      slowestSql = sql;
+    }
+    const key = statements.has(sql) || statements.size < 32 ? sql : "";
+    const entry = statements.get(key) ?? { count: 0, totalMs: 0, maxMs: 0 };
+    statements.set(key, entry);
+    maxMs = Math.max(maxMs, durationMs);
+    if (rows !== undefined) {
+      entry.rows = (entry.rows ?? 0) + rows;
+    }
+    if (changes !== undefined) {
+      entry.changes = (entry.changes ?? 0) + changes;
+    }
+    entry.count++;
+    entry.totalMs += durationMs;
+    entry.maxMs = Math.max(entry.maxMs, durationMs);
+  };
+  return () => {
+    statementTiming = previous;
+    try {
+      stopGc?.();
+    } catch {
+      callbackGcMs = undefined;
+    }
+    return {
+      totalMs,
+      callbackGcMs,
+      summarize() {
+        const identity = (sql: string) => {
+          const normalized = normalizeSql("sqlite", sql);
+          return {
+            id: sql ? createHash("sha256").update(normalized).digest("hex").slice(0, 16) : "other",
+            operation:
+              /^(SELECT|INSERT|UPDATE|DELETE|WITH|SAVEPOINT|RELEASE|ROLLBACK)\b/i
+                .exec(normalized)?.[1]
+                ?.toUpperCase() ?? "OTHER",
+          };
+        };
+        return {
+          count,
+          maxMs,
+          slowest: slowestSql === undefined ? undefined : { ...identity(slowestSql), maxMs },
+          statements: [...statements]
+            .toSorted((left, right) => right[1].totalMs - left[1].totalMs)
+            .slice(0, 5)
+            .map(([sql, entry]) =>
+              Object.assign(identity(sql), entry, {
+                totalMs: Math.round(entry.totalMs * 100) / 100,
+                maxMs: Math.round(entry.maxMs * 100) / 100,
+              }),
+            ),
+          omittedGroups: Math.max(0, statements.size - 5),
+        };
+      },
+    };
+  };
+}
 
 function normalizeSql(engine: DatabaseEngineId, sql: string): string {
   let normalized = "";
@@ -60,26 +172,45 @@ export function observeDatabaseOperation<T>(
   kind: Kind,
   sql: string | undefined,
   operation: () => T,
+  resultKind?: "get" | "all" | "run",
 ): T {
   const target = channels[kind];
-  if (!target.hasSubscribers) {
+  const timing = engine === "sqlite" && kind === "statement" ? statementTiming : undefined;
+  if (!target.hasSubscribers && !timing) {
     return operation();
   }
   const started = performance.now();
   let outcome = "error";
+  let rows: number | undefined;
+  let changes: number | undefined;
   try {
     const result = operation();
     outcome = "ok";
+    if (timing && resultKind === "run") {
+      // SAFETY: the connection wrapper supplies run only for SqlStatement.run results.
+      changes = Number((result as ReturnType<SqlStatement["run"]>).changes);
+    }
+    rows =
+      resultKind === "all" && Array.isArray(result)
+        ? result.length
+        : resultKind === "get"
+          ? Number(result !== undefined)
+          : undefined;
     return result;
   } finally {
     const durationMs = performance.now() - started;
-    target.publish({
-      engine,
-      sql: sql === undefined ? undefined : normalizeSql(engine, sql),
-      threadId,
-      outcome,
-      durationMs,
-    });
+    if (sql !== undefined) {
+      timing?.(sql, durationMs, rows, changes);
+    }
+    if (target.hasSubscribers) {
+      target.publish({
+        engine,
+        sql: sql === undefined ? undefined : normalizeSql(engine, sql),
+        threadId,
+        outcome,
+        durationMs,
+      });
+    }
   }
 }
 
@@ -120,16 +251,18 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
         configurable: true,
         writable: true,
         value: (...parameters: Parameters<typeof execute>) =>
-          observeDatabaseOperation("sqlite", "statement", sql, () => execute(...parameters)),
+          observeDatabaseOperation("sqlite", "statement", sql, () => execute(...parameters), key),
       });
     }
     const iterate = statement.iterate.bind(statement);
     statement.iterate = (...parameters) => {
       const iterator = iterate(...parameters);
-      if (!channels.statement.hasSubscribers) {
+      const timing = statementTiming;
+      if (!channels.statement.hasSubscribers && !timing) {
         return iterator;
       }
       let durationMs = 0;
+      let rows = 0;
       let executed = false;
       let finished = false;
       const finish = (outcome: "ok" | "error") => {
@@ -138,13 +271,16 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
         }
         finished = true;
         if (executed) {
-          channels.statement.publish({
-            engine: "sqlite",
-            sql: normalizeSql("sqlite", sql),
-            threadId,
-            outcome,
-            durationMs,
-          });
+          timing?.(sql, durationMs, rows);
+          if (channels.statement.hasSubscribers) {
+            channels.statement.publish({
+              engine: "sqlite",
+              sql: normalizeSql("sqlite", sql),
+              threadId,
+              outcome,
+              durationMs,
+            });
+          }
         }
       };
       const step = (operation: () => ReturnType<typeof iterator.next>) => {
@@ -157,6 +293,8 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
           durationMs += performance.now() - started;
           if (result.done) {
             finish("ok");
+          } else {
+            rows++;
           }
           return result;
         } catch (error) {
@@ -175,7 +313,6 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
           return this;
         },
       };
-      // Native iterator helpers and disposal must use the measured next/return methods.
       Object.setPrototypeOf(observed, Object.getPrototypeOf(iterator));
       return observed;
     };

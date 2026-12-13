@@ -13,6 +13,7 @@ OpenClaw Android is the officially released Google Play app. It connects to an O
 - Choose a theme family, color mode, accent, and app language in **Settings → Appearance**. Theme and accent edits sync with a connected writable profile. Read-only or unknown-profile edits, including new edits after restarting offline, stay on the device; choose them again after connecting to sync. Already profile-bound edits wait for that profile to reconnect, without discarding or replacing newer device-local choices.
 - Choose **Text size** in **Settings → Appearance**: 90%, 100% (default), 110%, 125%, or 140%. This device-local choice survives restarting the app and does not sync to your profile. It combines with Android system font scaling, including nonlinear scaling, without changing spacing or typefaces.
 - Configure foreground on-device Voice Wake and Gateway-synced wake words in **Settings → Voice**.
+- During Talk, use the separate microphone button to mute or unmute your input without ending the call, canceling submitted work, or stopping reply audio. The muted state is visible and announced to accessibility services. Realtime mute sends silence while keeping the recording session open, so Android's microphone indicator may remain visible. Native Talk finishes already-recognized words before pausing recognition. Mute is retained across Talk restarts within the app process until you unmute; standalone push-to-talk remains available after ending Talk.
 - Talk setup and startup failures stay visible in a dismissible Chat dialog. If the message reports a missing provider or invalid credentials, configure the Talk provider on the Gateway before trying again.
 - Use **Settings → OpenClaw** for guided Gateway setup and repair. New replies stay visible at the end of the conversation; scrolling back preserves your reading position until you return or tap **Jump to latest**.
 - Setup offers optional notifications, microphone, camera, and location access; other permissions are under **Additional features**. **Request all** asks for the available runtime permissions without enabling the camera or location features; Android handles consent through its system prompts. Notification access stays separate under **Special access**. Continue without granting access, or enable phone capabilities individually or later in Settings. Blocked individual setup requests offer Android Settings. Biometric locking, Gateway/chat notifications, and authenticated background presence are supported.
@@ -20,6 +21,53 @@ OpenClaw Android is the officially released Google Play app. It connects to an O
 - View the phone's memory and disk meters on the Control UI Devices page. Connected Android nodes report host resource stats immediately and every 60 seconds; disk meters require an available storage sample and a Gateway that supports host stats.
 - Manage installed skills and Gateway-verified ClawHub releases, and inspect or edit automations with the required Gateway access.
 - Use the Wear OS companion for sessions, replies, aborts, and realtime Talk through the paired phone without storing Gateway credentials on the watch.
+
+## HTTPS reverse-proxy login
+
+During manual or QR/setup-code onboarding, confirm the destination and choose
+**Proxy authentication → HTTP Basic → Configure**. Edit saved logins under
+**Settings → Gateway**. Proxy credentials are separate from Gateway tokens,
+passwords, and pairing; **None** remains the default.
+
+The destination must use HTTPS with a certificate trusted by Android and a
+matching hostname. Existing certificate pins remain enforced, and authenticated
+requests never follow redirects. The reverse proxy must authenticate Basic and
+forward the separate Gateway authentication header. See
+[HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
+
+Newer Gateways advertise support for independent HTTP credentials. Android then
+retains the proxy login while authenticating image and source-preview requests
+to the Gateway. Older Gateways keep their existing behavior. If chat connects
+but images fail, update the Gateway and check that the proxy forwards
+`X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
+
+Once connected or paired, the proxy username is locked. Password changes and
+**Remove** preserve Gateway pairing; changing usernames requires **Forget Gateway**
+and adding it again. Forget clears local credentials, pins, and cached chat data,
+not the phone identity, server-side pairing, or server history.
+
+Basic login does not establish Gateway user identity or isolate users. Named
+operator roles also require trusted identity forwarding on WebSocket upgrades.
+If onboarding asks for an authenticated setup code, generate it with
+`openclaw qr --url` using that proxy's `wss://` address. Browser-only SSO does not
+authenticate the Android app. Mutually untrusted users need separate, isolated
+Gateways; see the [Gateway trust model](https://docs.openclaw.ai/gateway/security/trust-model#scope-one-trust-boundary-per-gateway).
+
+Failed credential writes preserve the saved login and Gateway authentication.
+Cancel discards the draft; changing accounts requires successful local cleanup.
+Proxy credentials never enter setup codes or Gateway token/password fields.
+Image requests retain the proxy login instead of replacing it with a Gateway
+Bearer token. They require the proxy to authenticate those HTTP routes to the
+Gateway too; an ingress-only proxy can leave images unavailable. Chat attachments
+keep their existing authenticated media path.
+
+## Certificate-pinned Gateways
+
+Use the app's native screens when a Gateway connection uses a stored TLS
+certificate fingerprint. Embedded Control UI pages, including terminal, desktop,
+dashboard, and browser previews, are unavailable on that connection because
+Android WebView cannot enforce the same pin for every page and WebSocket
+connection. The native Gateway connection and native chat retain their pin.
 
 ## Open in Android Studio
 
@@ -43,7 +91,7 @@ Long-press a row on the **Threads** page and choose **Color**, then select a swa
 
 ## Session snooze
 
-Long-press an eligible session on **Threads** and choose **Snooze**, then **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local). Next week is omitted on Sundays because it matches Tomorrow. Archived, child, and protected sessions cannot be snoozed.
+Long-press an eligible session on **Threads** and choose **Snooze**, then **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local). Next week is omitted on Sundays because it matches Tomorrow. You can snooze a child thread without snoozing its parent. Archived and protected sessions cannot be snoozed.
 
 Snoozed sessions leave **Recent**, **Current**, and sidebar recents. Open the **Snoozed** pill to see their **Wakes** times, or long-press and choose **Wake session** to bring one back early. The Gateway saves the wake time across clients. A session wakes at its deadline, when a real message arrives, or when a run completes; pinning or archiving also clears its snooze. Snooze never stops a run, blocks messages, or disables an automation.
 
@@ -126,7 +174,11 @@ truncated patches, stopped workspaces, and unavailable repositories are identifi
 in the viewer. Switching conversation or Gateway closes the review; safe fold
 layout changes preserve the opening.
 
-## Foldable layout
+## Large-screen and foldable layout
+
+Without an intersecting separator, tablet and desktop windows at least 840 dp
+wide and 320 dp tall keep a 360 dp sidebar beside the active page. The sidebar
+follows the reading direction. Narrower or shorter windows use the modal sidebar.
 
 With a full-height vertical separator reported by AndroidX WindowManager, the
 main app places its sidebar on the reading-direction start plane and the active
@@ -134,12 +186,13 @@ page on the other plane. Both use the reported bounds, including off-center
 hinges. The sidebar remains visible after selecting a page or session.
 
 Book panes require at least 280 dp for the sidebar, 320 dp for the active page,
-and 320 dp of height. Onboarding and layouts without a supported split use the
+and 320 dp of height, even when the window is narrower than 840 dp.
+Onboarding and layouts without a supported split use the
 largest rectangular region clear of separating folds and fully occluding hinges.
 Equal regions prefer the top, then the reading-direction start side. Opening
 the keyboard does not select a different fallback region for this outer host.
-Without an intersecting separator, the app keeps its full-window layout and
-modal sidebar.
+Width-based sidebars require the entire host to be clear of separating folds
+and fully occluding hinges; they never subdivide a reduced fallback region.
 
 In Chat, a full-width horizontal separator can place the conversation header,
 transcript, and status above the hinge and the same composer below it. Each
@@ -276,14 +329,16 @@ build timestamp shared by every debug variant in that invocation. Release
 tasks still require explicit `openclawBuildCommit` and
 `openclawBuildTimestamp` properties so signed artifacts remain reproducible.
 
-Android release archives use the pinned version in `apps/android/version.json`.
+Android Play releases calculate their version from the root `package.json` and
+live store state. Local builds derive their default version from the root
+package version; a saved release plan selects an exact store build identity.
 Run **Android Store Release** from `main` with the default `release` operation, or run
 `pnpm android:release:upload` from a clean local `main` matching `origin/main`.
 The pipeline selects unused phone and Wear build numbers from Google Play and
 generates OpenAI release notes from changes since each form factor's public
 release. It saves the plan and notes as release artifacts and uploads the selected
-clean source commit. Tracked version defaults and notes stay unchanged; the flow
-creates no preparation commits or follow-up PRs.
+clean source commit without updating tracked version metadata; the flow creates
+no preparation commits or follow-up PRs.
 
 For daily Google Play Internal testing builds, the same workflow runs at
 **7:00 AM Pacific** using the `America/Los_Angeles` time zone, including daylight
@@ -303,9 +358,6 @@ For local preparation or inspection:
 
 ```bash
 pnpm android:version
-pnpm android:version:check
-pnpm android:version:pin -- --from-gateway
-pnpm android:version:sync
 ```
 
 Release-owner signing sync:
@@ -334,6 +386,26 @@ Install the API 36 Google APIs and API 34 Wear OS system images in the local
 Android SDK. Use `--form-factor phone|wear` with `--avd` or `--device` to
 explicitly capture one form factor from another emulator.
 
+Each form factor's debug APK is built before starting its screenshot emulator,
+so compilation does not compete with emulator boot or rendering.
+
+**Android Store Release** enables bounded screenshot diagnostics. If capture
+fails, the existing emulator diagnostic artifact retains phase timings, host
+resource samples, image identity, and system/ANR evidence for 30 days. App debug
+logs and signing files are excluded. Local Linux runs can opt in with
+`ANDROID_SCREENSHOT_DIAGNOSTICS=1`.
+
+For a nonpublishing hosted replay, select `screenshots` in **Android Emulator
+Diagnostic**, choose the candidate branch in **Use workflow from**, and supply
+that branch's exact commit SHA. Screenshot execution is pinned to the selected
+workflow revision; a different target SHA fails before candidate code runs.
+It runs the same phone
+and Wear capture script with `ANDROID_SCREENSHOT_DIAGNOSTICS=1`, recording phase
+timings, host resource samples, emulator/image identity, and bounded system/ANR
+diagnostics on failure before emulator cleanup. Diagnostic artifacts expire after
+seven days. This operation uses debug apps and does not access signing or store
+credentials.
+
 For local branch-switching proof, launch a debug build with the intent extras
 `openclaw.screenshotMode=true` and `openclaw.screenshotScene=branches`. This Chat
 scene has 12 local branch alternatives and no active run. Switching updates the
@@ -355,11 +427,17 @@ Start a fresh app process between scenes.
 
 - Play build: `openclaw-<version>-play-release.aab`
 - Wear build: `openclaw-<version>-wear-release.aab`
-- Third-party build: `openclaw-<version>-third-party-release.apk`
+- Universal third-party build: `openclaw-<version>-third-party-release.apk`
+- ABI-specific third-party builds: `openclaw-<version>-third-party-release-<abi>.apk`,
+  where `<abi>` is `armeabi-v7a`, `arm64-v8a`, `x86`, or `x86_64`.
+
+Each APK is independently installable and uses the same application ID, version,
+and signing key. Choose the APK matching the device's ABI, or use the universal
+APK. Play and Wear bundles keep their existing Google Play delivery settings.
 
 `pnpm android:bundle:release` is an alias for the same Fastlane archive lane.
 
-Regular final and correction OpenClaw releases publish the signed third-party APK as `OpenClaw-Android.apk` with a checksum manifest and GitHub Actions provenance. The **Android APK Artifact Publish** workflow at `.github/workflows/android-release.yml` is the only automated GitHub Release upload path. When the tagged Android pin matches the stable release train, `OpenClaw Release Publish` qualifies Android independently and dispatches it after core npm succeeds. A mismatched pin records an explicit skip. Android does not hold npm or GitHub release finalization, so verified APK assets may attach after the release is public.
+Current Android releases are independent of Gateway releases. Without a legacy Android version manifest, Gateway publication skips Android. The **Android APK Artifact Publish** workflow at `.github/workflows/android-release.yml` remains available for APK builds and legacy release recovery, with its existing exact-source qualification, protected approval, signing, and verification requirements. APK builds use runtime defaults from the root package version when no legacy manifest exists.
 
 The protected `android-release` environment supplies `MATCH_PASSWORD`; the repository's read-only GitHub App token checks out encrypted material from `openclaw/apps-signing`. The workflow builds the exact release tag, refuses to replace different existing bytes, and re-downloads the APK for checksum, certificate, and provenance verification.
 
@@ -608,7 +686,7 @@ records it in the qualification proof.
 The **Android Release E2E** workflow runs this command directly, during eligible
 full manual CI at the workflow's exact source SHA, and before a manual Android
 Store Release accesses signing credentials. Scheduled and manual internal
-distributions retain their existing path. Gateway APK publication in
+distributions retain their existing path. Legacy Gateway APK publication in
 `android-release.yml` remains separate.
 
 The phone completes setup-code onboarding against a pinned published stable

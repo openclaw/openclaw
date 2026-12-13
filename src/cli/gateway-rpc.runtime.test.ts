@@ -4,16 +4,15 @@ import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 
 const callGatewayMock = vi.fn(async () => ({ ok: true }));
-const isImplicitLocalGatewayTargetMock = vi.fn(async () => true);
+// mock-isolation: Exercise CLI request construction without a real Gateway connection.
 vi.mock("../gateway/call.js", () => ({
   callGateway: callGatewayMock,
-  isImplicitLocalGatewayTarget: isImplicitLocalGatewayTargetMock,
+  isImplicitLocalGatewayTarget: vi.fn(async () => true),
 }));
 vi.mock("./progress.js", () => ({
   withProgress: async (_options: unknown, action: () => Promise<unknown>) => await action(),
 }));
-const { callGatewayFromCliRuntime: call, isImplicitLocalGatewayTargetFromCliRuntime: classify } =
-  await import("./gateway-rpc.runtime.js");
+const { callGatewayFromCliRuntime: call } = await import("./gateway-rpc.runtime.js");
 const auth = { token: "test-gateway-token", password: "test-gateway-password" };
 const credentials = ["--token", auth.token, "--password", auth.password];
 const expectCall = (fields: Record<string, unknown>) =>
@@ -72,6 +71,9 @@ const forwardingCases: Forwarding[] = [
   [["node.list", target, {}, extra], { ...target, ...extra }],
   [["sessions.send", {}, message], { method: "sessions.send", params: message }],
   [["sessions.history", {}, message], { method: "sessions.history", params: message }, "subagent"],
+  ...["sessions.send", "sessions.steer", "chat.send", "agent", "sessions.create"].map(
+    (method): Forwarding => [[method, {}, message], { method, params: message }, "exec"],
+  ),
   [["health", {}, message], { method: "health", params: message }, "exec"],
   [["sessions.create", {}, { key: "agent:main:empty", message: " ", attachments: [] }], {}, "exec"],
 ];
@@ -82,28 +84,11 @@ it.for(forwardingCases)("forwards %j", async ([args, expected, source]) => {
   expectCall(expected);
 });
 
-it("classifies through the canonical Gateway classifier", async () => {
-  isImplicitLocalGatewayTargetMock.mockResolvedValueOnce(false);
-  const expected = { config: undefined, url: "ws://127.0.0.1:18789", localPortOverride: undefined };
-  await expect(classify({ ...expected, token: "token" })).resolves.toBe(false);
-  expect(isImplicitLocalGatewayTargetMock).toHaveBeenCalledWith(expected);
-});
-
 type Refusal = [args: CallArgs, error: string | RegExp, source?: Source];
 const subagentRefusal = (method: string): Refusal => [
   [method, {}, { key: "agent:main:main", message: "Done" }],
   "task completion path",
   "subagent",
-];
-const execRefusal = (method: string): Refusal => [
-  [
-    method,
-    { json: true, url: "wss://gateway.example/ws", token: "fixture-token" },
-    { message: "[Inter-session message] Worker result", sourceSessionKey: "agent:main:worker" },
-    { clientName: "gateway-client", mode: "backend", scopes: ["operator.admin"] },
-  ],
-  /inter-session attribution/,
-  "exec",
 ];
 it.each([
   [["cron.status", { port: " \t " }], "--port must be an integer between 1 and 65535."],
@@ -119,17 +104,6 @@ it.each([
   subagentRefusal("sessions.send"),
   subagentRefusal("sessions.steer"),
   subagentRefusal("chat.send"),
-  execRefusal("sessions.send"),
-  execRefusal("sessions.steer"),
-  execRefusal("chat.send"),
-  execRefusal("agent"),
-  [["sessions.create", {}, { message: "Worker result" }], /inter-session attribution/, "exec"],
-  [["sessions.create", {}, { task: "Worker task" }], /inter-session attribution/, "exec"],
-  [
-    ["sessions.create", {}, { attachments: [{ type: "image", content: "fixture" }] }],
-    /inter-session attribution/,
-    "exec",
-  ],
 ] satisfies Refusal[])(
   "refuses %j before connecting (%s, source=%s)",
   async (args, error, source) => {

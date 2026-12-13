@@ -13,6 +13,7 @@ import type { DeviceBootstrapProfile } from "../../../shared/device-bootstrap-pr
 import type { GatewayAuthPolicy } from "../../auth-policy.types.js";
 import type { AuthRateLimiter } from "../../auth-rate-limit.js";
 import type { GatewayAuthResult, ResolvedGatewayAuth } from "../../auth.js";
+import type { GitHubIdentityPreparationTiming } from "../../github-user-identity.types.js";
 import type { GatewayAttributedIngress } from "../../ingress-attribution.js";
 import type { GatewayMethodRegistry } from "../../methods/registry.js";
 import type { NodePairingAutoApproveClientIpSource } from "../../node-pairing-auto-approve.types.js";
@@ -25,6 +26,7 @@ import type { RemoteIngressPrincipalSnapshot } from "../client-identity-types.js
 import type { GatewayClientRegistry } from "../client-registry.js";
 import type {
   GatewayConnectionTransport,
+  GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "../connection-transport.js";
 import type { GatewayWsBrowserOrigin, GatewayWsClient, WsHandshakePhase } from "../ws-types.js";
@@ -40,7 +42,6 @@ export type WsOriginCheckMetrics = {
 };
 
 type WsSendResult =
-  // In-process bootstrap responses have no encoded frame.
   | { kind: "sent"; bytes?: number }
   | { kind: "unavailable" }
   | { kind: "serialization"; error: unknown };
@@ -67,12 +68,13 @@ export type GatewayWsMessageHandlerParams = {
   pluginNodeCapabilities?: PluginNodeCapabilitySurface[];
   connectNonce: string;
   getResolvedAuth: () => ResolvedGatewayAuth;
+  gatewayExposure?: { bindHost: string; tailscaleMode: "off" | "serve" | "funnel" };
   getRequiredSharedGatewaySessionGeneration?: () => string | undefined;
-  /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
-  /** Browser-origin fallback limiter (loopback is never exempt). */
   browserRateLimiter?: AuthRateLimiter;
   nodeReapprovalCoordinator?: NodeReapprovalCoordinator;
+  isConnectPending?: () => boolean;
+  startupMethodsReady?: Promise<void>;
   isStartupPending?: () => boolean;
   isPendingWorkerNodeSetup?: (setupId: string, deviceId: string) => boolean;
   admitsNodeSetupCompletion?: (setup: CloudWorkerSetupMutationAdmission) => boolean;
@@ -83,7 +85,7 @@ export type GatewayWsMessageHandlerParams = {
   buildRequestContext: () => GatewayRequestContext;
   nodeLifecycleDispatch: GatewayNodeLifecycleDispatchTracker;
   refreshHealthSnapshot: GatewayRequestContext["refreshHealthSnapshot"];
-  send: (obj: unknown) => WsSendResult;
+  send: (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => WsSendResult;
   close: (code?: number, reason?: string) => void;
   isClosed: () => boolean;
   clearHandshakeTimer: () => void;
@@ -100,6 +102,7 @@ export type GatewayWsMessageHandlerParams = {
 };
 
 export type GatewayConnectAttachTiming =
+  | GitHubIdentityPreparationTiming
   | "deviceAuthorizationMs"
   | "deviceLookupMs"
   | "deviceTokensMs"
@@ -107,6 +110,7 @@ export type GatewayConnectAttachTiming =
   | "identityMs"
   | "profileEnsureMs"
   | "profileAuthorityMs"
+  | "profileProjectionMs"
   | "scopeGrantMs"
   | "operatorDeviceMs"
   | "sessionRegistrationMs"
@@ -138,10 +142,8 @@ export type GatewayConnectPhaseContext = {
     options?: Parameters<typeof errorShape>[2],
   ) => void;
   sendFrame: (obj: ResponseFrame) => Promise<void>;
-  /** Retire pre-auth ingress limits once hello-ok is accepted by the transport. */
   onHelloDelivered: () => void;
   onPairingWait: () => void;
-  /** Nested wall times for the connect response log; direct bootstrap callers may omit it. */
   recordAttachTiming?: (phase: GatewayConnectAttachTiming, startedAt: number) => void;
   setConnectPhase?: (phase: "profile-ensure" | "profile-authority" | "registration") => void;
   isWebchatConnect: (params: ConnectParams | null | undefined) => boolean;
@@ -170,6 +172,7 @@ export type AuthenticatedGatewayConnect = {
   role: GatewayRole;
   scopes: string[];
   hasRequestedScopes: boolean;
+  publicationTransportScopes?: readonly string[];
   isControlUi: boolean;
   isBrowserOperatorUi: boolean;
   isWebchat: boolean;
@@ -181,6 +184,7 @@ export type AuthenticatedGatewayConnect = {
   hasTokenAuth: boolean;
   hasPasswordAuth: boolean;
   bootstrapTokenCandidate?: string;
+  authenticatedDeviceToken?: string;
   deviceTokenSharedGatewaySessionGeneration?: string;
   authResult: GatewayAuthResult;
   authMethod: GatewayAuthResult["method"];
@@ -196,6 +200,13 @@ export type AuthenticatedGatewayConnect = {
 };
 
 export type DeviceAuthorizedGatewayConnect = AuthenticatedGatewayConnect & {
+  publicationTransport?: import("../../publication-reader.js").PublicationTransportAdmission;
+  isDeviceTokenSubjectCurrent?: () => boolean;
+  prepareDeviceTokens?: (
+    subject: import("../../operator-role-enforcement.js").OperatorRoleSubject,
+    isSubjectCurrent: () => boolean,
+    finalScopes?: string[],
+  ) => Promise<Pick<DeviceAuthorizedGatewayConnect, "deviceToken" | "bootstrapDeviceTokens">>;
   deviceToken: DeviceAuthToken | null;
   bootstrapDeviceTokens: Array<{
     deviceToken: string;

@@ -1,7 +1,7 @@
 import { listen } from "../lib/reactive/listener.ts";
 import { webKitHostWindow } from "./native-webkit-bridge.ts";
 
-export type NativeNotificationsPermission = "granted" | "denied" | "notDetermined";
+type NativeNotificationsPermission = "granted" | "denied" | "notDetermined";
 
 type NativeNotificationTestOutcome =
   | { state: "pending" }
@@ -23,7 +23,6 @@ type NativeNotificationsWindow = Window & {
   __OPENCLAW_NATIVE_NOTIFICATIONS__?: unknown;
 };
 
-// Wire contract with the Mac app's dashboard bridge (DashboardWindowController+Notifications.swift).
 const NATIVE_NOTIFICATIONS_STATUS_EVENT = "openclaw:native-notifications-status";
 
 export type NativeNotificationsCapability = NonNullable<
@@ -91,7 +90,6 @@ export function createNativeNotificationsCapability() {
       }
     }
   };
-  // Permission may change in System Settings while the app is backgrounded.
   const refreshStatus = () => postMessage({ type: "status" });
 
   const stops = [
@@ -121,7 +119,6 @@ export function createNativeNotificationsCapability() {
         return undefined;
       }
       testCompletion = Promise.withResolvers();
-      // A focus/status reply may still carry the previous test's terminal outcome.
       testAcknowledged = false;
       publish({ ...snapshot, test: { state: "pending" } });
       postMessage({ type: "send-test" });

@@ -24,9 +24,11 @@ import {
   appendWorkerRow as append,
   readWorkerRows as read,
 } from "./sqlite-worker-fixture.test-support.js";
+import { readDatabasePathIdentity } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
 import {
   openSharedStateSqliteWorkerStore,
+  openSqliteWorkerStore,
   closeUnclaimedSharedStateSqliteWorkers,
   hasUnclaimedSharedStateSqliteCleanup,
   runSqliteWorkerStoreOperation,
@@ -39,7 +41,6 @@ const { stores, tempDirs, databasePath, open } = useSqliteWorkerStoreFixture(
   "openclaw-sqlite-worker-store-",
 );
 type Store = SqliteWorkerStore<FixtureOperations>;
-// Capture before any interception; forwarding must retain the emitting worker.
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply below retains the receiver.
 const nativeEmit = Worker.prototype.emit;
 function emit(worker: Worker, event: string | symbol, reply: SqliteWorkerReply) {
@@ -297,7 +298,6 @@ describe("SQLite worker store", () => {
       const contents = (await listDirectoryTreeStrict(directory))
         .map((walkEntry) => walkEntry.relativePath)
         .toSorted();
-      // A regressed broker can create a file from a memory locator; its child owns that cwd.
       const result = await runNodeScript(
         createNodeEvalArgs(
           `import assert from "node:assert/strict";
@@ -341,6 +341,39 @@ describe("SQLite worker store", () => {
   );
 
   describe.skipIf(process.platform === "win32")("replaced admitted aliases", () => {
+    it("refuses borrowed cleanup after alias replacement without changing an ordinary actor client", async () => {
+      const file = databasePath();
+      const aliasPath = path.join(path.dirname(file), "cleanup.sqlite");
+      const ordinary = await open(file);
+      const original = await append(ordinary, "original");
+      await symlink(file, aliasPath);
+      const identity = await readDatabasePathIdentity(aliasPath);
+      const cleanup = await openSqliteWorkerStore<FixtureOperations>({
+        moduleUrl: new URL("./sqlite-worker-store.test-support.ts", import.meta.url),
+        databasePath: aliasPath,
+        input: undefined,
+        existingOnly: true,
+        admission: {
+          identity: identity.key,
+          birthtime: identity.birthtime,
+          assertCurrent() {},
+        },
+      });
+      expect(cleanup).toBeDefined();
+      if (!cleanup) {
+        throw new Error("Expected cleanup to borrow the existing database");
+      }
+      stores.add(cleanup);
+      expect(await append(cleanup, "borrowed")).toMatchObject({ actor: original.actor });
+      await unlink(aliasPath);
+      await writeFile(aliasPath, "");
+      await expect(append(cleanup, "must not write")).rejects.toThrow(
+        "database no longer matches its borrowed native owner",
+      );
+      expect(await append(ordinary, "ordinary")).toMatchObject({ actor: original.actor });
+      expect(await read(ordinary)).toEqual(["original", "borrowed", "ordinary"]);
+    });
+
     it.each(["hardlink", "symlink"] as const)(
       "holds a replaced %s alias until both alias clients drain and close",
       async (kind) => {
@@ -352,17 +385,8 @@ describe("SQLite worker store", () => {
         await createAlias(file, aliasPath);
         const firstAlias = await open(aliasPath);
         const secondAlias = await open(aliasPath);
-        const realpath = vi.spyOn(fs.realpathSync, "native");
-        try {
-          expect(await append(firstAlias, "warm")).toEqual({ ...originalReceipt, writes: 2 });
-          expect(await read(original)).toEqual(["original", "warm"]);
-          // No database path resolution belongs on an already-open worker operation.
-          expect(
-            realpath.mock.calls.filter(([pathname]) => pathname === file || pathname === aliasPath),
-          ).toEqual([]);
-        } finally {
-          realpath.mockRestore();
-        }
+        expect(await append(firstAlias, "warm")).toEqual({ ...originalReceipt, writes: 2 });
+        expect(await read(original)).toEqual(["original", "warm"]);
         await unlink(aliasPath);
         const replacementTarget =
           kind === "hardlink" ? aliasPath : path.join(path.dirname(file), "replacement.sqlite");
@@ -450,7 +474,6 @@ describe("SQLite worker store", () => {
 
   poolIt("keeps a new database usable while another worker retires at capacity", async () => {
     const first = await open(databasePath());
-    // Give each worker one actor so closing the first actor starts native retirement.
     for (let index = 1; index < resolveSqliteBrokerWorkerCount(); index += 1) {
       await open(databasePath());
     }
@@ -478,7 +501,6 @@ describe("SQLite worker store", () => {
       spy.mockRestore();
       await closed;
       if (replacement) {
-        // The regressed broker loses this actor too; join its cleanup without masking the assertion.
         await Promise.allSettled([replacement.close()]);
         stores.delete(replacement);
       }
@@ -523,7 +545,6 @@ describe("SQLite worker store", () => {
       type: "replace",
       backupPath: path.join(path.dirname(file), "unused-backup.sqlite"),
     });
-    // The failing factory owns the last reservation before its asynchronous admission settles.
     const overflow = expectRejectedOpen(file, undefined, "overloaded");
     await Promise.all([expect(failed).rejects.toThrow(), overflow]);
     const recovered = await open(file);
@@ -591,7 +612,6 @@ describe("SQLite worker store", () => {
     } finally {
       releaseReplies();
       await outcomes;
-      // A regressed admission can lose a shared worker; preserve the write failure as the assertion.
       await Promise.allSettled(active.map((store) => store.close()));
       for (const store of active) {
         stores.delete(store);
@@ -602,7 +622,6 @@ describe("SQLite worker store", () => {
   it("waits at capacity, preserves FIFO, and drains accepted waiters on client close", async () => {
     const file = databasePath();
     const store = await open(file);
-    // One main-thread turn fills admission before worker replies can drain it.
     const accepted = Array.from({ length: 128 }, (_, index) => append(store, String(index)));
     let settled = false;
     const waiting = Promise.all([

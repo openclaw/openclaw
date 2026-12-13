@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { readdir, readFile, rename, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Principal } from "./access.js";
 import { contract } from "./contract.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 import { parsePolicy, storesRevision, type StoresSection } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -22,13 +24,9 @@ import {
 const tempDirs = useTestTempDirs();
 
 type Service = ReturnType<typeof createKnowledgeService>;
-// agent_query returns `unknown`; the proxy has already validated it against this operation's schema.
 type Output<Op extends keyof Service> = Awaited<ReturnType<Service[Op]>>;
-// The host's config mutation callback, which these tests drive directly.
 type Mutate = Parameters<OpenClawPluginApi["runtime"]["config"]["mutateConfigFile"]>[0]["mutate"];
 
-// Every scenario starts from an empty Knowledge state root: stores exist only
-// once an agent uses one, exactly as on a fresh install.
 async function fixture(options = {}) {
   const base = tempDirs.make("knowledge-stores-");
 
@@ -50,7 +48,9 @@ async function fixture(options = {}) {
       as(agent),
     );
   const titles = async (agent: any) =>
-    (await service.records({}, as(agent))).records.map((r) => r.title).toSorted(defaultOrder);
+    (await service.records_detail({}, as(agent))).records
+      .map((r) => r.title)
+      .toSorted(defaultOrder);
   const snapshot = () => service.stores_snapshot({}, admin);
   const change = async (agent: any, requested: any, expectedRevision?: string) => {
     const input = {
@@ -72,7 +72,6 @@ async function fixture(options = {}) {
   const outcome = async (agent: string, requested: any, expectedRevision?: string) =>
     (await change(agent, requested, expectedRevision)).result.outcome;
   const storesDir = () => readdir(path.join(host.stateRoot, "stores")).catch(() => []);
-  // The fixture host types plugin config loosely; these tests only author valid store sections.
   const storesSection = () =>
     host.host.config.plugins.entries.knowledge.config.stores as StoresSection;
   return {
@@ -94,9 +93,39 @@ async function fixture(options = {}) {
 }
 const entry = (snapshot: any, binding: any) =>
   snapshot.stores.find((s: any) => s.binding === binding);
-// An operator's proxied read of the research agent's store.
 const query = (f: Awaited<ReturnType<typeof fixture>>, operation: string, input = {}) =>
   f.service.agent_query({ agent: "research", operation, input }, f.reader);
+
+it("membership decodes each published revision once and rejects changed ambiguous assignments", async () => {
+  const base = tempDirs.make("knowledge-membership-");
+  const host = hostApi(base, { agents: ["main", "research"] });
+  const stores = new Stores(host.api, parsePolicy(undefined), () => {});
+  afterTest(() => stores.stop());
+  const section = { team: { agents: ["research"] } };
+  const serialized = JSON.stringify(section);
+  await stores.registry.call("reconcile", serialized, storesRevision(section));
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    const first = stores.membership();
+    for (let i = 0; i < 8; i++) {
+      expect(stores.membership()).toBe(first);
+    }
+    expect(first.assigned.get("research")).toBe("team");
+    expect(parse.mock.calls.filter(([text]) => text === serialized)).toHaveLength(1);
+
+    const changed = { ...section, other: { agents: ["research"] } };
+    const nextSerialized = JSON.stringify(changed);
+    await stores.registry.call("reconcile", nextSerialized, storesRevision(changed));
+    const next = stores.membership();
+    expect(next).not.toBe(first);
+    expect(next.invalid.has("research")).toBe(true);
+    expect(next.assigned.has("research")).toBe(false);
+    expect(stores.membership()).toBe(next);
+    expect(parse.mock.calls.filter(([text]) => text === nextSerialized)).toHaveLength(1);
+  } finally {
+    parse.mockRestore();
+  }
+});
 
 it("two unassigned agents get separate stores on first use and cannot read each other", async () => {
   const f = await fixture();
@@ -134,9 +163,9 @@ it("passive discovery, including operator provider reads, never creates storage"
     ["ops", "agent:ops"],
   ]);
   expect(snap.stores.every((s) => s.state === "unprovisioned")).toBeTruthy();
-  const status = await f.service.status({}, f.reader);
-  expect(status.store).toBe("unprovisioned");
-  expect(((await query(f, "records")) as Output<"records">).total).toBe(0);
+  expect((await f.service.status({}, f.reader)).writesEnabled).toBe(false);
+  expect((await f.service.status({}, f.as("main"))).writesEnabled).toBe(true);
+  expect(((await query(f, "records_detail")) as Output<"records_detail">).total).toBe(0);
   expect(((await query(f, "status")) as Output<"status">).store).toBe("unprovisioned");
   expect(await f.storesDir()).toStrictEqual([]);
 });
@@ -153,7 +182,6 @@ it.each([
   ["after creating its manifest and database files", true],
 ])("initialization interrupted %s resumes the same identity", async (_point, filesCreated) => {
   const f = await fixture();
-  // Simulate a crash after the reservation committed.
   const reserve = new StoreRegistry(f.stateRoot);
   reserve["tx"](() => {
     reserve["db"]
@@ -173,7 +201,6 @@ it.each([
   });
   reserve.close();
   if (filesCreated) {
-    // Exclusive creates succeeded, then the process died before writing either file.
     const dir = path.join(f.stateRoot, "stores", "11111111-1111-4111-8111-111111111111");
     await mkdir(path.join(dir, "vault", "private"), { recursive: true });
     await writeFile(path.join(dir, "vault", "vault.json"), "");
@@ -232,11 +259,9 @@ it("share existing: same identity and records; members read and update through o
   expect(await f.titles("research")).toStrictEqual(["Before sharing"]);
   await f.save("research", "Research addition");
   expect(await f.titles("main")).toStrictEqual(["Before sharing", "Research addition"]);
-  // Writer attribution follows the publishing agent, not the viewer.
-  const records = (await f.service.records({}, f.as("main"))).records;
+  const records = (await f.service.records_detail({}, f.as("main"))).records;
   expect(records.find((r) => r.title === "Research addition")!.writtenByAgentId).toBe("research");
   expect(records.find((r) => r.title === "Before sharing")!.writtenByAgentId).toBe("main");
-  // Configuration holds membership; nothing wrote an agent path.
   expect(f.host.config.plugins.entries.knowledge.config.stores).toStrictEqual({
     personal: { label: "Personal", agents: ["main", "research"] },
   });
@@ -255,7 +280,6 @@ it("use own after sharing: joiner resumes its old store; originating sharer gets
   const own = await f.change("main", { kind: "use_own" });
   expect(own.result.outcome).toBe("applied");
   expect(entry(own.result.snapshot, "agent:main").state).toBe("unprovisioned");
-  // Zero members: the named store is retained with its data and stays assignable.
   const team = entry(own.result.snapshot, "named:team");
   expect(team.members).toStrictEqual([]);
   expect(team.state).toBe("ready");
@@ -282,6 +306,15 @@ it("store counts follow the operator's live agent role and shared-Gateway policy
   const f = await fixture();
   await f.save("main", "Main note");
   await f.save("research", "Research note");
+  const calls = vi.spyOn(StorageClient.prototype, "call");
+  try {
+    const inventory = await f.service.stores_snapshot({ includeRecordCounts: false }, f.admin);
+    expect(inventory.stores.filter((s) => s.state === "ready")).toHaveLength(2);
+    expect(inventory.stores.every((s) => s.records === null)).toBe(true);
+    expect(calls).not.toHaveBeenCalled();
+  } finally {
+    calls.mockRestore();
+  }
   const counts = async (client: Record<string, unknown>) => {
     const context = operatorContext(f.api, ["operator.read"]);
     Object.assign(context.action.client, client);
@@ -292,12 +325,10 @@ it("store counts follow the operator's live agent role and shared-Gateway policy
     "agent:main": 1,
     "agent:research": 1,
   });
-  // A role limited to main never learns how much research has stored.
   expect(await counts({ allowsAgent: (id: string) => id === "main" })).toMatchObject({
     "agent:main": 1,
     "agent:research": null,
   });
-  // On a shared Gateway, private counts need an administrator.
   expect(await counts({ isSharedGateway: () => true })).toMatchObject({
     "agent:main": null,
     "agent:research": null,
@@ -309,7 +340,6 @@ it("an operator whose access ends before the config write changes nothing", asyn
   await f.save("main", "Seed");
   const writes = f.writes.length,
     before = structuredClone(f.host.config);
-  // Admission reads the dispatch-time scopes; the live check runs only at publication.
   const revoked = operatorContext(f.api, ["operator.admin"], () => {
     throw new Error("Gateway requester authority changed");
   });
@@ -325,7 +355,6 @@ it("an operator whose access ends before the config write changes nothing", asyn
   expect(result.outcome).not.toBe("applied");
   expect(f.writes).toHaveLength(writes);
   expect(f.host.config).toStrictEqual(before);
-  // The refused request does not block a current administrator.
   const next = await f.share("main", ["research"], "A");
   expect(next.result.outcome, next.result.message).toBe("applied");
 });
@@ -394,7 +423,6 @@ it("a crash between the config write and registry settlement reconciles to one o
   const f = await fixture();
   await f.save("main", "Seed");
   const original = f.api.runtime.config.mutateConfigFile;
-  // The write persists, then the process "dies" before the registry settles.
   f.api.runtime.config.mutateConfigFile = async (params) => {
     await original(params);
     throw new Error("process died");
@@ -406,17 +434,15 @@ it("a crash between the config write and registry settlement reconciles to one o
   expect(
     (await restarted.stores_change_status({ requestId: input.requestId }, f.admin)).outcome,
   ).toBe("applied");
-  expect((await restarted.records({}, f.as("research"))).records.map((r) => r.title)).toStrictEqual(
-    ["Seed"],
-  );
+  expect(
+    (await restarted.records_detail({}, f.as("research"))).records.map((r) => r.title),
+  ).toStrictEqual(["Seed"]);
 });
 
 it("a journaled change whose write never landed settles as not applied after restart", async () => {
   const f = await fixture();
   await f.save("main", "Seed");
-  // Reads (which abort inside mutate) still work; any write fails before persisting.
   f.api.runtime.config.mutateConfigFile = async ({ mutate }) => {
-    // The fixture's host config and an empty context stand in for the host's richer types.
     await mutate(
       structuredClone(f.host.config) as Parameters<Mutate>[0],
       {} as Parameters<Mutate>[1],
@@ -435,7 +461,6 @@ it("host publication lag after a save is not mistaken for an external edit", asy
   const f = await fixture({ lag: true });
   await f.save("main", "Seed");
   expect((await f.share("main", ["research"])).result.outcome).toBe("applied");
-  // config.current() still shows the previous section until the host publishes.
   expect(await f.titles("research")).toStrictEqual(["Seed"]);
   f.publish();
   expect(await f.titles("research")).toStrictEqual(["Seed"]);
@@ -496,25 +521,132 @@ it("the cutover fences old-assignment access before applying and after", async (
   expect(next.kind, "the new assignment resolves to the named store").toBe("unprovisioned");
 });
 
+const workerOf = (client: object) => Reflect.get(client, "worker") as Worker | undefined;
+
+async function runningStores() {
+  const f = await fixture();
+  await f.save("main", "Seed");
+  const stores = new Stores(f.api, parsePolicy({ writesEnabled: true }), () => {});
+  afterTest(() => stores.stop());
+  const opened = await stores.open(
+    (): Principal => ({ agentId: "main", scope: { visibility: "private" } }),
+    { provision: false },
+  );
+  if (opened.kind !== "ready") {
+    throw new Error("expected a ready store");
+  }
+  await opened.runtime.enqueue(opened.access.assertCurrent, () =>
+    opened.runtime.client.call("catalog", opened.access),
+  );
+  const workers = {
+    storage: workerOf(opened.runtime.client)!,
+    registry: workerOf(stores.registry)!,
+  };
+  expect(workers.storage.threadId).toBeGreaterThan(0);
+  expect(workers.registry.threadId).toBeGreaterThan(0);
+  return { f, stores, workers, opened };
+}
+
+it("service stop resolves only after the store and registry workers have exited", async () => {
+  const { stores, workers } = await runningStores();
+  await stores.stop();
+  expect(workers.storage.threadId, "storage worker exited").toBe(-1);
+  expect(workers.registry.threadId, "registry worker exited").toBe(-1);
+});
+
+it("disposal waits for workers and is final: later calls never start a worker", async () => {
+  const { stores, workers } = await runningStores();
+  await stores.dispose();
+  expect(workers.storage.threadId).toBe(-1);
+  expect(workers.registry.threadId).toBe(-1);
+  await expect(stores.registry.call("snapshot")).rejects.toThrow(/registry stopped/);
+  expect(workerOf(stores.registry), "no registry worker restarted").toBeUndefined();
+});
+
+it("the plugin instance disposes Knowledge through api.lifecycle.onDispose", async () => {
+  const base = tempDirs.make("knowledge-stores-");
+  const disposers: Array<() => Promise<void>> = [],
+    services: any = [];
+  const host = hostApi(base, {
+    policy: { operatorRead: true, writesEnabled: true },
+    extra: {
+      registerService: (s: any) => services.push(s),
+      lifecycle: {
+        onDispose: (d: () => Promise<void>) => {
+          disposers.push(d);
+          return () => {};
+        },
+      },
+    },
+  });
+  const service = createKnowledgeService(host.api);
+  await services[0].start({});
+  await service.save_page(
+    { requestId: randomUUID(), title: "Seed", type: "note", body: "Seed body." },
+    toolContext(host.api),
+  );
+  expect(disposers).toHaveLength(1);
+  await services[0].stop();
+  const [dispose] = disposers;
+  if (!dispose) {
+    throw new Error("expected a registered disposer");
+  }
+  await dispose();
+  await expect(service.records_detail({}, toolContext(host.api))).rejects.toThrow(/reloaded/);
+});
+
+it("restart failures carry a stable retryable code and their reason", async () => {
+  const { stores, opened } = await runningStores();
+  const restart = (reason: string) =>
+    expect.objectContaining({ code: "UNAVAILABLE", retryable: true, reason });
+  const { runtime, access } = opened;
+  const inFlight = runtime.client.call("catalog", access);
+  const closed = runtime.client.close();
+  await expect(inFlight).rejects.toEqual(restart("storage-stopped"));
+  await closed;
+  await runtime.retire();
+  await expect(
+    runtime.enqueue(
+      () => {},
+      async () => {},
+    ),
+  ).rejects.toEqual(restart("runtime-retired"));
+  await stores.dispose();
+  let reloaded: unknown;
+  try {
+    stores.assertLive(stores.incarnation);
+  } catch (error) {
+    reloaded = error;
+  }
+  expect(reloaded).toEqual(restart("service-reloaded"));
+  await expect(stores.registry.call("snapshot")).rejects.toEqual(restart("registry-stopped"));
+});
+
 it("operator proxy is operator-only and validates inner operations", async () => {
   const f = await fixture();
   await f.save("research", "Visible to operator");
-  const rows = (await query(f, "records")) as Output<"records">;
+  const rows = (await query(f, "records_detail")) as Output<"records_detail">;
   expect(rows.records.map((r) => r.title)).toStrictEqual(["Visible to operator"]);
   expect(
-    (await f.service.records({}, f.reader)).total,
+    (await f.service.records_detail({}, f.reader)).total,
     "default operator view is the default agent",
   ).toBe(0);
   await expect(
-    f.service.agent_query({ agent: "research", operation: "records", input: {} }, f.as("main")),
+    f.service.agent_query(
+      { agent: "research", operation: "records_detail", input: {} },
+      f.as("main"),
+    ),
   ).rejects.toThrow(/operator/);
   for (const operation of ["save_page", "stores_snapshot"]) {
     await expect(query(f, operation)).rejects.toThrow(/Unknown query/);
   }
   await expect(
-    f.service.agent_query({ agent: "ghost", operation: "records", input: {} }, f.reader),
+    f.service.agent_query({ agent: "ghost", operation: "records_detail", input: {} }, f.reader),
   ).rejects.toThrow(/Unknown agent/);
-  await expect(query(f, "records", { bogus: 1 })).rejects.toThrow(/Invalid input/);
+  await expect(query(f, "records_detail", { bogus: 1 })).rejects.toThrow(/Invalid input/);
+  expect(await query(f, "status")).toMatchObject({ agent: "research", records: 1 });
+  await expect(query(f, "status", { view: "diagnostics" })).rejects.toThrow(/Invalid input/);
+  expect(await query(f, "diagnostics")).toMatchObject({ issues: [], total: 0 });
 });
 
 it("recovery keeps a shared store bound to its data even when other edits conflict", async () => {
@@ -523,7 +655,6 @@ it("recovery keeps a shared store bound to its data even when other edits confli
   const original = f.api.runtime.config.mutateConfigFile;
   f.api.runtime.config.mutateConfigFile = async (params) => {
     await original(params);
-    // Before settlement, someone else edits another part of the stores section.
     f.host.config = structuredClone(f.host.config);
     f.storesSection().other = { agents: ["ops"] };
     throw new Error("process died");
@@ -532,7 +663,9 @@ it("recovery keeps a shared store bound to its data even when other edits confli
   f.api.runtime.config.mutateConfigFile = original;
   expect(result.outcome).toBe("conflict");
   expect(
-    (await createKnowledgeService(f.api).records({}, f.as("research"))).records.map((x) => x.title),
+    (await createKnowledgeService(f.api).records_detail({}, f.as("research"))).records.map(
+      (x) => x.title,
+    ),
   ).toStrictEqual(["Seed"]);
   expect((await f.storesDir()).length, "no empty replacement store").toBe(1);
 });
@@ -542,18 +675,18 @@ it("an interrupted sentinel write is completed; a sentinel naming another regist
   await f.save("main", "Kept");
   const sentinel = path.join(f.stateRoot, "registry.id");
   const id = await readFile(sentinel, "utf8");
-  // Exclusive create succeeded, then the process died before writing the ID.
   await writeFile(sentinel, "");
   const restarted = createKnowledgeService(f.api);
-  expect((await restarted.records({}, f.as("main"))).total).toBe(1);
+  expect((await restarted.records_detail({}, f.as("main"))).total).toBe(1);
   expect(await readFile(sentinel, "utf8")).toBe(id);
   await writeFile(sentinel, "another-registry\n");
-  await expect(createKnowledgeService(f.api).records({}, f.as("main"))).rejects.toThrow(/registry/);
+  await expect(createKnowledgeService(f.api).records_detail({}, f.as("main"))).rejects.toThrow(
+    /registry/,
+  );
 });
 
 it("several agents without a default: operators must choose; tools are unaffected", async () => {
   const f = await fixture();
-  // No agent entry is marked default, as on installs with several agents.
   for (const agent of f.host.config.agents.list) {
     delete agent.default;
   }
@@ -561,6 +694,20 @@ it("several agents without a default: operators must choose; tools are unaffecte
   const snap = await f.snapshot();
   expect(snap.defaultAgent).toBe(undefined);
   await expect(f.service.status({}, f.reader)).rejects.toThrow(/choose which agent/);
-  expect(((await query(f, "records")) as Output<"records">).total).toBe(1);
+  expect(((await query(f, "records_detail")) as Output<"records_detail">).total).toBe(1);
   expect((await f.service.status({}, f.as("main"))).store).toBe("unprovisioned");
+});
+
+it("uses only a rostered system agent as the operator default in an explicit fleet", async () => {
+  const f = await fixture();
+  const systemAgent = { agentId: "Research" };
+  Object.assign(f.host.config.agents, { ownership: "explicit", defaults: { systemAgent } });
+  await f.save("research", "Research note");
+  expect((await f.snapshot()).defaultAgent).toBe("research");
+  const status = await f.service.status({}, f.reader);
+  expect(status.agent).toBe("research");
+  expect(status.store).toBe("ready");
+
+  systemAgent.agentId = "retired";
+  await expect(f.service.status({}, f.reader)).rejects.toThrow(/choose which agent/);
 });

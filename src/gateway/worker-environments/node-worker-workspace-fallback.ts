@@ -16,6 +16,8 @@ import type {
 import {
   resolveWorkerWorkspaceGitAuthor,
   validateWorkspaceSyncRequest,
+  workerWorkspaceCommandSucceeded,
+  workspaceSyncError,
 } from "./workspace-sync-helpers.js";
 
 const GIT_TIMEOUT_MS = 60_000;
@@ -61,8 +63,6 @@ export function recordNodeSyncPath(
 }
 
 async function localGit(root: string, args: string[]): Promise<string> {
-  // Inspection runs inside the Gateway process against a user checkout, so
-  // checkout-configured hook/fsmonitor commands must never execute here.
   const result = await runCommandWithTimeout(
     [
       "git",
@@ -167,7 +167,6 @@ async function inspectEligibleOrigin(localPath: string): Promise<OriginInspectio
   }
 }
 
-/** Optional published-origin fast path; HTTPS transfer remains the canonical fallback. */
 export function createNodeWorkerWorkspaceFallback(exec: NodeWorkerRepositoryExec) {
   return {
     async trySyncWorkspace(
@@ -186,17 +185,29 @@ export function createNodeWorkerWorkspaceFallback(exec: NodeWorkerRepositoryExec
         inspection.identity,
         expectedManifestRef,
       );
-      return prepared.kind === "prepared"
-        ? {
-            kind: "synced",
-            seeded: prepared.seeded,
-            result: {
-              mode: "git",
-              remoteWorkspaceDir: prepared.result.remoteWorkspaceDir,
-              manifestRef: prepared.result.manifestRef,
-            },
-          }
-        : { kind: "fallback", reason: prepared.reason };
+      if (prepared.kind === "failed") {
+        const cleared = await exec({
+          argv: ["node", "-e", ""],
+          resetWorkspace: true,
+          timeoutMs: GIT_TIMEOUT_MS,
+          transportRetry: "never",
+          assertCurrent: request.authorize,
+        });
+        request.authorize?.();
+        if (!workerWorkspaceCommandSucceeded(cleared)) {
+          throw workspaceSyncError(cleared);
+        }
+        return { kind: "fallback", reason: prepared.reason };
+      }
+      return {
+        kind: "synced",
+        seeded: prepared.seeded,
+        result: {
+          mode: "git",
+          remoteWorkspaceDir: prepared.result.remoteWorkspaceDir,
+          manifestRef: prepared.result.manifestRef,
+        },
+      };
     },
     async finalizeSync(
       request: WorkerLocalWorkspaceSyncRequest,

@@ -38,7 +38,6 @@ import {
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";
 
-// One recall batch can inspect every retained entry; cap filesystem pressure.
 const SHORT_TERM_SOURCE_FILE_CHECK_CONCURRENCY = 32;
 
 function mergeRecallProvenance(
@@ -189,8 +188,6 @@ export async function recordShortTermRecalls(params: {
         await findForgottenMemorySessionIds({ agentId, sessionIds: [...sessionIds] }),
       );
     }
-    // Revalidate after acquiring the shared mutation lock: a purge can finish
-    // while transcript scanning or a previous staging operation is awaited.
     const admitted = relevant.filter(
       ({ sessionOrigin }) =>
         !sessionOrigin ||
@@ -199,6 +196,7 @@ export async function recordShortTermRecalls(params: {
     if (admitted.length === 0) {
       return;
     }
+    let nonDailyKeysByClaim: Map<string, string> | undefined;
     const origins: MemoryEntryOrigin[] = [];
     for (const result of admitted) {
       const { path: normalizedPath, startLine, endLine, score } = recallEventResult(result);
@@ -220,17 +218,20 @@ export async function recordShortTermRecalls(params: {
           ? normalizeSnippet(result.identitySnippet ?? rawSnippet)
           : rawSnippet;
       const claimHash = buildClaimHash(identitySnippet);
-      const nonDailyEntry =
-        signalType === "daily"
-          ? Object.values(store.entries).find(
-              (entry) =>
-                !entry.key.startsWith("memory:claim:") &&
-                entry.recallCount + entry.groundedCount > 0 &&
-                entry.claimHash === claimHash,
-            )
-          : undefined;
-      // Non-daily writers retain their path-qualified identity unless daily
-      // ingestion has already established the canonical claim entry.
+      if (signalType === "daily" && !nonDailyKeysByClaim) {
+        nonDailyKeysByClaim = new Map();
+        for (const entry of Object.values(store.entries)) {
+          const hash = entry.claimHash;
+          if (
+            hash &&
+            !entry.key.startsWith("memory:claim:") &&
+            entry.recallCount + entry.groundedCount > 0 &&
+            !nonDailyKeysByClaim.has(hash)
+          ) {
+            nonDailyKeysByClaim.set(hash, entry.key);
+          }
+        }
+      }
       const claimKey =
         signalType === "daily"
           ? buildDailyClaimEntryKey(claimHash)
@@ -244,7 +245,7 @@ export async function recordShortTermRecalls(params: {
       const dailyClaimEntry =
         signalType === "daily" ? undefined : store.entries[buildDailyClaimEntryKey(claimHash)];
       const key =
-        nonDailyEntry?.key ??
+        nonDailyKeysByClaim?.get(claimHash) ??
         dailyClaimEntry?.key ??
         (signalType !== "recall" || store.entries[claimKey] ? claimKey : buildEntryKey(result));
       const existing = store.entries[key];
@@ -278,8 +279,6 @@ export async function recordShortTermRecalls(params: {
           : existing?.userQueryHashes;
       const recallDays = mergeRecentDistinct(recallDaysBase, dayBucket, MAX_RECALL_DAYS);
       const conceptTags = deriveConceptTags({ path: normalizedPath, snippet });
-      // Workspace-file hits without explicit provenance retain the index's
-      // agent default; source-origin rows keep these facts before trust merges.
       const sourceProvenance = result.provenance ?? {
         originClass: "agent" as const,
         sessionKind: "unknown" as const,
@@ -291,15 +290,9 @@ export async function recordShortTermRecalls(params: {
         (Boolean(params.dedupeByQueryPerDay) || signalType === "daily") &&
         queryHashesBase.includes(queryHash) &&
         existing?.snippet === snippet;
-      // Freshness and signal counting are independent: changed daily content
-      // may add evidence without a repeated query refreshing an old claim.
       const lastRecalledAt = unchangedRepeatedSignal
         ? (existing?.lastRecalledAt ?? nowIso)
         : nowIso;
-      // Daily claim keys omit the file path; retain the first source citation
-      // while observations from distinct days accumulate on the same claim.
-      // A later non-daily signal cites it the same way, so the claim never
-      // adopts the path of whichever file the search or backfill happened to hit.
       const preserveFirstDailySource =
         existing !== undefined && (signalType === "daily" || dailyClaimEntry !== undefined);
       store.entries[key] = {
@@ -336,8 +329,6 @@ export async function recordShortTermRecalls(params: {
         });
       }
     }
-    // Reserve lineage before publishing candidates. A failed provenance write
-    // must not leave durable staged content without its source-session facts.
     for (const agentId of sourceSessions.keys()) {
       await recordMemoryEntryOrigins({
         agentId,

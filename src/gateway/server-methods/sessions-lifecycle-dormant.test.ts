@@ -1,4 +1,3 @@
-// Preserve the real registry fixture's module setup before importing handlers.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -26,14 +25,13 @@ it.each([false, true])(
   "deleting a paused child preserves storage iff retirement fails (%s)",
   async (fails) => {
     await captureRuntimeConfigAsyncReader()();
-    // Only requester delivery is unavailable; lifecycle, registry, and storage stay real.
     fixture.wake.mockResolvedValue(false);
     await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       ...parentTarget,
       defaultSessionId: "paused-child-requester-session",
     });
-    const startedAt = await seedYieldedSession(fixture.stateDir, childKey, childId, childRunId);
+    await seedYieldedSession(fixture.stateDir, childKey, childId, childRunId);
     await registry.registerSubagentRun({
       runId: childRunId,
       childSessionKey: childKey,
@@ -53,6 +51,10 @@ it.each([false, true])(
       hasPendingWork: () => false,
     });
     expect(claimed).toEqual({ messageWaitRegistered: true });
+    const startedAt = expectDefined(
+      subagentRuns.get(childRunId)?.execution.startedAt,
+      "registered child attempt",
+    );
     emitAgentEvent({
       ...runTarget,
       stream: "lifecycle",

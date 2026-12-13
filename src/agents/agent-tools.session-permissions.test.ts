@@ -87,7 +87,6 @@ it("logs required-root containment without exposing policy advice in full mode",
     },
   });
   const definition = expectDefined(toToolDefinitions([patch])[0], "patch definition");
-  // The core tool does not consume extension context.
   const context = {} as Parameters<typeof definition.execute>[4];
   const logError = vi.spyOn(logger, "logError").mockImplementation(() => {});
   try {
@@ -103,7 +102,9 @@ it("logs required-root containment without exposing policy advice in full mode",
     expect(result.details).toEqual({
       status: "error",
       tool: "apply_patch",
-      error: `Path escapes sandbox root (${root}): ${outside}`,
+      error:
+        `Path escapes sandbox root (${root}): ${outside}. Keep file paths within this run's required root. ` +
+        "Changing cwd, session permission mode, or workspaceOnly configuration does not lift this boundary.",
     });
     await expectFile(outside);
   } finally {
@@ -197,7 +198,6 @@ describe.runIf(process.platform !== "win32")("trusted workspace aliases", () => 
       }
       await fs.symlink(escapedFile, path.join(root, "escape.txt"));
       await fs.symlink("..", path.join(root, "sub/up"), "dir");
-      // Preserve raw '..' bytes: native traversal escapes while normalization hits the decoy.
       const canonicalInput = `${root}/${relativeEscape}`;
       await expect(fs.realpath(canonicalInput)).resolves.toBe(escapedFile);
       const tools = aliasTools();

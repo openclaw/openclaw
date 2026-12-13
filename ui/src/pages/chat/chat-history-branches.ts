@@ -1,6 +1,9 @@
 import type { SessionBranch } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { scopedAgentParamsForSession, visibleSessionMatches } from "../../lib/sessions/index.ts";
+import {
+  scopedAgentParamsForSession,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -13,7 +16,6 @@ const pendingBranchLoads = new WeakMap<
 export function retireChatBranchRequests(state: ChatState): void {
   const requests = chatHistoryRequests(state);
   requests.branchVersion += 1;
-  // Parking cancels work, but a settled receipt remains valid for the same scope.
   if (requests.branchQuery?.query.status === "loading") {
     requests.branchQuery = undefined;
   }
@@ -23,11 +25,9 @@ export function retireChatBranchRequests(state: ChatState): void {
 export function invalidateChatBranches(state: ChatState): void {
   retireChatBranchRequests(state);
   chatHistoryRequests(state).branchQuery = undefined;
-  // Keep the displayed menu while the next history refresh reconciles saved tips.
   state.chatBranchesConnectionEpoch = null;
 }
 
-/** Branches for the current pane; equivalence covers alias-canonicalization windows (#124020 class). */
 export function displayedChatSessionBranches(
   state: Pick<ChatState, "chatBranches" | "chatBranchesSessionKey" | "sessionKey">,
 ): SessionBranch[] {
@@ -36,7 +36,6 @@ export function displayedChatSessionBranches(
     : [];
 }
 
-/** Read through the native request receipt; retained rows alone do not prove a successful query. */
 export function getChatBranchesQueryState(state: ChatState): ChatBranchesQueryState {
   const receipt = chatHistoryRequests(state).branchQuery;
   return receipt?.isCurrent() ? receipt.query : { status: "idle" };
@@ -78,7 +77,6 @@ export async function loadChatBranches(state: ChatState): Promise<void> {
         requests.branchQuery = { isCurrent: isScopeCurrent, query: { status: "ready" } };
       }
     } catch (error) {
-      // Leave the success receipt unset so the next history load retries transient failures.
       if (isCurrent()) {
         requests.branchQuery = {
           isCurrent: isScopeCurrent,

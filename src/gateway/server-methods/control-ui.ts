@@ -27,6 +27,7 @@ import {
   type ControlUiGitHubSessionIdentity,
 } from "../github-public-api.js";
 import { prepareGitHubReaderIdentity } from "../github-reader-identity.js";
+import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
@@ -51,7 +52,6 @@ async function prepareControlUiGitHubIdentity(
   { context, client, signal, hasCurrentClientAuthority }: GatewayRequestHandlerOptions,
   agentId: string,
 ) {
-  // Nested plugin requests may decorate the client; transport authority retains its owner.
   const assertActive = () => {
     if (
       signal?.aborted ||
@@ -138,9 +138,7 @@ function createGitHubReadHandler<
         error instanceof GitHubReadRequestInactiveError
           ? { message: error.message, retryable: false }
           : error instanceof GitHubIdentityError
-            ? // Retained reader content requires current authority, even when a
-              // later identity-verification attempt could succeed.
-              { message: error.message, retryable: false }
+            ? { message: error.message, retryable: false }
             : gitHubPublicApi.formatControlUiGitHubPreviewError(error);
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message, details));
     } finally {
@@ -221,8 +219,20 @@ async function withControlUiSessionPreview(
   const preview = previewOwner.ok
     ? projection.readPreview({ key: sessionKey, agentId: previewOwner.agentId })
     : null;
-  if (preview !== undefined) {
-    const entryFilter = createSessionListEntryFilter({ client, cfg: previewConfig });
+  if (
+    preview !== undefined &&
+    !(
+      operatorSessionCap(client, previewConfig) === "invited" &&
+      projection.needsMembershipPreparation()
+    )
+  ) {
+    const entryFilter = createSessionListEntryFilter({
+      client,
+      cfg: previewConfig,
+      membership: previewOwner.ok
+        ? projection.readMembership({ key: sessionKey, agentId: previewOwner.agentId })
+        : undefined,
+    });
     consume(
       preview && (!entryFilter || entryFilter(preview.sessionKey, preview.entry)) ? preview : null,
     );
@@ -240,8 +250,11 @@ async function withControlUiSessionPreview(
       const record = owner.ok
         ? read.describe({ key: sessionKey, agentId: owner.agentId })
         : undefined;
-      // Hover previews follow list visibility, including after asynchronous preparation.
-      const entryFilter = createSessionListEntryFilter({ client, cfg });
+      const entryFilter = createSessionListEntryFilter({
+        client,
+        cfg,
+        membership: record?.membership,
+      });
       if (!record || (entryFilter && !entryFilter(record.key, record.entry))) {
         consume(null);
         return;
@@ -299,8 +312,6 @@ async function prepareCheckDetailsSession(
   if (!sourceRequest.ok) {
     return null;
   }
-  // Internal reads share the durable/memory lifetime owner; missing clients
-  // still obey role visibility and never acquire system-actor authority.
   const fields = [
     "repositoryWorkspaceId",
     "worktree",
@@ -494,9 +505,7 @@ export const controlUiHandlers: GatewayRequestHandlers = {
           binding.assertCurrent?.();
           assertReadAuthority?.();
           identityCurrent = true;
-        } catch {
-          // The read owner reports retired selections and grants as assertion failures.
-        }
+        } catch {}
         if (signal?.aborted || !identityCurrent) {
           throw new gitHubPublicApi.ControlUiGitHubError(409, "Session changed; reopen CI details");
         }
@@ -547,7 +556,7 @@ export const controlUiHandlers: GatewayRequestHandlers = {
       preparedSession?.release();
     }
   },
-  "controlUi.sessionPullRequests.subscribe": async ({ params, client, context, respond }) => {
+  "controlUi.sessionPullRequests.subscribe": ({ params, client, context, respond }) => {
     const parsed = parseControlUiSessionPullRequestsSubscribeParams(params);
     if (!parsed) {
       respondError(
@@ -567,20 +576,18 @@ export const controlUiHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    await new Promise<void>((resolve) => {
-      const replacement = subscriptions.replace(
+    void subscriptions
+      .replace(
         connId,
         parsed.sessionKeys,
         parsed.refreshSessionKeys.length > 0 ? new Set(parsed.refreshSessionKeys) : undefined,
-        resolve,
         parsed.passiveSessionKeys ? new Set(parsed.passiveSessionKeys) : undefined,
-      );
-      void replacement.catch((error: unknown) => {
+      )
+      .catch((error: unknown) => {
         context.logGateway.warn(
           `Failed to prepare Control UI pull request subscriptions; retry the subscription: ${String(error)}`,
         );
       });
-    });
     respond(
       true,
       { subscribed: parsed.sessionKeys.length > 0 || Boolean(parsed.passiveSessionKeys?.length) },

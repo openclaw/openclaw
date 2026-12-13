@@ -49,6 +49,8 @@ describe("pruneStaleEntries", () => {
   it.each([
     ["agent:main:dashboard:child", { spawnedBy: "agent:main:main" }, "age-retention"],
     ["agent:main:subagent:child", {}, undefined],
+    [" SubAgent:child ", { sidebarRoot: true }, undefined],
+    [" Agent:Main: SubAgent:child ", { sidebarRoot: true }, undefined],
   ] as const)("drops a stale child pin on %s %j", (key, lineage, archiveReason) => {
     const stale = { ...makeEntry(Date.now() - 31 * DAY_MS), pinnedAt: 1, ...lineage };
     const store = makeStore([[key, stale]]);
@@ -289,7 +291,6 @@ describe("capEntryCount", () => {
   it("never evicts the agent primary main session even when protected entries fill the cap (#112637)", () => {
     const now = Date.now();
     const mainKey = "agent:main:main";
-    // Oldest main remains protected even when threads leave zero removable budget.
     const store = makeStore([
       [mainKey, makeEntry(now - 10 * DAY_MS)],
       ["agent:main:slack:channel:C1:thread:1", makeEntry(now - 3 * DAY_MS)],

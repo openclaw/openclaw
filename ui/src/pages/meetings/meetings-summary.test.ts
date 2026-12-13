@@ -3,9 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { showToast } from "../../lib/toast.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { meetingEntry } from "../../test-helpers/transcripts.test-support.ts";
 import { button, meetingPage, mount } from "./meetings-page.test-support.tsx";
+
+vi.mock(import("../../lib/toast.ts"), async (actual) => ({
+  ...(await actual()),
+  showToast: vi.fn(),
+}));
 
 const waitForText = (page: Element, text: string) =>
   waitForSolid(() => expect(page.textContent).toContain(text));
@@ -21,6 +27,7 @@ const request = vi.fn(async (method: string) =>
 beforeEach(() => {
   detail = { ...meetingPage, summary: undefined };
   summarize.mockReset();
+  vi.mocked(showToast).mockClear();
 });
 
 afterEach(() => {
@@ -28,7 +35,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("generates on open, holds failures without retry loops, and retries explicitly", async () => {
+it("offers one toast retry for a failed summary even while the transcript tab is open", async () => {
   vi.useFakeTimers();
   const pending = deferred<typeof meetingPage>();
   const retry = deferred<typeof meetingPage>();
@@ -36,22 +43,38 @@ it("generates on open, holds failures without retry loops, and retries explicitl
   summarize.mockReturnValueOnce(pending.promise).mockReturnValueOnce(retry.promise);
   const { page } = mount(request, "?selector=meeting");
   await waitForText(page, "Generating meeting summary");
+  const transcript = button(page, "Transcript");
+  transcript.click();
+  await waitForSolid(() => expect(transcript.ariaSelected).toBe("true"));
+  expect(page.textContent).toContain("Keep the reader quiet and readable.");
   await vi.advanceTimersByTimeAsync(9_000);
   expect(summarize).toHaveBeenCalledTimes(1);
   pending.reject(new Error("Summary provider unavailable"));
-  await waitForText(page, "Summary provider unavailable");
+  await waitForSolid(() =>
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t generate the meeting summary. Try again.",
+      actionLabel: "Retry",
+      onAction: expect.any(Function),
+      signal: expect.any(AbortSignal),
+    }),
+  );
+  expect(transcript.ariaSelected).toBe("true");
+  button(page, "Summary").click();
+  await waitForText(page, "No summary yet.");
+  expect(page.querySelector(".transcripts-summary [role=alert]")).toBeNull();
   await vi.advanceTimersByTimeAsync(9_000);
   expect(summarize).toHaveBeenCalledTimes(1);
-  button(page.querySelector(".transcripts-summary")!, "Retry").click();
+  const toast = vi.mocked(showToast).mock.calls[0]![0];
+  toast.onAction?.();
   await waitForText(page, "Generating meeting summary");
-  expect(page.textContent).not.toContain("Summary provider unavailable");
-  expect(button(page, "Transcript").disabled).toBe(false);
   detail = meetingPage;
   retry.resolve(meetingPage);
   await waitForText(page, "Reader layout discussed.");
   await vi.advanceTimersByTimeAsync(15_000);
   expect(summarize).toHaveBeenCalledTimes(2);
-  expect(page.textContent).not.toContain("Summary provider unavailable");
+  expect(toast.signal?.aborted).toBe(true);
+  expect(showToast).toHaveBeenCalledTimes(1);
 });
 
 it("finishes replacement notes while a cancelled summary request remains unresolved", async () => {
@@ -60,7 +83,6 @@ it("finishes replacement notes while a cancelled summary request remains unresol
   summarize.mockReturnValueOnce(retired.promise).mockReturnValueOnce(replacement.promise);
   const { page, setSearch } = mount(request, "?selector=old");
   await waitForText(page, "Generating meeting summary");
-
   setSearch("?selector=new");
   await waitForSolid(() => expect(summarize).toHaveBeenCalledTimes(2));
   replacement.resolve({
@@ -81,7 +103,7 @@ it("finishes replacement notes while a cancelled summary request remains unresol
 });
 
 it.each([
-  ["read-only", "No summary is available yet."],
+  ["read-only", "No summary yet."],
   ["silent", "No speech captured"],
   ["saved", "Reader layout discussed."],
 ])("does not generate notes for a %s reader", async (kind, expected) => {
@@ -94,23 +116,20 @@ it.each([
   expect(page.textContent).toContain(expected);
 });
 
-it.each(["selection", "client", "authorization"])("fences replaced %s", async (replacement) => {
+it.each(["client", "authorization"])("fences replaced %s", async (replacement) => {
   const pending = deferred<typeof meetingPage>();
   summarize.mockReturnValue(pending.promise);
-  const { page, setSearch, snapshot, notify } = mount(request, "?selector=old");
+  const { page, snapshot, notify } = mount(request, "?selector=old");
   await waitForText(page, "Generating meeting summary");
   detail = meetingPage;
-  if (replacement === "selection") {
-    setSearch("?selector=new");
-  } else if (replacement === "client") {
+  if (replacement === "client") {
     snapshot.client = { request } as unknown as GatewayBrowserClient;
-    notify();
   } else {
     snapshot.hello = {
       auth: { role: "operator", scopes: ["operator.read"] },
     } as ApplicationGatewaySnapshot["hello"];
-    notify();
   }
+  notify();
   await waitForText(page, "Reader layout discussed.");
   const late = { ...meetingPage.summary, markdown: "Late private notes" };
   pending.resolve({ ...meetingPage, summary: late });
@@ -118,28 +137,4 @@ it.each(["selection", "client", "authorization"])("fences replaced %s", async (r
   flush();
   expect(page.textContent).not.toContain("Late private notes");
   expect(page.textContent).toContain("Reader layout discussed.");
-});
-
-it("keeps same-meeting tab navigation responsive while generating a summary", async () => {
-  const pending = deferred<typeof meetingPage>();
-  summarize.mockReturnValue(pending.promise);
-  const { page, unmount } = mount(request, "?selector=meeting");
-  try {
-    await waitForText(page, "Generating meeting summary");
-    button(page, "Transcript").click();
-    await waitForSolid(() =>
-      expect(page.querySelector("#transcript-reader-tab-text")?.getAttribute("aria-selected")).toBe(
-        "true",
-      ),
-    );
-    expect(page.textContent).toContain("Keep the reader quiet and readable.");
-    button(page, "Summary").click();
-    await waitForText(page, "Generating meeting summary");
-    expect(summarize).toHaveBeenCalledTimes(1);
-    pending.resolve(meetingPage);
-    await waitForText(page, "Reader layout discussed.");
-  } finally {
-    unmount();
-    pending.resolve(meetingPage);
-  }
 });

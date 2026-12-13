@@ -1,5 +1,4 @@
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
-// Canonicalizes the portable policy snapshot carried with delayed exec approvals.
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 
 type PolicySnapshot = SchemaContract<
@@ -12,7 +11,24 @@ export type ExecApprovalPolicySnapshot = Omit<PolicySnapshot, "allowlistRules"> 
 };
 
 function compareUtf8(left: string, right: string): number {
-  return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    let leftPoint = left.codePointAt(leftIndex)!;
+    let rightPoint = right.codePointAt(rightIndex)!;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+    if (leftPoint >= 0xd800 && leftPoint <= 0xdfff) {
+      leftPoint = 0xfffd;
+    }
+    if (rightPoint >= 0xd800 && rightPoint <= 0xdfff) {
+      rightPoint = 0xfffd;
+    }
+    if (leftPoint !== rightPoint) {
+      return leftPoint - rightPoint;
+    }
+  }
+  return left.length - leftIndex - (right.length - rightIndex);
 }
 
 function compareOptionalUtf8(left: string | undefined, right: string | undefined): number {
@@ -25,7 +41,6 @@ function compareOptionalUtf8(left: string | undefined, right: string | undefined
   return compareUtf8(left, right);
 }
 
-/** Cross-runtime order: tuple fields, absent before present, UTF-8 byte lexicographic. */
 function compareExecApprovalPolicyRules(
   left: ExecApprovalPolicyRule,
   right: ExecApprovalPolicyRule,
@@ -38,7 +53,6 @@ function compareExecApprovalPolicyRules(
 }
 
 export function buildExecApprovalPolicyRuleKey(rule: ExecApprovalPolicyRule): string {
-  // A JSON tuple preserves exact regex bytes without delimiter collisions.
   return JSON.stringify([rule.pattern, rule.argPattern ?? null, rule.source ?? null]);
 }
 

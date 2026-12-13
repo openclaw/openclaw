@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import {
@@ -21,7 +21,7 @@ import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 export function createDiffPresentation(props: {
   active?: boolean;
@@ -31,8 +31,6 @@ export function createDiffPresentation(props: {
   wordDiffs?: boolean;
 }) {
   const sourceLines = createMemo(() => props.lines);
-  // Gap expansion retains original line objects; preserve their manual folds,
-  // while every newly discovered region starts open. A new patch has a new owner.
   const [closed, setClosed] = createSignal<ReadonlySet<DiffLine>>((previous) => {
     const present = new Set(sourceLines());
     return new Set([...(previous ?? [])].filter((line) => present.has(line)));
@@ -65,7 +63,6 @@ export function createDiffPresentation(props: {
       <Show when={props.active === false ? null : syntaxSource()} keyed>
         {(source) => {
           onSettled(() => {
-            // Disclosure parks prepared syntax and manual folds without doing hidden work.
             if (syntax()?.source === source) {
               return undefined;
             }

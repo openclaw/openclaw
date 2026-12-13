@@ -1,19 +1,29 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as yieldImmediate } from "node:timers/promises";
 import type { setActiveEmbeddedRun } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import {
+  activatePluginForTest,
+  loadUserTurnTranscriptRecorderFactoryForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
+import { prependCodexOpenClawPromptContext } from "./attempt-context.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
-import { itemNotification } from "./protocol.test-helpers.js";
-import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
+import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
+  bindProductionHarnessHostCapabilitiesForTest,
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
@@ -29,7 +39,6 @@ import {
   createSteeringParams,
   createSteeringRecorder,
 } from "./run-attempt.steering.test-support.js";
-import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
 
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
   const { createSteeringRuntimeMock } = await import("./run-attempt.steering.test-helpers.js");
@@ -55,13 +64,17 @@ async function waitForRegisteredRun(sessionId: string) {
   return registeredRun(sessionId)!;
 }
 
-function registeredCleanup(sessionId: string) {
-  const index = activeRunRegistrationMocks.setActiveEmbeddedRun.mock.calls.findLastIndex(
-    (call) => call[0] === sessionId,
-  );
-  const cleanup = activeRunRegistrationMocks.setActiveEmbeddedRun.mock.results[index]?.value;
-  expect(cleanup).toBeTypeOf("function");
-  return cleanup;
+type SteeringHarness = ReturnType<typeof createStartedThreadHarness>;
+const steeringRequests = (harness: SteeringHarness) =>
+  harness.requests.filter(({ method }) => method === "turn/steer");
+const complete = (harness: SteeringHarness) =>
+  harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+
+function assistantDelta(itemId: string, delta: string) {
+  return {
+    method: "item/agentMessage/delta",
+    params: { threadId: "thread-1", turnId: "turn-1", itemId, delta },
+  };
 }
 
 function expectSingleSteer(requests: Array<{ method: string; params?: unknown }>, text: string) {
@@ -97,6 +110,189 @@ function assistantItem(
 
 const consumedUser = (clientId: string, id = "steered-user-message") =>
   itemNotification("item/completed", { id, type: "userMessage", clientId });
+
+it("checks authored quotes from two steering submissions consumed in one native model step", async () => {
+  const plugin = path.join(tempDir, "quote-probe");
+  const name = "quote_probe";
+  await fs.mkdir(plugin);
+  await fs.writeFile(
+    path.join(plugin, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "quote-probe",
+      contracts: { tools: [name] },
+      configSchema: { type: "object", properties: {} },
+    }),
+  );
+  await fs.writeFile(
+    path.join(plugin, "index.js"),
+    `module.exports = {
+    id: "quote-probe", register(api) {
+      api.registerTool(ctx => ({
+        name: "quote_probe", label: "Quote", description: "Check a quote",
+        parameters: { type: "object", properties: { text: {type: "string"} }, required: ["text"] },
+        execute: async (_, {text}) => ({content: [{type: "text", text: String(ctx.resolveUserMessageExcerpt(text) !== undefined)}]})
+      }), {name: "quote_probe"});
+    }
+  };`,
+  );
+  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+  const params = createSteeringParams();
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  setCodexTestModelSupportsTools(params, true);
+  const storePath = path.join(tempDir, "openclaw-agent.sqlite");
+  params.config = {
+    session: { store: storePath },
+    plugins: { allow: ["quote-probe"], load: { paths: [plugin] } },
+  };
+  const target = {
+    agentId: "main",
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey!,
+    storePath,
+  };
+  const entry = { sessionId: params.sessionId, updatedAt: Date.now() };
+  await upsertSessionEntry({ ...target, entry });
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const record = (text: string) =>
+    createRecorder({
+      input: { text, provenance: { kind: "external_user" } },
+      target: { ...target, sessionEntry: entry },
+    });
+  const opener = "Meet in York.";
+  const decoration = "The workspace says London.";
+  params.agentId = target.agentId;
+  params.sessionTarget = target;
+  params.prompt = prependCodexOpenClawPromptContext(opener, decoration);
+  params.transcriptPrompt = opener;
+  params.userTurnTranscriptRecorder = record(opener);
+  await params.userTurnTranscriptRecorder.persistApproved();
+  onTestFinished(await activatePluginForTest({ config: params.config, pluginId: "quote-probe" }));
+  await bindProductionHarnessHostCapabilitiesForTest(params);
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = await waitForRegisteredRun(params.sessionId);
+    const quote = async (text: string, expected: boolean) => {
+      const callId = crypto.randomUUID();
+      const result = await harness.handleServerRequest({
+        id: callId,
+        method: "item/tool/call",
+        params: createDynamicToolCall(name, { text }, callId),
+      });
+      expect(result).toMatchObject({
+        success: true,
+        contentItems: [{ type: "inputText", text: String(expected) }],
+      });
+    };
+    const submit = async (text: string) => {
+      const accepted = createDeferred<boolean>();
+      const delivery = handle.queueMessage(text, {
+        debounceMs: 0,
+        isInboundUserMessage: true,
+        userTurnTranscriptRecorder: record(text),
+        onQueueAccepted: accepted.resolve,
+      });
+      expect(await accepted.promise).toBe(true);
+      return { id: steerClientId(steeringRequests(harness).at(-1)), delivery };
+    };
+    await quote(opener, true);
+    await quote(decoration, false);
+    const first = "Meet on Thursday.";
+    const second = "The venue is Leeds.";
+    const a = await submit(first),
+      b = await submit(second);
+    expect(a.id).not.toBe(b.id);
+    await quote(first, false);
+    for (const receipt of [a, b]) {
+      await harness.notify(consumedUser(receipt.id, receipt.id));
+      await receipt.delivery;
+    }
+    await quote(second, true);
+    await quote(first, true);
+    await quote(opener, false);
+
+    await harness.notify({
+      method: "rawResponse/completed",
+      params: { threadId: "thread-1", turnId: "turn-1", responseId: "response-1" },
+    });
+    await quote(first, true);
+    const next = "Cancel the rehearsal.";
+    const c = await submit(next);
+    await harness.notify(consumedUser(c.id, c.id));
+    await c.delivery;
+    await quote(next, true);
+    await quote(first, false);
+  } finally {
+    await complete(harness);
+    await run;
+  }
+});
+
+it.each(["consumed", "unconfirmed"] as const)(
+  "settles submitted steering before terminal tool interruption (%s)",
+  async (outcome) => {
+    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const params = createSteeringParams();
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestModelSupportsTools(params, true);
+    const tool = createRuntimeDynamicTool("terminal_tool");
+    tool.execute = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "Waiting for follow-up" }],
+      details: { status: "yielded" },
+    }));
+    setCodexTestToolFactory(params, () => [tool]);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const run = runCodexAppServerAttempt(params);
+    try {
+      await run.waitForTurnAccepted();
+      const handle = registeredRun(params.sessionId)!;
+      const accepted = vi.fn();
+      const settled = vi.fn();
+      const delivery = handle.queueMessage("Keep this follow-up", {
+        debounceMs: 0,
+        waitForTranscriptCommit: true,
+        onQueueAccepted: accepted,
+        onQueueSettled: settled,
+      });
+      await harness.waitForMethod("turn/steer");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(accepted).toHaveBeenCalledExactlyOnceWith(true);
+      const clientId = steerClientId(
+        harness.requests.find(({ method }) => method === "turn/steer"),
+      );
+
+      await expect(
+        harness.handleServerRequest({
+          id: "terminal-tool",
+          method: "item/tool/call",
+          params: createDynamicToolCall("terminal_tool", {}, "terminal-tool"),
+        }),
+      ).resolves.toMatchObject({ success: true });
+      await yieldImmediate();
+      expect(harness.requests.some(({ method }) => method === "turn/interrupt")).toBe(false);
+      expect(settled).not.toHaveBeenCalled();
+
+      if (outcome === "consumed") {
+        await vi.advanceTimersByTimeAsync(10);
+        await harness.notify(consumedUser(clientId));
+        await expect(delivery).resolves.toBeUndefined();
+      } else {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(delivery).resolves.toMatchObject({ transcriptCommit: "unconfirmed" });
+      }
+      await harness.waitForMethod("turn/interrupt");
+      await harness.notify(turnCompleted({ id: "turn-1", status: "interrupted" }));
+      await run;
+      expect(settled).toHaveBeenCalledOnce();
+      expect(harness.requests.filter(({ method }) => method === "turn/interrupt")).toHaveLength(1);
+      expect(harness.requests.filter(({ method }) => method === "turn/steer")).toHaveLength(1);
+    } finally {
+      harness.close();
+      await run;
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each(["host tool", "local projection"] as const)(
   "keeps native execution ownership during %s after a long turn",
@@ -182,136 +378,6 @@ it.each(["host tool", "local projection"] as const)(
   },
 );
 
-it.each([
-  { incognito: true, interruptFails: false, terminationFails: false },
-  { incognito: false, interruptFails: true, terminationFails: false },
-  { incognito: false, interruptFails: false, terminationFails: true },
-])(
-  "joins permission-change cleanup without cancelling the enclosing run (incognito: $incognito, interrupt failure: $interruptFails, terminal failure: $terminationFails)",
-  async ({ incognito, interruptFails, terminationFails }) => {
-    const terminalCleanup = createDeferred<void>();
-    let terminalRunning = true;
-    const { requests, waitForMethod } = createStartedThreadHarness(async (method) => {
-      if (method === "turn/interrupt" && interruptFails) {
-        throw new Error("native interrupt unavailable");
-      }
-      if (method === "thread/backgroundTerminals/list") {
-        return { data: terminalRunning ? [{ processId: "42" }] : [], nextCursor: null };
-      }
-      if (method === "thread/backgroundTerminals/terminate") {
-        await terminalCleanup.promise;
-        if (terminationFails) {
-          throw new Error("native terminal cleanup unavailable");
-        }
-        terminalRunning = false;
-        return { terminated: true };
-      }
-      return undefined;
-    });
-    const params = createSteeringParams();
-    if (incognito) {
-      params.sessionKey = `agent:main:dashboard:incognito-${params.sessionId}`;
-    }
-    await seedRunSessionOwnerForTest(params.sessionId, params.sessionKey!);
-    const onAttemptAbort = vi.fn();
-    params.onAttemptAbort = onAttemptAbort;
-    const onAgentEvent = vi.fn();
-    params.onAgentEvent = onAgentEvent;
-    const application = createDeferred<boolean>();
-    const permissionChange = {
-      owner: {},
-      baseExecOverrides: {},
-      notice: "Permission change. Continue with updated permissions.",
-      request: vi.fn(() => application.promise),
-      applied: vi.fn(() => true),
-      recordApplied: vi.fn(),
-    };
-    params.permissionChange = permissionChange;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const run = runCodexAppServerAttempt(params);
-    const outcome = run.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    const settled = vi.fn();
-    void outcome.then(settled);
-    await run.waitForTurnAccepted();
-    expect(requests.find((request) => request.method === "turn/start")?.params).toMatchObject({
-      additionalContext: {
-        openclaw_permission_change: { kind: "application", value: permissionChange.notice },
-      },
-    });
-    const handle = registeredRun(params.sessionId);
-    expect(handle).toBeDefined();
-    try {
-      expect(handle?.applyPermissionMode).toBeTypeOf("function");
-      const revokeApprovals = vi.fn();
-      const applied = handle!.applyPermissionMode!("full", revokeApprovals);
-      const acknowledged = vi.fn();
-      void applied.then(acknowledged);
-      expect(revokeApprovals).toHaveBeenCalledOnce();
-      if (!interruptFails) {
-        await waitForMethod("thread/backgroundTerminals/terminate");
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-        expect(settled).not.toHaveBeenCalled();
-        expect(requests.some((request) => request.method === "thread/unsubscribe")).toBe(false);
-        terminalCleanup.resolve();
-      }
-      const error = await outcome;
-      if (interruptFails) {
-        expect(error).toMatchObject({
-          message: "Permission change could not confirm the previous Codex turn stopped.",
-        });
-        expect(requests.some((request) => request.method.includes("backgroundTerminals"))).toBe(
-          false,
-        );
-      } else if (terminationFails) {
-        expect(error).toMatchObject({
-          message:
-            "Codex background-terminal cleanup failed; inspect the thread's running terminals before starting more work.",
-        });
-      } else {
-        expect(error).toBeUndefined();
-        expect(terminalRunning).toBe(false);
-        expect(requests).toContainEqual({
-          method: "thread/backgroundTerminals/terminate",
-          params: { threadId: "thread-1", processId: "42" },
-        });
-      }
-      expect(acknowledged).not.toHaveBeenCalled();
-      expect(onAttemptAbort).not.toHaveBeenCalled();
-      expect(
-        onAgentEvent.mock.calls.some(
-          ([event]) =>
-            event.stream === "lifecycle" &&
-            ["end", "error", "finishing"].includes(event.data.phase),
-        ),
-      ).toBe(false);
-      expect(permissionChange.request).toHaveBeenCalledWith("full");
-      expect(requests).toContainEqual({
-        method: "turn/interrupt",
-        params: { threadId: "thread-1", turnId: "turn-1" },
-      });
-      expect(await readCodexAppServerBinding(params.sessionFile)).toMatchObject({
-        threadId: "thread-1",
-      });
-      if (incognito) {
-        expect(requests.some((request) => request.method === "thread/unsubscribe")).toBe(false);
-      }
-      const shouldApply = !interruptFails && !terminationFails;
-      application.resolve(shouldApply);
-      await expect(applied).resolves.toBe(shouldApply);
-    } finally {
-      terminalCleanup.resolve();
-      handle?.abort();
-      application.resolve(false);
-      await outcome;
-    }
-  },
-);
-
 it("marks the active run aborted before asynchronous cleanup releases its handle", async () => {
   const { requests, waitForMethod } = createStartedThreadHarness();
   const params = createSteeringParams();
@@ -328,15 +394,7 @@ it("marks the active run aborted before asynchronous cleanup releases its handle
   expect(handle?.isAborted?.()).toBe(true);
   expect(activeRunRegistrationMocks.clearActiveEmbeddedRun).not.toHaveBeenCalled();
   expect(readAttemptTerminal(await run).aborted).toBe(true);
-  const cleanup = registeredCleanup(params.sessionId);
-  expect(activeRunRegistrationMocks.clearActiveEmbeddedRun).toHaveBeenCalledWith(
-    params.sessionId,
-    handle,
-    params.sessionKey,
-    params.sessionFile,
-    undefined,
-    cleanup,
-  );
+  expect(queueActiveRunMessageForTest(params.sessionId, "after abort")).toBe(false);
   expect(requests).toContainEqual({
     method: "turn/interrupt",
     params: { threadId: "thread-1", turnId: "turn-1" },
@@ -410,7 +468,6 @@ it.each([
     `${params.runId}:steer:user`,
   );
 
-  // Transcript ordering is independent of wall-clock filesystem latency.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: { appServer: { mode: "yolo" } },
@@ -424,22 +481,11 @@ it.each([
   );
   for (const id of ["answer-a", "answer-b"]) {
     await notify(assistantItem("item/started", id, ""));
-    await notify({
-      method: "item/agentMessage/delta",
-      params: { threadId: "thread-1", turnId: "turn-1", itemId: id, delta: id },
-    });
+    await notify(assistantDelta(id, id));
     await notify(assistantItem("item/completed", id, id));
   }
   await notify(assistantItem("item/started", "unfinished-answer", ""));
-  await notify({
-    method: "item/agentMessage/delta",
-    params: {
-      threadId: "thread-1",
-      turnId: "turn-1",
-      itemId: "unfinished-answer",
-      delta: "PRE-STEER-INCOMPLETE",
-    },
-  });
+  await notify(assistantDelta("unfinished-answer", "PRE-STEER-INCOMPLETE"));
   await preSteerVisible.promise;
   expect(onPartialReply).toHaveBeenCalledWith({
     text: "PRE-STEER-INCOMPLETE",
@@ -450,8 +496,6 @@ it.each([
     taskSuggestionDeliveryMode: "gateway",
   });
 
-  // This public queue returns immediate eligibility; the handle's delivery
-  // promise stays pending until the matching item/completed notification below.
   expect(
     queueActiveRunMessageForTest(params.sessionId, "steer this active turn", {
       debounceMs: 0,
@@ -574,33 +618,6 @@ it.each([
   ]);
 });
 
-it("still steers an image when gateway question cancellation fails", async () => {
-  const { requests, waitForMethod, completeTurn, notify } = createStartedThreadHarness();
-  const params = createSteeringParams();
-  const run = runCodexAppServerAttempt(params, {
-    pluginConfig: { appServer: { mode: "yolo" } },
-  });
-  await waitForMethod("turn/start");
-  const handle = await waitForRegisteredRun(params.sessionId);
-
-  activeRunRegistrationMocks.cancelQuestionError = new Error("gateway unavailable");
-  const delivered = handle!.queueMessage("inspect this", {
-    debounceMs: 0,
-    images: [{ type: "image", data: PNG_1X1, mimeType: "image/png" }],
-    isInboundUserMessage: true,
-  });
-  await vi.waitFor(
-    () => expect(requests.map((entry) => entry.method)).toContain("turn/steer"),
-    fastWait,
-  );
-  const steer = requests.findLast((entry) => entry.method === "turn/steer");
-  const clientUserMessageId = steerClientId(steer);
-  await notify(consumedUser(clientUserMessageId));
-  await delivered;
-  await completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-  await run;
-});
-
 it("steers during native automatic compaction through session-file registration", async () => {
   const { requests, completeTurn, notify, waitForMethod } = createStartedThreadHarness();
   const params = createSteeringParams();
@@ -609,15 +626,6 @@ it("steers during native automatic compaction through session-file registration"
 
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
-
-  expect(activeRunRegistrationMocks.setActiveEmbeddedRun).toHaveBeenCalledWith(
-    params.sessionId,
-    expect.anything(),
-    params.sessionKey,
-    params.sessionFile,
-    "main",
-  );
-  const cleanup = registeredCleanup(params.sessionId);
 
   await notify(
     itemNotification("item/started", { id: "automatic-compaction", type: "contextCompaction" }),
@@ -635,14 +643,7 @@ it("steers during native automatic compaction through session-file registration"
   await completeTurn({ threadId: "thread-1", turnId: "turn-1" });
   await run;
 
-  expect(activeRunRegistrationMocks.clearActiveEmbeddedRun).toHaveBeenCalledWith(
-    params.sessionId,
-    expect.anything(),
-    params.sessionKey,
-    params.sessionFile,
-    undefined,
-    cleanup,
-  );
+  expect(queueActiveRunMessageForTest(params.sessionId, "after completion")).toBe(false);
 });
 
 it("steers a runtime-event completion with its inbound context ahead of the prompt", async () => {
@@ -676,7 +677,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   });
   const params = createSteeringParams();
 
-  // This tests receipt ordering, not elapsed time during SQLite preparation.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
@@ -699,8 +699,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   });
   const unsentRejected = expect(unsentDelivery).rejects.toThrow("queue admission sealed");
 
-  // Raw receipt seals admission immediately, while serialized projection still
-  // honors the matching consumption notification already ahead of the terminal.
   const consumed = notify(consumedUser(clientUserMessageId));
   const completed = completeTurn({ threadId: "thread-1", turnId: "turn-1" });
   await Promise.all([consumed, completed]);
@@ -722,39 +720,141 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   expect(onLateAccepted).toHaveBeenCalledWith(false);
 });
 
-it("steers a human image control without cancelling the pending Codex question", async () => {
-  const { requests, waitForMethod, completeTurn, notify } = createStartedThreadHarness();
+it.each(["cancellation fails", "keep pending question"] as const)(
+  "steers a human image when %s",
+  async (mode) => {
+    const harness = createStartedThreadHarness();
+    const params = createSteeringParams();
+    const run = runCodexAppServerAttempt(params, {
+      pluginConfig: { appServer: { mode: "yolo" } },
+    });
+    await run.waitForTurnAccepted();
+    const handle = await waitForRegisteredRun(params.sessionId);
+    const cancelQuestion = activeRunRegistrationMocks.cancelPendingAgentQuestionForSession;
+    const cancellations = cancelQuestion.mock.calls.length;
+    if (mode === "cancellation fails") {
+      activeRunRegistrationMocks.cancelQuestionError = new Error("gateway unavailable");
+    }
+    const accepted = vi.fn();
+    const delivery = handle.queueMessage("inspect this", {
+      debounceMs: 0,
+      images: [{ type: "image", data: PNG_1X1, mimeType: "image/png" }],
+      isInboundUserMessage: true,
+      ...(mode === "keep pending question" ? { allowPendingUserInputAnswer: false } : {}),
+      onQueueAccepted: accepted,
+    });
+    try {
+      await harness.waitForMethod("turn/steer");
+      await harness.notify(consumedUser(steerClientId(steeringRequests(harness).at(-1))));
+      await delivery;
+      expect(accepted).toHaveBeenCalledExactlyOnceWith(true);
+      if (mode === "keep pending question") {
+        expect(cancelQuestion).toHaveBeenCalledTimes(cancellations);
+      }
+      expect(steeringRequests(harness)).toHaveLength(1);
+    } finally {
+      await complete(harness);
+      await run;
+    }
+  },
+);
+
+it("sends the context edited during the final steering authority wait", async () => {
+  const received = createDeferred<string>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        const { input } = params as { input: Array<{ text: string }> };
+        received.resolve(input[0]!.text);
+      }
+    },
+    { persistedThreads: [] },
+  );
   const params = createSteeringParams();
-  const run = runCodexAppServerAttempt(params, {
-    pluginConfig: { appServer: { mode: "yolo" } },
-  });
-  await run.waitForTurnAccepted();
-  const handle = registeredRun(params.sessionId);
-  if (!handle) {
-    throw new Error("Expected the actual published Codex backend");
-  }
-  const cancellations =
-    activeRunRegistrationMocks.cancelPendingAgentQuestionForSession.mock.calls.length;
-  const accepted = vi.fn();
-  const delivery = handle.queueMessage("inspect this without answering the question", {
-    debounceMs: 0,
-    images: [{ type: "image", data: PNG_1X1, mimeType: "image/png" }],
-    isInboundUserMessage: true,
-    allowPendingUserInputAnswer: false,
-    onQueueAccepted: accepted,
-  });
+  const context = { text: "Thursday" };
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
   try {
-    await waitForMethod("turn/steer");
-    const steer = requests.findLast((entry) => entry.method === "turn/steer");
-    await notify(consumedUser(steerClientId(steer)));
-    await delivery;
-    expect(accepted).toHaveBeenCalledExactlyOnceWith(true);
-    expect(activeRunRegistrationMocks.cancelPendingAgentQuestionForSession).toHaveBeenCalledTimes(
-      cancellations,
+    await run.waitForTurnAccepted();
+    const delivery = registeredRun(params.sessionId)!.messageInjectionV2!.queueMessageAsync!(
+      "Which day?",
+      { debounceMs: 0, currentInboundContext: context, waitForTranscriptCommit: false },
+      { assertCurrent() {}, prepareCurrent: gate.wait, compatAssertCurrent() {} },
+      "source-bound",
     );
-    expect(requests.filter((entry) => entry.method === "turn/steer")).toHaveLength(1);
+    await gate.entered;
+    context.text = "Friday";
+    gate.release();
+    await delivery;
+    const requests = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(requests[0])));
+    expect(await received.promise).toBe("Friday\n\nWhich day?");
   } finally {
-    await completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    gate.release();
+    await complete(harness);
     await run;
+    harness.close();
+  }
+});
+
+it("fits whole local notes for surviving steers after a final authority refusal", async () => {
+  const received = createDeferred<Array<{ text: string }>>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        received.resolve((params as { input: Array<{ text: string }> }).input);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const note = "Local file: delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
+  };
+  const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
+  const first = "🦞".repeat(64) + "a".repeat(half - 64);
+  const second = "b".repeat(half - note.length - 2);
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = registeredRun(params.sessionId)!;
+    const options = { debounceMs: 10, waitForTranscriptCommit: false };
+    const refused = handle.messageInjectionV2!.queueMessageAsync!(
+      "withdrawn",
+      options,
+      {
+        assertCurrent() {},
+        async prepareCurrent() {
+          await gate.wait();
+          throw new Error("steer withdrawn");
+        },
+        compatAssertCurrent() {},
+      },
+      "source-bound",
+    );
+    const rejection = expect(refused).rejects.toThrow("steer withdrawn");
+    const delivered = Promise.all([
+      handle.queueMessage(first, options),
+      handle.queueMessage(second, options),
+    ]);
+    await gate.entered;
+    gate.release();
+    await Promise.all([rejection, delivered]);
+    const [frame] = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(frame)));
+    const input = await received.promise;
+    expect(input.map(({ text }, i) => text.startsWith([first, second][i]!))).toEqual([true, true]);
+    expect(input.map(({ text }, index) => text.slice([first, second][index]!.length))).toEqual([
+      `\n\n${note}`,
+      "",
+    ]);
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
   }
 });

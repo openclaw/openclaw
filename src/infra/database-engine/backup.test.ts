@@ -27,6 +27,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { pluginBackupPlanInput } from "../backup-resource-plan.test-support.js";
 import { createBackupSqliteSnapshotPlan } from "../backup-sqlite-snapshot.js";
 import { resolveClientCredentialStorePath } from "../client-credential-paths.js";
 import { readClientCredentialReceipt } from "../client-credential-readiness.js";
@@ -148,16 +149,7 @@ it.skipIf(!connection)(
           stateDir: state.stateDir,
         });
         const resources = () =>
-          createBackupResourcePlan({
-            stateDir: state.stateDir,
-            configPaths: [],
-            oauthDirs: [],
-            workspaceDirs: [],
-            excludedWorkspaceDirs: [],
-            agentRoots: [],
-            pluginResources: inventory.resources,
-            pluginRoots: inventory.pluginRoots,
-          });
+          createBackupResourcePlan(pluginBackupPlanInput(state.stateDir, inventory));
         const snapshotPlan = async (name: string, selected = resources()) => {
           const selectedResources = await selected;
           const tempDir = state.path(name);
@@ -259,7 +251,6 @@ it.skipIf(!connection)(
               profile: "user-backup",
               assertCurrent() {},
             });
-            // The verified anchor image is the identity source; do not copy the live anchor twice.
             expect(reacquire.mock.calls.filter(([file]) => file === anchorPath)).toHaveLength(0);
             expect(
               isolatePrivate.mock.calls.filter(
@@ -297,7 +288,6 @@ it.skipIf(!connection)(
           expect(gitAnchor.storeId).toBe(storeId);
         }
         {
-          // The later exact-update recovery exercises the homogeneous PostgreSQL selection.
           config.database = { engine: "postgres", postgres: { connection } };
           await state.writeConfig(config);
           openOpenClawStateDatabase({ env: state.env });
@@ -381,7 +371,6 @@ it.skipIf(!connection)(
               },
             });
           }
-          // Reverse the mixture: state is PostgreSQL while the plugin remains SQLite.
           const retainedAnchor = state.path("workboard-pg.sqlite");
           await fs.rename(anchorPath, retainedAnchor);
           {
@@ -438,6 +427,18 @@ it.skipIf(!connection)(
             verifyMatchedPostgresBackup(entry.exportDirectory, "exact"),
           ).resolves.toMatchObject({ profile: "exact" });
           await client.query(`UPDATE "${namespace}".workboard_cards SET title = 'Migrated'`);
+          const obstruction = `${credentialsPath}.migrated-pg-exact-recovery`;
+          await fs.writeFile(obstruction, "synthetic recovery obstruction", { flag: "wx" });
+          await expect(
+            restoreUpdateDatabaseBackup({
+              backup,
+              runId: "pg-exact-recovery",
+              env: state.env,
+              assertCurrent() {},
+            }),
+          ).rejects.toThrow("Migrated database recovery file already exists");
+          expect(readBackupEngine(anchorPath)).toEqual({ engine: "postgres", namespace, storeId });
+          await fs.unlink(obstruction);
           const displaced = await restoreUpdateDatabaseBackup({
             backup,
             runId: "pg-exact-recovery",

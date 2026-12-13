@@ -28,7 +28,7 @@ import {
 import { loadSessionEntry, replaceSessionEntry } from "./session-accessor.js";
 import * as retirement from "./session-retirement-read.js";
 import type { SessionRetirementReadOperation } from "./session-retirement-read.types.js";
-import { runSessionStartupMigration } from "./startup-migration.js";
+import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 import * as sessionTargets from "./targets.js";
 
 const { tempDirs, createFixture } = setupLegacyMainSessionMigrationTests();
@@ -297,7 +297,6 @@ it.each(["doctor-fix", "detect"] as const)(
         ]);
         return;
       }
-      // Doctor and worker comparison share the same streaming generation reader.
       expect(transcriptReads.length).toBeGreaterThan(0);
       expect(new Set(transcriptReads.flatMap((read) => read.parameters))).toEqual(
         new Set(["agent:main:two", "agent:ops:two"]),
@@ -386,12 +385,29 @@ it("reports legacy session repairs without rewriting stored claims at startup", 
     const beforeWorktree = loadSessionEntry(worktree);
     const log = { info: vi.fn(), warn: vi.fn() };
     const handoffDatabase = vi.fn(async () => {});
+    const captureReader = vi.spyOn(retirement, "captureSessionRetirementReader");
     await runSessionStartupMigration({ cfg, env, log, handoffDatabase });
     expect.soft(loadSessionEntry(legacy)).toEqual(beforeLegacy);
     expect.soft(loadSessionEntry(canonical)).toBeUndefined();
     expect.soft(loadSessionEntry(worktree)).toEqual(beforeWorktree);
     expect(handoffDatabase).toHaveBeenCalled();
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
+    expect(captureReader).toHaveBeenCalled();
+
+    captureReader.mockClear();
+    handoffDatabase.mockClear();
+    await runSessionStartupMigration({
+      cfg,
+      env,
+      log,
+      handoffDatabase,
+      agentIds: new Set(["ops"]),
+    });
+    expect(handoffDatabase).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ agentId: "ops" }),
+    );
+    expect(captureReader).not.toHaveBeenCalled();
+    expect(loadSessionEntry(legacy)).toEqual(beforeLegacy);
   });
 });
 

@@ -18,6 +18,7 @@ import {
 import {
   isAcpSessionKey,
   isIncognitoSessionKey,
+  normalizeAgentId,
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
@@ -78,8 +79,6 @@ export function resolveCurrentSessionClientAlias(params: {
   if (!clientId || !CURRENT_SESSION_CLIENT_ALIAS_IDS.has(clientId)) {
     return undefined;
   }
-  // UI/client labels can appear next to the real session key in status text.
-  // Treat them as the current requester instead of probing them as sessionIds.
   return requesterKey;
 }
 
@@ -133,8 +132,6 @@ export async function lookupRequesterSessionOwnership(params: {
       return ok(false);
     }
     if (isUnsupportedSpawnedSessionResolve(error)) {
-      // Older gateways may lack the exact spawned-session selector. Preserve
-      // their list-based contract without hiding operational resolver failures.
       const listed = await listSpawnedSessionKeysWithResult({
         requesterSessionKey: params.requesterSessionKey,
         callGateway: gatewayCall,
@@ -185,22 +182,6 @@ type SessionReferenceResolution =
 
 type SessionReferenceAction = "history" | "send" | "status" | "list" | "search";
 
-type VisibleSessionReferenceResolution =
-  | {
-      ok: true;
-      agentId?: string;
-      key: string;
-      displayKey: string;
-      missing?: true;
-      requesterOwned: boolean;
-    }
-  | {
-      ok: false;
-      status: "error" | "forbidden";
-      error: string;
-      displayKey: string;
-    };
-
 async function requestResolvedSession(
   params: Record<string, unknown> & { allowMissing?: boolean },
   callGateway: GatewayCaller,
@@ -221,8 +202,6 @@ async function requestResolvedSession(
     if (!olderGatewayRejectedProbe) {
       throw error;
     }
-    // Protocol v4 gateways predating allowMissing reject the additive field.
-    // Retry without it for mixed-version correctness; remove at the next protocol break.
     const legacyParams: Record<string, unknown> = { ...params };
     delete legacyParams.allowMissing;
     result = await callGateway<{ agentId?: unknown; key?: unknown }>({
@@ -263,7 +242,6 @@ function buildSessionResolveQuery(params: {
 export async function resolveSessionReference(params: {
   action: SessionReferenceAction;
   sessionKey: string;
-  /** Owner already selected for literal key lookup; session-id lookup remains cross-agent. */
   keyAgentId?: string;
   agentId?: string;
   alias: string;
@@ -294,7 +272,6 @@ export async function resolveSessionReference(params: {
   const raw =
     rawInput === "current" && params.requesterInternalKey ? params.requesterInternalKey : rawInput;
   if (shouldResolveSessionIdInput(raw)) {
-    // Prefer key resolution to avoid misclassifying custom keys as sessionIds.
     for (const kind of ["key", "sessionId"] as const) {
       try {
         const resolved = await requestResolvedSession(
@@ -380,21 +357,19 @@ export async function resolveVisibleSessionReference(params: {
   allowMissingKey?: boolean;
   concealResolutionError?: string;
   callGateway?: GatewayCaller;
-}): Promise<VisibleSessionReferenceResolution> {
+}) {
   let resolvedKey = params.resolvedSession.key;
   let resolvedAgentId =
     params.resolvedSession.agentId ?? parseAgentSessionKey(resolvedKey)?.agentId;
   let displayKey = params.resolvedSession.displayKey;
   let missing = false;
   const requesterOwnedByResolution = params.resolvedSession.requesterOwned;
-  const invisible = (): VisibleSessionReferenceResolution => ({
-    ok: false,
-    status: "forbidden",
+  const invisible = () => ({
+    ok: false as const,
+    status: "forbidden" as const,
     error: `Session not visible from session tools: ${params.visibilitySessionKey}`,
     displayKey,
   });
-  // Cross-session tools persist their results into the caller transcript; an
-  // incognito target must remain unreachable even from an incognito requester.
   if (isIncognitoSessionKey(resolvedKey)) {
     return invisible();
   }
@@ -412,11 +387,18 @@ export async function resolveVisibleSessionReference(params: {
     (params.action === "history" || params.action === "send")
   ) {
     try {
+      const keyAgentId = parseAgentSessionKey(resolvedKey)?.agentId;
+      const probeAgentId =
+        keyAgentId &&
+        resolvedAgentId &&
+        normalizeAgentId(keyAgentId) === normalizeAgentId(resolvedAgentId)
+          ? undefined
+          : resolvedAgentId;
       const resolved = await requestResolvedSession(
         buildSessionResolveQuery({
           input: resolvedKey,
           kind: "key",
-          agentId: resolvedAgentId,
+          agentId: probeAgentId,
           requesterInternalKey: params.requesterSessionKey,
           restrictToSpawned: params.restrictToSpawned,
           allowMissing: params.allowMissingKey,
@@ -432,8 +414,8 @@ export async function resolveVisibleSessionReference(params: {
       }
     } catch (error) {
       return {
-        ok: false,
-        status: params.concealResolutionError ? "forbidden" : "error",
+        ok: false as const,
+        status: params.concealResolutionError ? ("forbidden" as const) : ("error" as const),
         error:
           params.concealResolutionError ||
           formatErrorMessage(error) ||
@@ -446,13 +428,13 @@ export async function resolveVisibleSessionReference(params: {
     return invisible();
   }
   return {
-    ok: true,
+    ok: true as const,
     ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
     key: resolvedKey,
     displayKey,
     requesterOwned:
       requesterOwnedByResolution ||
       (params.requesterSessionKey === resolvedKey && resolvedAgentId === params.requesterAgentId),
-    ...(missing ? { missing: true } : {}),
+    ...(missing ? { missing: true as const } : {}),
   };
 }

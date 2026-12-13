@@ -17,6 +17,7 @@ import { SessionPendingInputCustodyError } from "../../config/sessions/session-p
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { captureSessionControllerSettlement } from "../../sessions/session-controller.lifecycle.js";
+import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
@@ -80,10 +81,7 @@ type IdentityScenario = {
   switchStoreAfterAck?: boolean;
   configDuringAdmission?: (cfg: OpenClawConfig) => OpenClawConfig;
 };
-function identityScenario(
-  name: string,
-  overrides: Partial<IdentityScenario> = {},
-): IdentityScenario {
+function identityScenario(name: string, overrides: Partial<IdentityScenario>): IdentityScenario {
   return {
     name,
     raw: true,
@@ -177,7 +175,6 @@ it.each<IdentityScenario>([
       await replaceSessionEntry(row, {
         sessionId: row.sessionId,
         lifecycleRevision: "original",
-        // Identity assertions require live rows, not fixtures eligible for age-retention archiving.
         updatedAt: Date.now(),
         status: "done",
       });
@@ -224,7 +221,6 @@ it.each<IdentityScenario>([
     });
     let before = await snapshot();
     if (scenario.replaceDatabase) {
-      // The synchronous selection hook replaces files after fixture readers have drained.
       await closeOpenClawAgentDatabasesAsync(state.root);
     }
     const runId = `global-identity-${scenario.name}`;
@@ -289,6 +285,7 @@ it.each<IdentityScenario>([
         sessionKey: scenario.key,
         message,
         idempotencyKey: runId,
+        ...(scenario.pendingReplacement ? { queueMode: "steer" as const } : {}),
       };
       const send = (response: typeof respond, id = runId, admit?: () => Promise<boolean>) =>
         handleDirectExternalChatSend(
@@ -363,7 +360,11 @@ it.each<IdentityScenario>([
       }
       expect(respond).toHaveBeenCalledWith(
         true,
-        { runId, status: "started" },
+        {
+          runId,
+          status: "started",
+          ...(!scenario.replaceDuringPersistence ? { messageSeq: 2 } : {}),
+        },
         undefined,
         expect.anything(),
       );
@@ -373,6 +374,10 @@ it.each<IdentityScenario>([
         throw new Error("chat.send did not dispatch the selected session");
       }
       const { session, userTurn } = owned;
+      const registeredSource = expectDefined(rpcSourceTesting.get(runId), "registered chat source");
+      expect(getRpcSourceIdentity(registeredSource).storePath).toBe(
+        expectDefined(session.readSource, "admitted physical database").path,
+      );
       const selected = expectDefined(
         rows.find((row) => row.sessionKey === scenario.key),
         "requested session row",
@@ -393,7 +398,6 @@ it.each<IdentityScenario>([
         }
         const beforePersistence = await snapshot();
         const readPending = (databasePath: string) => {
-          // The display reader repairs stale disposition; observe the stored row without repair.
           const read = withOpenClawAgentDatabaseReadOnly(
             (database) => readSessionPendingInputByKey(database, selected, `${runId}:user`),
             { agentId: physicalAgentId, path: databasePath },

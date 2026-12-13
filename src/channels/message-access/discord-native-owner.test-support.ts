@@ -18,7 +18,6 @@ import { createHostIngressFixture, withTestChannelRegistry } from "./host-ingres
 import { createCommandOwnerTestRoles } from "./operator-authority.test-support.js";
 
 beforeAll(async () => {
-  // Finish cold plugin imports before any case changes process-global state.
   await Promise.all(
     ["api.js", "runtime-api.js"].map((artifactBasename) =>
       loadBundledPluginFacade({ pluginId: "discord", artifactBasename }),
@@ -163,11 +162,8 @@ export async function withDiscordNativeAdminFixture(
     });
     await withTestChannelRegistry(discordPlugin, async () => {
       const fixture = await createFixture(state);
-      try {
-        await test(fixture);
-      } finally {
-        fixture.close();
-      }
+      using _ = { [Symbol.dispose]: () => fixture.close() };
+      await test(fixture);
     });
   });
 }

@@ -42,8 +42,6 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
   ) =>
     baseStreamFn(model, context, {
       ...options,
-      // Foundry validates encrypted reasoning replay against the original item id,
-      // even though its Responses endpoint does not support persisted `store`.
       replayResponsesItemIds: true,
     } as typeof options & { replayResponsesItemIds: true });
 
@@ -207,6 +205,6 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
       );
     },
     wrapStreamFn: wrapMicrosoftFoundryStreamFn,
-    prepareRuntimeAuth: prepareFoundryRuntimeAuth,
+    prepareRuntimeAuthV2: prepareFoundryRuntimeAuth,
   };
 }

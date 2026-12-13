@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -23,7 +24,9 @@ function wireCall(action: "subscribe" | "unsubscribe", params: Record<string, un
   return [
     `sessions.messages.${action}`,
     { ...params, subscriptionId: expect.any(String) },
-    subscriptionRequestOptions,
+    params.initialHistory
+      ? { ...subscriptionRequestOptions, initialHistoryResponseWindow: true }
+      : subscriptionRequestOptions,
   ];
 }
 
@@ -31,19 +34,69 @@ function createGateway(request: (method: string, params?: Params) => Promise<unk
   return createGatewayHarness({ request } as unknown as GatewayBrowserClient).gateway;
 }
 
-function observerRequest(reply: (params?: Params) => unknown) {
-  return vi.fn(async (method: string, params?: Params) => {
-    if (method === "sessions.messages.subscribe") {
-      return reply(params);
-    }
-    if (method === "sessions.messages.unsubscribe") {
-      return {};
-    }
-    throw new Error(`Unexpected request: ${method}`);
+function observerRequest<P = Params>(reply: (params?: P) => unknown) {
+  return sessionRequest<P>({
+    "sessions.messages.subscribe": reply,
+    "sessions.messages.unsubscribe": () => ({}),
   });
 }
 
 describe("createSessionCapability message subscriptions", () => {
+  it.each([
+    { applied: false, reopen: false },
+    { applied: true, reopen: false },
+    { applied: false, reopen: true },
+    { applied: true, reopen: true },
+  ])(
+    "retries abandoned cleanup on disposal (unsubscribe applied: $applied, peer reopened: $reopen)",
+    async ({ applied, reopen }) => {
+      const admission = createDeferred();
+      const sent = createDeferred();
+      const observers = new Set<unknown>();
+      const failure = new Error("unsubscribe reply unavailable");
+      let unsubscribes = 0;
+      const request = vi.fn(async (method: string, params?: Params) => {
+        const id = params?.subscriptionId;
+        if (method === "sessions.messages.subscribe") {
+          observers.add(id);
+          sent.resolve();
+          await admission.promise;
+          return { key: params?.key };
+        }
+        unsubscribes++;
+        if (unsubscribes === 1 && !applied) {
+          throw failure;
+        }
+        observers.delete(id);
+        if (unsubscribes === 1) {
+          throw failure;
+        }
+        return {};
+      });
+      const gateway = createGateway(request);
+      const original = createTestSessionCapability(gateway);
+      const view = new AbortController();
+      const opening = original.subscribeMessages("main", { signal: view.signal });
+      await sent.promise;
+      view.abort();
+      admission.resolve();
+      await expect(opening).rejects.toBe(failure);
+      const peer = reopen ? createTestSessionCapability(gateway) : undefined;
+      if (peer) {
+        await peer.subscribeMessages("main");
+      }
+      original.dispose();
+      if (peer) {
+        expect(unsubscribes).toBe(1);
+        expect(observers.size).toBe(1);
+        peer.dispose();
+      }
+      await vi.waitFor(() => expect(unsubscribes).toBe(2));
+      expect(observers.size).toBe(0);
+      expect(new Set(request.mock.calls.map(([, params]) => params?.subscriptionId)).size).toBe(1);
+    },
+  );
+
   it("retains the requested subscription intent while admission is pending", async () => {
     await preloadSessionMessageSubscriptions();
     const request = vi.fn(async (_method: string, params?: Params) => ({
@@ -74,8 +127,6 @@ describe("createSessionCapability message subscriptions", () => {
       let scope = { client, epoch: 0 };
       const operations = createSessionScopedOperations({
         gateway,
-        notifyCreated: vi.fn(),
-        reportError: vi.fn(),
         connection: { capture: () => scope, isCurrent: (captured) => captured === scope },
         reconcileMutation: async () => ({ status: "stale" }),
       });
@@ -112,15 +163,9 @@ describe("createSessionCapability message subscriptions", () => {
       const sent = createDeferred();
       const initialHistory = { ok: true as const, payload: { messages: [] } };
       const response = createDeferred<{ key: string; initialHistory: typeof initialHistory }>();
-      const request = vi.fn(async (method: string) => {
-        if (method === "sessions.messages.subscribe") {
-          sent.resolve();
-          return response.promise;
-        }
-        if (method === "sessions.messages.unsubscribe") {
-          return {};
-        }
-        throw new Error(`Unexpected request: ${method}`);
+      const request = observerRequest<unknown>(() => {
+        sent.resolve();
+        return response.promise;
       });
       const client = createTestGatewayClient(request);
       Object.defineProperty(client, "connectSent", { get: () => connectSent });
@@ -132,8 +177,6 @@ describe("createSessionCapability message subscriptions", () => {
       const operations = createSessionScopedOperations({
         gateway,
         connection,
-        notifyCreated: vi.fn(),
-        reportError: vi.fn(),
         reconcileMutation: async () => ({ status: "stale" }),
       });
       onTestFinished(() => {

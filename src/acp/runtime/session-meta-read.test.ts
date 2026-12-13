@@ -122,7 +122,11 @@ it("retains absent ACP metadata across async reads and follows in-process set an
     const input = { sessionKey, agentId: "main", entry, env: state.env };
     const expectRead = async (expected: typeof meta | undefined, calls = 0) => {
       expect(await metadataReads.readAcpSessionMetaForEntryAsync(input)).toEqual(expected);
-      expect(requests).toHaveBeenCalledTimes(calls);
+      expect(
+        requests.mock.calls.filter(
+          ([, options]) => options?.diagnosticOperation === "acpSessions.metadata",
+        ),
+      ).toHaveLength(calls);
       requests.mockClear();
     };
     const sql = observeMainThreadSql();
@@ -152,7 +156,6 @@ it("preserves missing-entry binding fences and unreadable-store results without 
     });
     expect(fs.existsSync(path.dirname(storePath))).toBe(false);
 
-    // A bound canonical row cannot outlive its entry.
     seed(state.env, buildAcpDatabaseSessionKey(sessionKey, "main"), "old-lifecycle");
     expect((await readAcpSessionEntryAsync(input))?.acp).toBeUndefined();
 

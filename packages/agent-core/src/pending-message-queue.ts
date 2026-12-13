@@ -6,8 +6,6 @@ export class PendingMessageQueue {
   onChange: (() => void) | undefined;
   private readonly inputListeners = new Set<() => void>();
   private readonly submitted = new Set<AgentMessage>();
-  // Drained messages stay owned here until message_end commits them.
-  // A failed run restores them ahead of messages accepted later.
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
   public mode: QueueMode;
@@ -51,8 +49,6 @@ export class PendingMessageQueue {
   }
 
   peek(): readonly AgentMessage[] {
-    // A tool checkpoint fixes the next injection batch while the response is live.
-    // Later input must wait for that batch to commit before it can reach the provider.
     const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
       (message) => !isOpenClawSystemUpdateMessage(message),
     );
@@ -74,11 +70,26 @@ export class PendingMessageQueue {
     return this.messages.some((message) => !isOpenClawSystemUpdateMessage(message));
   }
 
+  hasPending(predicate: (message: AgentMessage) => boolean): boolean {
+    const matches = (message: AgentMessage) =>
+      !this.submitted.has(message) && !this.cancelled.has(message) && predicate(message);
+    return this.messages.some(matches) || this.inFlight.some(matches);
+  }
+
+  hasUndeliveredInput(): boolean {
+    const input = (message: AgentMessage) =>
+      !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
+    const held = this.inFlight.filter(input);
+    if (held.length > 0) {
+      return held.some((message) => !this.submitted.has(message));
+    }
+    const next = this.messages.find(input);
+    return next !== undefined && !this.submitted.has(next);
+  }
+
   drain(): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;
-    // Submitted input already belongs to one provider continuation. Later queued
-    // messages must not rewrite that continuation's context before it completes.
     const boundary = input.findIndex((message) => !this.submitted.has(message));
     if (boundary > 0) {
       count = Math.min(count, boundary);
@@ -87,7 +98,6 @@ export class PendingMessageQueue {
   }
 
   drainContext(): AgentMessage[] {
-    // Operator context accompanies admitted input; it never starts a turn itself.
     return this.drainMatching(Infinity, isOpenClawSystemUpdateMessage);
   }
 
@@ -119,8 +129,6 @@ export class PendingMessageQueue {
   restore(): void {
     this.messages = [...this.inFlight, ...this.messages];
     this.inFlight = [];
-    // Admission fences belong to the closed run. Preserve unsaved input for
-    // recovery without retaining authority over its later cancellation.
     this.submitted.clear();
   }
 
@@ -128,8 +136,6 @@ export class PendingMessageQueue {
     const pendingIndex = this.messages.findIndex(predicate);
     const pendingMessage = this.messages[pendingIndex];
     if (pendingMessage) {
-      // Provider-admitted input cannot be withdrawn. Retain its local queue
-      // owner until the ordinary transcript boundary commits the same message.
       if (this.submitted.has(pendingMessage)) {
         return undefined;
       }
@@ -141,8 +147,6 @@ export class PendingMessageQueue {
       return undefined;
     }
     this.inFlight.splice(inFlightIndex, 1);
-    // The loop may already hold this object after draining; retain a cancellation
-    // fact until its next injection checkpoint so it cannot outlive queue ownership.
     this.cancelled.add(message);
     return message;
   }

@@ -25,7 +25,6 @@ export class MockWebSocket {
 
   readonly sent: string[] = [];
   lastClose: { code?: number; reason?: string } | null = null;
-  // Browsers keep a socket CONNECTING until the Gateway answers the upgrade.
   readyState = MockWebSocket.CONNECTING;
 
   constructor(_url: string) {
@@ -65,6 +64,20 @@ export class MockWebSocket {
       handler({ data: payload });
     }
   }
+
+  emitConnectChallenge(payload: unknown) {
+    this.emitMessage({ type: "event", event: "connect.challenge", payload });
+  }
+}
+
+export class HealthRespondingWebSocket extends MockWebSocket {
+  override send(data: string) {
+    super.send(data);
+    const frame: { id: string; method: string } = JSON.parse(data);
+    if (frame.method === "health") {
+      queueMicrotask(() => this.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} }));
+    }
+  }
 }
 
 export function stubWindowGlobals(storage?: ReturnType<typeof createStorageMock>) {
@@ -72,7 +85,6 @@ export function stubWindowGlobals(storage?: ReturnType<typeof createStorageMock>
     location: { href: "http://127.0.0.1:18789/" },
     localStorage: storage,
     setTimeout: (handler: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => {
-      // Keep connect debounce behavior testable without paying real 750ms waits per handshake.
       const effectiveTimeout = timeout === 750 ? 0 : timeout;
       return globalThis.setTimeout(() => handler(...args), effectiveTimeout);
     },

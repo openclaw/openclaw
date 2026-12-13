@@ -1,5 +1,9 @@
 import { compareChatQueueOrder, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
-import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatQueueDisplayItem,
+  ChatQueueItem,
+} from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   type StoredChatOutboxScope,
@@ -7,23 +11,26 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
-import { scopedAgentIdForSession, type SessionScopeHost } from "../../lib/sessions/index.ts";
+import type { SessionScopeHost } from "../../lib/sessions/index.ts";
+import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
-type ChatQueueStoreHost = {
+type ChatQueueSessionHost = {
   chatQueue: ChatQueueItem[];
   chatAttachments?: ChatAttachment[];
   chatRunId?: string | null;
   chatSending?: boolean;
   chatSendingScopeKey?: string | null;
-};
-type ChatQueueSessionHost = ChatQueueStoreHost & ChatComposerScope & { sessionKey: string };
+} & ChatComposerScope & { sessionKey: string };
 export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost;
 
-export function isSteerableQueuedMessage(item: ChatQueueItem): boolean {
+export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
+  if (item.serverQueued) {
+    return Boolean(item.pendingRunId) && !item.cancelled && !item.removing;
+  }
   return (
     isMovableChatQueueItem(item) &&
     (item.sendState === undefined || item.sendState === "waiting-idle") &&
@@ -35,12 +42,6 @@ export function steerableQueuedMessage(queue: readonly ChatQueueItem[]): ChatQue
   return queue.toSorted(compareChatQueueOrder).find(isSteerableQueuedMessage);
 }
 
-/**
- * Every pane sharing an outbox also shares its drain, and any of them can own the
- * drain lane. A fact one pane records about a row — a delivery hold, say — has to
- * be read across all of them, or the pane that drains will not see it. Panes
- * registered with an owner are the same kind of chat host as the caller.
- */
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(
   host: T,
   matches: (pane: T) => boolean,

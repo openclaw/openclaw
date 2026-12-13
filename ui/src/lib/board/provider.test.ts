@@ -292,6 +292,82 @@ describe("board leases", () => {
   });
 });
 describe("board snapshots and refreshes", () => {
+  it("retains unchanged report data while applying full snapshots and layout changes", async () => {
+    const report = (name: string) =>
+      widget({
+        name,
+        contentKind: "plugin",
+        pluginKind: "session:report",
+        instanceId: `report-${name}`,
+        props: { blocks: [{ type: "text", text: name }] },
+      });
+    const initial = snapshot(1, { widgets: [report("first"), report("second")] });
+    const f = fixture(initial);
+    await loaded(f.p, initial);
+    const changed = {
+      ...initial.widgets[0]!,
+      revision: 2,
+      props: { blocks: [{ type: "text", text: "Updated report" }] },
+    };
+    const refresh = snapshot(2, { widgets: [changed, structuredClone(initial.widgets[1]!)] });
+    f.request.mockResolvedValueOnce(refresh);
+    f.client.emit("board.changed", { sessionKey: KEY, revision: 2, widget: "first" });
+    await loaded(f.p, refresh);
+    expect(f.p.snapshot$.value.widgets[0]).toBe(changed);
+    const retained = f.p.snapshot$.value.widgets[1]!;
+    expect(retained).toBe(initial.widgets[1]);
+
+    const moved = {
+      ...structuredClone(retained),
+      sizeW: 8,
+      position: 0,
+      kindLabel: "Saved report",
+    };
+    const layout = snapshot(3, { widgets: [moved, { ...changed, position: 1 }] });
+    f.request.mockResolvedValueOnce(layout);
+    await f.p.applyOps([{ kind: "widget_resize", name: "second", sizeW: 8, sizeH: 4 }]);
+    expect(f.p.snapshot$.value).toEqual(layout);
+    expect(f.p.snapshot$.value.widgets[0]!.props).toBe(retained.props);
+
+    const withoutLabel = report("second");
+    const cleared = snapshot(4, { widgets: [withoutLabel] });
+    f.request.mockResolvedValueOnce(cleared);
+    await f.p.applyOps([{ kind: "widget_remove", name: "first" }]);
+    expect(f.p.snapshot$.value).toEqual(cleared);
+    expect(f.p.snapshot$.value.widgets[0]!.props).toBe(retained.props);
+    expect(f.p.snapshot$.value.widgets[0]).not.toHaveProperty("kindLabel");
+  });
+  it.each(["revision", "instance", "named refresh", "missing identity", "ticket"] as const)(
+    "does not retain report data across %s changes",
+    async (change) => {
+      const original = widget({
+        contentKind: "plugin",
+        pluginKind: "session:report",
+        instanceId: change === "missing identity" ? undefined : "report-instance",
+        props: { blocks: [{ type: "text", text: "Before" }] },
+      });
+      const f = fixture(snapshot(1, { widgets: [original] }));
+      await loaded(f.p, f.initial);
+      const replacement = {
+        ...original,
+        ...(change === "revision" ? { revision: 2 } : {}),
+        ...(change === "instance" ? { instanceId: "replacement-instance" } : {}),
+        ...(change === "ticket"
+          ? { viewTicket: "new-ticket", viewTicketTtlMs: 60_000, frameUrl: "/new-frame" }
+          : {}),
+        props: { blocks: [{ type: "text", text: "After" }] },
+      };
+      const refreshed = snapshot(2, { widgets: [replacement] });
+      f.request.mockResolvedValueOnce(refreshed);
+      f.client.emit("board.changed", {
+        sessionKey: KEY,
+        revision: 2,
+        ...(change === "named refresh" ? { widget: original.name } : {}),
+      });
+      await loaded(f.p, refreshed);
+      expect(f.p.snapshot$.value.widgets[0]).toBe(replacement);
+    },
+  );
   it.each([null, { widgets: [{}] }, { tabs: [{}] }])(
     "ignores malformed cache %j but permits a valid restore",
     (raw) => {
@@ -355,7 +431,7 @@ describe("board snapshots and refreshes", () => {
     f.p.restoreSnapshot(f.initial, Date.now());
     expect(f.p.snapshot$.value.tabs).toEqual([]);
   });
-  it.each(["UNAVAILABLE", "FORBIDDEN"] as const)(
+  it.each(["UNAVAILABLE", "FORBIDDEN", "INVALID_REQUEST"] as const)(
     "stops definitive %s polling until reconnect",
     async (code) => {
       vi.useFakeTimers();
@@ -373,7 +449,7 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
       expect(f.p.snapshot$.value).toEqual(
-        code === "FORBIDDEN" ? snapshot(0, { tabs: [] }) : f.initial,
+        code === "UNAVAILABLE" ? f.initial : snapshot(0, { tabs: [] }),
       );
       expect(f.p.loadError$.value).toBe(error.message);
       f.request.mockResolvedValue(recovered);
@@ -383,6 +459,33 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(3);
       expect(f.p.snapshot$.value).toEqual(recovered);
       expect(f.p.loadError$.value).toBeNull();
+    },
+  );
+  it.each([
+    { code: "UNAVAILABLE", retryable: true },
+    { code: "INVALID_REQUEST", retryable: true },
+    {
+      code: "INVALID_REQUEST",
+      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method: "board.get" },
+    },
+  ] as const)(
+    "keeps the last board and retries a recoverable read without another event (%j)",
+    async (error) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      await vi.advanceTimersByTimeAsync(0);
+      const recovered = snapshot(2);
+      f.request
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestError({ ...error, message: "Retry the read" }),
+        )
+        .mockResolvedValue(recovered);
+      f.changed(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.p.snapshot$.value).toEqual(f.initial);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.p.snapshot$.value).toEqual(recovered);
+      expect(f.request).toHaveBeenCalledTimes(3);
     },
   );
   it.each([false, true])(
@@ -551,6 +654,7 @@ describe("board snapshots and refreshes", () => {
       sandboxUrl: "https://sandbox.example/host",
       sandboxPort: 18_790,
       sandboxOrigin: "https://sandbox.example:18790",
+      sandboxShellHtml: "<p>Trusted shell</p>",
     };
     const layout = snapshot(2, { widgets: [{ ...plain, sizeW: 8 }] });
     const grant = snapshot(3, { widgets: [{ ...layout.widgets[0]!, grantState: "granted" }] });

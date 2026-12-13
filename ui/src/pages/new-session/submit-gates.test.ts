@@ -4,12 +4,11 @@ import type {
   ProjectsListResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
-// Keep the intentional silent gates in sync with submit-gates.ts.
 const SILENT_SUBMIT_GATES = ["submitting", "empty-draft"];
 const projectMethods = [
   "sessions.create",
@@ -89,12 +88,7 @@ function unavailableModel(reason: "missing-auth" | "auth-failed" | "cooldown") {
   return { id: "gpt-5.6-luna", provider: "openai", available: false, unavailableReason: reason };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("DraftSubmissionFlow submit gates", () => {
   it.each(["registered", "cloned"] as const)(
@@ -163,10 +157,40 @@ describe("DraftSubmissionFlow submit gates", () => {
       },
     });
     expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
-    // The pending session itself can hold the device's only slot.
     freeSlots = 0;
     await gateway.refreshCloudProfiles();
     expect(place.deviceFolderAvailable).toBe(false);
+    expect(flow.submitBlock()).toBeUndefined();
+  });
+
+  it("keeps device-folder attachments in the draft and names the next step", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "worker-turn",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    const image = {
+      id: "shot",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,aQ==",
+    };
+    flow.attachmentDraft.replace([image]);
+    expectGate(
+      flow,
+      "folder",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
+    );
+    expect(flow.attachmentDraft.attachments).toEqual([image]);
+    flow.attachmentDraft.replace([]);
     expect(flow.submitBlock()).toBeUndefined();
   });
 
@@ -191,6 +215,7 @@ describe("DraftSubmissionFlow submit gates", () => {
               : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
       });
       const read = place.browser.refreshProjects();
+      expectGate(flow, "preference-restore", "Restoring your last session setup…");
       await flow.submit();
       expect(context.sessions.createResult).not.toHaveBeenCalled();
       discovery.reject(new Error("Project discovery unavailable"));
@@ -198,7 +223,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       place.restorePreferenceSelections();
 
       expect(place.preferenceSelection().projectId).toBe("registered");
-      expect(flow.canSubmit()).toBe(false);
+      expectGate(flow, "preference-restore", "Your saved project didn’t load. Choose a workspace.");
       await flow.submit();
       await flow.submit(undefined, true);
       expect(context.sessions.createResult).not.toHaveBeenCalled();
@@ -209,7 +234,9 @@ describe("DraftSubmissionFlow submit gates", () => {
         projects = Promise.resolve({
           projects: [{ id: "registered", displayName: "Registered", source: "registered" }],
         });
-        await place.browser.refreshProjects();
+        const retry = place.browser.refreshProjects();
+        expectGate(flow, "preference-restore", "Restoring your last session setup…");
+        await retry;
         place.restorePreferenceSelections();
         availability.resolve({ current: true, worktree: true });
         await availability.promise;
@@ -259,7 +286,7 @@ describe("DraftSubmissionFlow submit gates", () => {
   it.each([
     {
       reason: "missing-auth",
-      message: "No provider credential is configured for this model. Set it up in Model Setup.",
+      message: "No account is available for this model. Add one in Models.",
     },
     {
       reason: "auth-failed",
@@ -292,7 +319,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       place.modelControl.load(context, "main", true, { agent: place.selectedAgent() });
       await vi.waitFor(() =>
         expect(place.modelControl.modelSelectionBlockedReason(place.selectedAgent())).toContain(
-          "No provider credential",
+          "No account is available",
         ),
       );
       const createParams = restoreCreate(flow, {
@@ -375,6 +402,8 @@ describe("DraftSubmissionFlow submit gates", () => {
     if (!(SILENT_SUBMIT_GATES as readonly string[]).includes(block?.gate ?? "")) {
       expect(block?.reason).toBeTruthy();
       expect(flow.submitDisabledReason()).toBe(block?.reason);
+      flow.noteBlockedSubmitAttempt();
+      expect(flow.blockedSubmitNotice({ includePageRendered: true })).toBe(block?.reason);
     }
   });
 
@@ -435,7 +464,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       let branches = discovery.promise;
       const { context, flow, place } = withMessage({
         scopes:
-          result === "forbidden" || result === "write-denied"
+          result === "write-denied"
             ? ["operator.sessions.read", "operator.sessions.write"]
             : ["operator.read", "operator.write"],
         agents: [agent({ workspaceGit: true, model: { primary: "openai/gpt-5.6-luna" } })],
@@ -482,10 +511,10 @@ describe("DraftSubmissionFlow submit gates", () => {
       expect(flow.submitBlock()).toEqual({
         gate: "worktree-unavailable",
         reason: missingScope
-          ? `Checking Git for this folder requires ${missingScope} access. Ask the person who manages OpenClaw for access.`
+          ? `You need ${missingScope.slice("operator.".length)} access to check Git for this folder. Ask an admin for access.`
           : result === "forbidden"
-            ? "You don't have permission to check Git for this folder. Ask the person who manages OpenClaw for access."
-            : "Couldn't verify Git for this folder. Choose it again to retry.",
+            ? "You don’t have permission to check Git for this folder. Ask an admin for access."
+            : "Couldn’t verify Git for this folder. Try again.",
       });
       expect(flow.blockedSubmitNotice()).toBe(flow.submitDisabledReason());
       await flow.submit();
@@ -560,8 +589,8 @@ describe("DraftSubmissionFlow submit gates", () => {
         fixture.flow,
         "worktree-unavailable",
         result === "forbidden"
-          ? "Checking Git for this folder requires operator.admin access. Ask the person who manages OpenClaw for access."
-          : "This folder cannot provide a Git checkout. Select New workspace to start empty, or choose a repository.",
+          ? "You need admin access to check Git for this folder. Ask an admin for access."
+          : "OpenClaw can’t use this folder to start the session on a device. Choose New workspace to start without existing files, or pick a repository.",
       );
       await fixture.flow.submit();
       expect(fixture.context.sessions.createResult).not.toHaveBeenCalled();
@@ -590,7 +619,63 @@ describe("DraftSubmissionFlow submit gates", () => {
     await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
     fixture.place.selectDevice("build-mac");
 
-    expectGate(fixture.flow, "device-runtime", "This runtime does not support paired devices");
+    expectGate(fixture.flow, "device-runtime", "This harness doesn’t support paired devices.");
     expect(fixture.request).not.toHaveBeenCalledWith("node.list", expect.anything());
+  });
+
+  it.each([
+    {
+      checkFailed: false,
+      pickerReason: "This session can’t use this project.",
+      submitReason: "This session can’t use this project. Choose another project or workspace.",
+    },
+    {
+      checkFailed: true,
+      pickerReason: "Couldn’t check the checkout. Select the project again to retry.",
+      submitReason: "Couldn’t check the checkout. Select the project again to retry.",
+    },
+  ])(
+    "guides composer recovery for an unavailable project (checkFailed=$checkFailed)",
+    async ({ checkFailed, pickerReason, submitReason }) => {
+      const { place, flow } = withMessage({
+        methods: projectMethods,
+        request: replies({
+          "projects.list": async () => ({
+            projects: [{ id: "garden", displayName: "Garden plans", source: "registered" }],
+          }),
+          "projects.checkoutOptions": async () => {
+            if (checkFailed) {
+              throw new Error("Checkout options unavailable");
+            }
+            return { current: false, worktree: false };
+          },
+        }),
+      });
+      await place.browser.refreshProjects();
+      place.selectProjectId("garden");
+      await place.repositoryState.checkoutRead?.completed.catch(() => undefined);
+
+      expect(place.currentCheckoutUnavailableReason).toBe(pickerReason);
+      expectGate(flow, "folder", submitReason);
+    },
+  );
+
+  it("keeps read-only submit copy and neutral picker copy for an unavailable project", async () => {
+    const { place, flow } = withMessage({
+      scopes: ["operator.read"],
+      methods: projectMethods,
+      request: replies({
+        "projects.list": async () => ({
+          projects: [{ id: "garden", displayName: "Garden plans", source: "registered" }],
+        }),
+        "projects.checkoutOptions": async () => ({ current: false, worktree: false }),
+      }),
+    });
+    await place.browser.refreshProjects();
+    place.selectProjectId("garden");
+    await place.repositoryState.checkoutRead?.completed.catch(() => undefined);
+
+    expect(place.currentCheckoutUnavailableReason).toBe("This session can’t use this project.");
+    expectGate(flow, "access", "You don’t have permission to create a session.");
   });
 });

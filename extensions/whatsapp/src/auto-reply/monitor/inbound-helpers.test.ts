@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { noteGroupMember } from "./group-members.js";
 import {
@@ -14,25 +17,19 @@ const visibility = {
   groupPolicy: "allowlist",
   groupAllowFrom: ["+111"],
 } as const satisfies Omit<ReplyContextParams, "msg">;
-const visibleReply = (msg: ReplyContextParams["msg"]) =>
-  resolveVisibleWhatsAppReplyContext({ msg, ...visibility });
+const visibleReply = (quote: ReplyContextParams["msg"]["quote"]) =>
+  resolveVisibleWhatsAppReplyContext({
+    msg: createTestWebInboundMessage({
+      admission: { conversation: { kind: "group", id: "123@g.us" } },
+      quote,
+    }),
+    ...visibility,
+  });
 const historyEntry = (name: string, phone: string, body: string) => ({
   sender: `${name} (${phone})`,
   body,
   senderJid: `${phone.slice(1)}@s.whatsapp.net`,
 });
-
-const makeBlockedQuotedReplyMessage = (): ReplyContextParams["msg"] =>
-  createTestWebInboundMessage({
-    admission: {
-      conversation: { kind: "group", id: "123@g.us" },
-    },
-    quote: {
-      id: "blocked-reply",
-      body: "Blocked quoted text",
-      sender: { displayName: "Mallory (+999)", jid: "999@s.whatsapp.net" },
-    },
-  });
 
 describe("whatsapp inbound context visibility", () => {
   it("filters non-allowlisted group history from supplemental context", () => {
@@ -42,30 +39,60 @@ describe("whatsapp inbound context visibility", () => {
       ...visibility,
     });
 
-    expect(history).toEqual([historyEntry("Alice", "+111", "Allowed context")]);
+    expect(history).toEqual([{ entry: allowed, senderIds: ["+111", "111@s.whatsapp.net"] }]);
   });
 
   it("redacts blocked quoted replies in allowlist mode", () => {
-    expect(visibleReply(makeBlockedQuotedReplyMessage())).toBeNull();
+    expect(
+      visibleReply({
+        body: "Blocked quoted text",
+        sender: { jid: "999@s.whatsapp.net" },
+      }),
+    ).toBeNull();
   });
 
   it("renders structured quoted media only at the visible preview boundary", () => {
-    const msg = makeBlockedQuotedReplyMessage();
-    msg.quote = {
+    const reply = visibleReply({
       context: {
         id: "quoted-sticker",
         body: "",
         media: { contentType: "image/webp", kind: "sticker" },
         sender: { jid: "111@s.whatsapp.net", label: "Alice (+111)" },
       },
-    };
-
-    const reply = visibleReply(msg);
+    });
 
     expect(reply).toMatchObject({
       body: "<media:sticker>",
       media: { contentType: "image/webp", kind: "sticker" },
     });
+  });
+
+  it("resolves quoted LID sender to mapped phone label via authDir", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-reply-lid-test-"));
+    try {
+      fs.writeFileSync(path.join(tempDir, "lid-mapping-111_reverse.json"), JSON.stringify("111"));
+      const reply = resolveVisibleWhatsAppReplyContext({
+        msg: createTestWebInboundMessage({
+          admission: { conversation: { kind: "group", id: "123@g.us" } },
+          quote: {
+            context: {
+              id: "quoted-lid",
+              body: "hello from lid",
+              sender: { lid: "111@lid", label: "111@lid" },
+            },
+          },
+        }),
+        ...visibility,
+        authDir: tempDir,
+      });
+      expect(reply?.sender).toMatchObject({
+        lid: "111@lid",
+        e164: "+111",
+        label: "+111",
+      });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -78,17 +105,12 @@ it("ignores incomplete group member values", () => {
   expect(groupMemberNames.get("g1")).toBeUndefined();
 });
 
-describe("trackBackgroundTask", () => {
+it("does not leak unhandled rejections when a tracked task fails", async () => {
   const unhandledRejections: unknown[] = [];
   const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
 
-  afterEach(() => {
-    process.off("unhandledRejection", onUnhandledRejection);
-    unhandledRejections.length = 0;
-  });
-
-  it("does not leak unhandled rejections when a tracked task fails", async () => {
-    process.on("unhandledRejection", onUnhandledRejection);
+  process.on("unhandledRejection", onUnhandledRejection);
+  try {
     const backgroundTasks = new Set<Promise<unknown>>();
     const { promise: task, reject } = createDeferred<void>();
 
@@ -103,5 +125,7 @@ describe("trackBackgroundTask", () => {
 
     expect(backgroundTasks.size).toBe(0);
     expect(unhandledRejections).toStrictEqual([]);
-  });
+  } finally {
+    process.off("unhandledRejection", onUnhandledRejection);
+  }
 });

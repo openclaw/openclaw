@@ -31,6 +31,7 @@ import {
   type AnthropicTransportOptions,
 } from "./anthropic-transport-options.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
+import { withModelRequestBodyBytes } from "./model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
   createWritableTransportEventStream,
@@ -39,25 +40,21 @@ import {
 } from "./transport-stream-shared.js";
 import {
   createAbortError as createNamedAbortError,
-  readAnthropicMessagesErrorSnippet,
+  readProviderErrorSnippet,
   resolveModelHeaderSentinels,
   streamFragmentError,
 } from "./transport-utils.js";
 
 const ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS = 400;
-// Mirror the fetch sanitizer cap here because compatible routes such as Kimi
-// bypass that layer; without a parser-local guard, partial frames grow forever.
 const ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 type AnthropicTransportModel = Model<"anthropic-messages">;
 
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 
-/** Resolve the effective Anthropic API base URL from model or environment. */
 function resolveAnthropicBaseUrl(baseUrl?: string): string {
   return baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || DEFAULT_ANTHROPIC_BASE_URL;
 }
 
-/** Resolve the Anthropic Messages endpoint URL for the effective base URL. */
 export function resolveAnthropicMessagesUrl(baseUrl?: string): string {
   const normalized = resolveAnthropicBaseUrl(baseUrl).replace(/\/+$/, "");
   return normalized.endsWith("/v1") ? `${normalized}/messages` : `${normalized}/v1/messages`;
@@ -107,12 +104,10 @@ async function* parseAnthropicSseBody(
         completed = chunk.done;
         return chunk;
       },
-      (pending) => {
-        if (pending.length > ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS) {
-          throw new Error(
-            `Anthropic Messages SSE response exceeded max pending buffer size (${ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS} chars) without event boundary`,
-          );
-        }
+      {
+        max: ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS,
+        unit: "characters",
+        message: `Anthropic Messages SSE response exceeded max pending buffer size (${ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS} chars) without event boundary`,
       },
     )) {
       const data = (terminated ? frame : frame.trim())
@@ -128,7 +123,6 @@ async function* parseAnthropicSseBody(
     if (!completed) {
       const cancellation = reader.cancel(signal?.reason).catch(() => undefined);
       if (signal?.aborted) {
-        // The read continuation retains the original owner even when abort fires elsewhere.
         getAiTransportHost().observePendingProviderWork?.(cancellation);
       } else {
         await cancellation;
@@ -140,12 +134,11 @@ async function* parseAnthropicSseBody(
 
 async function readAnthropicMessagesErrorBody(response: Response): Promise<unknown> {
   try {
-    const text = (await readAnthropicMessagesErrorSnippet(response)) ?? "";
+    const text = (await readProviderErrorSnippet(response, "Anthropic Messages")) ?? "";
     try {
-      // Keep complete JSON for structured redaction; clipping first erases useful errors.
       return JSON.parse(text);
     } catch {
-      const redacted = redactDiagnosticText(text);
+      const redacted = redactDiagnosticText(text.replace(/\s+/g, " "));
       return redacted.length > ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS
         ? `${truncateUtf16Safe(redacted, ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS)}…`
         : redacted;
@@ -161,7 +154,6 @@ async function readAnthropicMessagesErrorBody(response: Response): Promise<unkno
   }
 }
 
-/** Create the stream function used by Anthropic Messages transport models. */
 export function createAnthropicMessagesTransportStreamFn(): StreamFn {
   return (rawModel, context, rawOptions) => {
     const model = withEffectiveAnthropicBaseUrl(rawModel as AnthropicTransportModel);
@@ -182,13 +174,13 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);
-        // Kimi's Anthropic thinking SSE is already well-formed for this parser, but
-        // the OpenAI SDK compatibility sanitizer can stall before the text block.
-        const fetch =
+        const fetch = withModelRequestBodyBytes(
+          options,
           /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
-          transportOptions.thinkingEnabled === true
+            transportOptions.thinkingEnabled === true
             ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
-            : buildGuardedModelFetch(model);
+            : buildGuardedModelFetch(model),
+        );
         const copilot = model.provider === "github-copilot";
         const bearerAuth = copilot || usesFoundryBearerAuth(resolveModelHeaderSentinels(model));
         const isOAuthToken = !bearerAuth && isAnthropicOAuthApiKey(apiKey);
@@ -242,7 +234,6 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
               },
               model.headers,
               optionHeaders,
-              // Attribution policy headers override config and caller headers, as on OpenAI transports.
               getAiTransportHost().resolveProviderRequestHeaders({
                 provider: model.provider,
                 api: model.api,
@@ -250,7 +241,6 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 model,
               }),
             );
-            // Binding controls are verified only on direct API-key requests, not OAuth or proxies.
             directApiKeyBetaHeader = isDirectAnthropicModel(model)
               ? (new Headers(omitNullRequestHeaders(defaultHeaders)).get("anthropic-beta") ?? "")
               : undefined;
@@ -264,7 +254,7 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
           serverSideFallback: !isOAuthToken && supportsAnthropicServerSideFallback(model),
           claudeCodeVersion,
           directApiKeyBetaHeader,
-          request: async (body, requestHeaders) => {
+          request: async (_body, requestHeaders, encodeBody) => {
             const headers = new Headers(
               omitNullRequestHeaders(
                 mergeTransportHeaders(
@@ -285,7 +275,7 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
             const response = await fetch(url, {
               method: "POST",
               headers,
-              body: JSON.stringify(body),
+              body: encodeBody(),
               signal: transportOptions.signal,
             });
             return {

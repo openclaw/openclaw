@@ -6,6 +6,7 @@ import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { GatewayAuthPolicy } from "../auth-policy.types.js";
 import type { AuthenticatedGitHubIdentitySync } from "../github-user-identity.types.js";
+import type { OpenClawIdTunnelPrincipal } from "../openclaw-id/tunnel-principal.js";
 import type { GatewayOperatorAccessAuthority } from "../operator-access-policy.types.js";
 import type { GatewayOperatorRoleActor } from "../operator-role-actor.js";
 import type { PluginNodeCapabilityClient } from "../plugin-node-capability.js";
@@ -39,62 +40,54 @@ export type PresenceDeliverySnapshot = {
 
 export type GatewayWsClient = PluginNodeCapabilityClient & {
   socket: GatewayConnectionTransport;
-  /** Physical WS liveness capability; absent on transports without ping/pong. */
   webSocket?: Pick<WebSocket, "ping" | "once" | "off">;
   connect: ConnectParams;
   connId: string;
-  /** Host-owned transport retirement notification; never accepted from wire params. */
   connectionSignal?: AbortSignal;
-  /** Service grant lifetime, independent of individual socket retirement. */
   remoteControlUiIngress?: RemoteControlUiIngressContext;
   connectionKind?: GatewayWsConnectionKind;
   worker?: WorkerConnectionIdentity;
   isDeviceTokenAuth?: boolean;
-  /** Client id verified against the server-approved device pairing record. */
   pairedClientId?: string;
   usesSharedGatewayAuth: boolean;
   sharedGatewaySessionGeneration?: string;
+  recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
-  /** Last projected roster handed to this transport; absent after a drop or reset request. */
   presenceSnapshot?: PresenceDeliverySnapshot;
-  /** Connection-local override for clients that opt out of roster message bodies. */
   includeSessionMessageBodies?: boolean;
-  /** Connection-owned timing facts, reconciled across live peers independently of the TTL cache. */
   personPresence?: { onlineSince: number; lastActivityAt?: number };
-  /** Accepted interaction on this exact connection, never copied from another client. */
+  watchedSessions?: readonly string[];
   connectionLastActivityAt?: number;
   authenticatedUserId?: string;
-  /** Configured Enterprise account verified by trusted-proxy handshake admission. */
   authenticatedFactoryGitHubAccountId?: number;
-  /** Verified Tailscale provider identity; generic proxy identities must not infer this. */
+  authenticatedGitHubAccountId?: number;
+  authenticatedRepositoryCredentialSource?: import("../../plugins/repository-integration.types.js").RepositoryConnectionIdentity["credentialSource"];
   authenticatedUserIsTailscaleProvider?: boolean;
+  authenticatedUserIsGuest?: boolean;
   authenticatedGitHubIdentitySync?: AuthenticatedGitHubIdentitySync;
-  /** Lifecycle-prepared canonical recipient; never a scope or authorization grant. */
   preparedRecipientProfileId?: string;
   preparedSessionProfile?: UserProfileIdentity;
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
+  profileActivity?: { viewerId: string | null | undefined };
   clientIp?: string;
-  /** Server-attested inputs for rechecking browser-origin policy after config publication. */
   browserOrigin?: GatewayWsBrowserOrigin;
   internal?: {
-    /** Authenticated operator transport ingress; never accepted from wire params. */
     authenticatedOperator?: true;
-    /** Exact accepted/issued operator token; null attests a tokenless ingress. */
+    publicationTransport?: import("../publication-reader.js").PublicationTransportAdmission;
     operatorDeviceTokenIdentity?: Readonly<PairedDeviceTokenIdentity> | null;
-    /** Handshake-attested direct-local transport; never accepted from wire params. */
+    operatorDeviceScopeCeiling?: readonly string[];
     isLocalClient?: true;
-    /** Authenticated Control UI operator ingress; never accepted from wire params. */
+    localBackendClient?: true;
+    openclawIdPeerKey?: string;
+    openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
+    roleCappedScopes?: readonly string[];
     authenticatedControlUi?: true;
-    /** Authenticated Control UI admin admission; never accepted from wire params. */
     controlUiAdmin?: true;
     approvalRuntime?: boolean;
     agentRuntimeIdentity?: AgentRuntimeIdentity;
-    /** Server-attested role-policy actor; never accepted from WebSocket wire params. */
     operatorRoleActor?: GatewayOperatorRoleActor;
-    /** Host-bound delegation, never accepted from a client or caller-supplied profile. */
     remoteIngressPrincipal?: RemoteIngressPrincipalSnapshot;
-    /** Additional access captured at authenticated admission; independent of socket lifetime. */
     operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   };
   invalidatedReason?: string;

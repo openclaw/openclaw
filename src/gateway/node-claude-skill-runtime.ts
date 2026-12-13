@@ -29,14 +29,13 @@ import {
   encodeNodeClaudeSkillMessage,
   type NodeClaudeSkillInit,
 } from "../infra/node-claude-skill-protocol.js";
-import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import { createPluginToolsMcpHandlers } from "../mcp/plugin-tools-handlers.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import { projectSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../skills/runtime/resources.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
-import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "./node-command-policy.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
 import {
   isCurrentPlacementTurnClaim,
@@ -47,6 +46,7 @@ import { readSessionWorkerPlacementAsync } from "./worker-environments/session-p
 export type NodeClaudeSkillRuntime = {
   node: NodeSession;
   init: NodeClaudeSkillInit;
+  skillsPrompt: string;
   workshop?: AnyAgentTool;
   run: PreparedCliRunContext["params"];
   assertCurrent: SessionSourceAssertion;
@@ -54,7 +54,6 @@ export type NodeClaudeSkillRuntime = {
   close: () => Promise<void>;
 };
 
-/** Captures the real session assignment, connection, and admitted owner before any file work. */
 export async function prepareNodeClaudeSkillRuntime(
   context: PreparedCliRunContext,
   signal: AbortSignal,
@@ -66,7 +65,7 @@ export async function prepareNodeClaudeSkillRuntime(
   ) {
     return undefined;
   }
-  const gateway = getPluginRuntimeGatewayRequestScope()?.context;
+  const gateway = getInProcessGatewayRequestContext();
   const target = context.executionTarget;
   const node =
     target.kind === "node" ? gateway?.nodeRegistry.get(target.placement.nodeId) : undefined;
@@ -181,15 +180,8 @@ export async function prepareNodeClaudeSkillRuntime(
     controller.abort();
     return releaseSource();
   };
-  const assertCallerCurrent = Object.assign(() => {
-    if (caller?.receiptAuthority?.() === false) {
-      throw new Error(
-        "Paired-node skill assignment or run authority changed. Retry from a fresh turn.",
-      );
-    }
-  }, caller?.receiptAuthority);
   const assertCurrent = composeSessionSourceAssertion(
-    [assertRun, assertCallerCurrent],
+    [assertRun, caller?.receiptAuthority],
     (assertSources) => {
       assertSources();
       combinedSignal.throwIfAborted();
@@ -203,14 +195,6 @@ export async function prepareNodeClaudeSkillRuntime(
         node.pairingGeneration !== pairingGeneration ||
         node.client.socket.readyState !== 1 ||
         !node.caps.includes(NODE_CLAUDE_SKILLS_CAPABILITY) ||
-        !isNodeCommandAllowed({
-          command: NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-          declaredCommands: node.commands,
-          allowlist: resolveNodeCommandAllowlist(gateway.getRuntimeConfig(), {
-            ...node,
-            approvedCommands: node.commands,
-          }),
-        }).ok ||
         !session ||
         session.sessionId !== run.sessionId ||
         ((run.expectedLifecycleRevision ?? run.sessionEntry?.lifecycleRevision) !== undefined &&
@@ -232,9 +216,7 @@ export async function prepareNodeClaudeSkillRuntime(
             !currentPlacement ||
             !isCurrentPlacementTurnClaim(currentPlacement, claim)))
       ) {
-        throw new Error(
-          "Paired-node skill assignment or run authority changed. Retry from a fresh turn.",
-        );
+        throw new Error("Paired-node skill assignment or run changed. Retry from a fresh turn.");
       }
     },
   );
@@ -250,6 +232,20 @@ export async function prepareNodeClaudeSkillRuntime(
         )
       : undefined;
     assertCurrent();
+    let skillsPrompt = "";
+    if (resources && skillsSnapshot) {
+      const listed = new Set<string>();
+      for (const skill of resources.skills) {
+        if (skill.modelVisible) {
+          listed.add(skill.name);
+          skill.modelVisible = false;
+        }
+      }
+      skillsPrompt = projectSkillsPromptCatalog(
+        skillsSnapshot.prompt,
+        (skillsSnapshot.resolvedSkills ?? []).filter((skill) => listed.has(skill.name)),
+      );
+    }
     const workshop = context.nodeSkillWorkshop;
     const descriptor = workshop ? buildMcpToolSchema([workshop])[0] : undefined;
     const init: NodeClaudeSkillInit = {
@@ -265,14 +261,22 @@ export async function prepareNodeClaudeSkillRuntime(
         : {}),
     };
     encodeNodeClaudeSkillMessage(init, NODE_CLAUDE_SKILLS_MESSAGE_BYTES);
-    return { node, run, init, workshop, assertCurrent, signal: combinedSignal, close };
+    return {
+      node,
+      run,
+      init,
+      skillsPrompt,
+      workshop,
+      assertCurrent,
+      signal: combinedSignal,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
   }
 }
 
-/** One invocation owns resource delivery, stdout, and host-only Workshop callbacks. */
 export async function invokeNodeClaudeSkillRuntime(params: {
   registry: NodeRegistry;
   invocation: Parameters<NodeRegistry["invoke"]>[0];
@@ -298,7 +302,6 @@ export async function invokeNodeClaudeSkillRuntime(params: {
     admittedRunContext: runtime.run.admittedRunContext,
     agentId: runtime.run.agentId,
     sessionKey: runtime.run.sessionKey,
-    // This same closure reaches the library's synchronous pre-commit guard.
     receiptAuthority: assertCurrent,
   });
   const handlers = createPluginToolsMcpHandlers(runtime.workshop ? [runtime.workshop] : []);
@@ -352,8 +355,9 @@ export async function invokeNodeClaudeSkillRuntime(params: {
       );
     }
     calls.add(message.id);
+    const workshop = runtime.workshop;
     const result = await withGatewayToolCallerIdentity(identity, () =>
-      handlers.callTool({ name: "skill_workshop", arguments: message.arguments }, signal),
+      handlers.callTool({ name: workshop.name, arguments: message.arguments }, signal),
     );
     await runWithSessionSourceScope(
       assertCurrent,
@@ -395,7 +399,6 @@ export async function invokeNodeClaudeSkillRuntime(params: {
       },
     });
   } finally {
-    // Revoke synchronously before awaiting any callback or artifact cleanup.
     controller.abort();
     signal.removeEventListener("abort", abort);
     endpoint.close();

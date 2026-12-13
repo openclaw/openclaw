@@ -2,14 +2,13 @@ import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
-import { resolveThinkingDefaultCore } from "./model-thinking-default-core.js";
+import { buildThinkingCatalog, resolveThinkingDefaultCore } from "./model-thinking-default-core.js";
 export {
   resolveConfiguredThinkingDefaultCore as resolveConfiguredThinkingDefault,
   resolveThinkingDefaultCore as resolveThinkingDefault,
   resolveThinkingSelectionCore as resolveThinkingSelection,
 } from "./model-thinking-default-core.js";
 
-/** Resolves thinking default after loading runtime catalog only when needed. */
 export async function resolveThinkingDefaultWithRuntimeCatalogCore(params: {
   cfg: OpenClawConfig;
   provider: string;
@@ -28,9 +27,7 @@ export async function resolveThinkingDefaultWithRuntimeCatalogCore(params: {
     (entry) => entry.provider === params.provider && entry.id === params.model,
   );
   const catalog =
-    runtimeSelectedEntry || configuredCatalog.length === 0
-      ? (runtimeCatalog ?? configuredCatalog)
-      : configuredCatalog;
+    runtimeSelectedEntry && runtimeCatalog ? runtimeCatalog : buildThinkingCatalog(params);
   return resolveThinkingDefaultCore({
     cfg: params.cfg,
     agentId: params.agentId,

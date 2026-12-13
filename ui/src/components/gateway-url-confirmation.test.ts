@@ -13,7 +13,6 @@ const modalModule = vi.hoisted(() => ({
   canReload: (): boolean => false,
 }));
 
-// Keep the production renderer; hold and reject its actual cold-import boundary.
 vi.mock("./modal-dialog.tsx", async (importOriginal) => {
   modalModule.load();
   if (modalModule.load.mock.calls.length === 1) {
@@ -27,7 +26,6 @@ vi.mock("../app/stale-chunk-reload.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../app/stale-chunk-reload.ts")>();
   return {
     ...actual,
-    // Vitest wraps rejected mock imports; browsers deliver the original import error.
     isStaleChunkImportError: (error: unknown) =>
       actual.isStaleChunkImportError(
         error instanceof Error && error.cause instanceof Error ? error.cause : error,
@@ -95,12 +93,23 @@ it("loads on demand, retries a failed import, and retires a pending modal withou
   await waitForSolid(() => expect(host.querySelector("openclaw-modal-dialog")).not.toBeNull());
   const modal = host.querySelector("openclaw-modal-dialog")!;
   expect(modal.textContent).toContain("https://current.example");
+  expect(modal.textContent).toContain(
+    "Anything you enter after switching goes to replacement.example.",
+  );
+  expect(modal.textContent).toContain(
+    "Your saved sign-in for current.example stays here and isn’t sent.",
+  );
   expect(modal.textContent).toContain("https://replacement.example");
-  const buttons = modal.querySelectorAll<HTMLButtonElement>(".gateway-switch__actions button");
-  buttons[0]!.click();
-  buttons[1]!.click();
-  modal.dispatchEvent(new CustomEvent("modal-cancel"));
+  const buttons = Array.from(
+    modal.querySelectorAll<HTMLButtonElement>(".gateway-switch__actions button"),
+  );
+  buttons.find((button) => button.textContent === "Keep current Gateway")!.click();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
+  buttons.find((button) => button.textContent === "Switch to replacement.example")!.click();
   expect(confirm).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+  modal.dispatchEvent(new CustomEvent("modal-cancel"));
   expect(cancel).toHaveBeenCalledTimes(2);
 
   show(null);

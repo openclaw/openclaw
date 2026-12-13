@@ -1,3 +1,4 @@
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { CodexManagedThreadStore } from "./app-server/managed-thread-store.js";
 import type { CodexThread } from "./app-server/protocol.js";
 import { withTimeout } from "./app-server/timeout.js";
@@ -9,7 +10,11 @@ import {
 import { readCodexSessionMeta } from "./session-catalog-provenance.js";
 import type { CodexSessionCatalogRequestSnapshot } from "./session-catalog-request-types.js";
 
-/** Exact identity and native membership are independent of resident retention. */
+const loadNativeProjection = createLazyRuntimeModule(
+  () => import("./session-catalog-native-projection.js"),
+);
+const loadCatalogLimits = createLazyRuntimeModule(() => import("./session-catalog-limits.js"));
+
 export async function requireEligibleCodexThread(params: {
   threadId: string;
   requests: Pick<
@@ -54,11 +59,8 @@ export async function requireEligibleCodexThread(params: {
       throw unverified();
     }
     if (!root) {
-      // Remote thread/read includes archived threads, so every action needs
-      // fresh non-archived membership on the captured home.
-      const { CODEX_CATALOG_NATIVE_PAGE_LIMIT } =
-        await import("./session-catalog-native-projection.js");
-      const { rememberCodexCatalogCursor } = await import("./session-catalog-limits.js");
+      const { CODEX_CATALOG_NATIVE_PAGE_LIMIT } = await loadNativeProjection();
+      const { rememberCodexCatalogCursor } = await loadCatalogLimits();
       let cursor: string | undefined;
       const seenCursors = new Set<string>();
       for (;;) {
@@ -91,7 +93,6 @@ export async function requireEligibleCodexThread(params: {
       }
     }
     if (root) {
-      // Native reads resolve the selected rollout; a cached path can predate a revert.
       if (!thread.path) {
         throw unverified();
       }

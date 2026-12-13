@@ -6,6 +6,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "../../packages/normalization-core/src/number-coercion.js";
 import { computeBackoffSchedule } from "../../packages/retry/src/index.js";
+import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { sleep } from "../utils/sleep.js";
 import { collectErrorGraphCandidates, extractErrorCode } from "./errors.js";
 import {
@@ -44,7 +45,7 @@ export type DeliveryRecoveryDrainDecision = {
   bypassBackoff?: boolean;
 };
 
-export type ActiveDeliveryRecoveryClaimResult<T> =
+type ActiveDeliveryRecoveryClaimResult<T> =
   | { status: "claimed"; value: T }
   | { status: "claimed-by-other-owner" };
 
@@ -64,6 +65,7 @@ type DeliveryRecoveryScanOptions<T extends DeliveryRecoveryEntry> = {
   onDeadlineExceeded?: () => void;
   onClaimConflict?: (entry: T) => void;
   onMissingEntry?: (entry: T) => void;
+  laneKey?: (entry: T) => string;
 };
 
 export function createEmptyDeliveryRecoverySummary(): DeliveryRecoverySummary {
@@ -117,8 +119,6 @@ function isProvenPreConnectCandidate(candidate: unknown): boolean {
 function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
   const retryAttempts = getRetryAttemptErrors(current);
   const retryBranches = preserveProofBranches(retryAttempts);
-  // The explicit marker covers its cause: the provider owns the final dispatch
-  // boundary and proved that no recipient-visible send could have completed.
   if (isPlatformMessageNotDispatchedError(current) || isProvenPreConnectCandidate(current)) {
     return retryBranches;
   }
@@ -135,7 +135,6 @@ function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
 function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
   let foundNotSentProof = false;
   for (const candidate of candidates) {
-    // A cause describes its attempt, not earlier sends in the enclosing batch.
     if (isOutboundDeliveryError(candidate) && candidate.sentBeforeError) {
       return false;
     }
@@ -154,9 +153,6 @@ function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
       Array.isArray((candidate as { errors?: unknown }).errors) &&
       code !== undefined &&
       PRE_CONNECT_ERROR_CODES.has(code);
-    // Wrapper nodes may carry neutral SDK codes. Every transport leaf must still
-    // prove pre-connect failure; Node AggregateError summary codes are accepted
-    // only after their children are traversed and independently prove the same.
     if (
       nested.length === 0 ||
       (code &&
@@ -173,7 +169,6 @@ export function isProvenDeliveryNotSentError(err: unknown): boolean {
   return hasDeliveryNotSentProof(collectErrorGraphCandidates(err, nestedErrorCandidates));
 }
 
-/** Transport ambiguity is not no-send proof; only opted-in final text may replay it. */
 export function isAmbiguousDeliveryTransportError(error: unknown): boolean {
   const candidates = collectErrorGraphCandidates(error, nestedErrorCandidates);
   if (
@@ -197,7 +192,6 @@ export function isAmbiguousDeliveryTransportError(error: unknown): boolean {
   });
 }
 
-/** Finds a provider's permanent pre-dispatch rejection through delivery wrappers. */
 export function findPlatformMessageRejectedError(
   err: unknown,
 ): (PlatformMessageNotDispatchedError & { readonly retryable: false }) | undefined {
@@ -206,10 +200,6 @@ export function findPlatformMessageRejectedError(
   );
 }
 
-/**
- * Returns the typed no-send marker's retry decision after proving the full error graph.
- * Untyped pre-connect proof stays undefined so caller-specific text policy keeps precedence.
- */
 export function resolveDeliveryNotSentRetryability(err: unknown): boolean | undefined {
   return deliveryNotSentRetryability(err, true);
 }
@@ -236,12 +226,10 @@ function hasDeliverySendEvidence(candidates: readonly unknown[]): boolean {
   );
 }
 
-/** True only when the complete error graph proves a retryable recipient no-send. */
 export function isRetryableDeliveryNotSentError(err: unknown): boolean {
   return deliveryNotSentRetryability(err, false) ?? false;
 }
 
-/** True when the durable queue retained the exact failed attempt for recovery. */
 export function isDeliveryRecoveryOwnedRetry(err: unknown): boolean {
   return collectErrorGraphCandidates(err, nestedErrorCandidates).some(
     (candidate) => isOutboundDeliveryError(candidate) && candidate.queueCustody === "held",
@@ -268,8 +256,6 @@ function createRecoveryReplayPacer() {
       if (deadlineMs !== undefined && now >= deadlineMs) {
         return "deadline-exceeded";
       }
-      // Clock rollback starts a fresh pacing epoch. Otherwise concurrent startup
-      // and reconnect drains serialize here so neither can bypass the spacing floor.
       const elapsedMs = now - lastReplayStartedAt;
       const waitMs = elapsedMs < 0 ? 0 : Math.max(0, RECOVERY_REPLAY_SPACING_MS - elapsedMs);
       if (waitMs > 0) {
@@ -284,13 +270,13 @@ function createRecoveryReplayPacer() {
     });
 }
 
-function createRecoveryClaim() {
+function createRecoveryClaim(limit = Number.POSITIVE_INFINITY) {
   const activeEntries = new Set<string>();
   return async <Result>(
     entryId: string,
     run: () => Promise<Result>,
   ): Promise<ActiveDeliveryRecoveryClaimResult<Result>> => {
-    if (activeEntries.has(entryId)) {
+    if (activeEntries.has(entryId) || activeEntries.size >= limit) {
       return { status: "claimed-by-other-owner" };
     }
     activeEntries.add(entryId);
@@ -302,10 +288,12 @@ function createRecoveryClaim() {
   };
 }
 
-/** Own one queue namespace's live claims, drain exclusion, and replay pacing. */
-export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntry>() {
+export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntry>(scheduling?: {
+  maxConcurrentLanes: number;
+}) {
   const withClaim = createRecoveryClaim();
   const withDrainClaim = createRecoveryClaim();
+  const withLaneClaim = createRecoveryClaim(scheduling?.maxConcurrentLanes);
 
   return {
     withClaim,
@@ -315,29 +303,66 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
     },
 
     async scan(options: DeliveryRecoveryScanOptions<T>): Promise<void> {
-      for (const entry of options.entries.toSorted((a, b) => a.enqueuedAt - b.enqueuedAt)) {
-        if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-          options.onDeadlineExceeded?.();
-          break;
-        }
-
-        // Claim before the authoritative reload so a stale startup snapshot
-        // can never race a reconnect drain or recipient-visible live send.
-        const claim = await withClaim(entry.id, async () => {
-          const current = await options.loadEntry(entry.id);
-          if (!current) {
-            options.onMissingEntry?.(entry);
-            return "continue" as const;
+      let stopped = false;
+      const scanEntries = async (entries: readonly T[]) => {
+        for (const entry of entries) {
+          if (stopped) {
+            break;
           }
-          return (await options.onEntry(current)) ?? "continue";
-        });
-        if (claim.status === "claimed-by-other-owner") {
-          options.onClaimConflict?.(entry);
-          continue;
+          if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+            stopped = true;
+            options.onDeadlineExceeded?.();
+            break;
+          }
+
+          const claim = await withClaim(entry.id, async () => {
+            const current = await options.loadEntry(entry.id);
+            if (!current) {
+              options.onMissingEntry?.(entry);
+              return "continue" as const;
+            }
+            return (await options.onEntry(current)) ?? "continue";
+          });
+          if (claim.status === "claimed-by-other-owner") {
+            options.onClaimConflict?.(entry);
+            continue;
+          }
+          if (claim.value === "stop") {
+            stopped = true;
+            break;
+          }
         }
-        if (claim.value === "stop") {
-          break;
+      };
+      const sorted = options.entries.toSorted((a, b) => a.enqueuedAt - b.enqueuedAt);
+      if (!scheduling) {
+        await scanEntries(sorted);
+        return;
+      }
+      const lanes = new Map<string, T[]>();
+      for (const entry of sorted) {
+        const key = options.laneKey?.(entry) ?? "default";
+        const lane = lanes.get(key);
+        if (lane) {
+          lane.push(entry);
+        } else {
+          lanes.set(key, [entry]);
         }
+      }
+      const result = await runTasksWithConcurrency({
+        limit: scheduling.maxConcurrentLanes,
+        errorMode: "stop",
+        onTaskError: () => {
+          stopped = true;
+        },
+        tasks: Array.from(
+          lanes,
+          ([key, entries]) =>
+            () =>
+              withLaneClaim(key, () => scanEntries(entries)),
+        ),
+      });
+      if (result.hasError) {
+        throw result.firstError;
       }
     },
 

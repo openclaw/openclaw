@@ -4,7 +4,7 @@ import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-c
 import { applyGatewaySessionStoreAdmission } from "../config/sessions/combined-store-gateway.js";
 import type { CombinedSessionStoreScopeTargets } from "../config/sessions/combined-store.types.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
-import { projectionLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -12,6 +12,7 @@ import { getPostgresPhysicalFactsForPath } from "../infra/database-engine/physic
 import { recordSessionRowSelection } from "../infra/gateway-work-metrics.js";
 import { getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
+import { resolveDatabasePathKey } from "../infra/sqlite-worker-identity.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -21,6 +22,7 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../state/openclaw-agent-db-registry-listing.js";
 import { SessionRowFactsPending } from "./session-row-prepared-read.js";
 import * as records from "./session-row-projection-record.js";
+import { isSelectionRowInScope, selectUniqueSessionRow } from "./session-row-selection.js";
 
 type SessionRowScopeTarget = Pick<records.Row, "agentId" | "storeTarget">;
 type SessionRowScopeQuery = { agentId?: string; storePath?: string };
@@ -28,7 +30,6 @@ type SessionRowScope =
   | Pick<ReturnType<typeof prepareSessionRowScopes>, "physicalPaths">
   | undefined;
 
-/** Discover current keys in SQLite, then prepare every physical competitor before federation. */
 export async function readSessionRowLookup(
   selection:
     | { kind: "session-id-or-key"; sessionIdOrKey: string }
@@ -80,11 +81,10 @@ export async function readSessionRowLookup(
           ),
       );
     },
-    projectionLane,
+    sessionStoreLane,
   );
 }
 
-/** Keyed publications select resident identities and admit only their named destination. */
 export function visitSessionRowPublicationTargets(
   change: Extract<SessionRowChange, { sessionKey: string }>,
   owner: {
@@ -125,7 +125,6 @@ export function visitSessionRowPublicationTargets(
   }
 }
 
-/** Witness repeated registrations without replacing the topology owner's discovery snapshot. */
 export function createSessionRowRegistryRead(owner: {
   env: NodeJS.ProcessEnv;
   stores: () => ReadonlyMap<string, records.SessionRowStore>;
@@ -189,7 +188,6 @@ export function createSessionRowRegistryRead(owner: {
   };
 }
 
-/** Early publications retain literal paths until topology has prepared their aliases. */
 function resolveSessionRowScopePaths(query: SessionRowScopeQuery, scope: SessionRowScope) {
   return query.storePath
     ? (scope?.physicalPaths(query.storePath, query.agentId) ?? [query.storePath])
@@ -251,7 +249,6 @@ export function selectMatchingSessionRows<T extends SessionRowScopeTarget>(
   return selected;
 }
 
-/** Resolve query-specific federation once when the physical topology is published. */
 export function prepareSessionRowScopes(
   cfg: OpenClawConfig,
   agentIds: Iterable<string>,
@@ -260,6 +257,18 @@ export function prepareSessionRowScopes(
 ) {
   const ownerAgentIds: ReadonlySet<string> = new Set(listAgentIds(cfg));
   const residentPath = (pathname: string) => residentPaths.get(pathname) ?? pathname;
+  const residentTargets = new Map<string, string>();
+  const residentTarget = (pathname: string) => {
+    let target = residentTargets.get(pathname);
+    if (target === undefined) {
+      target =
+        residentPaths.get(pathname) ??
+        residentPaths.get(resolveDatabasePathKey(pathname)) ??
+        pathname;
+      residentTargets.set(pathname, target);
+    }
+    return target;
+  };
   const filenames = new Map([...residentPaths].map(([filename, locator]) => [locator, filename]));
   const admittedIdentity = (pathname: string) => {
     const identity = getSqliteDatabaseAdmissionIdentityForPath(pathname);
@@ -302,11 +311,11 @@ export function prepareSessionRowScopes(
         const agentId = identity.slice(0, separator);
         const locator = path.resolve(identity.slice(separator + 1));
         const owners = aliases.get(locator) ?? new Map<string, string>();
-        owners.set(agentId, residentPath(physical.storePath));
+        owners.set(agentId, residentTarget(physical.storePath));
         aliases.set(locator, owners);
       }
       const paths = resolved.durableTargets.map((target) =>
-        residentPath(
+        residentTarget(
           expectDefined(
             resolved.physicalTargets.get(`${target.agentId}\0${target.storePath}`),
             "physical source",
@@ -314,6 +323,7 @@ export function prepareSessionRowScopes(
         ),
       );
       return {
+        targets: resolved.durableTargets,
         paths: new Map(paths.map((pathname, index) => [pathname, index])),
         path: paths.length === 1 ? (filenames.get(paths[0]!) ?? paths[0]!) : "(multiple)",
         configuredAgentIds: resolved.configuredAgentIds,
@@ -329,7 +339,15 @@ export function prepareSessionRowScopes(
   const agents = new Map(
     [...new Set([...ownerAgentIds, ...agentIds])].map((agentId) => [agentId, capture({ agentId })]),
   );
-  // These lists belong to this topology, not to individual row publications or readers.
+  const sharingStores = new Map<string, string | null>();
+  for (const owners of aliases.values()) {
+    for (const [agentId, store] of owners) {
+      const previous = sharingStores.get(agentId);
+      if (previous !== store) {
+        sharingStores.set(agentId, previous === undefined ? store : null);
+      }
+    }
+  }
   const preparedPaths = new Map(
     [...new Set([...filenames.keys(), ...aliases.keys()])].map((locator) => {
       const owners = aliases.get(locator);
@@ -352,6 +370,7 @@ export function prepareSessionRowScopes(
       : undefined;
     const scope = requestedAgentId
       ? (agents.get(requestedAgentId) ?? {
+          targets: [],
           paths: new Map<string, number>(),
           path: "(multiple)",
           agentId: requestedAgentId,
@@ -368,8 +387,14 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    singleAgentStore(agentId: string) {
+      const store = sharingStores.get(agentId);
+      const scope = agents.get(agentId);
+      return store && scope && !(scope instanceof Error) && scope.paths.has(store)
+        ? store
+        : undefined;
+    },
     physicalPaths(this: void, locator: string, agentId?: string) {
-      // Resident physical locators were normalized when the topology was prepared.
       let normalized = preparedPaths.has(locator) ? locator : residentPath(path.resolve(locator));
       if (!preparedPaths.has(normalized)) {
         const identity = admittedIdentity(normalized);
@@ -387,8 +412,9 @@ export function prepareSessionRowScopes(
 
 type SessionRowEntrySelection = {
   cfg: OpenClawConfig;
-  scope: SessionRowScope;
+  scope: ReturnType<typeof prepareSessionRowScopes>;
   byAgent: ReadonlyMap<string, ReadonlySet<string>>;
+  byKey: ReadonlyMap<string, ReadonlySet<string>>;
   byParent: ReadonlyMap<string, ReadonlySet<string>>;
   rows: ReadonlyMap<string, records.Row>;
   dirty: ReadonlySet<string>;
@@ -398,7 +424,6 @@ type SessionRowEntrySelection = {
   referenced: (reference: string) => records.Row | undefined;
 };
 
-/** Selection consumes prepared metadata in the projection's synchronous owner frame. */
 export function createSessionRowEntrySelector(owner: {
   isActive: () => boolean;
   runAsOwner: <T>(read: () => T) => T;
@@ -406,27 +431,27 @@ export function createSessionRowEntrySelector(owner: {
   state: () => SessionRowEntrySelection;
 }) {
   const noDirtyRows = new Set<string>();
-  return (
-    query: records.Query = {},
-    metadataPrepared = false,
-    selectionKind?: "running-candidate",
-  ) => {
-    if (!owner.isActive()) {
-      return [];
-    }
-    const task = getMainThreadTaskName();
-    const selected = owner.runAsOwner(() => {
+  function withSelection<T>(consume: (state: SessionRowEntrySelection) => T) {
+    return owner.runAsOwner(() => {
       if (!owner.prepare()) {
         throw new Error("Session row topology changed; prepare current facts before reading");
       }
       const state = owner.state();
-      return withAgentRosterFactsBatch(state.cfg, () =>
-        selectSessionRowEntries(state, query, metadataPrepared ? noDirtyRows : state.dirty),
-      );
+      return withAgentRosterFactsBatch(state.cfg, () => consume(state));
     });
+  }
+  function selectEntries(query: records.Query = {}, metadataPrepared = false) {
+    if (!owner.isActive() || query.candidateSessionIdsOrKeys?.size === 0) {
+      return [];
+    }
+    const task = getMainThreadTaskName();
+    const selected = withSelection((state) =>
+      selectSessionRowEntries(state, query, metadataPrepared ? noDirtyRows : state.dirty),
+    );
     recordSessionRowSelection(
-      selectionKind ??
-        (query.sessionIdOrKey
+      query.candidateSessionIdsOrKeys
+        ? "running-candidate"
+        : query.sessionIdOrKey
           ? "session-id"
           : query.parentSessionKey
             ? "parent"
@@ -436,15 +461,50 @@ export function createSessionRowEntrySelector(owner: {
                 ? "store"
                 : query.agentId
                   ? "agent"
-                  : "broad"),
+                  : "broad",
       selected.length,
       task,
     );
     return selected;
-  };
+  }
+  function withExactEntrySelection<T>(
+    consume: (
+      select: (key: string, agentQualified?: boolean) => records.SelectionRow | undefined,
+    ) => T,
+  ) {
+    const task = getMainThreadTaskName();
+    const state = withSelection((current) => current);
+    const scope = state.scope.select({});
+    let selected = 0;
+    const result = consume((key, agentQualified) => {
+      const ids = state.byKey.get(`key:${key}`);
+      if (!ids) {
+        return undefined;
+      }
+      const id = expectDefined(ids.values().next().value, "indexed row");
+      const row = state.rows.get(id);
+      if (agentQualified && row?.selection.parsedKey === null) {
+        return undefined;
+      }
+      if (ids.size === 1 && !state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
+        if (!records.hasEntry(row)) {
+          return undefined;
+        }
+        selected++;
+        return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
+      }
+      const rows = withSelection((current) =>
+        selectSessionRowEntries(current, { key, sortBy: null }, current.dirty),
+      );
+      selected += rows.length;
+      return selectUniqueSessionRow(state.cfg, scope, rows);
+    });
+    recordSessionRowSelection("exact", selected, task);
+    return result;
+  }
+  return { selectEntries, withExactEntrySelection };
 }
 
-/** Select metadata before federation, visibility, and reader-only materialization. */
 function selectSessionRowEntries(
   params: SessionRowEntrySelection,
   query: records.Query,
@@ -466,7 +526,6 @@ function selectSessionRowEntries(
       }
     };
     if (parentKey === "global" || parentKey === "unknown") {
-      // Sentinels retain physical and cross-agent alias links even without a parent row.
       for (const ref of byParent.keys()) {
         if (ref.slice(ref.indexOf("\0") + 1) === parentKey) {
           addReference(ref);
@@ -484,13 +543,11 @@ function selectSessionRowEntries(
       }
     }
   }
-  const sessionIdOrKey = query.sessionIdOrKey;
-  if (sessionIdOrKey) {
-    // Broad publications can change IDs before the resident index has caught up.
+  const identities =
+    query.candidateSessionIdsOrKeys ?? (query.sessionIdOrKey ? [query.sessionIdOrKey] : undefined);
+  if (identities) {
     for (const id of dirty) {
       const row = rows.get(id);
-      // Category cannot change an ID; unrelated uncertain categories do not
-      // participate in the structural refresh needed to resolve this lookup.
       if (
         row &&
         row.unresolvedDatabaseFacts !== "category" &&
@@ -499,14 +556,17 @@ function selectSessionRowEntries(
         acquire(row);
       }
     }
-    const indexed = { ...query, key: sessionIdOrKey };
-    keys = new Set([...matching(indexed, "id"), ...matching(indexed)].map((row) => row.key));
+    keys = new Set<string>();
+    for (const identity of identities) {
+      const indexed = { ...query, key: identity };
+      for (const row of [...matching(indexed, "id"), ...matching(indexed)]) {
+        keys.add(row.key);
+      }
+    }
   }
-  // Keep every physical competitor; federation precedes ID, parent, and visibility filtering.
   const candidates = keys
     ? [...keys].flatMap((key) => matching({ ...query, key }))
     : matching(query);
-  // The facts owner tracks category uncertainty even when display rows are evicted.
   if (params.hasUnresolvedCategories) {
     const pending: records.Lookup[] = [];
     for (const row of candidates) {
@@ -525,11 +585,9 @@ function selectSessionRowEntries(
     }
   }
   const acquired =
-    sessionIdOrKey || dirty.size === 0
+    identities || dirty.size === 0
       ? candidates
       : candidates.map((row) => (dirty.has(records.identity(row)) ? acquire(row) : row));
-  // Each candidate path returns an owned array. Finish all acquisitions before
-  // compacting it, since acquiring one dirty row can update another row's facts.
   let selectedCount = 0;
   for (const row of acquired) {
     if (records.hasEntry(row) && matchesSessionRowScope(row, query, paths, true)) {

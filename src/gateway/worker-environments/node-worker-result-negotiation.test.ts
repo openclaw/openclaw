@@ -2,131 +2,105 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { isWorkerGitInspectionCommand } from "../../worker/workspace-git-policy.js";
 import {
   manifestCaptureOutput,
   seedNodeWorkspaceRepositories,
   unchangedWorkspaceUpload,
+  workspaceActions,
   workspaceCommandResult,
   workspaceSnapshot,
   workspaceTransfer,
 } from "./node-worker-tunnel.test-support.js";
-import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
-import type { WorkerWorkspaceCommand } from "./tunnel-contract.js";
+import { memoryWorkspaceJournal } from "./tunnel.test-support.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 
-it.each([false, true])(
-  "requests result v2 only when the worker supports it (%s)",
-  async (supported) => {
-    const prepareUpload = vi.fn(() => "upload-token");
-    const revoke = vi.fn(async () => {});
-    const finished = new Error("request captured");
-    const baseManifestRef = `sha256:${"a".repeat(64)}`;
-    const runWorkspaceCommand = vi.fn(async (command: WorkerWorkspaceCommand) => {
-      expect(command.transfer).toEqual({
-        direction: "upload",
-        token: "upload-token",
-        baseManifestRef,
-        referenceManifestRef: baseManifestRef,
-        ...(supported ? { resultVersion: 2 } : {}),
-      });
-      throw finished;
-    });
-    const actions = createNodeWorkerWorkspaceActions({
-      environmentId: "environment",
-      ownerEpoch: 1,
-      sessionId: "session",
-      ownerSignal: new AbortController().signal,
-      isOwnerCurrent: () => true,
-      supportsGitResults: async () => supported,
-      restoredWorkspace: {
-        source: { kind: "local", path: "/fixture" },
-        remoteWorkspaceDir: "/worker",
-        manifestRef: baseManifestRef,
+it.each([
+  { supported: false, failUpload: true, workerCommit: false, inspection: true, headMoved: false },
+  { supported: true, failUpload: true, workerCommit: false, inspection: true, headMoved: false },
+  { supported: true, failUpload: false, workerCommit: false, inspection: true, headMoved: false },
+  { supported: true, failUpload: false, workerCommit: false, inspection: true, headMoved: true },
+  { supported: true, failUpload: false, workerCommit: false, inspection: false, headMoved: false },
+  { supported: true, failUpload: false, workerCommit: true, inspection: true, headMoved: false },
+])(
+  "negotiates Git results and fences HEAD changes: %j",
+  async ({ supported, failUpload, workerCommit, inspection, headMoved }) => {
+    const localPath = temporary.make("node-result-local-");
+    const remotePath = path.join(temporary.make("node-result-remote-"), "workspace");
+    await fs.writeFile(path.join(localPath, "tracked.txt"), "same tree\n");
+    const baseCommit = seedNodeWorkspaceRepositories(localPath, remotePath);
+    const captured = await captureWorkspaceManifest({ root: localPath, baseCommit });
+    const snapshot = workspaceSnapshot(localPath, captured.manifest);
+    const baseManifestRef = snapshot.manifestRef;
+    const workspace = {
+      source: {
+        kind: "local" as const,
+        path: localPath,
+        stagedResult: { ref: "refs/openclaw/worker-results/test", record: () => {} },
+        journal: memoryWorkspaceJournal(),
       },
-      workspaceTransfer: workspaceTransfer({ prepareUpload, revoke }),
-      runWorkspaceCommand,
-    });
-    await expect(
-      actions.reconcileWorkspace({
-        source: {
-          kind: "local",
-          path: "/fixture",
-          stagedResult: { ref: "refs/openclaw/worker-results/test", record: () => {} },
-          journal: {
-            load: async () => undefined,
-            begin: async () => {},
-            commit: async () => {},
-            abort: async () => {},
-          },
-        },
-        remoteWorkspaceDir: "/worker",
-        baseManifestRef,
-      }),
-    ).rejects.toBe(finished);
-    expect(runWorkspaceCommand).toHaveBeenCalledOnce();
-    expect(prepareUpload).toHaveBeenCalledWith(
-      "environment",
+      remoteWorkspaceDir: remotePath,
       baseManifestRef,
-      undefined,
-      supported ? 2 : undefined,
-    );
-    expect(revoke).toHaveBeenCalledWith("environment", "upload-token");
+    };
+    const finished = new Error("upload failed");
+    const commands: (readonly string[])[] = [];
+    const revoke = vi.fn(async () => {});
+    const actions = workspaceActions({
+      supportsGitResults: async () => supported,
+      supportsGitInspection: async () => inspection,
+      restoredWorkspace: { ...workspace, manifestRef: baseManifestRef },
+      workspaceTransfer: workspaceTransfer({
+        prepareUpload: () => "upload-token",
+        revoke,
+        takeUpload: () => ({
+          ...unchangedWorkspaceUpload(snapshot, temporary.make("node-result-staging-")),
+          gitHistory: {
+            baseCommit,
+            headCommit: workerCommit ? "c".repeat(40) : baseCommit,
+            descendsFromBase: true,
+          },
+        }),
+      }),
+      runWorkspaceCommand: async (command) => {
+        commands.push(command.argv);
+        if (command.transfer?.direction === "upload") {
+          expect(command.transfer.resultVersion).toBe(supported ? 2 : undefined);
+          if (failUpload) {
+            throw finished;
+          }
+        }
+        return workspaceCommandResult(remotePath, {
+          stdout: command.transfer
+            ? baseManifestRef
+            : isWorkerGitInspectionCommand(command.argv)
+              ? headMoved
+                ? "b".repeat(40)
+                : baseCommit
+              : command.argv[0] === "git"
+                ? "b".repeat(40)
+                : manifestCaptureOutput(baseManifestRef),
+        });
+      },
+    });
+    if (failUpload) {
+      await expect(actions.reconcileWorkspace(workspace)).rejects.toBe(finished);
+    } else if (workerCommit) {
+      await expect(actions.reconcileWorkspace(workspace)).rejects.toThrow("Git HEAD changed");
+    } else {
+      const result = await actions.reconcileWorkspace(workspace);
+      const before = commands.length;
+      if (headMoved) {
+        await expect(result.verifyStable()).rejects.toThrow("Git HEAD changed");
+      } else {
+        await expect(result.verifyStable()).resolves.toBeUndefined();
+      }
+      expect(commands.slice(before).some((argv) => isWorkerGitInspectionCommand(argv))).toBe(
+        inspection,
+      );
+      await result.discardPreparedStagedResult?.();
+    }
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("environment-1", "upload-token");
   },
 );
-
-it("rejects a changed worker HEAD even when the working tree still matches", async () => {
-  const localPath = temporary.make("node-result-head-local-");
-  const remotePath = path.join(temporary.make("node-result-head-remote-"), "workspace");
-  await fs.writeFile(path.join(localPath, "tracked.txt"), "same tree\n");
-  const baseCommit = seedNodeWorkspaceRepositories(localPath, remotePath);
-  const captured = await captureWorkspaceManifest({ root: localPath, baseCommit });
-  const snapshot = workspaceSnapshot(localPath, captured.manifest);
-  const uploaded = {
-    ...unchangedWorkspaceUpload(snapshot, temporary.make("node-result-head-staging-")),
-    gitHistory: { baseCommit, headCommit: baseCommit, descendsFromBase: true },
-  };
-  const actions = createNodeWorkerWorkspaceActions({
-    environmentId: "environment",
-    ownerEpoch: 1,
-    sessionId: "session",
-    ownerSignal: new AbortController().signal,
-    isOwnerCurrent: () => true,
-    supportsGitResults: async () => true,
-    restoredWorkspace: {
-      source: { kind: "local", path: localPath },
-      remoteWorkspaceDir: remotePath,
-      manifestRef: snapshot.manifestRef,
-    },
-    workspaceTransfer: workspaceTransfer({
-      prepareUpload: () => "upload-token",
-      takeUpload: () => uploaded,
-    }),
-    runWorkspaceCommand: async (command) =>
-      workspaceCommandResult(remotePath, {
-        stdout: command.transfer
-          ? snapshot.manifestRef
-          : command.argv[0] === "git"
-            ? "b".repeat(40)
-            : manifestCaptureOutput(snapshot.manifestRef),
-      }),
-  });
-  const result = await actions.reconcileWorkspace({
-    source: {
-      kind: "local",
-      path: localPath,
-      stagedResult: { ref: "refs/openclaw/worker-results/head-check", record: () => {} },
-      journal: {
-        load: async () => undefined,
-        begin: async () => {},
-        commit: async () => {},
-        abort: async () => {},
-      },
-    },
-    remoteWorkspaceDir: remotePath,
-    baseManifestRef: snapshot.manifestRef,
-  });
-  await expect(result.verifyStable()).rejects.toThrow("Git HEAD changed");
-  await result.discardPreparedStagedResult?.();
-});

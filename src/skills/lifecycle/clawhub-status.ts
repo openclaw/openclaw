@@ -164,8 +164,6 @@ export function resolveClawHubSkillStatusLinkSync(params: {
   const artifact = normalizeDownloadedArtifactLock(locked.artifact);
   const skillFile = normalizeSkillFileLock(locked.skillFile);
   const fileTreeSha256 = normalizeOptionalStringValue(locked.fileTreeSha256);
-  // A linked status is a trust signal. Only expose provenance when both
-  // install records agree, so a one-sided origin edit cannot become trusted.
   const provenanceMatches =
     originRead.origin.ownerHandle === ownerHandle &&
     originRead.origin.requestedReference === requestedReference &&
@@ -235,9 +233,7 @@ export function readLocalSkillCardSync(
     if (fd !== undefined) {
       try {
         fsSync.closeSync(fd);
-      } catch {
-        // ignore close errors while reporting the card as unavailable
-      }
+      } catch {}
     }
   }
 }
@@ -249,10 +245,12 @@ export function readLocalSkillCardContentSync(skillDir: string): string | undefi
 export async function searchSkillsFromClawHub(params: {
   query?: string;
   limit?: number;
+  signal?: AbortSignal;
 }): Promise<ClawHubSkillSearchResult[]> {
   return await searchClawHubSkills({
     query: params.query?.trim() ?? "",
     limit: params.limit,
+    signal: params.signal,
   });
 }
 
@@ -264,7 +262,6 @@ export async function resolveClawHubSkillVerificationTarget(
     if (tracking) {
       return await tracking.resolveClawHubSkillVerificationTarget({
         ...params,
-        // Keep Gateway registry configuration when the skill has no installed origin.
         baseUrl: resolveClawHubBaseUrl(params.baseUrl),
       });
     }
@@ -345,8 +342,6 @@ export async function resolveClawHubSkillVerificationTarget(
         : tag
           ? "tag"
           : "installed-version";
-      // ClawHub's skills.sh verify route accepts the catalog reference as its sole selector.
-      // It rejects version/tag; the stored commit remains local installed provenance.
       const verificationVersion = requestedReference
         ? undefined
         : (version ?? (tag ? undefined : locked.version));

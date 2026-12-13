@@ -24,6 +24,7 @@ import {
   type SessionStoreTarget as DoctorSessionStoreTarget,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { pluginStatePublication } from "../plugin-state/plugin-state-publication.js";
 import { runWriteTransaction } from "../plugin-state/plugin-state-store.database.js";
 import {
   MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES,
@@ -241,9 +242,6 @@ function resolveDoctorSessionIdentityEvidence(params: {
   });
 }
 
-/** Build a genuinely read-only object rather than a narrowed view of the queue.
- *  A `Pick<...>` return type would still hand the caller every mutating method at
- *  runtime, so the boundary has to exist in the value, not only in the type. */
 function projectIngressQueueForInspection<TPayload, TMetadata>(
   queue: ChannelIngressQueue<TPayload, TMetadata>,
 ): PluginDoctorChannelIngressQueueInspection<TPayload, TMetadata> {
@@ -279,12 +277,8 @@ function buildChannelIngressQueueAccess(
       );
     const access: PluginDoctorChannelIngressQueueAccess = {
       channelId,
-      // Detection runs before exclusive ownership, so it reads through the
-      // non-creating read-only opener as well as a listing-only projection.
       openChannelIngressQueueForInspection: (openOptions) =>
         projectIngressQueueForInspection(open(openOptions, "read-only")),
-      // Discovery runs before the inspection facade is even opened, so it takes the
-      // same non-creating path rather than the write-capable opener.
       listChannelIngressQueueAccountIds: () =>
         listChannelIngressQueueAccountIdsReadOnly({ channelId, stateDir }),
     };
@@ -300,15 +294,12 @@ function buildChannelIngressQueueAccess(
   });
 }
 
-/** Host-fixed ingress access for one migration phase. `mutation` is supplied only by
- *  the locked repair section; without it the plugin sees inspection-only queues. */
 export type PluginDoctorChannelIngressAccessOptions = {
   channelIds: readonly string[];
   stateDir: string;
   mutation?: { assertCurrent(): void };
 };
 
-/** Backed-up same-schema repair; source observations and replacement values freeze before yielding. */
 async function repairPluginStateEntriesForDoctor(params: {
   pluginId: string;
   namespace: string;
@@ -374,7 +365,7 @@ async function repairPluginStateEntriesForDoctor(params: {
       assertCurrent();
       authority.assertOwnedInTransaction(db);
       validate(db);
-      for (const { key, valueJson } of rows) {
+      for (const { entry, key, valueJson } of rows) {
         executeSqliteQuerySync(
           db,
           getPluginStateKysely(db)
@@ -384,6 +375,14 @@ async function repairPluginStateEntriesForDoctor(params: {
             .where("namespace", "=", namespace)
             .where("entry_key", "=", key),
         );
+        pluginStatePublication.stagePostimage(db, {
+          plugin_id: pluginId,
+          namespace,
+          entry_key: key,
+          value_json: valueJson,
+          created_at: entry.createdAt,
+          expires_at: entry.expiresAt,
+        });
       }
       authority.assertOwnedInTransaction(db);
     },

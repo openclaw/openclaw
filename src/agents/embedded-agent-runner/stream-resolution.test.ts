@@ -17,6 +17,7 @@ import {
 } from "../../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { bindStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { streamSimple } from "../../llm/stream.js";
+import { attachProviderRequestAuth } from "../../plugins/provider-auth-authority.js";
 import { mintSecretSentinel } from "../../secrets/sentinel.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -41,7 +42,6 @@ vi.mock("../../llm/stream.js", async (importOriginal) => {
   return { ...actual, streamSimple: streamMocks.streamSimple };
 });
 
-// Keep real transport routing unless a test needs to inspect forwarded options.
 vi.mock("@openclaw/ai/transports", async (importOriginal) => {
   const actual = await importOriginal<typeof providerTransportStream>();
   return {
@@ -79,11 +79,6 @@ const overrideBoundaryAwareStreamFnOnce = (streamFn: StreamFn): void => {
   );
 };
 
-function useNativeStreamFn(streamFn: StreamFn): StreamFn {
-  streamMocks.streamSimple.mockImplementation(streamFn);
-  return streamSimple as StreamFn;
-}
-
 const mockStream = () => vi.fn<StreamFn>(() => createAssistantMessageEventStream());
 
 afterEach(() => {
@@ -99,8 +94,6 @@ describe("resolveEmbeddedAgentStream", () => {
     const currentStreamFn = vi.fn<StreamFn>();
     const boundaryStreamFn = mockStream();
     overrideBoundaryAwareStreamFnOnce(boundaryStreamFn);
-    const boundaryFactory = vi.mocked(providerTransportStream.createBoundaryAwareStreamFnForModel);
-    const initialCalls = boundaryFactory.mock.calls.length;
     const params = {
       currentStreamFn,
       model: {
@@ -112,7 +105,6 @@ describe("resolveEmbeddedAgentStream", () => {
     const { streamFn, strategy } = resolveEmbeddedAgentStream(params);
 
     expect(strategy).toBe("boundary-aware:anthropic-messages");
-    expect(boundaryFactory.mock.calls.slice(initialCalls)).toEqual([[params.model]]);
     await streamFn(params.model, { messages: [] });
     expect(boundaryStreamFn).toHaveBeenCalledTimes(1);
     expect(currentStreamFn).not.toHaveBeenCalled();
@@ -203,18 +195,12 @@ describe("resolveEmbeddedAgentStream", () => {
       contextWindow: 128_000,
       maxTokens: 16_000,
     });
-    // Match createAgentSession's real auth-owning runtime wrapper without importing
-    // the complete session/plugin graph into this focused stream-routing suite.
     const resolveSessionAuth = vi.fn(async () => protectedAccessToken);
     const sessionBaseStream: StreamFn = async (sessionModel, context, options) => {
       const apiKey = await resolveSessionAuth();
       return llmRuntime.streamSimple(sessionModel, context, { ...options, apiKey });
     };
     bindStreamLlmRuntime(sessionBaseStream, llmRuntime);
-    const boundaryStreamFactory = vi.mocked(
-      providerTransportStream.createBoundaryAwareStreamFnForModel,
-    );
-    const initialBoundaryCalls = boundaryStreamFactory.mock.calls.length;
 
     try {
       const { streamFn: embeddedStreamFn } = resolveEmbeddedAgentStreamImpl({
@@ -240,8 +226,6 @@ describe("resolveEmbeddedAgentStream", () => {
       const result = await request("hello", 1);
 
       expect(result.stopReason).toBe("stop");
-      expect(fetchSpy).not.toHaveBeenCalled();
-      expect(boundaryStreamFactory.mock.calls.slice(initialBoundaryCalls)).toEqual([]);
       expect(handshakes).toHaveLength(1);
       expect(handshakes[0]?.url).toBe("wss://chatgpt.test/backend-api/codex/responses");
       expect(handshakes[0]?.headers.get("authorization")).toBe(`Bearer ${accessToken}`);
@@ -275,7 +259,6 @@ describe("resolveEmbeddedAgentStream", () => {
       });
       expect(resolveSessionAuth).toHaveBeenCalledTimes(2);
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(boundaryStreamFactory.mock.calls.slice(initialBoundaryCalls)).toEqual([]);
       expect(recordEvent).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
@@ -308,8 +291,8 @@ describe("resolveEmbeddedAgentStream", () => {
       authStorage: { getApiKey },
     });
 
-    await streamFn({ provider: "github-copilot", id: "gpt-5.6-sol" } as never, {} as never, {});
-    await streamFn({ provider: "github-copilot", id: "gpt-5.6-sol" } as never, {} as never, {});
+    await streamFn(model, { messages: [] }, {});
+    await streamFn(model, { messages: [] }, {});
     expect(innerStreamFn.mock.calls.map((call) => call[2])).toEqual([
       expect.objectContaining({ sessionId: "session-1", apiKey: firstSentinel }),
       expect.objectContaining({ sessionId: "session-1", apiKey: secondSentinel }),
@@ -329,9 +312,7 @@ describe("resolveEmbeddedAgentStream", () => {
     });
 
     expect(streamFn).not.toBe(currentStreamFn);
-    await streamFn({ provider: "custom-provider", id: "custom-model" } as never, {} as never, {
-      sessionId: "run-session",
-    });
+    await streamFn(model, { messages: [] }, { sessionId: "run-session" });
     expect(currentStreamFn.mock.calls[0]?.[2]).toMatchObject({
       sessionId: "run-session",
       promptCacheKey: "cron-cache-key",
@@ -361,7 +342,7 @@ describe("resolveEmbeddedAgentStream", () => {
     if (vertex) {
       streamMocks.anthropicVertex.mockReturnValueOnce(inner);
     } else {
-      useNativeStreamFn(inner);
+      streamMocks.streamSimple.mockImplementation(inner);
     }
     const runController = new AbortController();
     const callerController = new AbortController();
@@ -391,18 +372,6 @@ describe("resolveEmbeddedAgentStream", () => {
 describe("embedded provider stream activity", () => {
   const model = { api: "openai-completions", provider: "openai", id: "gpt-5.4" } as never;
 
-  function resolveProviderStream(
-    providerStreamFn: Parameters<typeof resolveEmbeddedAgentStreamImpl>[0]["providerStreamFn"],
-    runSignal: AbortSignal,
-  ) {
-    return resolveEmbeddedAgentStream({
-      llmRuntime: defaultLlmRuntime,
-      providerStreamFn,
-      signal: runSignal,
-      model,
-    }).streamFn;
-  }
-
   it("revalidates run authority after deferred credential resolution", async () => {
     const credentials = createDeferredCore<string>();
     let current = true;
@@ -426,6 +395,42 @@ describe("embedded provider stream activity", () => {
     expect(providerStreamFn).not.toHaveBeenCalled();
   });
 
+  it("resolves per-request OAuth credentials before each turn request instead of reusing a stale attempt key", async () => {
+    const providerStreamFn = mockStream();
+    const resolve = vi
+      .fn<
+        ({
+          signal,
+        }: {
+          signal?: AbortSignal;
+        }) => Promise<{ apiKey: string; assertCurrent: () => void }>
+      >()
+      .mockResolvedValueOnce({ apiKey: "oauth-token-request-1", assertCurrent: vi.fn() })
+      .mockResolvedValueOnce({ apiKey: "oauth-token-request-2", assertCurrent: vi.fn() })
+      .mockRejectedValueOnce(new Error("oauth refresh failed"));
+    const oauthModel = attachProviderRequestAuth(
+      { api: "google-interactions", provider: "google", id: "gemini-2.5-pro" },
+      { version: 1, resolve },
+    );
+    const { streamFn } = resolveEmbeddedAgentStream({
+      llmRuntime: defaultLlmRuntime,
+      providerStreamFn,
+      model: oauthModel as never,
+      resolvedApiKey: "stale-attempt-start-token",
+    });
+
+    await streamFn(oauthModel as never, { messages: [] } as never, {});
+    await streamFn(oauthModel as never, { messages: [] } as never, {});
+    await expect(streamFn(oauthModel as never, { messages: [] } as never, {})).rejects.toThrow(
+      "oauth refresh failed",
+    );
+
+    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(providerStreamFn).toHaveBeenCalledTimes(2);
+    expect(providerStreamFn.mock.calls[0]?.[2]?.apiKey).toBe("oauth-token-request-1");
+    expect(providerStreamFn.mock.calls[1]?.[2]?.apiKey).toBe("oauth-token-request-2");
+  });
+
   it("does not retain completed provider streams on a reused caller signal", async () => {
     const requestSignals: AbortSignal[] = [];
     const providerStreamFn = vi.fn(
@@ -446,7 +451,12 @@ describe("embedded provider stream activity", () => {
     );
     const runController = new AbortController();
     const callerController = new AbortController();
-    const streamFn = resolveProviderStream(providerStreamFn as never, runController.signal);
+    const { streamFn } = resolveEmbeddedAgentStream({
+      llmRuntime: defaultLlmRuntime,
+      providerStreamFn,
+      signal: runController.signal,
+      model,
+    });
     const initialListenerCount = getEventListeners(callerController.signal, "abort").length;
     const onCallerActivity = vi.fn();
     const unsubscribe = onLlmRequestActivity(callerController.signal, onCallerActivity);

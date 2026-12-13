@@ -45,6 +45,12 @@ async function resolveReplyBody(event: MatrixRawEvent, kind: "reply" | "thread" 
 }
 
 describe("matrix reply and thread context", () => {
+  it("summarizes a remote event with an Object.prototype msgtype as plain text", async () => {
+    expect(
+      await resolveReplyBody(message("hello", "@mallory:example.org", "$evt", "toString")),
+    ).toBe("hello");
+  });
+
   it.each(bundledReplacementContentCases.filter(({ name }) => name !== "text"))(
     "uses the latest bundled $name when quoting an edited message",
     async ({ options, expected }) => {
@@ -89,7 +95,6 @@ describe("matrix reply and thread context", () => {
   );
 
   it.each(["reply", "thread"] as const)("truncates %s on a code-point boundary", async (kind) => {
-    // The truncation boundary bisects this surrogate pair.
     const body = `${"a".repeat(496)}😀bcd`;
     expect(body.length).toBe(501);
     const result = await resolveReplyBody(message(body), kind);
@@ -162,7 +167,6 @@ describe("matrix reply and thread context", () => {
 
       await resolveReplyContext("$event-256");
 
-      // Check the survivor before refetching the victim triggers another eviction.
       const survivor = kind === "reply" ? 0 : 1;
       const victim = 1 - survivor;
       expect(await resolveReplyContext(`$event-${survivor}`)).toBe(

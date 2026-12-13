@@ -38,6 +38,7 @@ import {
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
 import type { ResolvedSessionEntryRow } from "./session-entry-storage.types.js";
+import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 import {
   collectSessionEntryLookupKeys,
   resolveDeliveryProvenCanonicalSessionKey,
@@ -58,7 +59,6 @@ export function parseReadableSessionEntryData(
       ? parseCanonicalSqliteSessionEntry(row)
       : parseSessionEntryRow(row, projection);
   if (row.retained_window_id !== undefined) {
-    // The guard and decoded entry share one statement snapshot, including cold handles.
     return validateCanonicalSessionRowEntry(row, parsed, "read") ?? null;
   }
   if (parsed) {
@@ -101,7 +101,6 @@ export function validateDeliveryCanonicalSessionEntry(
   return entry;
 }
 
-/** Decodes a fresh owned entry, including its nested JSON, owner and participant values. */
 export function parseReadableSqliteSessionEntryRow(
   database: Pick<OpenClawAgentDatabase, "db">,
   row: ReadableSessionEntryRow,
@@ -118,8 +117,7 @@ export function parseReadableSqliteSessionEntryRow(
     : null;
 }
 
-/** Decode supplied rows in caller order while sharing their lazy participant acquisition. */
-export function prepareSqliteSessionEntryRowDecoder(
+function prepareSqliteSessionEntryRowDecoder(
   database: Pick<OpenClawAgentDatabase, "db">,
   rows: readonly ReadableSessionEntryRow[],
   projection: SessionEntryProjection | "delivery" = "full",
@@ -150,12 +148,10 @@ export function prepareSqliteSessionEntryRowDecoder(
   };
 }
 
-/** Reuse the caller's admitted connection without reopening its read scope. */
 export function readSessionKeyBySessionIdInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): string | undefined {
-  // session_windows.session_id is the primary key; the indexed lookup cannot be ambiguous.
   const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
   return executeSqliteQueryTakeFirstSync(
     database.db,
@@ -176,7 +172,6 @@ export function readSessionEntryRow(
   return scanSessionEntryRows(database, sessionKey, projection, true, includeWindowFacts)?.selected;
 }
 
-/** Select the same canonical row for ordinary accessors and admitted runtime targets. */
 export function readSessionEntrySelectionInDatabase(
   database: OpenClawAgentDatabaseReader,
   agentId: string,
@@ -192,7 +187,6 @@ export function readSessionEntrySelectionInDatabase(
     : readSessionEntryRow(database, sessionKey, options.projection);
 }
 
-/** Identity preparation retains normal alias validation without loading participant display data. */
 export function readSessionEntryIdentity(
   database: OpenClawAgentDatabaseReader,
   sessionKey: string,
@@ -207,7 +201,6 @@ export function readSessionEntryIdentity(
   );
 }
 
-/** Read the selected row and decoded lookup entries in one owner snapshot. */
 export function readSessionEntryRowScan(
   database: OpenClawAgentDatabaseReader,
   sessionKey: string,
@@ -285,7 +278,6 @@ function scanSessionEntryRows(
   });
 }
 
-/** Indexed child metadata for the entry reader worker; memory actors read their own state. */
 export function readSessionChildEntriesInDatabase(
   database: OpenClawAgentDatabaseReader,
   parentSessionKeys: string | readonly string[],
@@ -298,7 +290,6 @@ export function readSessionChildEntriesInDatabase(
   const sessionKeys = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .select("session_key");
-  // Separate indexed lookups avoid a whole-store scan chosen for OR with ordering.
   const childKeys = sessionKeys
     .where("parent_session_key", "in", parents)
     .union(sessionKeys.where("spawned_by", "in", parents));
@@ -316,7 +307,6 @@ export function readSessionChildEntriesInDatabase(
   });
 }
 
-/** Final generation guards reuse an admitted native handle without freshness or schema queries. */
 export function readSessionEntryGenerationInDatabase(
   database: OpenClawAgentDatabaseReader,
   sessionKey: string,
@@ -352,6 +342,7 @@ export function readExactSessionEntryRow(
                 member_ids_json: JSON.stringify(
                   actor.hot.members.map((member) => member.identityId),
                 ),
+                member_access_json: JSON.stringify(sessionMemberAccessFacts(actor.hot.members)),
                 board_present: actor.hasBoard ? 1 : 0,
                 transcriptWatermark: {
                   sessionId: selected.entry.sessionId,
@@ -360,7 +351,11 @@ export function readExactSessionEntryRow(
               }
             : {}),
         },
-        entry: attachSessionEntrySnapshots(structuredClone(selected.entry), {}, projection),
+        entry: structuredClone(
+          projection === "full"
+            ? selected.entry
+            : attachSessionEntrySnapshots({ ...selected.entry }, {}, projection),
+        ),
       }
     );
   }
@@ -382,7 +377,6 @@ export function readExactSessionEntryRow(
   });
 }
 
-/** Capture exact rows once; failed cohort acquisition retains single-key error isolation. */
 export function prepareExactSessionEntryRowReads(
   database: OpenClawAgentDatabaseReader,
   sessionKeys: readonly string[],
@@ -393,7 +387,6 @@ export function prepareExactSessionEntryRowReads(
     includeMembership?: boolean;
     includeWindowFacts?: true;
     includeRowTranscriptProjection?: true;
-    /** Commit receipts retain canonical metadata but withhold failed display projections. */
     onParticipantProjectionError?: (sessionKey: string) => void;
     projectParticipants?: false;
   },
@@ -422,6 +415,9 @@ export function prepareExactSessionEntryRowReads(
           selected.row.board_present = actor.hasBoard ? 1 : 0;
         }
         if (options?.includeMembership) {
+          selected.row.member_access_json = JSON.stringify(
+            sessionMemberAccessFacts(actor.hot.members),
+          );
           selected.row.member_ids_json = JSON.stringify(
             actor.hot.members.map((member) => member.identityId),
           );
@@ -437,7 +433,6 @@ export function prepareExactSessionEntryRowReads(
     try {
       rows = readRows(sessionKeys);
     } catch {
-      // Native conversion errors have no row identity; exact reads preserve each key's error.
       if (
         options?.includeBoardPresence ||
         options?.includeMembership ||
@@ -481,7 +476,6 @@ export function prepareExactSessionEntryRowReads(
     );
     return (sessionKey) =>
       runSqliteReadOperationSync(database.db, () => {
-        // Match node:sqlite parameter binding before looking up the returned row.
         const row = byKey.get(toUSVString(sessionKey));
         if (!row) {
           return undefined;
@@ -503,7 +497,6 @@ export function readExactSessionEntryRowValidated(
   });
 }
 
-/** Select a physical row while refusing any other admitted spelling. */
 export function readSessionEntryTargetRow(
   database: OpenClawAgentDatabaseReader,
   target: { canonicalKey: string; storeKeys: readonly string[] },
@@ -551,7 +544,6 @@ export function readSessionEntryTargetRow(
   });
 }
 
-/** Only sentinel aliases share a logical identity with a different physical key. */
 export function readQualifiedSessionEntryRow(
   database: OpenClawAgentDatabaseReader,
   agentId: string,
@@ -583,11 +575,9 @@ export function readQualifiedSessionEntryRow(
   );
 }
 
-// SQLite's default trim removes only spaces; legacy ID matching used String.trim().
 export const SESSION_ID_TRIM_CHARACTERS =
   "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
 
-/** Uses the native current-ID and trimmed legacy-ID winner order inside the reader owner. */
 export function readSessionEntryByIdInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "path" | "db">,
   selection: {
@@ -604,8 +594,6 @@ export function readSessionEntryByIdInDatabase(
       .select("session_key")
       .$if(selection.orderBy === "updatedAt", (ordered) => ordered.orderBy("updated_at", "desc"))
       .orderBy("session_key");
-    // Default reads prefer indexed exact IDs; recency selection considers
-    // trimmed legacy matches together so a newer alias can win.
     for (const trimLegacyId of selection.orderBy === "updatedAt" ? [true] : [false, true]) {
       const matches = iterateSqliteQuerySync(
         database.db,

@@ -1,9 +1,19 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { containsComposed, registryFor } from "../../../components/overlay-registry.ts";
+import { isAndroidBrowserPlatform } from "../../../lib/browser-platform.ts";
+import {
+  composerInputElement,
+  focusComposerInput,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
+
+const PHONE_COMPOSER_QUERY =
+  "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
 
 export function createComposerMobileInteraction(
   context: () => ReturnType<typeof createChatComposerContext>,
@@ -15,8 +25,10 @@ export function createComposerMobileInteraction(
   const [keyboardNavigation, setKeyboardNavigation] = createSignal(false);
   const editingScope = createMemo(() => context().draftKey);
   const mobileComposer = createMemo(() => props.mobileComposer === true);
-  // Pane props refresh when the host consumes editing. Only changed scope/mode
-  // values may reset this local interaction state, not that props invalidation.
+  const phoneLayout = createMediaQuery(
+    PHONE_COMPOSER_QUERY,
+    globalThis.matchMedia(PHONE_COMPOSER_QUERY).matches,
+  );
   const [editing, setEditing] = createSignal(() => {
     editingScope();
     mobileComposer();
@@ -51,6 +63,9 @@ export function createComposerMobileInteraction(
     setEditing(next);
   };
   const mobileEditing = createMemo(() => mobileComposer() && editing());
+  const mobileResting = createMemo(
+    () => mobileComposer() && phoneLayout() && !editing() && !context().visibleDraft.trim(),
+  );
   const editingTransition = createMemo(
     () => ({
       editing: mobileEditing(),
@@ -59,7 +74,6 @@ export function createComposerMobileInteraction(
       keyboardNavigation: keyboardNavigation(),
       onChange: props.onComposerEditingChange,
     }),
-    // Prepare current facts without republishing editing on unrelated prop updates.
     { equals: (previous, next) => previous.editing === next.editing },
   );
   const keyboardTransition = createMemo(
@@ -68,7 +82,6 @@ export function createComposerMobileInteraction(
   );
   let previousEditing: ReturnType<typeof editingTransition> | undefined;
   let previousKeyboard: ReturnType<typeof keyboardTransition> | undefined;
-  // Only these nonvisual lifetimes change; the composer DOM and animation owner stay mounted.
   const lifecycle = (
     <>
       <Show when={editingTransition()} keyed>
@@ -108,8 +121,6 @@ export function createComposerMobileInteraction(
                     { duration: 180, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
                   ),
                 ];
-                // The compact hint and editor have different text origins. Reveal the
-                // hint after the surface settles instead of carrying it through that jump.
                 const hint = placeholder();
                 if (hint) {
                   inputReveals.push(
@@ -148,10 +159,8 @@ export function createComposerMobileInteraction(
     }
     const insideEditor = (target: Node | null) =>
       containsComposed(composerInput() ?? undefined, target) || ownedOverlay(target);
-    // Floating cards share the gesture surface without starting editor interaction.
     const insideComposer = (target: Node | null) =>
       containsComposed(shell(), target) ||
-      // Collapsing on pointerdown would move Latest before its click can activate.
       containsComposed(props.getScrollToLatestElement?.() ?? undefined, target) ||
       ownedOverlay(target, shell());
     const editable = (target: Node | null) =>
@@ -159,7 +168,18 @@ export function createComposerMobileInteraction(
       target.matches(
         'textarea:not(:disabled):not([readonly]), input:not(:disabled):not([readonly]):is(:not([type]), [type="text"], [type="search"], [type="email"], [type="url"], [type="tel"], [type="password"], [type="number"]), [contenteditable="true"]',
       );
+    const isEditorTarget = (target: EventTarget | undefined) => {
+      const textarea = state.composerTextarea;
+      return Boolean(
+        textarea && target instanceof Node && composerInputElement(textarea).contains(target),
+      );
+    };
     let pointerOrigin: EventTarget | undefined;
+    const retargetedEditorTap = (event: MouseEvent) =>
+      props.mobileComposer &&
+      isEditorTarget(pointerOrigin) &&
+      !isEditorTarget(event.composedPath()[0]) &&
+      event.detail > 0;
     let disposed = false;
     const stops = [
       listen(
@@ -169,21 +189,38 @@ export function createComposerMobileInteraction(
           if (!props.mobileComposer) {
             return;
           }
-          pointerOrigin = event.composedPath()[0];
+          const origin = event.composedPath()[0];
+          if (origin === state.composerTextarea && state.composerTextarea?.hidden) {
+            return;
+          }
+          pointerOrigin = origin;
           setKeyboardNavigation(false);
-          // Focus during the tap, before expansion moves the native hit target.
-          // iOS needs this user gesture to open the software keyboard.
           if (
             event.button === 0 &&
-            pointerOrigin instanceof HTMLTextAreaElement &&
-            pointerOrigin === state.composerTextarea &&
-            editable(pointerOrigin)
+            isEditorTarget(pointerOrigin) &&
+            state.composerTextarea &&
+            !state.composerTextarea.disabled &&
+            !state.composerTextarea.readOnly
           ) {
-            pointerOrigin.focus({ preventScroll: true });
+            focusComposerInput(state.composerTextarea, { preventScroll: true });
             changeEditing(true);
           }
-          if (pointerOrigin instanceof Node && !insideComposer(pointerOrigin)) {
-            changeEditing(false);
+          if (origin instanceof Node) {
+            if (!insideComposer(origin)) {
+              changeEditing(false);
+            } else if (event.pointerType === "touch" && isAndroidBrowserPlatform()) {
+              preserveComposerActionTarget(event);
+            }
+          }
+        },
+        true,
+      ),
+      listen(
+        doc,
+        "mousedown",
+        (event) => {
+          if (retargetedEditorTap(event)) {
+            event.preventDefault();
           }
         },
         true,
@@ -192,14 +229,7 @@ export function createComposerMobileInteraction(
         doc,
         "click",
         (event) => {
-          // Expansion can move the toolbar under the first textarea tap. That tap
-          // belongs to the editor, never to the action now occupying its position.
-          if (
-            props.mobileComposer &&
-            pointerOrigin === state.composerTextarea &&
-            event.composedPath()[0] !== pointerOrigin &&
-            event.detail > 0
-          ) {
+          if (retargetedEditorTap(event)) {
             event.preventDefault();
             event.stopPropagation();
           }
@@ -244,9 +274,6 @@ export function createComposerMobileInteraction(
         doc,
         "focusout",
         (event) => {
-          // Picker focus can pass through the document before reaching its
-          // control. Only an actual outside target ends editing; outside taps
-          // are handled by pointerdown even when they have no focus target.
           const next = event.relatedTarget;
           if (!next || next === doc.body || next === doc.documentElement) {
             return;
@@ -271,6 +298,7 @@ export function createComposerMobileInteraction(
     ];
     if (props.mobileComposer && insideEditor(doc.activeElement) && editable(doc.activeElement)) {
       changeEditing(true);
+      previousInputHeight = undefined;
     }
     return () => {
       disposed = true;
@@ -279,5 +307,5 @@ export function createComposerMobileInteraction(
       props.onComposerEditingChange?.(false);
     };
   });
-  return { mobileEditing, keyboardNavigation, lifecycle };
+  return { mobileEditing, mobileResting, keyboardNavigation, lifecycle };
 }

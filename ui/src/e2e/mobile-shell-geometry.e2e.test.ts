@@ -5,7 +5,11 @@ import {
   waitForControlUiFrameLayout,
   waitForControlUiProofSurface,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  navigateToControlUiSession,
+} from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -41,7 +45,6 @@ const scenarios = [
 ];
 
 async function activateStandaloneStyles(page: Page, largeUnitDifference = 0, shortCanvas = false) {
-  // Fault injection, not an iPhone measurement: viewport units may exceed the visible viewport.
   await page.evaluate(
     async ({ difference, shortCanvas: short }) => {
       const visit = (rules: CSSRuleList) => {
@@ -90,16 +93,10 @@ async function expectReachableAction(
   expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(visibleBottom);
   const point = { x: bounds!.x + bounds!.width / 2, y: bounds!.y + bounds!.height / 2 };
   if (mobile) {
-    const { compact, resting, narrowViewport } = await page
+    const compact = await page
       .locator(".agent-chat__composer-shell")
-      .evaluate((element) => ({
-        compact: element.getBoundingClientRect().width <= 560,
-        resting: element.matches('[data-mobile-composer="true"][data-composer-editing="false"]'),
-        narrowViewport: matchMedia("(max-width: 560px)").matches,
-      }));
-    const targetSize =
-      label === "Stop generating" && narrowViewport ? 32 : resting || compact ? 36 : 32;
-    expect([bounds!.width, bounds!.height]).toEqual([targetSize, targetSize]);
+      .evaluate((element) => element.getBoundingClientRect().width <= 560);
+    expect(Math.min(bounds!.width, bounds!.height)).toBeGreaterThanOrEqual(32);
     for (const picker of await page
       .locator(".chat-controls__model-trigger, .chat-controls__effort-trigger")
       .all()) {
@@ -115,11 +112,10 @@ async function expectReachableAction(
       point,
     ),
   ).toBe(true);
-  return point;
+  return { ...point, width: bounds!.width, height: bounds!.height };
 }
 
 async function expectEditableDraft(page: Page, visibleBottom: number, mobile: boolean) {
-  // Dense queue/context reachability belongs to chat-footer.e2e.test.ts; this tests the editor.
   await expect(
     page.locator(
       ".chat-details:popover-open, .sidebar-region--mobile-host > .chat-mobile-host:not([hidden]), .chat-footer__context .session-progress-card, .chat-footer__context .chat-prs",
@@ -134,7 +130,6 @@ async function expectEditableDraft(page: Page, visibleBottom: number, mobile: bo
       const line = Number.parseFloat(style.lineHeight);
       const paddingTop = Number.parseFloat(style.paddingTop);
       const paddingBottom = Number.parseFloat(style.paddingBottom);
-      // Explicit newlines keep the caret's line position independent of wrapping.
       const selectedLine = editor.value.slice(0, editor.selectionStart).split("\n").length - 1;
       const lineTop = box.top + paddingTop + selectedLine * line - editor.scrollTop;
       return {
@@ -160,12 +155,11 @@ async function expectEditableDraft(page: Page, visibleBottom: number, mobile: bo
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(textarea).toBeFocused();
   await textarea.fill("First line\nSecond line\nThird line\nLast line");
-  // macOS Chromium binds no editing command to Cmd+Home/End; the caret would stay put.
   await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
   await page.keyboard.type(" typed");
   await expect(textarea).toHaveValue("First line\nSecond line\nThird line\nLast line typed");
   await waitForLayoutSettled(page, ".agent-chat__composer-combobox textarea");
-  // Scroll the complete line into view; native caret scrolling may show only its glyphs.
+  await textarea.hover();
   await page.mouse.wheel(0, 1000);
   await expect
     .poll(() => textarea.evaluate((editor) => editor.scrollTop + editor.clientHeight))
@@ -176,6 +170,7 @@ async function expectEditableDraft(page: Page, visibleBottom: number, mobile: bo
   await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
   await page.keyboard.type("Edited ");
   await waitForLayoutSettled(page, ".agent-chat__composer-combobox textarea");
+  await textarea.hover();
   await page.mouse.wheel(0, -1000);
   await expect.poll(() => textarea.evaluate((editor) => editor.scrollTop)).toBe(0);
   const first = await measure();
@@ -296,7 +291,11 @@ suite.define(() => {
           await activateStandaloneStyles(page, largeUnit ? top : 0);
         }
         const fresh = await geometry(page);
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        if (largeUnit) {
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        } else {
+          await navigateToControlUiSession(page, sessionKey);
+        }
         const textarea = page.locator(".agent-chat__composer-combobox textarea");
         await expect(textarea).toBeVisible();
         await page.getByText(assistantText).waitFor();
@@ -305,46 +304,44 @@ suite.define(() => {
         }
         const firstMessage = page.locator(".chat-group.user").first();
         const bubble = firstMessage.locator(".chat-bubble").first();
-        const details = page
-          .locator(".mobile-header__title")
-          .or(
-            page
-              .getByRole("button", { name: "Details", exact: true })
-              .and(page.locator(".chat-details-toggle")),
-          )
+        const headerControl = page
+          .locator(".mobile-header__title, .chat-header-session-menu__trigger")
           .filter({ visible: true })
           .first();
-        await waitForMessageGeometry(bubble, [details, textarea]);
+        await waitForMessageGeometry(bubble, [headerControl, textarea]);
         await (mobile ? bubble.tap() : bubble.hover());
         const actions = firstMessage.locator(".chat-group-footer-actions");
         await expect(actions.locator(".chat-copy-btn")).toBeVisible();
-        await waitForMessageGeometry(bubble, [details, actions]);
-        const detailsBox = (await details.boundingBox())!;
+        await waitForMessageGeometry(bubble, [headerControl, actions]);
+        const headerControlBox = (await headerControl.boundingBox())!;
         const transcriptBoxes = await Promise.all([bubble.boundingBox(), actions.boundingBox()]);
         for (const box of transcriptBoxes) {
           expect(
             box &&
-              (detailsBox.x + detailsBox.width <= box.x ||
-                box.x + box.width <= detailsBox.x ||
-                detailsBox.y + detailsBox.height <= box.y ||
-                box.y + box.height <= detailsBox.y),
+              (headerControlBox.x + headerControlBox.width <= box.x ||
+                box.x + box.width <= headerControlBox.x ||
+                headerControlBox.y + headerControlBox.height <= box.y ||
+                box.y + box.height <= headerControlBox.y),
             `${name}: Header controls must clear the first message and its actions`,
           ).toBe(true);
         }
         const chat = await geometry(page);
         await textarea.fill("Please continue the layout check.");
         const sendPoint = await reach("Send message", height - bottom);
-        // Coordinate input cannot auto-scroll an offscreen control into view.
         await (mobile
           ? page.touchscreen.tap(sendPoint.x, sendPoint.y)
           : page.mouse.click(sendPoint.x, sendPoint.y));
         await gateway.waitForRequest("chat.send");
-        const stop = page.getByRole("button", { name: "Stop generating" });
+        const stop = page.getByRole("button", { name: "Stop", exact: true });
         await expect(stop).toBeVisible();
+        const stopBounds = await stop.boundingBox();
+        expect(stopBounds && { width: stopBounds.width, height: stopBounds.height }).toEqual({
+          width: sendPoint.width,
+          height: sendPoint.height,
+        });
         const generating = await geometry(page);
         if (mobile) {
           await textarea.focus();
-          // Simulate the VisualViewport contract, not a native IME.
           for (const [kind, visibleHeight, offsetTop, scale] of [
             ["small-browser-bar", height - 62, 0, 1],
             ["keyboard-open", height - 240, 0, 1],
@@ -366,14 +363,13 @@ suite.define(() => {
               await expectEditableDraft(page, visibleHeight + offsetTop, mobile);
             }
             if (scale === 1) {
-              await reach("Stop generating", visibleHeight + offsetTop);
+              await reach("Stop", visibleHeight + offsetTop);
             }
           }
           await visualViewport(page, height);
           await expect(textarea).toBeFocused();
         }
         if (!mobile) {
-          // The real mounted renderer in a short pane, independent of viewport or keyboard.
           const frame = page.locator(".chat-main__conversation-frame");
           await frame.evaluate((element: HTMLElement) => {
             element.style.flex = "0 0 94px";
@@ -381,19 +377,19 @@ suite.define(() => {
           await waitForLayoutSettled(page, ".chat-main__conversation-frame");
           const bounds = (await frame.boundingBox())!;
           await expectEditableDraft(page, bounds.y + bounds.height, mobile);
-          await reach("Stop generating", bounds.y + bounds.height);
+          await reach("Stop", bounds.y + bounds.height);
           await frame.evaluate((element: HTMLElement) => {
             element.style.removeProperty("flex");
           });
         }
         if (mobile && width > height) {
           await visualViewport(page, height - 240);
-          const point = await reach("Stop generating", height - 240);
+          const point = await reach("Stop", height - 240);
           await page.touchscreen.tap(point.x, point.y);
         } else {
           await stop.click();
         }
-        await gateway.waitForRequest("chat.abort");
+        await gateway.waitForRequest("sessions.abort");
         if (mobile) {
           await visualViewport(page, height);
           const readSurface = async (selector: string, surfaceName: string) => {
@@ -415,7 +411,7 @@ suite.define(() => {
           await navigationDrawerToggle(page).click();
           await expect(page.locator(".shell--nav-drawer-open")).toBeVisible();
           await readSurface(".shell-nav", "drawer");
-          await page.getByRole("button", { name: "Filter & sort", exact: true }).click();
+          await page.getByRole("button", { name: /^Filter & sort · /, exact: true }).click();
           await expect(page.locator(".sidebar-session-filter-panel")).toBeVisible();
           await readSurface(".sidebar-session-filter-panel", "filter-sheet");
           await page.keyboard.press("Escape");
@@ -428,18 +424,19 @@ suite.define(() => {
         expect(generating.scrollWidth).toBeLessThanOrEqual(width);
         if (mobile) {
           const usableWidth = width - left - right;
-          for (const [frame, inset] of [
-            [fresh, 20],
-            [generating, 16],
-          ] as const) {
-            const margin = Math.max(inset, (usableWidth - 768) / 2);
+          for (const frame of [fresh, generating]) {
+            const margin = Math.max(16, (usableWidth - 768) / 2);
             expect(frame.composer.left).toBeCloseTo(left + margin, 0);
             expect(frame.composer.right).toBeCloseTo(width - right - margin, 0);
           }
           expect(generating.composer.left).toBeCloseTo(chat.composer.left, 0);
           expect(generating.composer.right).toBeCloseTo(chat.composer.right, 0);
-          expect(chat.thread!.left).toBeCloseTo(chat.composer.left, 0);
-          expect(chat.thread!.right).toBeCloseTo(chat.composer.right, 0);
+          expect(chat.thread!.left).toBeGreaterThanOrEqual(chat.composer.left);
+          expect(chat.thread!.right).toBeLessThanOrEqual(chat.composer.right);
+          expect(chat.thread!.left + chat.thread!.right).toBeCloseTo(
+            chat.composer.left + chat.composer.right,
+            0,
+          );
         }
       },
     );

@@ -27,10 +27,8 @@ vi.mock("../plugins/provider-discovery.js", async (importOriginal) => ({
   resolveRuntimePluginDiscoveryProviders: discoverProviders,
 }));
 
-import {
-  ensureOpenClawModelsJson as ensureModels,
-  planOpenClawModelsJsonSource as planSource,
-} from "./models-config.js";
+import { planOpenClawModelsJsonSourceWithInput as planSource } from "./models-config.core.js";
+import { ensureOpenClawModelsJson as ensureModels } from "./models-config.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
@@ -110,31 +108,26 @@ it("preserves manual catalog bytes when the existing file cannot be read", async
   });
   const createStore = privateFileStoreRuntime.privateFileStore;
   let faultTriggered = false;
-  const storeSpy = vi
-    .spyOn(privateFileStoreRuntime, "privateFileStore")
-    .mockImplementation((rootDir) => {
-      const store = createStore(rootDir);
-      if (rootDir !== agentDir) {
-        return store;
-      }
-      return {
-        ...store,
-        readTextIfExists: async (relativePath, options) => {
-          if (relativePath === "models.json" && !faultTriggered) {
-            faultTriggered = true;
-            throw readError;
-          }
-          return store.readTextIfExists(relativePath, options);
-        },
-      };
-    });
-  try {
-    await expect(ensureConfigured()).rejects.toBe(readError);
-    expect(faultTriggered).toBe(true);
-    expect(await fs.readFile(rootPath)).toEqual(originalBytes);
-  } finally {
-    storeSpy.mockRestore();
-  }
+  using _ = vi.spyOn(privateFileStoreRuntime, "privateFileStore").mockImplementation((rootDir) => {
+    const store = createStore(rootDir);
+    if (rootDir !== agentDir) {
+      return store;
+    }
+    return {
+      ...store,
+      readTextIfExists: async (relativePath, options) => {
+        if (relativePath === "models.json" && !faultTriggered) {
+          faultTriggered = true;
+          throw readError;
+        }
+        return store.readTextIfExists(relativePath, options);
+      },
+    };
+  });
+
+  await expect(ensureConfigured()).rejects.toBe(readError);
+  expect(faultTriggered).toBe(true);
+  expect(await fs.readFile(rootPath)).toEqual(originalBytes);
 });
 
 it("keeps manual, implicit, and generated ids literal across replanning", async () => {
@@ -165,7 +158,6 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
   });
 
   for (let pass = 0; pass < 3; pass++) {
-    // Each pass starts from the prior planned generation, installed only by this fixture.
     await fs.writeFile(rootPath, rootContents);
     await replacePersistedPluginModelCatalogs({
       agentDir,
@@ -200,7 +192,6 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
 });
 
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {
-  // Unowned hook aliases must stay with their producing plugin, never the root catalog.
   discoverProviders.mockResolvedValue([discovery(native, ["fixture-alias"])]);
 
   const planned = await planSource({}, agentDir, context());
@@ -330,4 +321,31 @@ it("preserves an eligible shared-hook output without aliases", async () => {
   const discovered = await resolveImplicitProviders({ ...params, preparedStaticProviderCatalog });
   expect(discovered?.alternate?.models.map(({ id }) => id)).toEqual(["native-model"]);
   expect(discovered?.fixture).toBeUndefined();
+});
+
+it("keeps a recovered CLI backend catalog with its plugin when discovery skips it", async () => {
+  metadata = createPluginMetadataSnapshotFixture({
+    plugins: [{ ...catalogOwner, cliBackends: ["fixture-cli"] }],
+  });
+  await replacePersistedPluginModelCatalogs({
+    agentDir,
+    pluginCatalogWrites: {
+      "plugins/catalog-owner/catalog.json": JSON.stringify({
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: { "fixture-cli": native },
+      }),
+    },
+  });
+
+  const planned = await planSource(
+    { models: { providers: { configured: native } } },
+    agentDir,
+    context(),
+  );
+
+  assert(planned.modelsJsonContents, "The plan must write a root catalog");
+  expect(Object.keys(JSON.parse(planned.modelsJsonContents).providers)).toEqual(["configured"]);
+  const generated = planned.pluginCatalogs.find(({ pluginId }) => pluginId === "catalog-owner");
+  assert(generated, "The plan must keep the plugin catalog");
+  expect(Object.keys(JSON.parse(generated.contents).providers)).toContain("fixture-cli");
 });

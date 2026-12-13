@@ -1,4 +1,3 @@
-// Loads documented plugin public surfaces while preserving lazy boundaries.
 import {
   MissingPublicSurfaceError,
   loadFacadeModuleAtLocationSync,
@@ -13,7 +12,7 @@ import {
 } from "./plugin-module-loader-cache.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import {
-  resolvePluginRootPublicSurfacePath,
+  resolvePluginRootPublicSurfaceLocation,
   resolveRetainedDoctorPath,
 } from "./public-surface-runtime.js";
 
@@ -23,7 +22,6 @@ export function loadValidatedPublicSurfaceModule(params: {
   surfaceLabel: string;
   origin: PluginOrigin;
   pluginId?: string;
-  /** The caller already owns this immutable module generation, independently of runtime registries. */
   capturedSource?: true;
 }): object {
   const boundary = {
@@ -77,28 +75,25 @@ export function loadPluginPublicArtifactModuleSync<T extends object>(params: {
   artifactBasename: string;
   origin?: "bundled" | "global";
 }): T {
-  const modulePath = resolvePluginRootPublicSurfacePath(params);
-  if (!modulePath) {
+  const location = resolvePluginRootPublicSurfaceLocation(params);
+  if (!location) {
     throw new MissingPublicSurfaceError(
       `Unable to resolve plugin public surface ${params.pluginRoot}/${params.artifactBasename}`,
     );
   }
   return loadValidatedPublicSurfaceModule({
-    modulePath,
-    boundaryRoot: params.pluginRoot,
+    ...location,
     surfaceLabel: `plugin public surface ${params.artifactBasename}`,
     origin: params.origin ?? "global",
   }) as T;
 }
 
-/** Loads the first resolvable bundled public artifact from an ordered candidate list. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic public artifact loaders use caller-supplied module surface types.
 export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extends object>(params: {
   dirName: string;
   artifactCandidates: readonly string[];
   env?: NodeJS.ProcessEnv;
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
-  /** Admission pins host-retained checks to the staged candidate, independently of runtime selection. */
   retainedAt?: string;
 }): T | null {
   for (const artifactBasename of params.artifactCandidates) {
@@ -113,16 +108,16 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
         ? { modulePath, boundaryRoot: params.retainedAt, origin: "bundled" }
         : null;
     } else if (params.owner) {
-      const modulePath = resolvePluginRootPublicSurfacePath({
+      const resolved = resolvePluginRootPublicSurfaceLocation({
         pluginRoot: params.owner.rootDir,
         pluginId: params.owner.id,
         entrySource: params.owner.source,
         artifactBasename,
+        origin: params.owner.origin,
       });
-      location = modulePath
+      location = resolved
         ? {
-            modulePath,
-            boundaryRoot: params.owner.rootDir,
+            ...resolved,
             pluginId: params.owner.id,
             origin: params.owner.origin,
           }

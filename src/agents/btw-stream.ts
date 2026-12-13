@@ -1,26 +1,37 @@
-import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  buildReplyUsageState,
+  recordReplyUsageState,
+} from "../auto-reply/reply/reply-usage-state.js";
+import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import type { AssistantMessageEvent, Message, Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getAgentScopedMediaLocalRoots } from "../media/local-roots.js";
+import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
+import {
+  buildAgentHookContextChannelFields,
+  buildAgentHookContextIdentityFields,
+} from "../plugins/hook-agent-context.js";
+import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
+import { assertOperatorModelAllowed } from "./admitted-run-context.js";
 import { buildBtwQuestionPrompt, buildBtwSystemPrompt } from "./btw-prompts.js";
 import type { RunBtwSideQuestionParams } from "./btw-runtime.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { EmbeddedBlockChunker } from "./embedded-agent-block-chunker.js";
-import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
-import { materializeProviderContext } from "./embedded-agent-runner/run/images.js";
-import { wrapStreamFnWithMessageTransform } from "./embedded-agent-runner/run/message-transform-stream-wrapper.js";
-import { prepareEmbeddedSessionForkContext } from "./embedded-agent-runner/session-fork-context.js";
-import { runEmbeddedSessionFork } from "./embedded-agent-runner/session-fork.js";
+import { wrapStreamFnWithModelRequestGate } from "./embedded-agent-runner/model-request-hook.js";
+import { wrapStreamFnSanitizeMalformedToolCalls } from "./embedded-agent-runner/run/attempt-tool-call-replay-sanitization.js";
 import { resolveEmbeddedAgentStream } from "./embedded-agent-runner/stream-resolution.js";
-import { mapThinkingLevelForProvider, mapThinkingLevel } from "./embedded-agent-runner/utils.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { registerProviderStreamForModel } from "./provider-stream.js";
 import { getModelRegistryRuntime } from "./sessions/model-registry-runtime.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
 import { sanitizeImageBlocks } from "./tool-images.js";
-import { normalizeUsage, type NormalizedUsage } from "./usage.js";
+import { resolveTranscriptPolicy } from "./transcript-policy.js";
+import {
+  hasBillableUsage,
+  normalizeUsage,
+  toDiagnosticUsage,
+  type NormalizedUsage,
+} from "./usage.js";
 
 const log = createSubsystemLogger("agents/btw");
 
@@ -35,7 +46,56 @@ type SideQuestionStreamInput = {
   workspaceDir: string;
 };
 
-function resolveSideQuestionStream(input: SideQuestionStreamInput) {
+export async function recordBtwUsage(
+  input: Pick<SideQuestionStreamInput, "params" | "runtimeModel" | "sessionId"> & {
+    agentId: string;
+  },
+  usage?: NormalizedUsage,
+): Promise<void> {
+  const { params, runtimeModel, sessionId, agentId } = input;
+  params.onUsage?.(usage);
+  if (params.onUsage) {
+    return;
+  }
+  if (!hasBillableUsage(usage)) {
+    return;
+  }
+  const usageState = buildReplyUsageState({
+    config: params.cfg,
+    turnUsd: await estimateAggregateUsageCostAsync({
+      usage,
+      prepareCost: () =>
+        resolveModelCostConfig({
+          provider: runtimeModel.provider,
+          model: runtimeModel.id,
+          config: params.cfg,
+          agentDir: params.agentDir,
+        }),
+    }),
+    agentId,
+    sessionId,
+    provider: runtimeModel.provider,
+    model: runtimeModel.id,
+    chatType: params.chatType,
+    usage,
+  });
+  recordReplyUsageState(params.opts?.runId, usageState);
+  if (isDiagnosticsEnabled(params.cfg)) {
+    emitTrustedDiagnosticEvent({
+      type: "model.usage",
+      sessionKey: params.sessionKey,
+      sessionId,
+      channel: params.messageChannel,
+      agentId,
+      provider: runtimeModel.provider,
+      model: runtimeModel.id,
+      usage: toDiagnosticUsage(usage),
+      costUsd: usageState.turnUsd,
+    });
+  }
+}
+
+async function resolveSideQuestionStream(input: SideQuestionStreamInput & { agentId?: string }) {
   const {
     params,
     modelRegistry,
@@ -48,21 +108,17 @@ function resolveSideQuestionStream(input: SideQuestionStreamInput) {
   } = input;
   const modelRegistryRuntime = getModelRegistryRuntime(modelRegistry);
 
-  // Use the provider's own stream fn so providers like Ollama (which build
-  // `/api/chat` or `/v1/chat/completions` paths based on api mode) construct
-  // URLs correctly. Without this, streamSimple hits the provider's baseUrl
-  // directly and 404s on endpoints like Ollama Cloud (#68336).
   const providerStreamFn = registerProviderStreamForModel({
     model: runtimeModel,
     cfg: params.cfg,
     agentDir: params.agentDir,
     workspaceDir,
     env: process.env,
-    wrapProviderStream: params.toolCalls !== "deny",
+    wrapProviderStream: true,
     auth,
     apiRegistry: modelRegistryRuntime.apiRegistry,
   });
-  const { streamFn } = resolveEmbeddedAgentStream({
+  const resolved = resolveEmbeddedAgentStream({
     llmRuntime: modelRegistryRuntime.llmRuntime,
     currentStreamFn: modelRegistryRuntime.llmRuntime.streamSimple,
     providerStreamFn,
@@ -72,94 +128,21 @@ function resolveSideQuestionStream(input: SideQuestionStreamInput) {
     resolvedApiKey: apiKey,
     authProfileId: resolvedAuthProfileId,
   });
-
-  if (params.toolCalls !== "deny") {
-    return streamFn;
-  }
-  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
-  const agent = {
-    streamFn: wrapStreamFnWithMessageTransform(
-      streamFn,
-      (messages) => messages,
-      ({ context, signal }) =>
-        materializeProviderContext({
-          context,
-          signal,
-          workspaceDir,
-          agentWorkspaceDir: workspaceDir,
-          workspaceOnly,
-          localRoots: workspaceOnly
-            ? undefined
-            : getAgentScopedMediaLocalRoots(params.cfg, params.agentId),
-        }),
-    ),
-  };
-  const thinkingLevel = mapThinkingLevelForProvider(params.resolvedThinkLevel, runtimeModel);
-  applyExtraParamsToAgent(
-    agent,
-    params.cfg,
-    runtimeModel.provider,
-    runtimeModel.id,
-    undefined,
-    thinkingLevel,
-    params.agentId,
-    workspaceDir,
-    runtimeModel,
-    params.agentDir,
-    undefined,
-    { auth },
-  );
-  const preparedStream = agent.streamFn;
-  return (
-    model: Model,
-    context: Parameters<typeof streamFn>[1],
-    options: Parameters<typeof streamFn>[2],
-  ) => preparedStream(model, context, { reasoning: mapThinkingLevel(thinkingLevel), ...options });
-}
-
-export async function runBtwSessionFork(
-  input: SideQuestionStreamInput & {
-    sessionFile: string;
-    assertCurrent: () => void;
-  },
-): Promise<string> {
-  const { params, runtimeModel, apiKey, sessionId, workspaceDir, assertCurrent } = input;
-  const delivery = params.sessionEntry.delivery;
-  const externalDelivery = delivery?.kind === "external" ? delivery : undefined;
-  const context = await prepareEmbeddedSessionForkContext({
-    target: {
-      agentId: params.agentId,
-      sessionId,
+  return wrapStreamFnWithModelRequestGate(
+    resolved.streamFn,
+    {
+      runId: params.authorityRunId,
+      agentId: input.agentId ?? params.agentId,
       sessionKey: params.sessionKey,
-      storePath: params.storePath,
+      sessionId,
+      workspaceDir,
+      modelProviderId: runtimeModel.provider,
+      modelId: runtimeModel.id,
+      ...buildAgentHookContextChannelFields(params),
+      ...buildAgentHookContextIdentityFields(params),
     },
-    sessionFile: input.sessionFile,
-    model: runtimeModel,
-    directApiKey: Boolean(apiKey) && !isAnthropicOAuthApiKey(apiKey),
-    config: params.cfg,
-    workspaceDir,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
-    chatType: params.chatType ?? params.sessionEntry.chatType,
-    accountId: params.agentAccountId ?? externalDelivery?.route.accountId,
-    peerId: externalDelivery?.origin.nativeDirectUserId,
-    signal: params.opts?.abortSignal,
-    assertCurrent,
-  });
-  assertCurrent();
-  return runEmbeddedSessionFork({
-    context,
-    streamFn: resolveSideQuestionStream(input),
-    question: params.question,
-    model: runtimeModel,
-    apiKey,
-    signal: params.opts?.abortSignal,
-    assertCurrent,
-    onUsage: params.onUsage,
-  });
+    "side_question",
+  );
 }
 
 export async function runLightweightBtwStream(
@@ -167,12 +150,23 @@ export async function runLightweightBtwStream(
     imageLimits: ImageSanitizationLimits;
     messages: Message[];
     inFlightPrompt?: string;
-    recordBtwUsage: (model: Model, usage?: NormalizedUsage) => void;
+    agentId: string;
   },
 ): Promise<ReplyPayload | undefined> {
-  const { params, runtimeModel, apiKey, imageLimits, messages, inFlightPrompt, recordBtwUsage } =
-    input;
-  const streamFn = resolveSideQuestionStream(input);
+  const { params, runtimeModel, apiKey, imageLimits, messages, inFlightPrompt } = input;
+  const streamFn = wrapStreamFnSanitizeMalformedToolCalls(
+    await resolveSideQuestionStream(input),
+    undefined,
+    resolveTranscriptPolicy({
+      provider: runtimeModel.provider,
+      modelId: runtimeModel.id,
+      modelApi: runtimeModel.api,
+      model: runtimeModel,
+      config: params.cfg,
+      workspaceDir: input.workspaceDir,
+    }),
+    runtimeModel.provider,
+  );
 
   const chunker =
     params.opts?.onBlockReply && params.blockReplyChunking
@@ -228,14 +222,10 @@ export async function runLightweightBtwStream(
     },
     {
       apiKey,
-      // BTW is intentionally a lightweight side question path. Keep provider
-      // reasoning off so we reliably receive answer text instead of thinking-only output.
       reasoning: undefined,
       signal: params.opts?.abortSignal,
     },
     (payloadObj) => {
-      // BTW is intentionally tool-less. Some OpenAI-compatible providers reject
-      // the empty tools arrays injected for generic tool-history replay.
       if (Array.isArray(payloadObj.tools) && payloadObj.tools.length === 0) {
         delete payloadObj.tools;
       }
@@ -288,8 +278,6 @@ export async function runLightweightBtwStream(
       chunker.drain({ force: true, emit: emitBlockChunk });
     }
   } finally {
-    // A stream or hook failure must not release the turn's resources while an
-    // already-started block callback is still using them.
     await blockEmitChain;
   }
   if (finalEvent?.type === "error") {
@@ -307,9 +295,14 @@ export async function runLightweightBtwStream(
     throw new Error("No BTW response generated.");
   }
 
-  recordBtwUsage(runtimeModel, normalizeUsage(finalMessage?.usage));
+  await recordBtwUsage(input, normalizeUsage(finalMessage?.usage));
+  params.assertCurrent?.();
+  params.opts?.abortSignal?.throwIfAborted();
+  assertOperatorModelAllowed(params.operatorAuthority, {
+    provider: runtimeModel.provider,
+    model: runtimeModel.id,
+  });
 
-  // Preserve the complete answer when streaming could not deliver every block.
   if (emittedBlocks > 0 && !blockEmitFailed) {
     return undefined;
   }

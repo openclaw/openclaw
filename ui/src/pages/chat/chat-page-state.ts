@@ -59,7 +59,6 @@ export function createChatPageState(
   props: ChatPageProps,
   application: ApplicationContext,
 ) {
-  // Commands and boot read the native owner; render passes tracked input values below.
   const context = () => host.context ?? application;
   const presentationSources = createMemo(() => {
     const source = props.context ?? application;
@@ -79,7 +78,6 @@ export function createChatPageState(
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
   const mediaQuery = window.matchMedia("(max-width: 1099px)");
   const mobileNavMediaQuery = window.matchMedia(mobileNavLayoutMediaQuery());
-  // Commands read the synchronous values; each field publishes only its own changes.
   const state: {
     splitLayout: ChatSplitLayout | undefined;
     narrow: boolean;
@@ -121,11 +119,10 @@ export function createChatPageState(
   });
   const retention = projectOwner(retainedSessions, (owner) => owner);
   const sessionDrop = createChatPageDropIndicator(host, {
+    basePath: () => context().basePath,
     sessionSplitAvailable,
-    narrow: () => state.narrow,
     applySessionDrop,
   });
-  // Prefetch lives with the page and reads replacement contexts through the accessor.
   const prefetch = createSessionPrefetch(host, messageCache, snapshotStore, context);
 
   function conversationPresented(presented = host.presented): boolean {
@@ -160,8 +157,6 @@ export function createChatPageState(
   }
 
   function routeLayout(): ChatSplitLayout {
-    // Admission reveals the new chat before the post-render route binding saves
-    // its split position; never reveal the previous active transcript in between.
     return state.splitLayout && props.data?.creation?.admitted && props.data !== processedRouteData
       ? setPaneSession(state.splitLayout, state.splitLayout.activePaneId, paneData().sessionKey)
       : (state.splitLayout ?? classicLayout());
@@ -169,7 +164,6 @@ export function createChatPageState(
 
   function updated(presentationChanged: boolean, renderedSnapshot: ChatPageSnapshot | null) {
     prefetch();
-    // Cancelling retained previews republishes pane state; suspend only on a hiding edge.
     if (wasConversationPresented && !conversationPresented()) {
       retainedSessions.suspend();
       sessionDrop.clear();
@@ -196,15 +190,18 @@ export function createChatPageState(
     );
     const routeChanged = props.data !== processedRouteData;
     if (data && (routeChanged || presentationChanged)) {
-      // Hidden native windows defer routing work; showing must consume the latest data.
       processedRouteData = props.data;
       routeHref = window.location.href;
       if (
         data?.canonicalLocation &&
         stillOwnsCanonicalLocation(data.canonicalLocationSource, state.consumedDraftData === data)
       ) {
-        // Move a route matched under the wrong namespace to its resolved board face.
-        context().replace(data.face ?? "chat", data.canonicalLocation);
+        context().replace(
+          data.face ?? "chat",
+          state.consumedDraftData === data
+            ? locationWithoutDraft(data.canonicalLocation)
+            : data.canonicalLocation,
+        );
         return;
       }
       void data?.canonicalLocationReady?.then((location) => {
@@ -215,11 +212,9 @@ export function createChatPageState(
           paneData() === data &&
           stillOwnsCanonicalLocation(data.canonicalLocationSource, state.consumedDraftData === data)
         ) {
-          // A lazy canonicalization must never replace a newer route.
-          context().replace(
-            data.face ?? "chat",
-            state.consumedDraftData === data ? locationWithoutDraft(location) : location,
-          );
+          const canonical =
+            state.consumedDraftData === data ? locationWithoutDraft(location) : location;
+          context().replace(data.face ?? "chat", canonical);
         }
       });
       if (routeChanged || !singleBoundPane()) {
@@ -228,12 +223,10 @@ export function createChatPageState(
       syncRouteBindings();
       retainedSessions.settleRoute();
     }
-    // A route publication can be newer than the rendered frame.
     if (data && routeHandoffRendered && renderedSnapshot?.options.pane.data === data) {
       const pane = retainedSessions.findPane(renderedSnapshot.layout.activePaneId, data.sessionKey);
       const draftRouteHref = routeHref;
       if (pane) {
-        // The page frame can commit before the pane has applied its route draft.
         void Promise.resolve(pane.updateComplete).then(() => {
           if (
             !disposed &&
@@ -264,11 +257,11 @@ export function createChatPageState(
   }
 
   const handleViewportChange = () => {
-    state.narrow = mediaQuery.matches;
-    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
-    if (mediaQuery.matches) {
+    if (!state.narrow && mediaQuery.matches) {
       sessionDrop.clear();
     }
+    state.narrow = mediaQuery.matches;
+    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
   };
 
   const handleUiCommand = (event: Event) => {
@@ -345,7 +338,6 @@ export function createChatPageState(
     if (!activePane || activePane.sessionKey === sessionKey) {
       return;
     }
-    // A refresh of the old route is not a conversation choice for an unbound pane.
     if (
       retainedSessions.unboundPaneIds.has(activePane.id) &&
       retainedSessions.wasPendingAtFocus()
@@ -419,15 +411,10 @@ export function createChatPageState(
   }
 
   function applySessionDrop(sessionKey: string, paneId: string, zone: SplitDropZone): void {
-    const trimmed = sessionKey.trim();
-    if (!trimmed) {
+    if (!state.splitLayout && zone === "center") {
+      updateRoute(sessionKey);
       return;
     }
-    if (!state.splitLayout && zone.kind === "center") {
-      updateRoute(trimmed);
-      return;
-    }
-    // A classic edge drop starts a split; both modes then use the same layout operation.
     const layout =
       state.splitLayout ?? classicLayout(ownedChatPaneRouteData(context(), props.data)?.sessionKey);
     const targetPaneId = state.splitLayout ? paneId : state.classicPaneId;
@@ -435,20 +422,19 @@ export function createChatPageState(
     if (!pane || (!state.splitLayout && !pane.sessionKey)) {
       return;
     }
-    if (zone.kind === "center" && pane.sessionKey === trimmed) {
+    if (zone === "center" && pane.sessionKey === sessionKey) {
       return;
     }
     persistLayout(
-      zone.kind === "center"
-        ? setPaneSession(setActivePane(layout, targetPaneId), targetPaneId, trimmed)
-        : insertPane(layout, targetPaneId, trimmed, zone.edge),
+      zone === "center"
+        ? setPaneSession(setActivePane(layout, targetPaneId), targetPaneId, sessionKey)
+        : insertPane(layout, targetPaneId, sessionKey, zone),
     );
-    updateRoute(trimmed, true);
+    updateRoute(sessionKey, true);
   }
 
   const handleFocusPane = (paneId: string, intent?: "review-edit") => {
     const layout = state.splitLayout;
-    // Provisional p1 is presentation, not a focus change in the saved split.
     const canFocus = !pendingCreate() && (props.presented || intent === "review-edit");
     if (!canFocus || !layout || layout.activePaneId === paneId) {
       return;
@@ -476,7 +462,6 @@ export function createChatPageState(
     if (!pane || !areUiSessionKeysEquivalent(pane.sessionKey, sourceSessionKey)) {
       return false;
     }
-    // Canonical wire spelling must not erase a bound pane's Home owner.
     if (
       isUiGlobalSessionKey(trimmed) &&
       resolveUiGlobalAliasAgentId(
@@ -521,8 +506,6 @@ export function createChatPageState(
       areUiSessionKeysEquivalent(props.data.sessionKey, sessionKey) &&
       (props.data.face ?? "chat") === face
     ) {
-      // Applying a dashboard default also announces its face. Keep the current
-      // route intent; only explicit pane focus should supersede pending navigation.
       syncRouteBindings();
       return;
     }
@@ -562,7 +545,6 @@ export function createChatPageState(
         state.classicColumnId = survivingLocation.column.id;
         state.classicPaneId = survivingPane.id;
         if (!areUiSessionKeysEquivalent(survivingPane.sessionKey, paneData()?.sessionKey ?? "")) {
-          // Keep the survivor authoritative until route data leaves the closed pane.
           next = classicLayout(survivingPane.sessionKey);
         }
       }
@@ -587,72 +569,62 @@ export function createChatPageState(
     return singlePaneLayout(state.classicColumnId, state.classicPaneId, sessionKey);
   }
 
-  function createSnapshot(
-    layout: ChatSplitLayout,
-    splitMode: boolean,
-    retainedSessionKeys: ReadonlyMap<string, readonly (string | undefined)[]>,
-  ) {
-    const onboarding = state.mounted && host.closest(".shell--onboarding") !== null;
-    return createChatPageSnapshot(layout, {
-      retainedSessions: retainedSessionKeys,
-      unboundPaneIds: pendingCreate(props.data) ? undefined : retainedSessions.unboundPaneIds,
-      pane: {
-        presented: conversationPresented(props.presented),
-        chatMessagesBySession: messageCache,
-        sessionSnapshotStore: snapshotStore,
-        consumedDraftData: state.consumedDraftData,
-        context: context(),
-        data: paneData(props.data),
-        draftFocus,
-        mergedChrome: mergeChatPageChrome(state.webNavigation, onboarding),
-        narrow: state.narrow,
-        navDrawerOpen: props.navDrawerOpen,
-        gatewayStatus: props.gatewayStatus,
-        onboarding,
-        onClosePane: splitMode ? handleClosePane : undefined,
-        onFaceChange: handlePaneFaceChange,
-        onFocusPane: handleFocusPane,
-        onOpenSplitView:
-          splitMode || state.narrow || nativeConversation ? undefined : openSplitView,
-        onPaneSessionChange: handlePaneSessionChange,
-        onSessionDeleted: retainedSessions.removeSession,
-        onSplitDown: splitMode ? handleSplitDown : undefined,
-        onSplitRight: splitMode ? handleSplitRight : undefined,
-        splitMode,
-      },
-      onResizePanes: (columnId, paneIndex, ratio) => {
-        state.splitLayout = state.splitLayout
-          ? resizePanes(state.splitLayout, columnId, paneIndex, ratio)
-          : undefined;
-      },
-      onResizeColumns: (columnIndex, ratio) => {
-        state.splitLayout = state.splitLayout
-          ? resizeColumns(state.splitLayout, columnIndex, ratio)
-          : undefined;
-      },
-      onResizeEnd: () => persistLayout(state.splitLayout),
-    });
-  }
-
-  // MCP teardown discovers retained native pane hosts across their component boundary.
   function render() {
-    // Pending creation hides retained chats without remounting their startup owners on admission.
     const layout = pendingCreate() ? classicLayout() : routeLayout();
     const retained = pendingCreate()
       ? retention.read().retainProvisional(panesOf(layout))
       : retention.read().retain(panesOf(layout));
     const nextPaneKeys = chatPagePaneOwnerKeys(context(), layout, retained);
-    const renderValue = () =>
-      createSnapshot(
-        layout,
-        !pendingCreate() && Boolean(state.splitLayout && !singleBoundPane()),
-        retained,
-      );
+    const renderValue = () => {
+      const snapshotLayout: ChatSplitLayout = layout;
+      const splitMode: boolean =
+        !pendingCreate() && Boolean(state.splitLayout && !singleBoundPane());
+      const retainedSessionKeys: ReadonlyMap<string, readonly (string | undefined)[]> = retained;
+      const onboarding = state.mounted && host.closest(".shell--onboarding") !== null;
+      return createChatPageSnapshot(snapshotLayout, {
+        retainedSessions: retainedSessionKeys,
+        unboundPaneIds: pendingCreate(props.data) ? undefined : retainedSessions.unboundPaneIds,
+        pane: {
+          presented: conversationPresented(props.presented),
+          chatMessagesBySession: messageCache,
+          sessionSnapshotStore: snapshotStore,
+          consumedDraftData: state.consumedDraftData,
+          context: context(),
+          data: paneData(props.data),
+          draftFocus,
+          mergedChrome: mergeChatPageChrome(state.webNavigation, onboarding),
+          narrow: state.narrow,
+          navDrawerOpen: props.navDrawerOpen,
+          gatewayStatus: props.gatewayStatus,
+          onboarding,
+          onClosePane: splitMode ? handleClosePane : undefined,
+          onFaceChange: handlePaneFaceChange,
+          onFocusPane: handleFocusPane,
+          onOpenSplitView:
+            splitMode || state.narrow || nativeConversation ? undefined : openSplitView,
+          onPaneSessionChange: handlePaneSessionChange,
+          onSessionDeleted: retainedSessions.removeSession,
+          onSplitDown: splitMode ? handleSplitDown : undefined,
+          onSplitRight: splitMode ? handleSplitRight : undefined,
+          splitMode,
+        },
+        onResizePanes: (columnId, paneIndex, ratio) => {
+          state.splitLayout = state.splitLayout
+            ? resizePanes(state.splitLayout, columnId, paneIndex, ratio)
+            : undefined;
+        },
+        onResizeColumns: (columnIndex, ratio) => {
+          state.splitLayout = state.splitLayout
+            ? resizeColumns(state.splitLayout, columnIndex, ratio)
+            : undefined;
+        },
+        onResizeEnd: () => persistLayout(state.splitLayout),
+      });
+    };
     return mcpAppUnmountGate.render(JSON.stringify([...nextPaneKeys]), renderValue, () =>
       chatPanesWithin(host).filter((pane) => !nextPaneKeys.has(pane.dataset.mcpAppOwnerKey ?? "")),
     );
   }
-  // Boot consumes the current route once; the snapshot memo tracks later prop changes.
   {
     host.toggleAttribute("data-native-conversation", nativeConversation);
     snapshotStore.connect();
@@ -680,21 +652,17 @@ export function createChatPageState(
     presentationSources().forEach((source) => source.read());
     return render();
   });
-  // Direct Solid construction precedes attachment; shell ancestry is available after settlement.
   onSettled(() => {
     state.mounted = host.isConnected;
     const stopViewport = listen(mediaQuery, "change", handleViewportChange);
-    const stopMobileNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
+    const stopNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
     handleViewportChange();
     return () => {
       stopViewport();
-      stopMobileNavigation();
+      stopNavigation();
     };
   });
-  // Compare against the last committed presentation, including superseded queued frames.
   let lastPresented = host.presented;
-  // Presence follows layout changes even while MCP teardown retains the previous DOM frame.
-  // Route focus still waits for the committed pane DOM.
   createEffect(
     () => ({
       frame: snapshot(),
@@ -704,7 +672,6 @@ export function createChatPageState(
     }),
     (next) => {
       let current = true;
-      // Pane effects must commit before route focus is consumed; only the latest frame applies.
       queueMicrotask(() => {
         if (!current || disposed) {
           return;
@@ -718,7 +685,6 @@ export function createChatPageState(
       };
     },
   );
-  // Boot resources must retire even when the page is disposed before its first settlement.
   onCleanup(() => {
     disposed = true;
     closeFocus.clear();

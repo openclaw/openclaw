@@ -3,16 +3,22 @@ import {
   assignMcpCatalogSafeServerNames,
   type McpToolCatalog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { protectCodexAppServerLiveThread } from "./client-runtime.js";
+import { hasCodexAppServerLiveThread, protectCodexAppServerLiveThread } from "./client-runtime.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
 import { projectCodexMcpServerMetadata, projectCodexMcpToolMetadata } from "./mcp-tool-metadata.js";
 import type { CodexMcpServerStatus } from "./protocol.js";
 import { sessionBindingIdentity, type CodexAppServerBindingStore } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
+
+const loadMcpAppSessionPreparation = createLazyRuntimeModule(
+  () => import("./mcp-app-session-preparation.js"),
+);
+const loadNativeMcpApp = createLazyRuntimeModule(() => import("./native-mcp-app.js"));
 
 type AgentHarnessMcpCatalogParams = Parameters<NonNullable<AgentHarness["loadMcpToolCatalog"]>>[0];
 
@@ -102,7 +108,6 @@ function buildCodexEffectiveMcpCatalog(
   };
 }
 
-/** Loads MCP inventory from the bound Codex client while retaining its lease through all pages. */
 export async function loadCodexEffectiveMcpCatalog(
   params: AgentHarnessMcpCatalogParams,
   options: { bindingStore: CodexAppServerBindingStore },
@@ -145,60 +150,76 @@ export async function loadCodexEffectiveMcpCatalog(
   }
 }
 
-/** Explicit App requests retain the thread owner, never start a second MCP client. */
 export async function acquireCodexMcpAppRuntime(
   params: Parameters<NonNullable<AgentHarness["acquireMcpAppRuntime"]>>[0],
   options: { bindingStore: CodexAppServerBindingStore; pluginConfig?: unknown },
 ) {
   const identity = sessionBindingIdentity(params);
-  let binding = await options.bindingStore.readAsync(identity);
+  const binding = await options.bindingStore.readAsync(identity);
   params.assertCurrent();
+  let thread: { threadId: string; clientId?: string } | undefined = binding;
   let retained = await retainSharedCodexAppServerClientByInstanceId(binding?.clientId);
-  if (!retained && params.prepareSession) {
-    const preparation = await params.prepareSession();
-    params.assertCurrent();
-    const { prepareCodexMcpAppSession } = await import("./mcp-app-session-preparation.js");
-    await prepareCodexMcpAppSession({
-      preparation,
-      bindingStore: options.bindingStore,
-      pluginConfig: options.pluginConfig,
-      assertCurrent: params.assertCurrent,
-    });
-    params.assertCurrent();
-    binding = await options.bindingStore.readAsync(identity);
-    params.assertCurrent();
-    retained = await retainSharedCodexAppServerClientByInstanceId(binding?.clientId);
+  const appThreads = await loadMcpAppSessionPreparation();
+  params.assertCurrent();
+  if (retained) {
+    appThreads.forgetCodexMcpAppThread(identity);
+  } else {
+    thread = appThreads.peekCodexMcpAppThread(identity);
+    retained = await retainSharedCodexAppServerClientByInstanceId(thread?.clientId);
+    if (thread && (!retained || !hasCodexAppServerLiveThread(retained.client, thread.threadId))) {
+      await retained?.release();
+      retained = undefined;
+      appThreads.forgetCodexMcpAppThread(identity, thread);
+    }
+    if (!retained && params.prepareSession) {
+      const preparation = await params.prepareSession();
+      params.assertCurrent();
+      thread = await appThreads.prepareCodexMcpAppSession({
+        preparation,
+        bindingStore: options.bindingStore,
+        pluginConfig: options.pluginConfig,
+        assertCurrent: params.assertCurrent,
+      });
+      params.assertCurrent();
+      retained = await retainSharedCodexAppServerClientByInstanceId(thread.clientId);
+    }
   }
-  if (!binding?.clientId || !retained) {
+  if (!thread?.clientId || !retained) {
+    await retained?.release();
     return undefined;
   }
   const acquired = retained;
-  const admittedBinding = binding;
+  const admitted = thread;
+  const appThread = admitted !== binding;
   try {
-    const assertBinding = () => {
-      const latest = options.bindingStore.read(identity);
-      if (
-        !latest ||
-        latest.clientId !== admittedBinding.clientId ||
-        latest.threadId !== admittedBinding.threadId
-      ) {
-        throw new Error("Native MCP session binding changed");
-      }
-    };
+    const assertOwner = appThread
+      ? () => {
+          if (!hasCodexAppServerLiveThread(acquired.client, admitted.threadId)) {
+            throw new Error("Native MCP App thread closed");
+          }
+        }
+      : () => {
+          const latest = options.bindingStore.read(identity);
+          if (
+            !latest ||
+            latest.clientId !== admitted.clientId ||
+            latest.threadId !== admitted.threadId
+          ) {
+            throw new Error("Native MCP session binding changed");
+          }
+        };
     params.assertCurrent();
-    assertBinding();
-    const { createNativeMcpRuntime } = await import("./native-mcp-app.js");
+    assertOwner();
+    const { createNativeMcpRuntime } = await loadNativeMcpApp();
     params.assertCurrent();
     const runtime = createNativeMcpRuntime({
-      client: retained.client,
-      threadId: binding.threadId,
+      client: acquired.client,
+      threadId: admitted.threadId,
       attempt: params,
       appRequester: params.appRequester,
       originCallId: "",
-      assertCurrent: assertBinding,
+      assertCurrent: assertOwner,
     });
-    // codex_apps requires a tool-origin connector binding; it cannot be adopted
-    // by a generic configured-server entrypoint.
     const allowed = new Set(params.mcpServerNames.filter((name) => name !== "codex_apps"));
     const getCatalog = runtime.getCatalog;
     let catalog: McpToolCatalog | null = null;
@@ -223,7 +244,7 @@ export async function acquireCodexMcpAppRuntime(
       return catalog;
     };
     runtime.peekCatalog = () => catalog;
-    const unprotect = protectCodexAppServerLiveThread(acquired.client, admittedBinding.threadId);
+    const unprotect = protectCodexAppServerLiveThread(acquired.client, admitted.threadId);
     let cleanup: Promise<unknown> | undefined;
     runtime.joinCleanup = async () => {
       await cleanup;
@@ -237,7 +258,7 @@ export async function acquireCodexMcpAppRuntime(
       },
     };
   } catch (error) {
-    await retained.release();
+    await acquired.release();
     throw error;
   }
 }

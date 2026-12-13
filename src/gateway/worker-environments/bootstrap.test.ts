@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
 import type { WorkerSshEndpoint } from "../../plugins/types.js";
@@ -139,7 +139,6 @@ function runBootstrapScript(
   options: Parameters<WorkerBootstrapCommandRunner>[1],
   baseEnv: typeof options.baseEnv = {},
 ) {
-  // Execute the exact shell command sent to SSH, with only the remote environment substituted.
   return runCommandWithTimeout(["sh", "-c", argv.at(-1)!], {
     ...options,
     baseEnv: { ...options.baseEnv, HOME: remoteHome, ...baseEnv },
@@ -380,7 +379,7 @@ describe("bootstrapWorker", () => {
     [
       45,
       "OPENCLAW_WORKER_NODE_UNSUPPORTED: v24.14.1\n",
-      "Node 24.22.1+ or 26.12.1+ with WAL-reset-safe SQLite",
+      "Node >=24.16.0 <25, or >=26.1.0 with WAL-reset-safe SQLite",
     ],
   ] as const)(
     "reports provider setup guidance for Node.js failure %s",
@@ -531,7 +530,6 @@ describe("bootstrapWorker", () => {
         await fs.writeFile(path.join(staleStaging, "partial"), "abandoned install");
         const staleLock = path.join(bootstrapRoot, ".locks", artifact.bundleHash);
         await fs.mkdir(path.dirname(staleLock), { recursive: true });
-        // A reused live PID must not keep a crashed install locked forever.
         await fs.symlink(`${process.pid}:1`, staleLock);
         let remoteTarball = "";
         let transfers = 0;

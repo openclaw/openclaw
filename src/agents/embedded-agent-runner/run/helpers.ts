@@ -1,5 +1,5 @@
 import { generateSecureToken } from "../../../infra/secure-random.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { extractAssistantVisibleText } from "../../embedded-agent-utils.js";
 import {
@@ -30,7 +30,6 @@ export const RUNTIME_AUTH_REFRESH_MIN_DELAY_MS = 5 * 1000;
 const ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL = "ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL";
 const ANTHROPIC_MAGIC_STRING_REPLACEMENT = "[redacted]";
 
-/** Anthropic's transport interprets this marker even for native-owned attempts. */
 export function resolveEmbeddedAttemptBasePrompt(params: {
   provider: string;
   prompt: string;
@@ -38,7 +37,6 @@ export function resolveEmbeddedAttemptBasePrompt(params: {
   if (params.provider !== "anthropic") {
     return params.prompt;
   }
-  // Naming the refusal trigger in its replacement can itself prompt a refusal.
   return params.prompt.replaceAll(
     ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL,
     ANTHROPIC_MAGIC_STRING_REPLACEMENT,
@@ -54,7 +52,6 @@ const RUN_RETRY_ITERATIONS_PER_PROFILE = 8;
 const MIN_RUN_RETRY_ITERATIONS = 32;
 const MAX_RUN_RETRY_ITERATIONS = 160;
 
-// Defensive guard for the outer run loop across all retry branches.
 export function resolveMaxRunRetryIterations(profileCandidateCount: number): number {
   const scaled =
     BASE_RUN_RETRY_ITERATIONS +
@@ -133,7 +130,6 @@ export function buildUsageAgentMetaFields(params: {
   };
 }
 
-/** Error returns retain usage so the session does not keep an older context total. */
 export function buildErrorAgentMeta(params: {
   sessionId: string;
   sessionFile?: string;
@@ -169,7 +165,7 @@ export function buildErrorAgentMeta(params: {
 }
 
 export function resolveFinalAssistantVisibleText(
-  lastAssistant: AssistantMessage | undefined,
+  lastAssistant: AssistantHistoryMessage | undefined,
 ): string | undefined {
   if (!lastAssistant) {
     return undefined;
@@ -178,13 +174,8 @@ export function resolveFinalAssistantVisibleText(
   return visibleText || undefined;
 }
 
-/**
- * Raw text of the model's final message for diagnostic capture. A message that
- * ended in a tool call is not final: the turn continued past it, so its text is
- * narration even when a later message never completed.
- */
 export function resolveFinalMessageRawText(
-  lastAssistant: AssistantMessage | undefined,
+  lastAssistant: AssistantHistoryMessage | undefined,
 ): string | undefined {
   if (
     !lastAssistant ||
@@ -197,7 +188,7 @@ export function resolveFinalMessageRawText(
 }
 
 export function resolveFinalAssistantRawText(
-  lastAssistant: AssistantMessage | undefined,
+  lastAssistant: AssistantHistoryMessage | undefined,
 ): string | undefined {
   return lastAssistant ? resolveRawAssistantAnswerText(lastAssistant) || undefined : undefined;
 }

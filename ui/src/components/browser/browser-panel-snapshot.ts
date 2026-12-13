@@ -2,6 +2,7 @@ import {
   captureBrowserScreenshot,
   fetchBrowserScreenshotDataUrl,
   isBrowserEvaluateDisabledError,
+  isBrowserCapabilityUnsupportedError,
   isBrowserNavigationBlockedError,
   listBrowserTabs,
   readBrowserPageMetrics,
@@ -18,13 +19,30 @@ import type { BrowserPanelPendingInput } from "./browser-panel-pending-input.ts"
 import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
 import type { BrowserPanelStream } from "./browser-panel-stream.ts";
 import { loadBrowserPanelImage, type BrowserPanelView } from "./browser-panel-surface.ts";
+import { sessionBrowserTabList } from "./browser-session-tab-list.ts";
 
 const ACTION_REFRESH_DELAY_MS = 350;
 
 interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
-  "running" | "canAutoResizeViewport" | "tabs" | "view" | "loading" | "evaluateUnavailable"
+  | "running"
+  | "canAutoResizeViewport"
+  | "tabs"
+  | "view"
+  | "loading"
+  | "evaluateUnavailable"
+  | "screenshotUnavailable"
+  | "selectMenu"
 > {
-  readonly host: Pick<BrowserPanelHost, "resourceBasePath" | "authToken" | "fixedTab">;
+  readonly host: Pick<
+    BrowserPanelHost,
+    | "resourceBasePath"
+    | "authToken"
+    | "fixedTab"
+    | "dashboardTarget"
+    | "sessionKey"
+    | "sessionTabs"
+    | "client"
+  >;
   readonly native: Pick<BrowserPanelNative, "activeTab" | "mergeRemoteTabs">;
   readonly stream: Pick<
     BrowserPanelStream,
@@ -52,7 +70,6 @@ interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
   reportError(error: unknown): void;
 }
 
-/** Coordinates remote tab snapshots and their owned page images and input metrics. */
 export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost) {
   function scheduleRefresh(epoch: number, current: () => boolean): void {
     controller.pendingInput.scheduleRefresh(
@@ -66,9 +83,22 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
     );
   }
 
+  let initialList = true;
   async function listTabs(client: BrowserRequestClient) {
-    const snapshot = await listBrowserTabs(client);
-    const fixed = controller.host.fixedTab;
+    const host = controller.host;
+    const prepared =
+      initialList && host.client && !host.fixedTab && !host.dashboardTarget
+        ? sessionBrowserTabList(
+            "take",
+            host.client,
+            host.sessionKey,
+            controller.operations.route,
+            host.sessionTabs ?? [],
+          )
+        : undefined;
+    initialList = false;
+    const snapshot = await listBrowserTabs(client, prepared);
+    const fixed = host.fixedTab;
     if (!fixed) {
       return snapshot;
     }
@@ -109,8 +139,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       }
       return "rejected";
     } catch {
-      // Best-effort tab reconciliation must not let an older failure settle
-      // loading or advance a document owned by a newer operation.
       return current() && invocation.isCurrent() ? "failed" : "rejected";
     }
   }
@@ -127,6 +155,10 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       return;
     }
     if (controller.clearUnavailableView() || controller.stream.ownsView(targetId)) {
+      return;
+    }
+    if (controller.screenshotUnavailable) {
+      controller.syncUrlDraft(controller.tabs.find((tab) => tab.id === targetId)?.url ?? "");
       return;
     }
     const current = controller.operations.beginCapture(
@@ -157,11 +189,13 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       captureRevision = stream.frameRevision;
       const route = controller.operations.route;
       const host = controller.host;
-      const shot = await captureBrowserScreenshot(client, targetId);
+      const shot = await captureBrowserScreenshot(client, targetId, controller.selectMenu?.id);
       if (!captureCurrent()) {
         return;
       }
-      // Media transfer and page geometry are independent once the screenshot exists.
+      if (shot.closedSelectMenuId && shot.closedSelectMenuId === controller.selectMenu?.id) {
+        controller.selectMenu.dismiss();
+      }
       const [dataUrl, observedMetrics] = await Promise.all([
         fetchBrowserScreenshotDataUrl({
           resourceBasePath: host.resourceBasePath,
@@ -183,7 +217,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       if (!captureCurrent()) {
         return;
       }
-      // A navigation between screenshot and evaluation changes the coordinate document.
       const metrics =
         shot.url && observedMetrics?.url && shot.url !== observedMetrics.url
           ? null
@@ -196,8 +229,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
         metrics,
         ...(route ? { browserTab: { ...route, targetId } } : {}),
       };
-      // Tab snapshots can lag history and in-page navigation. Keep the stable
-      // identity aligned with the document this capture owns.
       controller.setState(
         "tabs",
         controller.operations.capturedTabs(controller.tabs, targetId, metrics, view.url),
@@ -209,9 +240,10 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       }
     } catch (error) {
       if (captureCurrent()) {
-        // A capture denial describes the selected tab; a denied navigation
-        // describes the destination and must keep the valid source screenshot.
-        if (isBrowserNavigationBlockedError(error)) {
+        if (isBrowserCapabilityUnsupportedError(error)) {
+          controller.setState("screenshotUnavailable", true);
+          controller.syncUrlDraft(controller.tabs.find((tab) => tab.id === targetId)?.url ?? "");
+        } else if (isBrowserNavigationBlockedError(error)) {
           controller.setState(
             "tabs",
             controller.tabs.map((tab) =>
@@ -237,7 +269,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
   return { scheduleRefresh, listTabs, refreshTabs, capture };
 }
 
-/** A stale gateway must not disable evaluation on the replacement browser. */
 async function readBrowserPanelOwnedMetrics(
   client: BrowserRequestClient,
   targetId: string,

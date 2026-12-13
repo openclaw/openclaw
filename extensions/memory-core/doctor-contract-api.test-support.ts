@@ -26,7 +26,6 @@ type AuthoredMemorySearch = NonNullable<AuthoredMemory["search"]>;
 type RawLegacyMemorySearch = Omit<AuthoredMemorySearch, "store"> & {
   store?: NonNullable<AuthoredMemorySearch["store"]> & { path?: string };
 };
-/** Pre-Doctor memory-core config: retired roster rows, default markers, and legacy memory-search keys. */
 export type RawLegacyDoctorConfig = Omit<OpenClawConfig, "agents" | "memory"> & {
   agents?: Omit<AuthoredAgents, "entries"> & {
     entries?: Record<string, AuthoredEntry & { default?: boolean }>;
@@ -38,22 +37,18 @@ export type RawLegacyDoctorConfig = Omit<OpenClawConfig, "agents" | "memory"> & 
 
 export function createDoctorContext(env: NodeJS.ProcessEnv): PluginDoctorStateMigrationContext {
   return {
-    getPluginStateCapacity() {
-      return getPluginStateCapacityForTests("memory-core", env);
-    },
-    importPluginStateEntries(options, entries) {
+    getPluginStateCapacity: () => getPluginStateCapacityForTests("memory-core", env),
+    importPluginStateEntries: (options, entries) =>
       importPluginStateEntriesForDoctorForTests(
         "memory-core",
         { ...options, env: options.env ?? env },
         entries,
-      );
-    },
-    openPluginStateKeyedStore<T>(options: OpenKeyedStoreOptions) {
-      return createPluginStateKeyedStoreForTests<T>("memory-core", {
+      ),
+    openPluginStateKeyedStore: <T>(options: OpenKeyedStoreOptions) =>
+      createPluginStateKeyedStoreForTests<T>("memory-core", {
         ...options,
         env: options.env ?? env,
-      });
-    },
+      }),
   };
 }
 

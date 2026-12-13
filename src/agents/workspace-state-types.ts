@@ -5,6 +5,7 @@ export const WORKSPACE_SETUP_STATE_VERSION = 1 as const;
 export type WorkspaceSetupState = {
   version: typeof WORKSPACE_SETUP_STATE_VERSION;
   bootstrapSeededAt?: string;
+  bootstrapDeferred?: boolean;
   setupCompletedAt?: string;
 };
 

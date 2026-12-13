@@ -37,7 +37,9 @@ const service = vi.hoisted(() => ({
   restart: vi.fn<() => Promise<{ outcome: "completed" | "scheduled" }>>(),
 }));
 const select = vi.hoisted(() =>
-  vi.fn<(options: { message: string }) => Promise<string | symbol>>(async () => "node"),
+  vi.fn<(options: { options: Array<{ value: unknown }> }) => Promise<string | symbol>>(
+    async () => "node",
+  ),
 );
 
 vi.mock("../cli/progress.js", () => ({
@@ -152,13 +154,13 @@ it("rejects picked Node on a Bun-only host before replacing the service", async 
     typeof import("./daemon-install-helpers.js")
   >("./daemon-install-helpers.js");
   const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
-  Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.3" });
+  Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.4" });
   const discoverNode = vi
     .spyOn(runtimePaths, "resolvePreferredNodePath")
     .mockResolvedValue(undefined);
   const probeBun = vi
     .spyOn(runtimePaths, "resolveBunRuntimeInfo")
-    .mockResolvedValue(runtimeFixture("1.4.3", "3.53.4"));
+    .mockResolvedValue(runtimeFixture("1.4.4", "3.53.4"));
   reinstall();
   select.mockResolvedValueOnce("node");
   buildGatewayInstallPlan.mockImplementationOnce(realPlan);
@@ -221,7 +223,7 @@ it.each([true, false])("offers the service menu only with a definition: %s", asy
   }
   expect(await runInstall()).toBe(installed ? "skipped" : "succeeded");
   expect(
-    select.mock.calls.some(([options]) => options.message === "Gateway service already installed"),
+    select.mock.calls.some(([params]) => params.options.some(({ value }) => value === "reinstall")),
   ).toBe(installed);
   expect(service.install).toHaveBeenCalledTimes(installed ? 0 : 1);
   if (installed) {

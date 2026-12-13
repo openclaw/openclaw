@@ -107,7 +107,7 @@ it("captures store ownership before dispatch without host SQLite", async () => {
     updatedAt: 1,
     sessionStartedAt: 1,
     skillsSnapshot: { prompt: "complete saved prompt", skills: [] },
-    subagentRecovery: { wedgedAt: 1, wedgedReason: "Synthetic recovery tombstone" },
+    lastRunId: "synthetic-retained-run",
   };
   replaceSessionEntrySync({ agentId: "main", env: state.env, storePath, sessionKey }, entry);
   const input = readInput(sessionKey, storePath, false);
@@ -154,12 +154,10 @@ it.each(["revoked", "redirected"])("rejects a %s read at dispatch", async (inter
   const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
   const sessionKey = `agent:main:cron:${interruption}`;
   writeSessionEntry(database, sessionKey, { sessionId: "original-source", updatedAt: 1 });
-  // Exercise worker dispatch rather than the retained row-facts hit.
   sessionChanges.invalidate({ sessionKey, storePath: database.path, factsInvalidated: true });
   let storePath = database.path;
   let closing: Promise<boolean> | undefined;
   if (interruption === "revoked") {
-    // Closing must not inherit the read's writer FIFO context.
     const runExternalClose = AsyncLocalStorage.snapshot();
     observed.dispatch = () => {
       observed.dispatch = undefined;

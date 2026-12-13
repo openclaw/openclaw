@@ -7,7 +7,6 @@ import {
   MAX_CURSOR_LENGTH,
   MAX_CWD_LENGTH,
   MAX_SESSION_ID_LENGTH,
-  selectCodexCatalogPreviewInput,
   truncateCodexCatalogPreview,
 } from "./session-catalog-parsing.js";
 import { copyCodexCatalogSource } from "./session-catalog-source.js";
@@ -25,7 +24,6 @@ const STRING_FIELDS = [
   ["cliVersion", 500, "truncate"],
 ] as const;
 
-/** Drop unused native fields before catalog-owned asynchronous work can retain them. */
 export function projectCodexCatalogNativeThread(
   thread: unknown,
   sanitize: typeof sanitizeTerminalText,
@@ -65,8 +63,6 @@ export function projectCodexCatalogNativeThread(
     row.path = null;
   }
   if (typeof thread.originator === "string") {
-    // Provenance tests exact native identity, unlike trimmed display metadata;
-    // when truncation splits a surrogate pair, the whole pair is dropped.
     row.originator = detachCodexCatalogString(truncateUtf16Safe(thread.originator, 500));
   }
   for (const field of ["createdAt", "updatedAt", "recencyAt"] as const) {
@@ -84,9 +80,7 @@ export function projectCodexCatalogNativeThread(
   if (preview !== undefined) {
     row.preview = preview;
   } else if (typeof rawPreview === "string") {
-    row.preview = rawPreview
-      ? truncateCodexCatalogPreview(selectCodexCatalogPreviewInput(rawPreview), sanitize)
-      : "";
+    row.preview = rawPreview ? truncateCodexCatalogPreview(rawPreview, sanitize) : "";
   } else if (rawPreview === null) {
     row.preview = null;
   }
@@ -128,7 +122,6 @@ export function projectCodexCatalogNativeThread(
   return copyCodexCatalogSource(thread, row);
 }
 
-/** Keep only the admitted prefix before an RPC promise retains its response. */
 export function projectCodexCatalogNativeResponse(
   response: JsonObject,
   sanitize: typeof sanitizeTerminalText,
@@ -141,9 +134,10 @@ export function projectCodexCatalogNativeResponse(
   const limit = Number.isFinite(remainingRows)
     ? Math.max(0, Math.min(CODEX_CATALOG_NATIVE_PAGE_LIMIT, Math.floor(remainingRows)))
     : 0;
-  const data = response.data
-    .slice(0, limit)
-    .map((thread) => projectCodexCatalogNativeThread(thread, sanitize, cachedPreview));
+  const data: CodexCatalogNativeThread[] = [];
+  for (let index = 0; index < Math.min(limit, response.data.length); index++) {
+    data.push(projectCodexCatalogNativeThread(response.data[index], sanitize, cachedPreview));
+  }
   const page: CodexCatalogNativePage = { data };
   for (const field of ["nextCursor", "backwardsCursor"] as const) {
     const value = response[field];
@@ -159,7 +153,6 @@ export function projectCodexCatalogNativeResponse(
   return page;
 }
 
-/** Reuse resident text without transferring a cache or an unbounded native preview. */
 export function reuseCodexCatalogPreview(
   thread: Pick<CodexThread, "id" | "path" | "updatedAt" | "recencyAt">,
   rawPreviewNonempty: boolean | undefined,

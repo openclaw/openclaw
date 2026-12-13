@@ -1,8 +1,7 @@
-// The journal owns both sides of each preparation rename, including lost acknowledgements.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
+import { requireDirectorySync, syncDirectory, syncDirectorySync } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
@@ -52,8 +51,6 @@ export function inspectPackageActivationCustody(anchor: string, record: PackageA
     }
     const source = packageActivationIdentityOrAbsent(entry.source, entry.name !== "helper");
     const target = packageActivationIdentityOrAbsent(destination, entry.name !== "helper");
-    // First use publishes the complete control directory in one rename; its
-    // helper is already resident, unlike every later journal-owned transfer.
     const resident = entry.name === "helper" && entry.source === destination;
     if (
       resident &&
@@ -98,8 +95,6 @@ export async function completePackageActivationCustody(
     return;
   }
   const entries = inspectPackageActivationCustody(anchor, record);
-  // Reconcile a first-use control publication whose rename acknowledgement was
-  // lost before its parents were persisted. Do this before any journal writes.
   const control = resolvePackageActivationControl(anchor);
   for (const directory of new Set([
     control,
@@ -145,8 +140,6 @@ export async function completePackageActivationCustody(
       }
       await fsp.rename(entry.source, entry.destination);
     }
-    // An observed rename is not durable until both directory entries are
-    // synchronized, including when resuming an already-moved transfer.
     for (const directory of new Set([
       path.dirname(entry.source),
       path.dirname(entry.destination),
@@ -180,14 +173,12 @@ export async function completePackageActivationCustody(
   journal.transition(record, "prepared", null, assertCurrent);
 }
 
-/** Recognized obsolete custody closes before best-effort evidence maintenance. */
 export function settlePackageActivationCustody(params: {
   anchor: string;
   journal: PackageActivationJournal;
   record: PackageActivationRecord;
   settlement: Extract<NonNullable<PackageActivationRecord["intent"]>, { settled: boolean }>;
   assertCurrent: () => void;
-  // Once durably closed, archival may move the custody paths verified before close.
   assertArchiveCurrent?: () => void;
   onSettled?: () => void;
 }) {
@@ -212,7 +203,6 @@ export function settlePackageActivationCustody(params: {
   };
 }
 
-/** Completed history is never a prerequisite for the next mutable update. */
 export function archivePackageActivationCustody(
   anchor: string,
   journal: PackageActivationJournal,
@@ -222,10 +212,38 @@ export function archivePackageActivationCustody(
   const retained = `${anchor}.superseded-${record.descriptor.operationId}`;
   try {
     journal.archiveSettled(record, assertCurrent);
+    const descriptor = record.descriptor;
+    const stage = path.resolve(descriptor.originalStageRoot, "../../..");
+    if (
+      record.intent?.kind === "recovery-lease-missing" &&
+      record.intent.replacementIdentity === descriptor.previous.identity &&
+      record.publications.length === 0 &&
+      path.dirname(stage) === path.dirname(anchor) &&
+      path.basename(stage).startsWith(".openclaw.update-stage-") &&
+      descriptor.originalStageRoot ===
+        path.join(stage, "lib/node_modules", path.basename(descriptor.authority.installKey)) &&
+      fs.lstatSync(stage, { throwIfNoEntry: false })
+    ) {
+      const stageArchive = path.join(retained, "update-stage");
+      assertCurrent();
+      const candidateSource = descriptor.preparation.find((entry) => entry.name === "candidate")!;
+      if (
+        fs.realpathSync(stage) !== stage ||
+        !fs.lstatSync(stage).isDirectory() ||
+        fs.lstatSync(stageArchive, { throwIfNoEntry: false }) ||
+        packageActivationIdentity(path.dirname(descriptor.originalStageRoot), "parent") !==
+          candidateSource.sourceParentIdentity
+      ) {
+        throw new Error("Recorded package update stage changed before archival.");
+      }
+      fs.renameSync(stage, stageArchive);
+      for (const directory of [path.dirname(stage), retained]) {
+        assertCurrent();
+        requireDirectorySync(syncDirectorySync(directory), "Package update stage archive");
+      }
+    }
   } catch (error) {
     assertCurrent();
-    // Lost rename acknowledgements may leave only the archived journal. A still
-    // active journal must remain the exact closed record before warning instead.
     if (fs.lstatSync(resolvePackageActivationJournalPath(anchor), { throwIfNoEntry: false })) {
       journal.assertCurrent(record);
     }

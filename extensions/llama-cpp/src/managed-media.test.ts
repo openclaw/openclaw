@@ -81,7 +81,6 @@ beforeEach(async () => {
 
 function useSmallMediaArtifacts(projectorPayload = "GGUF") {
   const resolveArtifact = mediaCatalog.resolveLlamaCppMediaArtifact;
-  // Keep real curated identities and replace only bytes/digests at the artifact boundary.
   vi.spyOn(mediaCatalog, "resolveLlamaCppMediaArtifact").mockImplementation((source) => {
     const artifact = resolveArtifact(source);
     const payload = source === recipe.projector.source ? projectorPayload : "GGUF";
@@ -190,7 +189,11 @@ it.each(["missing", "wrong-size", "wrong-sha256", "wrong-header"] as const)(
     }
     const fetch = vi.spyOn(globalThis, "fetch");
     await expect(ensureManagedLlamaServerForChat(mediaRequest())).rejects.toThrow(
-      outcome === "wrong-header" ? "not a GGUF file" : /Model is not cached.*--method local-media/u,
+      outcome === "wrong-header"
+        ? "not a GGUF file"
+        : outcome === "missing"
+          ? /Model is not cached.*--method local-media/u
+          : /Model file is damaged or incomplete.*--method local-media/u,
     );
     expect(await fs.readFile(presetPath, "utf8")).toBe(activeChat);
     expect(fetch).not.toHaveBeenCalled();

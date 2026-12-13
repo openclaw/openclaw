@@ -26,7 +26,6 @@ export type ProviderPromptCachePrefix = {
 const MAX_MESSAGE_FINGERPRINTS = 512;
 const MAX_MESSAGE_FIELD_FINGERPRINTS = 32;
 const WIRE_PREFIX_BYTES = 4096;
-// Only protocol field names may survive the worker; extension keys can contain private data.
 const MESSAGE_FIELDS = new Set([
   "role",
   "content",
@@ -104,13 +103,19 @@ function fingerprintSerializedPrompt(
     return undefined;
   }
   const parameters = new Map(payload.members());
-  const system = ["instructions", "system"]
-    .flatMap((key) => {
-      const field = parameters.get(key);
-      parameters.delete(key);
-      return field ? [`${JSON.stringify(key)}:${field.json}`] : [];
-    })
-    .join(",");
+  const system = createHash("sha256").update("{");
+  let separator = "";
+  for (const key of ["instructions", "system"]) {
+    const field = parameters.get(key);
+    parameters.delete(key);
+    if (field) {
+      system
+        .update(separator)
+        .update(`${JSON.stringify(key)}:`)
+        .update(field.json);
+      separator = ",";
+    }
+  }
   const tools = parameters.get("tools");
   parameters.delete("tools");
   let messageField: "input" | "messages" | undefined;
@@ -149,8 +154,10 @@ function fingerprintSerializedPrompt(
   }
   const previousResponse = parameters.get("previous_response_id")?.json;
   return {
-    system: sha256Hex(`{${system}}`),
-    tools: sha256Hex(tools ? `{"tools":${tools.json}}` : "{}"),
+    system: system.update("}").digest("hex"),
+    tools: tools
+      ? createHash("sha256").update('{"tools":').update(tools.json).update("}").digest("hex")
+      : sha256Hex("{}"),
     messageDigests,
     messageFields,
     messageField,

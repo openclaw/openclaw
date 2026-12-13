@@ -1,17 +1,3 @@
-/**
- * Synthetic built-Gateway timing only. Add to transcript-broadcast-measure.ts:
- * --scenario memory-soak --stress-tools --stress-subagents --diagnostics
- * --gateway-preload scripts/perf/trajectory-flush-preload.mts
- * Run identical untraced instrumentation on both arms. On normal Gateway exit,
- * writes <OPENCLAW_STATE_DIR>/trajectory-flush-measurement.json (must not exist).
- * Require valid=true, then join samples[].streamStart.subagent.childRunId to
- * records[].runId. Keep every matching invocation, distinguish hasRecorder=false,
- * and report missing joins; an absent record is never zero flush cost. Filter
- * by the measured child run IDs to exclude warmup/shutdown activity.
- * This times the existing cleanup helper, including its timeout/admission wait;
- * it does not time the whole subagent or instrument background threshold flushes.
- * No payloads or arguments are collected. Forced SIGKILL produces no artifact.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,6 +5,7 @@ import { registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainThread } from "node:worker_threads";
+import { findBundledModuleRegion } from "../lib/bundled-module-regions.mjs";
 
 const expectedBody = `async function flushEmbeddedAttemptTrajectoryRecorder(params) {
 \tawait runAgentCleanupStep({
@@ -30,7 +17,7 @@ const expectedBody = `async function flushEmbeddedAttemptTrajectoryRecorder(para
 \t\t}
 \t});
 }`;
-const sourceMarker = "//#region src/agents/embedded-agent-runner/run/attempt-trajectory-flush.ts";
+const sourceOwner = "src/agents/embedded-agent-runner/run/attempt-trajectory-flush.ts";
 type FlushRecord = {
   runId: string;
   sessionId: string;
@@ -42,7 +29,6 @@ const records: FlushRecord[] = [];
 let failure: string | undefined;
 const targets: Array<{ path: string; sha256: string }> = [];
 
-/** The built helper calls this synchronously from its existing async frame. */
 export function recordTrajectoryFlush(
   runId: string,
   sessionId: string,
@@ -61,15 +47,16 @@ export function recordTrajectoryFlush(
   records.push({ runId, sessionId, startedAtEpochMs, durationMs, hasRecorder });
 }
 
-/** Exact checked transformation used by the loader hook below. */
 function instrumentTrajectoryFlushSource(source: string): string {
-  assert(source.includes(sourceMarker), "Trajectory flush source marker changed");
-  assert.equal(source.split(expectedBody).length, 2, "Trajectory flush built body changed");
+  const bounds = findBundledModuleRegion(source, sourceOwner);
+  assert(bounds, "Trajectory flush source marker changed");
+  const region = source.slice(bounds.start, bounds.end);
+  assert.equal(region.split(expectedBody).length, 2, "Trajectory flush built body changed");
   const originalStatements = expectedBody.slice(expectedBody.indexOf("\n") + 1, -2);
   return `import { recordTrajectoryFlush as __recordTrajectoryFlush } from ${JSON.stringify(import.meta.url)};
-${source.replace(
-  expectedBody,
-  `async function flushEmbeddedAttemptTrajectoryRecorder(params) {
+${source.slice(0, bounds.start)}${region.replace(
+    expectedBody,
+    `async function flushEmbeddedAttemptTrajectoryRecorder(params) {
   const __trajectoryStarted = performance.now();
   const __trajectoryEpoch = Date.now();
   const __trajectoryHasRecorder = Boolean(params.trajectoryRecorder);
@@ -80,7 +67,7 @@ ${originalStatements}
       performance.now() - __trajectoryStarted, __trajectoryHasRecorder);
   }
 }`,
-)}`;
+  )}${source.slice(bounds.end)}`;
 }
 
 if (isMainThread) {

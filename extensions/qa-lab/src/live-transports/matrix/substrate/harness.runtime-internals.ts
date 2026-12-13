@@ -13,14 +13,6 @@ export const MATRIX_QA_SERVICE = "matrix-qa-homeserver";
 export const MATRIX_QA_CLEANUP_TIMEOUT_MS = 90_000;
 const MATRIX_QA_HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 
-export type MatrixQaHarnessFiles = {
-  outputDir: string;
-  composeFile: string;
-  image: string;
-  serverName: string;
-  registrationToken: string;
-};
-
 function buildVersionsUrl(baseUrl: string) {
   return `${baseUrl}_matrix/client/versions`;
 }
@@ -70,7 +62,6 @@ export async function waitForReachableMatrixBaseUrl(params: {
     let reachableCandidate: string | undefined;
     const requestTimeoutMs = Math.min(MATRIX_QA_HEALTH_REQUEST_TIMEOUT_MS, remainingMs);
     try {
-      // Probe both paths in parallel so a stalled peer cannot delay a healthy one.
       reachableCandidate = await Promise.any(
         candidateBaseUrls.map(async (baseUrl) => {
           if (
@@ -110,9 +101,7 @@ export async function waitForReachableMatrixBaseUrl(params: {
   );
 }
 
-export async function writeMatrixQaHarnessFiles(params: {
-  outputDir: string;
-}): Promise<MatrixQaHarnessFiles> {
+export async function writeMatrixQaHarnessFiles(params: { outputDir: string }) {
   const image = process.env.OPENCLAW_QA_MATRIX_TUWUNEL_IMAGE?.trim() || MATRIX_QA_DEFAULT_IMAGE;
   const registrationToken = `matrix-qa-${randomUUID()}`;
   const serverName = MATRIX_QA_DEFAULT_SERVER_NAME;
@@ -120,8 +109,6 @@ export async function writeMatrixQaHarnessFiles(params: {
   const dataDir = path.join(params.outputDir, "data");
 
   await fs.mkdir(dataDir, { recursive: true });
-  // Omitting `published` lets Docker atomically choose and bind the host port;
-  // probing a free numeric port before Compose starts races parallel harnesses.
   await fs.writeFile(
     composeFile,
     `services:

@@ -47,12 +47,15 @@ suite.define(() => {
           },
         });
         expect((await page.goto(`${suite.server.baseUrl}chat`))?.status()).toBe(200);
-        await gateway.waitForRequest("chat.startup");
+        await gateway.waitForRequest("sessions.messages.subscribe");
         await gateway.waitForRequest("update.status");
         await gateway.emitGatewayEvent("update.available", { schedule, updateAvailable });
         await page.locator(".sidebar-identity-card").click();
         await page.locator('.sidebar-identity-menu [data-value="command:updates"]').click();
-        await page.getByRole("button", { name: "Update Gateway…", exact: true }).click();
+        await page
+          .locator(".updates-timeline")
+          .getByRole("button", { name: "Update and restart", exact: true })
+          .click();
         await page
           .locator("openclaw-modal-dialog")
           .getByRole("button", { name: "Update and restart", exact: true })

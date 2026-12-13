@@ -1,4 +1,3 @@
-/** Canonical owner identity and nonpublishing auth snapshot composition. */
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isSecretRef } from "../../config/types.secrets.js";
@@ -115,7 +114,6 @@ export function mergeLocalAuthProfileStoreWithInheritedStore(
   localStore: AuthProfileStore,
   inheritedStore: AuthProfileStore | undefined,
 ): RuntimeAuthProfileStore {
-  // Preserve local ownership so later publication never retains another owner's inherited rows.
   const merged = inheritedStore
     ? mergeAuthProfileStores(inheritedStore, localStore, {
         preserveBaseRuntimeExternalProfiles: true,
@@ -129,7 +127,6 @@ export function mergeLocalAuthProfileStoreWithInheritedStore(
   );
 }
 
-/** Unchanged local rows and selection state need only the committed shared credentials. */
 export function updateRuntimeAuthProfileStoreInheritedCredentials(
   store: RuntimeAuthProfileStore,
   inherited: AuthProfileStore,
@@ -148,7 +145,6 @@ export function updateRuntimeAuthProfileStoreInheritedCredentials(
   return replaceRuntimeAuthProfileStoreCredentials(store, inherited, changed);
 }
 
-/** Replace only admitted credential identities, retaining the host's same-ref materializations. */
 export function replaceRuntimeAuthProfileStoreCredentials(
   store: RuntimeAuthProfileStore,
   committed: AuthProfileStore,
@@ -185,7 +181,6 @@ export function replaceRuntimeAuthProfileStoreCredentials(
   return next;
 }
 
-/** Compose the selected durable owner without publishing or discovering an ambient environment. */
 export function loadRuntimeAuthProfileOwnerSnapshot(
   owner: AuthProfileStoreOwner,
   options: {
@@ -198,7 +193,6 @@ export function loadRuntimeAuthProfileOwnerSnapshot(
       [...options.candidates.local, ...options.candidates.shared].map((source) => source.path),
     );
   }
-  // Only lifecycle clear owns a recorded migration refusal; a committed write cannot bypass it.
   assertAuthProfileMigrationStateAtDatabasePath(owner.databasePath);
   assertAuthProfileMigrationStateAtDatabasePath(owner.sharedDatabasePath);
   const isShared = owner.databasePath === owner.sharedDatabasePath;
@@ -214,7 +208,6 @@ export function loadRuntimeAuthProfileOwnerSnapshot(
     observeCanonicalAuthProfileCredentials(owner.sharedDatabasePath, sharedStore.profiles);
   }
   if (options.candidates && sharedStore) {
-    // Check committed shared facts before a fallible local read can enter publication recovery.
     assertAuthProfileMigrationCandidates({
       databasePath: owner.sharedDatabasePath,
       candidates: options.candidates.shared,
@@ -245,7 +238,6 @@ export type RuntimeAuthProfileLegacyCandidates = {
   shared: LegacyAuthProfileSource[];
 };
 
-/** Diagnostic source facts never participate in canonical ownership decisions. */
 export function captureRuntimeAuthProfileLegacyCandidates(
   agentDir?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -267,7 +259,6 @@ export function cloneRuntimeAuthProfileLegacyCandidates(
   );
 }
 
-/** Core lifecycle receipt; the public SDK snapshot shape intentionally stays unchanged. */
 export type OwnedRuntimeAuthProfileStoreSnapshotEntry = {
   databasePath: string;
   agentDir: string;
@@ -328,7 +319,6 @@ export function runtimeAuthProfileSnapshotSharesOwner(
   return resolveRuntimeAuthSharedOwnerPath(snapshot, owner.location) === owner.sharedDatabasePath;
 }
 
-/** Resolve a captured owner's path without opening a cold scope or consulting ambient state. */
 export function resolveRuntimeAuthSharedOwnerPath(
   snapshot: RuntimeAuthSharedOwner,
   location: AuthProfileStoreOwner["location"],
@@ -336,8 +326,6 @@ export function resolveRuntimeAuthSharedOwnerPath(
   if (snapshot.kind === "resolved") {
     return snapshot.sharedDatabasePath;
   }
-  // Resolve forward from captured cold facts and the known producer's storage
-  // location; never open the cold scope or infer ownership from directory ancestry.
   return location === "state-db"
     ? resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: snapshot.scope.stateDir })
     : path.join(snapshot.scope.sharedMainDir, "openclaw-agent.sqlite");
@@ -352,37 +340,67 @@ export function runtimeAuthSharedOwnerRebound(
     : !isDeepStrictEqual(previous, next);
 }
 
-/** Model metadata follows credentials and availability, never rotation bookkeeping. */
-export function runtimeAuthMetadataState(store: RuntimeAuthProfileStore) {
+export function runtimeAuthMetadataState(
+  store: RuntimeAuthProfileStore,
+  includeAvailability = true,
+) {
+  const externalProfileIds = store.runtimeExternalProfileIds?.length
+    ? store.runtimeExternalProfileIds
+    : undefined;
   return {
     order: store.order,
     profiles: store.profiles,
     runtimePersistedProfileIds: store.runtimePersistedProfileIds,
-    runtimeExternalProfileIds: store.runtimeExternalProfileIds,
-    runtimeExternalProfileIdsAuthoritative: store.runtimeExternalProfileIdsAuthoritative,
+    runtimeExternalProfileIds: externalProfileIds,
+    runtimeExternalProfileIdsAuthoritative:
+      externalProfileIds && store.runtimeExternalProfileIdsAuthoritative,
     runtimeLocalProfileIds: store.runtimeLocalProfileIds,
     runtimeLocalOrderProviderIds: store.runtimeLocalOrderProviderIds,
-    availability: Object.fromEntries(
-      Object.entries(store.usageStats ?? {}).flatMap(([profileId, stats]) => {
-        if (!store.profiles[profileId] && !profileId.startsWith("inline-api-key:")) {
-          return [];
-        }
-        const availability = {
-          blockedUntil: stats.blockedUntil,
-          blockedModel: stats.blockedModel,
-          blockedScope: stats.blockedScope,
-          cooldownUntil: stats.cooldownUntil,
-          cooldownReason: stats.cooldownReason,
-          cooldownModel: stats.cooldownModel,
-          disabledUntil: stats.disabledUntil,
-          disabledReason: stats.disabledReason,
-        };
-        return Object.values(availability).some((value) => value !== undefined)
-          ? [[profileId, availability] as const]
-          : [];
-      }),
-    ),
+    availability: includeAvailability
+      ? Object.fromEntries(
+          Object.entries(store.usageStats ?? {}).flatMap(([profileId, stats]) => {
+            if (!store.profiles[profileId] && !profileId.startsWith("inline-api-key:")) {
+              return [];
+            }
+            const availability = {
+              blockedUntil: stats.blockedUntil,
+              blockedModel: stats.blockedModel,
+              blockedScope: stats.blockedScope,
+              cooldownUntil: stats.cooldownUntil,
+              cooldownReason: stats.cooldownReason,
+              cooldownModel: stats.cooldownModel,
+              disabledUntil: stats.disabledUntil,
+              disabledReason: stats.disabledReason,
+            };
+            return Object.values(availability).some((value) => value !== undefined)
+              ? [[profileId, availability] as const]
+              : [];
+          }),
+        )
+      : undefined,
   };
+}
+
+export function classifyRuntimeAuthProfileSnapshotChange(
+  previous:
+    | Pick<OwnedRuntimeAuthProfileStoreSnapshotEntry, "store" | "owner" | "legacyCandidates">
+    | undefined,
+  next:
+    | Pick<OwnedRuntimeAuthProfileStoreSnapshotEntry, "store" | "owner" | "legacyCandidates">
+    | undefined,
+): "unchanged" | "availability" | "catalog" {
+  const metadata = (entry: typeof previous, includeAvailability = true) =>
+    entry && {
+      state: runtimeAuthMetadataState(entry.store, includeAvailability),
+      owner: entry.owner,
+      legacyCandidates: entry.legacyCandidates,
+    };
+  if (isDeepStrictEqual(metadata(previous), metadata(next))) {
+    return "unchanged";
+  }
+  return isDeepStrictEqual(metadata(previous, false), metadata(next, false))
+    ? "availability"
+    : "catalog";
 }
 
 export function pruneAuthProfileStoreReferences(

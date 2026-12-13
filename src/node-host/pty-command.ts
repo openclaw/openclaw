@@ -22,9 +22,7 @@ function resolvePtyCwd(candidate?: string, required = false): string {
       if (fs.statSync(candidate).isDirectory()) {
         return candidate;
       }
-    } catch {
-      // Missing/unreadable catalog cwd falls back to the node user's home.
-    }
+    } catch {}
   }
   if (required) {
     throw new Error("INVALID_REQUEST: cwd must be an existing absolute directory on this node");
@@ -118,13 +116,11 @@ export function decodeNodePtyStartParams(paramsJSON: string | null | undefined) 
   };
 }
 
-/** Runs one allowlisted plugin-owned command in an interactive node PTY. */
 export async function runNodePtyCommand(
   params: {
     file: string;
     args: string[];
     cwd?: string;
-    /** Fresh starts require the selected directory; resume retains its home fallback. */
     requiredCwd?: boolean;
     assertCurrent?: () => void;
     env?: Record<string, string>;
@@ -147,6 +143,7 @@ export async function runNodePtyCommand(
   params.assertCurrent?.();
   const pty = await spawn(
     {
+      executionIntent: "agent-tool",
       file: params.file,
       args: params.args,
       cwd: resolvePtyCwd(params.cwd, params.requiredCwd),
@@ -174,9 +171,7 @@ export async function runNodePtyCommand(
       } else if (input?.kind === "resize") {
         pty.resize(input.cols, input.rows);
       }
-    } catch {
-      // Exit resolution owns teardown; input can race a dying native PTY.
-    }
+    } catch {}
   });
   pty.onData((chunk) => {
     if (settled) {

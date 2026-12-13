@@ -26,11 +26,9 @@ export function parseThemeSelection(
 export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
   let resolvedMode = mode;
   if (resolvedMode === "system") {
-    resolvedMode =
-      typeof globalThis.matchMedia === "function" &&
-      globalThis.matchMedia("(prefers-color-scheme: light)").matches
-        ? "light"
-        : "dark";
+    resolvedMode = globalThis.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark";
   }
   if (theme === "claw") {
     return resolvedMode;
@@ -39,15 +37,19 @@ export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
   return resolvedMode === "light" ? `${family}-light` : family;
 }
 
-/** Publish theme colors only after their stylesheet is available. */
 export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void): void {
-  if (typeof document === "undefined" || theme === "claw" || !isBuiltinThemeId(theme)) {
+  const nativeIOS =
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("openclaw-native-ios");
+  if (
+    typeof document === "undefined" ||
+    (!nativeIOS && (theme === "claw" || !isBuiltinThemeId(theme)))
+  ) {
     ready();
     return;
   }
-  // Retain the six built-in families once visited. Their exclusive selectors
-  // leave the previous theme intact during loading and make repeat switches synchronous.
-  const id = `openclaw-theme-palette-${theme}`;
+  const palette = nativeIOS ? "native-ios" : theme;
+  const id = `openclaw-theme-palette-${palette}`;
   const existing = document.getElementById(id);
   if (existing instanceof HTMLLinkElement && existing.sheet) {
     ready();
@@ -57,8 +59,6 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
   const finish = (event: Event) => {
     stops.forEach((stop) => stop());
     if (event.type === "error") {
-      // Failed assets must not strand startup; normal CSS defaults stay readable.
-      // Remove the failed link so a later selection can retry rather than wait forever.
       console.error(`Theme palette failed to load; reload to retry: ${link.href}`);
       link.remove();
     }
@@ -68,7 +68,7 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
   if (!existing) {
     link.id = id;
     link.rel = "stylesheet";
-    link.href = inferControlUiPublicAssetPath(`themes/${theme}.css`);
+    link.href = inferControlUiPublicAssetPath(`themes/${palette}.css`);
     document.head.append(link);
   }
 }

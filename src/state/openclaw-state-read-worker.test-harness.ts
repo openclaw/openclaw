@@ -71,6 +71,13 @@ beforeEach(() => {
   mock.rotate.mockReset().mockResolvedValue();
   mock.create.mockReset().mockImplementation(() =>
     createOwnedWorkerTaskPoolMock<OpenClawStateReadRequest, OpenClawStateReadReply>({
+      getSnapshot: () => ({
+        maxWorkers: 2,
+        workers: 0,
+        workersCreated: 0,
+        activeTasks: 0,
+        pendingTasks: 0,
+      }),
       runTask: mock.runTask,
       close: mock.closePool,
       closeResources: mock.closeResources,
@@ -82,14 +89,12 @@ beforeEach(() => {
 export function source(name = "source.sqlite") {
   const root = tempDirs.make("openclaw-read-owned-task-");
   const pathname = path.join(root, name);
-  // Only filesystem identity is real; no mocked task opens SQLite.
   fs.writeFileSync(pathname, "mock worker source");
   return { root, pathname, options: { path: pathname, env: { OPENCLAW_STATE_DIR: root } } };
 }
 
 export function queueTask(dispatchReady: Promise<void> = Promise.resolve()) {
   const result = createDeferredCore<OpenClawStateReadReply>();
-  // Fixture cleanup may reject a queued task that the subject never submitted.
   void result.promise.catch(() => undefined);
   const submitted = createDeferredCore<OwnedWorkerTaskOptions<OpenClawStateReadRequest>>();
   const captured = createDeferredCore<OpenClawStateReadRequest>();

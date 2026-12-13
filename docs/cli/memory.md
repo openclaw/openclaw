@@ -34,6 +34,11 @@ exclusive ownership through manager and worker cleanup. The provider health
 returned by `memory.status` RPC is different from the CLI's aggregate index,
 source, embedding, and dreaming diagnostics and repair options.
 
+For Memory Core, `memory.status` reports coverage from the stored index. A clean,
+complete or empty index can be ready before that request initializes embeddings.
+Dirty, incomplete, unverified, or known degraded state still produces a warning.
+Use `doctor.memory.status` with `probe: true` to check the live embedding provider.
+
 When another plugin owns the memory slot and `memory-core` runs only as the
 dreaming consolidation sidecar:
 
@@ -48,7 +53,9 @@ dreaming consolidation sidecar:
   searching the sidecar index.
 - `index`, `reset`, `forget`, `promote`, and the REM commands keep working on
   Memory Core's sidecar index and print a notice saying so (on stderr with
-  `--json`).
+  `--json`). `forget --json` also adds `"provider"` (the slot owner) and
+  `"memoryCore":"consolidation-sidecar"` to its report: the selected plugin's
+  memories were not deleted.
 
 Related: [Memory](/concepts/memory) concept, [Dreaming](/concepts/dreaming),
 [Memory config reference](/reference/memory-config), [Memory Wiki](/plugins/memory-wiki),
@@ -89,6 +96,10 @@ configured, falls back to the default agent.
 | `--json`    | Print JSON.                                                                                                                                                                                                                                                                       |
 | `--verbose` | Emit detailed per-phase logs.                                                                                                                                                                                                                                                     |
 
+With `--index`, the embedding probe runs before indexing. In JSON, `embeddingProbe`
+records that check; `status.vector.semanticAvailable` reports readiness after indexing
+when known.
+
 With local llama.cpp embeddings, `--deep` and `--index` also show available
 server, model, capability, and endpoint diagnostics.
 
@@ -102,10 +113,18 @@ refresh the Gateway's readiness cache.
 Repair preserves recorded recall days, including local dates that differ from
 UTC. It fills in a day from the last recall timestamp only when no day is recorded.
 
-If the `Dreaming` line stays `off` even with `dreaming.enabled: true`, or
-scheduled sweeps never seem to run, the managed dreaming cron depends on the
-default agent's heartbeat firing to trigger reconciliation. See
-[Dreaming](/concepts/dreaming) for scheduling details.
+The `Dreaming` line summarizes the loaded
+`plugins.entries.memory-core.config.dreaming` settings; it does not report
+whether a sweep is scheduled or has run. If it shows `off` with
+`dreaming.enabled: true`, check that the setting sits under that path in the
+configuration the CLI loads.
+
+Scheduled sweeps do not depend on heartbeat. They run as the isolated
+`Memory Dreaming Promotion` cron job, which memory-core reconciles at Gateway
+startup and again during runtime. If sweeps never seem to run, look for that job
+with `openclaw automations list --all`, then see
+[Dreaming scheduling](/concepts/dreaming#scheduling) for the cron scheduler,
+ambient system owner, and `openclaw doctor --fix` requirements.
 
 Status also lists any extra search paths from `memory.search.extraPaths`.
 Storage diagnostics show the shared agent database file, WAL, reusable free pages,
@@ -139,6 +158,18 @@ command reports the resolved workspace path and that nothing was indexed, and
 leaves the missing `memory/` directory for the first memory write to create.
 An index request that joins an active pass also processes newly observed
 memory-file changes before reporting completion.
+
+`memory index` and `memory status --index` report indexing failures and exit with
+code 1, including local embedding failures recorded during the sync. When a
+configured embedding fallback takes over, explicit indexing finishes rebuilding
+with that provider before reporting success. Keyword-only indexing still succeeds.
+If vectors are enabled but unavailable, `memory index` warns that vector recall
+is degraded. Background keyword-search fallback is unchanged.
+
+Offline indexing can use the OpenAI key saved by reference during onboarding.
+If an earlier run built a keyword-only index instead, stop the Gateway and rerun
+`openclaw memory index --agent main` with the referenced key available.
+
 Internal Active Memory recall, dreaming-narrative, cron, and heartbeat session transcripts are
 excluded from indexing, including retained compressed narrative archives whose
 original sessions are no longer active. Sessions previously selected by
@@ -152,8 +183,20 @@ indexes before result limits are applied. Ordinary synchronization removes their
 stale index records without `--force` or re-embedding unchanged conversations.
 Historical transcripts without a recognizable helper identity remain eligible.
 
+When a memory file changes, indexing can reuse unchanged chunks from the published
+index of that same file and source, even when their line numbers shift or the
+embedding cache is disabled. Reuse requires matching provider settings, model, input
+format, and vector dimensions; conflicting published vectors are embedded again
+unless the cache already holds a valid match. This does not remove existing cache
+rows or change cache retention.
+
 Full rebuilds wait for temporary database cleanup before reporting completion.
+Searches remain available against the published index while a rebuild finishes.
 File removal runs asynchronously so cleanup does not block the Gateway event loop.
+On `SIGINT` or `SIGTERM`, the CLI reports the signal and waits for admitted work
+and cleanup before exiting (130 or 143 respectively). An admitted rebuild can
+finish during shutdown; an incomplete or failed rebuild never replaces the
+published index.
 SQLite background rebuilds retain completed work when foreground activity interrupts
 indexing. The next sync resumes the rebuild, incorporating source changes before
 publishing the complete index. Closing the memory owner or restarting the Gateway
@@ -175,6 +218,10 @@ full rebuilds publish only a complete index.
 Interactive `memory_search` keeps three attempts and at most eight seconds of
 total retry sleep within the agent tool's 30-second deadline. A cancelled caller
 interrupts its retry wait.
+
+A tool-owned deadline allows an immediate `memory_search` retry. Genuine provider
+failures still pause memory-corpus searches for up to 60 seconds; wiki-only searches
+remain independent of that cooldown.
 
 After an OpenClaw index-format upgrade, the first search rebuilds the index before
 returning results. Rebuilding can take longer, and the search result discloses
@@ -224,9 +271,10 @@ every configured agent, falling back to the default agent when no list is
 configured. The command asks for confirmation. `--yes` skips the prompt and is
 required in a non-interactive terminal.
 
-Reset atomically drops and recreates only memory-owned derived tables in
-`agents/<agentId>/agent/openclaw-agent.sqlite`, clearing indexed content and
-cached embeddings while retaining required revision bookkeeping. Non-memory
+Reset atomically clears memory-owned derived content and cached embeddings in
+the selected agent database (SQLite or PostgreSQL), retaining required revision
+bookkeeping. SQLite recreates the derived tables; PostgreSQL retains their
+definitions and deletes the derived rows. Non-memory
 database tables and memory source files remain untouched. An agent with no index
 is a successful no-op. Reset coordinates with existing memory maintenance and
 does not restart the Gateway; a running Gateway can reindex retained sources
@@ -251,7 +299,7 @@ openclaw memory search [query] [--query <text>] [--agent <id>] [--max-results <n
 ```
 
 - Query: positional `[query]` or `--query <text>`. If both are set, `--query`
-  wins. If neither is set, the command errors.
+  wins. The selected query must contain non-whitespace text.
 - `--agent <id>`: defaults to the default agent (not the full agent list).
 - `--max-results <n>`: cap result count (positive integer).
 - `--min-score <n>`: filter out matches below this score.
@@ -421,7 +469,7 @@ new entries later, but regeneration is not guaranteed.
 ### Readmission and retained data
 
 A real purge records the selected session IDs as forgotten in the agent's
-SQLite database before removing artifacts. Automatic dreaming ingestion,
+selected database before removing artifacts. Automatic dreaming ingestion,
 `memory session-backfill`, and transcript indexing, including
 `memory index --force`, check those records. Automatic ingestion records the
 reason `forgotten`. Repeating the purge does not remove the exclusion, and
@@ -578,10 +626,21 @@ cleared.
 keeping each bounded batch in its own transaction. Human and JSON output report
 per-batch progress plus total batches, candidates, and staged entries. A
 successful apply followed immediately by preview therefore reports zero new
-candidates. It writes only the session corpus under `memory/.dreams/`, short-term
+candidates. A retry reuses corpus lines that were written before an interruption
+and finishes importing the remaining messages. It writes only the session corpus under `memory/.dreams/`, short-term
 staging state, and reversible diary entries in `DREAMS.md`. It never writes
 `MEMORY.md` or `USER.md`; durable promotion remains a separate `memory promote`
 or dreaming decision. `--rem` and `--apply` are mutually exclusive.
+
+Backfill groups eligible lines from a SQLite session and its retained archives
+by session, entry ID, and rendered content. Distinct turns can have the same
+text and timestamp. An edit to a staged turn can contribute its corrected text.
+
+Imports from 2026.11.12 recorded transcript positions and text hashes without
+entry IDs. If a turn matches an older import and its identity is uncertain,
+backfill leaves it in the transcript and reports that it was left out. New
+messages can still be imported. Use `--json` to see the source and first
+matching line.
 
 Both writing modes record diary origins before publishing text, so a later
 apply failure does not leave untraceable diary quotations. REM keeps only the

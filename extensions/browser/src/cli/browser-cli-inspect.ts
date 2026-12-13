@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { SnapshotResult } from "../browser/client.js";
 import { writeExternalFileWithinOutputRoot } from "../browser/output-files.js";
@@ -46,6 +46,42 @@ function parseBrowserChoiceOption<const T extends string>(
     return choice;
   }
   throw new Error(`Invalid ${label}: expected ${choices.join(" or ")}`);
+}
+
+type PendingDialogSummary = { id: string; type?: string; message?: string };
+
+function readPendingDialogs(browserState: unknown): PendingDialogSummary[] {
+  const dialogs = isRecord(browserState) ? browserState.dialogs : undefined;
+  const pending = isRecord(dialogs) ? dialogs.pending : undefined;
+  if (!Array.isArray(pending)) {
+    return [];
+  }
+  return pending.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.id !== "string") {
+      return [];
+    }
+    return [
+      {
+        id: entry.id,
+        type: typeof entry.type === "string" ? entry.type : undefined,
+        message: typeof entry.message === "string" ? entry.message : undefined,
+      },
+    ];
+  });
+}
+
+function describeDialogBlockedSnapshot(result: SnapshotResult, profile?: string): string {
+  const profileFlag = profile ? ` --browser-profile=${profile}` : "";
+  const lines = [`Snapshot not captured: a pending dialog blocks tab ${result.targetId}.`];
+  for (const dialog of readPendingDialogs(result.browserState)) {
+    const kind = dialog.type ? ` (${dialog.type})` : "";
+    const message = dialog.message ? `: ${JSON.stringify(dialog.message)}` : "";
+    lines.push(`Dialog ${dialog.id}${kind}${message}`);
+    lines.push(
+      `Dismiss it with: openclaw browser dialog${profileFlag} --dismiss --dialog-id ${dialog.id} --target-id ${result.targetId}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 function resolveBrowserInspectTimeout(
@@ -169,6 +205,10 @@ export function registerBrowserInspectCommands(
           query,
         });
         const imagePath = result.format === "ai" ? result.imagePath : undefined;
+
+        if (result.blockedByDialog && (opts.out || !parent?.json)) {
+          throw new Error(describeDialogBlockedSnapshot(result, normalizeOptionalString(profile)));
+        }
 
         if (opts.out) {
           const payload =

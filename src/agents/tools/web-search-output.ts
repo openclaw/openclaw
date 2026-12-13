@@ -1,10 +1,3 @@
-/**
- * Every bundled or external provider payload is normalized at the core tool
- * boundary into one of four closed branches (error / results / answer / raw).
- * The boundary owns the untrusted-content envelope: provider prose is
- * re-wrapped here unconditionally, so no provider-controlled metadata can
- * spoof the trust marker and transport-specific extras never reach the model.
- */
 import {
   asFiniteNumber as readFiniteNumber,
   parseDateStringTimestampMs,
@@ -91,9 +84,6 @@ export const WebSearchOutputSchema = Type.Union([
     },
     { additionalProperties: false },
   ),
-  // Compatibility branch: external SDK providers may return payloads that fit
-  // none of the branches above. Their data passes through verbatim, as shipped
-  // behavior always did, instead of being converted into a synthetic error.
   Type.Object(
     {
       kind: Type.Literal("raw"),
@@ -106,11 +96,6 @@ export const WebSearchOutputSchema = Type.Union([
 
 type WebSearchOutput = Static<typeof WebSearchOutputSchema>;
 
-// Matches well-formed envelope framing from wrapExternalContent. Provider text
-// is stripped of any existing (or forged) envelopes before the boundary applies
-// its own, so output carries exactly one provable envelope per field. The
-// source header is consumed only when it directly follows an opening marker;
-// ordinary prose like "Source: Reuters" is content, not framing.
 const ENVELOPE_OPEN_RE =
   /^[ \t]*<<<EXTERNAL_UNTRUSTED_CONTENT id="[0-9a-f]+">>>[ \t]*\r?\n(?:Source: [^\n]*\r?\n---\r?\n)?/gmu;
 const ENVELOPE_END_RE = /^[ \t]*<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[0-9a-f]+">>>[ \t]*\r?\n?/gmu;
@@ -124,8 +109,6 @@ export function unwrapWebSearchOutputText(value: string): string {
   return value.replace(ENVELOPE_OPEN_RE, "").replace(ENVELOPE_END_RE, "").trim();
 }
 
-// URLs are emitted canonicalized (percent-encoded), so whitespace or readable
-// prose smuggled into a URL slot cannot ride outside the envelope as-is.
 function toHttpUrl(value: string): string | undefined {
   if (value.length > 2_048) {
     return undefined;
@@ -137,7 +120,6 @@ function toHttpUrl(value: string): string | undefined {
     ? parsed.href
     : undefined;
 }
-// Purely structural date charset; free-form dates could smuggle instructions.
 const PUBLISHED_RE = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]{0,20})?$/u;
 
 function wrapProse(value: string, budget?: WebSearchOutputBudget): string {
@@ -169,8 +151,6 @@ function normalizeCitations(
   }
   const citations: Array<Static<typeof WebSearchCitationSchema>> = [];
   let scanned = 0;
-  // A citation url must actually parse as http(s); free text in a url slot
-  // would bypass the untrusted-content envelope.
   for (const entry of value) {
     if (
       ++scanned > WEB_SEARCH_CITATION_MAX_SCAN ||
@@ -196,11 +176,8 @@ function normalizeCitations(
   return citations;
 }
 
-// Snapshot provider data before reading it so getters/proxies cannot vary between
-// reads. Non-JSON values degrade to a provider error at this boundary.
 function snapshotProviderResult(result: Record<string, unknown>): Record<string, unknown> | null {
   try {
-    // structuredClone preserves non-JSON values that could break later serialization.
     const serialized = JSON.stringify(result ?? {});
     const cloned: unknown = JSON.parse(serialized);
     return isRecord(cloned) ? cloned : {};
@@ -230,16 +207,9 @@ export function normalizeWebSearchOutput(params: {
     remaining: WEB_SEARCH_OUTPUT_MAX_CHARS,
     truncated: result.truncated === true,
   };
-  // The model's own request query is authoritative; provider echoes are
-  // untrusted text and add nothing the model does not already know.
   const query = params.query;
 
-  // A declared error always wins: providers never mix an error key into
-  // success payloads, so treating it as failure first prevents an error plus
-  // empty results from masquerading as a successful search.
   if (Object.hasOwn(result, "error")) {
-    // Error branches carry no trust marker: wrap the provider code and message,
-    // preserve non-string diagnostics as JSON, and allow only http(s) docs links.
     const rawError = truncateUtf16Safe(
       typeof result.error === "string"
         ? result.error
@@ -263,8 +233,6 @@ export function normalizeWebSearchOutput(params: {
     };
   }
 
-  // A results branch requires conforming rows; anything else is preserved as
-  // raw so nonstandard external payloads are never silently gutted.
   const rows = Array.isArray(result.results) ? result.results : undefined;
   const conformingRows = rows?.every(
     (entry): entry is Record<string, unknown> =>
@@ -275,12 +243,11 @@ export function normalizeWebSearchOutput(params: {
   );
   if (rows && conformingRows) {
     budget.truncated ||= rows.length > MAX_SEARCH_COUNT;
-    // Reserve source URLs first so one oversized page cannot erase later valid sources.
     const boundedRows = rows.slice(0, MAX_SEARCH_COUNT).flatMap((row) => {
       const url = toHttpUrl(row.url as string) as string;
       return consumeUrlBudget(url, budget) ? [{ row, url }] : [];
     });
-    const results = boundedRows.map(({ row, url }) => {
+    const prepared = boundedRows.map(({ row, url }) => {
       const snippet =
         typeof row.snippet === "string"
           ? row.snippet
@@ -297,21 +264,45 @@ export function normalizeWebSearchOutput(params: {
           published = row.published;
         }
       }
-      const normalizedRow: Static<typeof WebSearchResultSchema> = {
-        title: wrapProse(row.title as string, budget),
-        url,
-      };
-      if (snippet !== undefined) {
-        normalizedRow.snippet = wrapProse(snippet, budget);
-      }
-      if (published !== undefined) {
-        normalizedRow.published = published;
-      }
-      if (typeof row.siteName === "string") {
-        normalizedRow.siteName = wrapProse(row.siteName, budget);
-      }
-      return normalizedRow;
+      const title = row.title as string;
+      const siteName = typeof row.siteName === "string" ? row.siteName : undefined;
+      const proseChars = [title, snippet, siteName].reduce(
+        (total, value) =>
+          total +
+          (value === undefined
+            ? 0
+            : truncateSanitizedExternalContent(
+                unwrapWebSearchOutputText(value),
+                Number.MAX_SAFE_INTEGER,
+              ).text.length),
+        0,
+      );
+      return { url, title, snippet, published, siteName, proseChars };
     });
+    const order = prepared
+      .map((entry, index) => ({ entry, index }))
+      .toSorted((a, b) => a.entry.proseChars - b.entry.proseChars);
+    const results: Array<Static<typeof WebSearchResultSchema>> = [];
+    for (const [position, { entry, index }] of order.entries()) {
+      const share = Math.floor(budget.remaining / (order.length - position));
+      const rowBudget: WebSearchOutputBudget = { remaining: share, truncated: false };
+      const title = wrapProse(entry.title, rowBudget);
+      const siteName =
+        entry.siteName === undefined ? undefined : wrapProse(entry.siteName, rowBudget);
+      const normalizedRow: Static<typeof WebSearchResultSchema> = { title, url: entry.url };
+      if (entry.snippet !== undefined) {
+        normalizedRow.snippet = wrapProse(entry.snippet, rowBudget);
+      }
+      if (entry.published !== undefined) {
+        normalizedRow.published = entry.published;
+      }
+      if (siteName !== undefined) {
+        normalizedRow.siteName = siteName;
+      }
+      budget.remaining -= share - rowBudget.remaining;
+      budget.truncated ||= rowBudget.truncated;
+      results[index] = normalizedRow;
+    }
     const rowsWereReduced = rows.length !== results.length;
     return {
       kind: "results",

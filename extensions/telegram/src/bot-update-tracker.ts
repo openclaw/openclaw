@@ -34,10 +34,6 @@ type FinishUpdateOptions = {
   completed: boolean;
 };
 
-// Bound for per-id numeric dedupe when the persisted Bot API offset does not
-// advance (no onAcceptedUpdateId) or lags. Only the realistic in-process
-// redelivery window needs numeric retention; semantic keys + spool tombstones
-// cover older ids.
 const ACCEPTED_UPDATE_ID_RETENTION = 10_000;
 
 export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOptions = {}) {
@@ -51,8 +47,6 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
   const activeHandledUpdateKeys = new Map<string, boolean>();
   const pendingUpdateIds = new Set<number>();
   const failedUpdateIds = new Set<number>();
-  // Per-id acceptance, not a global high-water mark: multi-lane spool drains can
-  // finish newer update IDs before an older delayed id from another chat replays.
   const acceptedUpdateIds = new Set<number>();
   let highestAcceptedUpdateId: number | null = initialUpdateId;
   let highestPersistedAcceptedUpdateId: number | null = persistenceFloorUpdateId;
@@ -64,10 +58,6 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     options.onPersistError?.(error);
   };
 
-  // One prune rule: drop accepted ids at or below max(persisted offset,
-  // highestAccepted - retention) unless still pending or failed. Persisted
-  // floor is safe (getUpdates cannot redeliver below it); retention bounds
-  // trackers that never advance a persisted floor.
   const pruneAcceptedUpdateIds = () => {
     const windowFloor =
       (highestAcceptedUpdateId ?? Number.NEGATIVE_INFINITY) - ACCEPTED_UPDATE_ID_RETENTION;
@@ -109,29 +99,6 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     }
   };
 
-  const requestPersistAcceptedUpdateId = (updateId: number) => {
-    if (typeof options.onAcceptedUpdateId !== "function") {
-      return;
-    }
-    if (
-      highestPersistenceRequestedUpdateId !== null &&
-      updateId <= highestPersistenceRequestedUpdateId
-    ) {
-      return;
-    }
-    highestPersistenceRequestedUpdateId = updateId;
-    persistTargetUpdateId = updateId;
-    void drainPersistQueue().catch(reportPersistError);
-  };
-
-  const acceptUpdateId = (updateId: number) => {
-    acceptedUpdateIds.add(updateId);
-    if (highestAcceptedUpdateId === null || updateId > highestAcceptedUpdateId) {
-      highestAcceptedUpdateId = updateId;
-    }
-    pruneAcceptedUpdateIds();
-  };
-
   function resolveSafeCompletedUpdateId() {
     if (highestCompletedUpdateId === null) {
       return null;
@@ -159,7 +126,6 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
         ((initialUpdateId !== null && updateId <= initialUpdateId) ||
           acceptedUpdateIds.has(updateId))
       ) {
-        // Pending middleware is not a terminal processing fact for a spool retry.
         options.onSkip?.(`update:${updateId}`);
         return {
           accepted: false,
@@ -180,7 +146,11 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     }
     if (typeof updateId === "number") {
       pendingUpdateIds.add(updateId);
-      acceptUpdateId(updateId);
+      acceptedUpdateIds.add(updateId);
+      if (highestAcceptedUpdateId === null || updateId > highestAcceptedUpdateId) {
+        highestAcceptedUpdateId = updateId;
+      }
+      pruneAcceptedUpdateIds();
     }
     return {
       accepted: true,
@@ -207,7 +177,17 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
         }
         const persistUpdateId = resolveSafeCompletedUpdateId();
         if (persistUpdateId !== null) {
-          requestPersistAcceptedUpdateId(persistUpdateId);
+          if (
+            typeof options.onAcceptedUpdateId === "function" &&
+            !(
+              highestPersistenceRequestedUpdateId !== null &&
+              persistUpdateId <= highestPersistenceRequestedUpdateId
+            )
+          ) {
+            highestPersistenceRequestedUpdateId = persistUpdateId;
+            persistTargetUpdateId = persistUpdateId;
+            void drainPersistQueue().catch(reportPersistError);
+          }
         }
       } else {
         failedUpdateIds.add(update.updateId);

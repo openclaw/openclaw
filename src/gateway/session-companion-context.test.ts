@@ -41,7 +41,6 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(async () => {
-  // Worker leases still need these databases until asynchronous cleanup settles.
   for (const stateDir of tempDirs.dirs) {
     await cleanupSessionStateForTest({ stateDir });
   }
@@ -173,6 +172,7 @@ it.each(
       sessionKey: scope.sessionKey,
       question: "Why?",
       connId: "conn-1",
+      ownerId: "shared",
     };
     try {
       if (warm) {

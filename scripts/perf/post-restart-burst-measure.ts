@@ -1,4 +1,3 @@
-// Own synthetic state only. Run with node --import ./scripts/tsx.mjs.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -61,6 +60,7 @@ const { values } = parseArgs({
     "cheap-handlers": { type: "boolean", default: false },
     "transcript-reads": { type: "boolean", default: false },
     "sqlite-queues": { type: "boolean", default: false },
+    "worker-census": { type: "boolean", default: false },
   },
 });
 if (!values["state-dir"]) {
@@ -291,7 +291,6 @@ if (!coldRowReads) {
 }
 const configPath = path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify(cfg));
-// Private IPC only, no inspector listener or product RPC. Deltas include startup and recovery.
 const preloadPath = path.join(output, "elu-preload.mjs");
 writeFileSync(
   preloadPath,
@@ -715,6 +714,7 @@ const primaryMessageIndexes = new Map<string, number>(
 const initialArrivals = new Set<number>();
 const heldResponses = new Map<number, ServerResponse>();
 const recoveryArrivals = new Set<number>();
+let allRecoveryPrimaryArrivalsMs: number | undefined;
 let crashExpected = false;
 let activePrimaryHoldsAtCrash: number;
 let recovering = false;
@@ -796,8 +796,6 @@ const mock = createServer((req, res) => {
           .map(readMockUserText)
           .find((text) => text !== undefined)
       : undefined;
-    // Restart appends a continuation user message after the original cohort marker.
-    // Utility prompts can quote that history, so retain the shared purpose exclusions.
     const recoveryIndex =
       recovering &&
       facts.purpose !== "activity-recap" &&
@@ -828,10 +826,12 @@ const mock = createServer((req, res) => {
         throw new Error(`duplicate initial primary model request ${index}`);
       }
       arrivals.add(index);
+      if (recovering && arrivals.size === runCount && allRecoveryPrimaryArrivalsMs === undefined) {
+        allRecoveryPrimaryArrivalsMs = performance.now() - restartAt;
+      }
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (primary && !recovering) {
-      // Hold actual agent execution until the owned Gateway is killed, without completing its turn.
       heldResponses.set(index, res);
       res.flushHeaders();
       await new Promise<void>((resolve) => {
@@ -917,7 +917,14 @@ async function assertPortAvailable(targetPort: number) {
 }
 function launch(name: string) {
   const log = createWriteStream(path.join(output, `${name}.log`));
+  const censusDirectory = path.join(output, `${name}-workers`);
+  if (values["worker-census"]) {
+    mkdirSync(censusDirectory);
+  }
   const args = buildGatewayBenchChildArgs(values.entry, port, [
+    ...(values["worker-census"]
+      ? ["--import", path.resolve("scripts/perf/transcript-boot-preload.mjs")]
+      : []),
     ...(values["trace-gc"] ? ["--expose-gc", "--trace-gc-nvp"] : []),
     ...(authoritySourcePreload ? ["--import", authoritySourcePreload] : []),
     ...(recovering && values["authority-counts"] ? ["--import", authorityPreload] : []),
@@ -948,6 +955,7 @@ function launch(name: string) {
     env: {
       ...env,
       ...queueClock,
+      ...(values["worker-census"] ? { OPENCLAW_BENCH_TRANSCRIPT_BOOT_DIR: censusDirectory } : {}),
       OPENCLAW_BENCH_CAPTURE_DEADLINE_MS: String(Date.now() + Math.min(durationMs, 120_000)),
     },
     detached: true,
@@ -1102,9 +1110,7 @@ async function ready(child: ChildProcess) {
           assertAlive();
           return;
         }
-      } catch {
-        /* Probe retries while the owned listener finishes admission. */
-      }
+      } catch {}
     }
     await delay(100);
   }
@@ -1326,7 +1332,6 @@ async function connect(index: number, options?: { proxy?: boolean; attempt?: Con
         attempt.presenceRows = hello.snapshot.presence.length;
       }
     }
-    // Reconnecting cheap handlers start immediately after auth, without warming a profile read.
     if (
       !options?.proxy &&
       (!recovering || (!coldRowReads && !values["cheap-handlers"] && !values["transcript-reads"]))
@@ -1401,7 +1406,6 @@ async function settleArchivedWorktreeCleanup(client: ReturnType<typeof createGat
   const deadline = performance.now() + 60_000;
   let jobId: string | undefined;
   for (let firstPoll = true; performance.now() < deadline; firstPoll = false) {
-    // Receipt polls consume the same 30-per-minute control-plane budget as GC requests.
     if (!firstPoll) {
       await delay(2_100);
     }
@@ -1417,7 +1421,6 @@ async function settleArchivedWorktreeCleanup(client: ReturnType<typeof createGat
         Math.max(1, deadline - performance.now()),
       );
     } catch (error) {
-      // Archive notifications can queue a follow-up pass that replaces the latest receipt.
       if (error instanceof Error && error.message.includes("only the latest job is retained")) {
         jobId = undefined;
         continue;
@@ -1718,7 +1721,6 @@ async function measureReconnectWaves(initialClients: Awaited<ReturnType<typeof c
       }),
     );
   }
-  // Pair locally once, then warm every device through the same attributed ingress as measurement.
   for (let offset = 0; offset < clientCount; offset += 32) {
     await replace(clientIndices.slice(offset, offset + 32));
   }
@@ -1902,7 +1904,6 @@ try {
   const initial = launch(reconnectWaves ? "gateway-reconnect" : "gateway-before-crash");
   await ready(initial);
   const initialClients: Awaited<ReturnType<typeof connect>>[] = [];
-  // Pair devices before the measured restart without exhausting the per-IP preauth budget.
   for (let offset = 0; offset < clientCount; offset += 32) {
     initialClients.push(
       ...(await Promise.all(
@@ -2020,7 +2021,6 @@ async function measureColdRowReads(
         ]
       : []),
   ];
-  // The fixture's indices ending in 1 are shared and unarchived.
   const clientSessionKeys = Array.from({ length: clientCount }, (_, index) =>
     startupAdmission ? `agent:main:team-shape-session-${1 + 10 * index}` : sessionKey,
   );
@@ -2119,7 +2119,6 @@ async function measureColdRowReads(
     }),
   );
   assertAlive();
-  // Successful socket replies precede the dispatch-finally diagnostic publication.
   if (startupAdmission) {
     await delay(0);
   }
@@ -2244,7 +2243,6 @@ async function measureRestartBurst(
     shapes.push({ method: "agents.list", params: {} });
   }
   if (values["cheap-handlers"]) {
-    // The UI registers this observer before its reconnect roster bootstrap.
     shapes.unshift({ method: "sessions.subscribe", params: {} });
     await rpc(sender, "push.web.vapidPublicKey", {});
     for (const [index, client] of initialClients.entries()) {
@@ -2263,7 +2261,6 @@ async function measureRestartBurst(
       { method: "workboard.cards.list", params: {} },
       { method: "github.preview", params: { url: previewUrl } },
     );
-    // Prove both bundled plugins are usable before measuring their cold restart.
     await rpc(sender, "workboard.cards.list", {});
     await rpc(sender, "github.preview", { url: previewUrl });
   }
@@ -2354,10 +2351,8 @@ async function measureRestartBurst(
     }
     await delay(10);
   }
-  // Initial held-response close callbacks have drained before allowing quick recovery answers.
   recovering = true;
   if (values["transcript-reads"]) {
-    // Keep the corpus unindexed during setup so the measured restart owns cold catch-up.
     cfg.memory.search = {
       enabled: true,
       provider: "none",
@@ -2427,7 +2422,6 @@ async function measureRestartBurst(
           return metrics.split("\n");
         })
       : Promise.resolve(undefined);
-  // Observe a failed scrape immediately while the reconnect cohort is still running.
   void diagnosticMetrics.catch((error: unknown) => {
     failure ??= error instanceof Error ? error : new Error(String(error));
   });
@@ -2488,6 +2482,7 @@ async function measureRestartBurst(
     initialPrimaryArrivals: initialArrivals.size,
     activePrimaryHoldsAtCrash,
     recoveryPrimaryArrivals: recoveryArrivals.size,
+    allRecoveryPrimaryArrivalsMs,
     recoveryAuthority: values["authority-counts"]
       ? {
           ...recoveryAuthorityCounts,

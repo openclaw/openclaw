@@ -44,20 +44,30 @@ export function createSessionState(
 
 type SessionRoster = ReturnType<typeof createSessionRosterRefresh>;
 type SessionGroups = ReturnType<typeof createSessionGroupCatalog>;
-type SessionGroupMethod = "load" | "status" | "invalidate" | "put" | "rename" | "update" | "delete";
+type SessionGroupMethod =
+  | "load"
+  | "status"
+  | "invalidate"
+  | "create"
+  | "put"
+  | "rename"
+  | "update"
+  | "delete";
 
-/** Public operations come from their concrete owners; internal lifecycle methods stay private. */
 export type SessionCapability = Pick<
   ReturnType<typeof createSessionMutations>,
   | "create"
   | "createResult"
   | "patch"
   | "patchMany"
+  | "acknowledgeHiddenRuns"
   | "archiveVisibility"
   | "beginArchive"
+  | "setInvolvement"
   | "assignOwner"
   | "retireModelOverride"
   | "settingsPreview"
+  | "sidebarRootPreview"
   | "patchRowLocal"
   | "isPreparedWorkSession"
   | "reset"
@@ -70,6 +80,7 @@ export type SessionCapability = Pick<
     | "subscribeList"
     | "observeList"
     | "refreshList"
+    | "wakeList"
     | "refresh"
     | "refreshReplacement"
   > &
@@ -79,20 +90,15 @@ export type SessionCapability = Pick<
   } & {
     readonly githubPublication: Pick<ReturnType<typeof createSessionGitHubPublication>, "attach">;
     readonly state: SessionState;
-    /** Broad observer outage, independent of query and operation errors. */
+    readonly pendingSectionOrder?: readonly string[];
     readonly eventSubscriptionError: string | null;
-    /** Current primary list failure, excluding mutation and observer errors. */
     readonly canonicalListError: string | null;
-    /** Advances for every publication, including pending facts outside state. */
     readonly revision: number;
-    /** Memory-only presentation; never authority for mutations or live row observations. */
     readonly presentation: Pick<SessionState, "result" | "agentId" | "resultCached"> & {
       profileId?: string | null;
     };
-    /** Advances only when a canonical sessions.list result is published. */
     readonly canonicalListRevision: number;
     readonly canonicalListReady: boolean;
-    /** Initial routing hints only; cached agent discovery never grants live authority. */
     readonly cachedRoutingDefaults?: {
       readonly mainKey: string;
       readonly scope: "per-sender" | "global";
@@ -102,7 +108,6 @@ export type SessionCapability = Pick<
     captureConnectionScope: () => SessionConnectionScope | null;
     isConnectionScopeCurrent: (scope: SessionConnectionScope) => boolean;
     describe: SessionRoster["observations"]["descriptions"]["describe"];
-    /** Admits history through lifecycle fences; defaults-only never authorizes row publication. */
     reconcile: ReturnType<ReturnType<typeof createSessionReconciliation>["captureReconcile"]>;
     inheritRow: (
       row: GatewaySessionRow,
@@ -112,9 +117,7 @@ export type SessionCapability = Pick<
     projectRows: SessionRoster["observations"]["projectRows"];
     isRunVisuallyActive: (row: GatewaySessionRow) => boolean;
     reconcileRunTerminal: (terminal: SessionRunTerminal) => boolean;
-    /** Schedules background list refreshes without replacing queued foreground queries. */
     invalidate: () => void;
-    /** Reconciles an operation's agent without claiming the foreground query. */
     reconcileMutation: (agentId?: string | null) => Promise<SessionRefreshOutcome>;
     capturePermissionObservation: ReturnType<typeof createSessionPermissionProjection>["capture"];
     think: ReturnType<typeof createSessionThinkingClaims>["get"];

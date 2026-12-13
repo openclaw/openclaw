@@ -50,14 +50,15 @@ test("joins a direct history projection's accepted read before retiring the Gate
   const reader = vi.spyOn(stateReader, "captureOpenClawStateReadSource").mockImplementation(() => {
     const source = captureSource();
     return {
-      ...source,
+      own: (close) => source.own(close),
       createTransport(command) {
         const transport = source.createTransport(command);
         if (command.type !== "sessionRows.sharedFacts") {
           return transport;
         }
         return {
-          ...transport,
+          startValidateFresh: (...args) => transport.startValidateFresh(...args),
+          startClose: () => transport.startClose(),
           async startRead(...args) {
             const reply = await transport.startRead(...args);
             entered.resolve();
@@ -73,7 +74,6 @@ test("joins a direct history projection's accepted read before retiring the Gate
     dispose();
     release.resolve();
   });
-  // Keep the native borrower until fixture disposal; failed hooks must still release it.
   onTestFinished(async () => {
     release.resolve();
     try {
@@ -84,7 +84,6 @@ test("joins a direct history projection's accepted read before retiring the Gate
       disposing.mockRestore();
     }
   });
-  // A new identity forces a native read instead of reusing an absent-ACP receipt.
   ensureSessionEntrySync(scope, { sessionId: "fixture-history", updatedAt: 1 });
   sessionChanges.emit(scope);
   await withTestTimeout(entered.promise, 5_000, "Projection did not retain its shared-state read");
@@ -113,7 +112,6 @@ test("joins external-store workers before deleting their Gateway lease coordinat
     entries: [{ sessionKey: scope.sessionKey, expectedEntry: loadSessionEntryReadOnly(scope) }],
     materializedPlans: [],
   });
-  // Seed handles belong to this external fixture; the next operation retains only its Worker.
   await agentDb.closeOpenClawAgentDatabasesAsync(externalRoot);
   using spawned = vi.spyOn(archiveWorker, "createSqliteTranscriptArchiveWorker");
   await expect(runSqliteSessionReclamation({ plan })).resolves.toMatchObject({

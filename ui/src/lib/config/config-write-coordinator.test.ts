@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError, type GatewayHelloOk } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
@@ -62,7 +63,7 @@ describe("config write coordinator", () => {
     },
   );
 
-  it("surfaces an operator.admin reason when config mutations are out of scope", async () => {
+  it("names the required access without exposing scopes when config mutations are denied", async () => {
     const server = createConfigServerMock();
     const { runtimeConfig, publish, state } = await loadHarness(server.request);
     publish(true, undefined, {
@@ -75,7 +76,7 @@ describe("config write coordinator", () => {
     await expect(
       runtimeConfig.patch({ raw: { count: 2 }, note: "out-of-scope patch" }),
     ).resolves.toBe(false);
-    expect(state.lastError).toBe("Configuration changes require operator.admin access.");
+    expect(state.lastError).toBe("You need admin access to change settings.");
     expect(server.submissions).toHaveLength(0);
     runtimeConfig.dispose();
   });
@@ -83,7 +84,6 @@ describe("config write coordinator", () => {
   it("drains the whole autosave chain before an explicit apply", async () => {
     const { submissions, applySubmissions, firstSet, runtimeConfig } = await pendingAutoSave();
 
-    // Apply must use the trailing save's acknowledged CAS base.
     runtimeConfig.patchForm(["count"], 3);
     const applyPromise = runtimeConfig.apply();
     firstSet.resolve({});
@@ -101,7 +101,6 @@ describe("config write coordinator", () => {
   it("skips the teardown flush when the pending save fails", async () => {
     const { submissions, firstSet, runtimeConfig } = await pendingAutoSave();
 
-    // A failed flight cannot supply the teardown flush's CAS base.
     runtimeConfig.patchForm(["count"], 3);
     runtimeConfig.dispose();
     firstSet.reject(new Error("write unavailable"));
@@ -361,7 +360,6 @@ describe("config write coordinator", () => {
   it("serializes explicit ops queued behind the same in-flight write", async () => {
     const { submissions, applySubmissions, firstSet, runtimeConfig } = await pendingAutoSave();
 
-    // Each queued operation must use its predecessor's acknowledged base.
     const savePromise = runtimeConfig.save();
     const applyPromise = runtimeConfig.apply();
     firstSet.resolve({});
@@ -386,7 +384,6 @@ describe("config write coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(submissions).toHaveLength(1);
 
-    // Newer edits must neither race the pending save nor be lost to its ack.
     runtimeConfig.patchForm(["count"], 3);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
     expect(submissions).toHaveLength(1);
@@ -418,7 +415,6 @@ describe("config write coordinator", () => {
       expect(state.configFormDirty).toBe(reloadOnly);
       expect(request.mock.calls.filter(([method]) => method === "config.get")).toHaveLength(1);
 
-      // A disconnected write's late acknowledgement cannot replace either result.
       firstSet.resolve({});
       await vi.advanceTimersByTimeAsync(0);
       expect(submissions).toHaveLength(1);
@@ -483,7 +479,6 @@ describe("config write coordinator", () => {
     const applyPromise = runtimeConfig.apply();
     await vi.advanceTimersByTimeAsync(0);
 
-    // Apply can hot-reload without disconnecting this client.
     runtimeConfig.patchForm(["count"], 3);
     runtimeConfig.dispose();
     firstApply.resolve({});

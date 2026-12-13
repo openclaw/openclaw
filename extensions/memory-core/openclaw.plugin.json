@@ -2,9 +2,20 @@
   "controlUi": {
     "entry": "dist/control-ui/overview/index.js",
     "activation": "settings-only",
-    "settingsViews": [{"section": "memory", "panel": "overview"}, {"section": "memory", "panel": "memories"}]
+    "settingsViews": [
+      {
+        "section": "memory",
+        "panel": "overview",
+        "settings": {
+          "plugin.memory-core.dreamingSchedule": { "label": "Dreaming schedule" },
+          "plugin.memory-core.dreamingPhase.*": { "label": "Dreaming phase" }
+        }
+      },
+      { "section": "memory", "panel": "memories", "settings": {} }
+    ]
   },
   "id": "memory-core",
+  "generationOverlap": true,
   "categories": ["memory"],
   "doctorContract": {
     "stateMigrations": [
@@ -284,5 +295,10 @@
         }
       }
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Check whether this agent’s file-backed memory and search are ready.",
+    "Help me save a useful decision or preference in this agent’s memory.",
+    "Find a decision in this agent’s memory and cite the source without changing it."
+  ]
 }

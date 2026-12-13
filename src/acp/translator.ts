@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
-  Agent,
-  AgentSideConnection,
+  AgentContext,
   InitializeRequest,
   InitializeResponse,
   AuthenticateRequest,
@@ -30,28 +29,23 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { SessionsListResult } from "../gateway/session-utils.js";
-import {
-  createFixedWindowBudget,
-  type FixedWindowRateLimiter,
-} from "../infra/fixed-window-rate-limit.js";
+import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
+import type { AcpEventLedger } from "./event-ledger.js";
 import { parseSessionMeta } from "./session-mapper.js";
 import type { SessionSnapshot } from "./translator.presentation.js";
 import type { AcpPendingApprovalRelay } from "./translator.prompt-state.js";
 import { AcpTranslatorPromptStream } from "./translator.prompt-stream.js";
-import { extractReplayChunks, type GatewayTranscriptMessage } from "./translator.replay.js";
+import { readSessionReplayChunks } from "./translator.replay.js";
 import { AcpTranslatorSessionState } from "./translator.session-state.js";
 import { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 import { ACP_AGENT_INFO } from "./types.js";
 
-const ACP_LOAD_SESSION_REPLAY_LIMIT = 1_000_000;
 const ACP_LIST_SESSIONS_MAX_PAGE_SIZE = 100;
 const ACP_LIST_SESSIONS_MAX_CURSOR_OFFSET = 10_000;
 
-/** Maximum rows fetched to satisfy ACP session-list pagination plus next-page detection. */
 const ACP_LIST_SESSIONS_MAX_FETCH_LIMIT =
   ACP_LIST_SESSIONS_MAX_CURSOR_OFFSET + ACP_LIST_SESSIONS_MAX_PAGE_SIZE + 1;
 
@@ -114,12 +108,12 @@ const SESSION_CREATE_RATE_LIMIT_DEFAULT_WINDOW_MS = 10_000;
 
 const loadAcpSdkModule = createLazyRuntimeModule(() => import("@agentclientprotocol/sdk"));
 
-export class AcpGatewayAgent implements Agent {
+export class AcpGatewayAgent {
   private readonly sessionUpdates: AcpTranslatorSessionUpdates;
   private readonly promptStream: AcpTranslatorPromptStream;
   private readonly sessionStore: AcpSessionStore;
   private readonly sessionState: AcpTranslatorSessionState;
-  private readonly sessionCreateRateLimiter: FixedWindowRateLimiter;
+  private readonly sessionCreateRateLimiter: ReturnType<typeof createFixedWindowBudget>;
   readonly prompt: AcpTranslatorPromptStream["prompt"];
   readonly cancel: AcpTranslatorPromptStream["cancel"];
   private readonly ownedSessionStore: ReturnType<typeof createInMemorySessionStore> | undefined;
@@ -127,7 +121,7 @@ export class AcpGatewayAgent implements Agent {
   private readonly log: (msg: string) => void;
 
   constructor(
-    connection: AgentSideConnection,
+    connection: Pick<AgentContext, "notify" | "request">,
     private readonly gateway: GatewayClient,
     private readonly opts: AcpServerOptions & {
       eventLedger: AcpEventLedger;
@@ -135,10 +129,11 @@ export class AcpGatewayAgent implements Agent {
     },
   ) {
     this.log = opts.verbose ? (msg: string) => process.stderr.write(`[acp] ${msg}\n`) : () => {};
-    // Injected stores remain caller-owned; only the agent-created registry follows shutdown.
     const sessionStore = (this.sessionStore =
       opts.sessionStore === undefined
-        ? (this.ownedSessionStore = createInMemorySessionStore())
+        ? (this.ownedSessionStore = createInMemorySessionStore({
+            onSessionRemoved: (sessionId) => void this.releaseSessionMessages(sessionId),
+          }))
         : opts.sessionStore);
     this.sessionUpdates = new AcpTranslatorSessionUpdates({
       connection,
@@ -202,6 +197,10 @@ export class AcpGatewayAgent implements Agent {
     await this.promptStream.handleGatewayEvent(evt);
   }
 
+  releaseSessionMessages(sessionId: string): Promise<void> {
+    return this.promptStream.releaseSessionMessages(sessionId);
+  }
+
   async initialize(_params: InitializeRequest): Promise<InitializeResponse> {
     return {
       protocolVersion: (await loadAcpSdkModule()).PROTOCOL_VERSION,
@@ -245,16 +244,17 @@ export class AcpGatewayAgent implements Agent {
       ? await this.resolveSessionKeyFromMeta({ meta, fallbackKey })
       : fallbackKey;
     if (!hasExplicitRouting) {
-      // Gateway owns execution cwd and its authorization. Adopted sessions keep
-      // their existing directory; a fresh key needs no reset before creation.
       await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
     }
 
-    const session = this.sessionStore.createSession({
-      sessionId,
-      sessionKey,
-      cwd: params.cwd,
-    });
+    const canCreateExplicit =
+      !(meta.requireExisting ?? this.opts.requireExistingSession) &&
+      !meta.sessionLabel &&
+      Boolean(meta.sessionKey || (this.opts.defaultSessionKey && !this.opts.defaultSessionLabel));
+    const session = await this.openSession(
+      { sessionId, sessionKey, cwd: params.cwd },
+      canCreateExplicit,
+    );
     await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
     this.log(`newSession: ${session.sessionId} -> ${session.sessionKey}`);
     const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey);
@@ -269,72 +269,39 @@ export class AcpGatewayAgent implements Agent {
     }
 
     const meta = parseSessionMeta(params["_meta"]);
-    const hasExplicitRouting = Boolean(
-      meta.sessionKey ||
-      meta.sessionLabel ||
-      this.opts.defaultSessionKey ||
-      this.opts.defaultSessionLabel,
-    );
-    const exactLedgerReplay: AcpEventLedgerReplay = hasExplicitRouting
-      ? { complete: false, events: [] }
-      : await this.sessionUpdates.readLedgerReplayBySessionId(params.sessionId);
-    const listedLedgerReplay: AcpEventLedgerReplay =
-      !hasExplicitRouting && !exactLedgerReplay.complete
-        ? await this.sessionUpdates.readLedgerReplayBySessionKey(params.sessionId)
-        : { complete: false, events: [] };
-    const routedLedgerReplay = exactLedgerReplay.complete ? exactLedgerReplay : listedLedgerReplay;
-    const sessionKey = await this.resolveSessionKeyFromMeta({
-      meta,
-      fallbackKey: routedLedgerReplay.sessionKey ?? params.sessionId,
+    const binding = await this.sessionUpdates.readLedgerSessionBinding({
+      handle: params.sessionId,
     });
-    const ledgerReplay =
-      exactLedgerReplay.complete && exactLedgerReplay.sessionKey === sessionKey
-        ? exactLedgerReplay
-        : listedLedgerReplay.complete && listedLedgerReplay.sessionKey === sessionKey
-          ? listedLedgerReplay
-          : await this.sessionUpdates.readLedgerReplay({
-              sessionId: params.sessionId,
-              sessionKey,
-            });
-
-    const session = this.sessionStore.createSession({
+    const boundKey = binding?.sessionKey ?? params.sessionId;
+    const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
+    const [sessionSnapshot, chunks] = await Promise.all([
+      this.sessionState.getSnapshot(sessionKey),
+      readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
+        this.log(`session transcript read failed for ${sessionKey}: ${String(err)}`);
+        throw (await loadAcpSdkModule()).RequestError.internalError(
+          undefined,
+          "Could not load this session's Gateway history. Reconnect to the Gateway and reload the session.",
+        );
+      }),
+    ]);
+    const session = await this.openSession({
       sessionId: params.sessionId,
       sessionKey,
-      ...(ledgerReplay.sessionId ? { ledgerSessionId: ledgerReplay.sessionId } : {}),
+      ledgerSessionId: binding?.sessionKey === sessionKey ? binding.sessionId : undefined,
       cwd: params.cwd,
     });
-    await this.sessionUpdates.startLedgerSession(session, { complete: ledgerReplay.complete });
+    if (sessionKey !== boundKey) {
+      await this.sessionUpdates.startLedgerSession(session, { complete: false });
+    }
     this.log(`loadSession: ${session.sessionId} -> ${session.sessionKey}`);
-    const [sessionSnapshot, transcript] = await Promise.all([
-      this.sessionState.getSnapshot(session.sessionKey),
-      ledgerReplay.complete
-        ? Promise.resolve([])
-        : this.getSessionTranscript(session.sessionKey).catch((err: unknown) => {
-            this.log(`session transcript fallback for ${session.sessionKey}: ${String(err)}`);
-            return [];
-          }),
-    ]);
-    const replaySessionId = session.sessionId;
-    if (ledgerReplay.complete) {
-      for (const event of ledgerReplay.events) {
-        await this.sessionUpdates.emit({
-          sessionId: replaySessionId,
-          update: event.update,
-          record: false,
-        });
-      }
-    } else {
-      for (const message of transcript) {
-        for (const chunk of extractReplayChunks(message)) {
-          await this.sessionUpdates.emit({
-            sessionId: replaySessionId,
-            update: {
-              sessionUpdate: chunk.sessionUpdate,
-              content: { type: "text", text: chunk.text },
-            },
-          });
-        }
-      }
+    for (const chunk of chunks) {
+      await this.sessionUpdates.emit({
+        sessionId: session.sessionId,
+        update: {
+          sessionUpdate: chunk.sessionUpdate,
+          content: { type: "text", text: chunk.text },
+        },
+      });
     }
     return await this.publishSessionSnapshot(session, sessionSnapshot, false);
   };
@@ -410,7 +377,27 @@ export class AcpGatewayAgent implements Agent {
     }
 
     const meta = parseSessionMeta(params["_meta"]);
-    const fallbackKey = existingSession?.sessionKey ?? params.sessionId;
+    const hasExplicitRouting = Boolean(
+      meta.sessionKey ||
+      meta.sessionLabel ||
+      this.opts.defaultSessionKey ||
+      this.opts.defaultSessionLabel,
+    );
+    let fallbackKey = existingSession?.sessionKey ?? params.sessionId;
+    if (!existingSession && !hasExplicitRouting) {
+      const binding = await this.sessionUpdates.readLedgerSessionBinding({
+        sessionId: params.sessionId,
+      });
+      if (binding) {
+        const resolved = await this.gateway.request<{ ok: true; key: string }>("sessions.resolve", {
+          key: binding.sessionKey,
+        });
+        if (!resolved?.key) {
+          throw new Error(`Session key not found: ${binding.sessionKey}`);
+        }
+        fallbackKey = resolved.key;
+      }
+    }
     const sessionKey = await this.resolveSessionKeyFromMeta({
       meta,
       fallbackKey,
@@ -422,9 +409,10 @@ export class AcpGatewayAgent implements Agent {
       ? await this.sessionState.getExistingSnapshot(sessionKey)
       : await this.sessionState.getSnapshot(sessionKey);
 
-    const session = this.sessionStore.createSession({
+    const session = await this.openSession({
       sessionId: params.sessionId,
       sessionKey,
+      ledgerSessionId: shouldRequireGatewaySession ? undefined : existingSession.ledgerSessionId,
       cwd: params.cwd,
     });
     await this.sessionUpdates.startLedgerSession(session, { complete: false });
@@ -435,6 +423,7 @@ export class AcpGatewayAgent implements Agent {
   readonly closeSession = async (params: CloseSessionRequest): Promise<CloseSessionResponse> => {
     const session = this.requireSession(params.sessionId);
     await this.promptStream.cancelSessionWork(session);
+    await this.promptStream.releaseSessionMessages(params.sessionId);
     this.sessionStore.deleteSession(params.sessionId);
     this.log(`closeSession: ${params.sessionId}`);
     return {};
@@ -526,11 +515,36 @@ export class AcpGatewayAgent implements Agent {
     return session;
   }
 
+  private async openSession(
+    params: Parameters<AcpSessionStore["createSession"]>[0] & { sessionId: string },
+    canCreateExplicit = false,
+  ) {
+    try {
+      await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
+    } catch (err) {
+      if (
+        !canCreateExplicit ||
+        !(err instanceof GatewayClientRequestError) ||
+        err.gatewayCode !== "INVALID_REQUEST" ||
+        !/^Session ".+" was not found\.$/u.test(err.message)
+      ) {
+        throw err;
+      }
+      await this.gateway.request("sessions.create", { key: params.sessionKey });
+      await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
+    }
+    try {
+      return this.sessionStore.createSession(params);
+    } catch (err) {
+      await this.promptStream.releaseSessionMessages(params.sessionId);
+      throw err;
+    }
+  }
+
   private async resolveSessionKeyFromMeta(params: {
     meta: ReturnType<typeof parseSessionMeta>;
     fallbackKey: string;
   }): Promise<string> {
-    // A per-session key outranks the server's default label.
     const requestedLabel =
       params.meta.sessionLabel ??
       (params.meta.sessionKey ? undefined : this.opts.defaultSessionLabel);
@@ -556,20 +570,6 @@ export class AcpGatewayAgent implements Agent {
       await this.gateway.request("sessions.reset", { key: sessionKey });
     }
     return sessionKey;
-  }
-
-  private async getSessionTranscript(sessionKey: string): Promise<GatewayTranscriptMessage[]> {
-    const result = await this.gateway.request<{ messages?: GatewayTranscriptMessage[] }>(
-      "sessions.get",
-      {
-        key: sessionKey,
-        limit: ACP_LOAD_SESSION_REPLAY_LIMIT,
-      },
-    );
-    if (!Array.isArray(result.messages)) {
-      return [];
-    }
-    return result.messages;
   }
 
   private assertSupportedSessionSetup(mcpServers: ReadonlyArray<unknown>): void {

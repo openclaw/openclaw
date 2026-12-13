@@ -13,7 +13,6 @@ export interface PoolKey {
   readonly authMode: "useLoggedInUser" | "gitHubToken" | "byok";
   readonly authProfileId?: string;
   readonly authProfileVersion?: string;
-  /** Distinguishes hardened empty-mode clients from normal Copilot CLI clients. */
   readonly clientMode?: CopilotClientOptions["mode"];
   readonly runtimeArtifactFingerprint?: string;
 }
@@ -53,7 +52,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
   const sdkFactory =
     options.sdkFactory ??
     (async (clientOptions: CopilotClientOptions) => {
-      // The loader reports install guidance when the optional SDK is missing.
       const sdk = await loadCopilotSdk();
       return new sdk.CopilotClient(clientOptions);
     });
@@ -94,7 +92,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     clientOptions: CopilotClientOptions,
     runtimeArtifact?: AgentHarnessRuntimeArtifactBinding,
   ) => {
-    // Register the entry before invoking a factory that may throw synchronously.
     const createPromise = Promise.resolve().then(async () => {
       try {
         const client = await sdkFactory(clientOptions);
@@ -147,8 +144,14 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
       throw new Error("[copilot] verified runtime changed; rerun setup verification");
     }
     const runtimeArtifact = capture?.binding;
-    const key = {
-      ...normalizePoolKey(inputKey, optionsForCreate.copilotHome, optionsForCreate.mode),
+    const clientMode = optionsForCreate.mode;
+    const key: PoolKey = {
+      agentId: inputKey.agentId,
+      copilotHome: normalizeCopilotHome(optionsForCreate.copilotHome),
+      authMode: inputKey.authMode,
+      authProfileId: inputKey.authProfileId,
+      authProfileVersion: inputKey.authProfileVersion,
+      ...(clientMode === "empty" ? { clientMode } : {}),
       ...(runtimeArtifact ? { runtimeArtifactFingerprint: runtimeArtifact.fingerprint } : {}),
     };
     const cacheKey = JSON.stringify(key);
@@ -239,23 +242,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     release,
     dispose,
     size: () => entries.size,
-  };
-}
-
-function normalizePoolKey(
-  key: PoolKey,
-  rawCopilotHome: string,
-  clientMode: CopilotClientOptions["mode"],
-): PoolKey {
-  return {
-    agentId: key.agentId,
-    copilotHome: normalizeCopilotHome(rawCopilotHome),
-    authMode: key.authMode,
-    authProfileId: key.authProfileId,
-    authProfileVersion: key.authProfileVersion,
-    // Undefined and `copilot-cli` are equivalent SDK defaults. Preserve the
-    // existing cache identity while keeping empty-mode finalizers isolated.
-    ...(clientMode === "empty" ? { clientMode } : {}),
   };
 }
 

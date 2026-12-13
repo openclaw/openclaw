@@ -9,15 +9,10 @@ import { shortenHomePath } from "../utils.js";
 
 const DISK_SPACE_CHECK_ID = "core/doctor/disk-space";
 
-// 100 MB — below this, config writes and session transcripts are likely to
-// fail silently, causing data loss.
 const CRITICAL_BYTES = 100 * 1024 * 1024;
 
-// 500 MB — enough headroom for normal operation but worth a heads-up so
-// operators can free space before it becomes critical.
 const WARNING_BYTES = 500 * 1024 * 1024;
 
-/** Floor MB/KB values so display rounding never crosses a warning threshold. */
 export function formatBytes(bytes: number): string {
   if (bytes < 0 || !Number.isFinite(bytes)) {
     return "unknown";
@@ -36,9 +31,6 @@ function collectDiskSpaceWarnings(env: NodeJS.ProcessEnv) {
   const stateDir = resolveStateDir(env, homedir);
 
   const snapshot = tryReadDiskSpace(stateDir);
-  // If we cannot determine free space (no existing ancestor, unsupported FS,
-  // or permission error), skip silently — other contributions already
-  // handle missing directories.
   if (!snapshot || !(snapshot.availableBytes < WARNING_BYTES)) {
     return null;
   }
@@ -56,14 +48,13 @@ function collectDiskSpaceWarnings(env: NodeJS.ProcessEnv) {
       : `Low disk space: ${displayFreeSpace} free on the partition containing ${displayStateDir}.`,
     details: critical
       ? [
-          "Config writes, session transcripts, and log rotation may fail silently.",
+          "Config writes, chat history, and log rotation may fail silently.",
           "Free up disk space immediately to avoid data loss.",
         ]
       : ["Consider freeing space to prevent future config/session write failures."],
   };
 }
 
-/** Collects read-only structured findings for low disk space around the state directory. */
 export function collectDiskSpaceHealthFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): readonly HealthFinding[] {

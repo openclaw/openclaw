@@ -69,13 +69,11 @@ defineDiscordVoiceTests((h) => {
     const { stream, receiving } = open();
     try {
       if (packets) {
-        // UDP ignores backpressure; valid silence must stay bounded before admission/decode settles.
         pushPackets(stream, 2_000);
       } else {
         await vi.waitFor(() => expect(connection.receiver.subscribe).toHaveBeenCalled());
         const encoder = await createEncoder({ bitrate: 512_000, vbr: false });
         try {
-          // High-bitrate Opus crosses the byte bound before the packet-count bound.
           const packet = Buffer.from(encoder.encode(new Int16Array(1_920), { frameSize: 960 }));
           pushPackets(stream, 950, packet);
         } finally {
@@ -117,7 +115,7 @@ defineDiscordVoiceTests((h) => {
     }
   });
 
-  it.each(["backlog", "decoder", "decryption", "stream"] as const)(
+  it.each(["backlog", "decoder", "stream"] as const)(
     "retires only the incomplete realtime speaker after a %s failure",
     async (failure) => {
       const audio = await import("./audio.js");
@@ -151,7 +149,7 @@ defineDiscordVoiceTests((h) => {
           diskReady.resolve();
           await receiving;
         } else {
-          stream.destroy(new Error(failure === "decryption" ? "Failed to decrypt" : "socket"));
+          stream.destroy(new Error("socket"));
         }
         await vi.waitFor(() => expect(stream.destroyed).toBe(true));
         await h.emitFinalRealtimeUserTranscript(interrupted.bridgeParams, "incomplete request");

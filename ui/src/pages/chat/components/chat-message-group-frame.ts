@@ -1,12 +1,10 @@
-import type { JSX } from "@solidjs/web";
+import { t } from "../../../i18n/index.ts";
+import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import {
-  normalizeRoleForGrouping,
-  resolveMessageRole,
-} from "../../../lib/chat/message-normalizer.ts";
-import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
-import { hasVisiblePreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
-import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
+import { extractThinkingCached } from "../../../lib/chat/message-extract.ts";
+import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
+import { formatSenderLabel } from "../../../lib/chat/sender-label.ts";
 import { gatewayClientKind } from "../../../lib/gateway-client-kind.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
@@ -18,11 +16,13 @@ import {
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
-import type { RenderMessageGroupOptions } from "./chat-message-group-options.ts";
+import {
+  resolveFileLinkOwnerOptions,
+  type NativeMessageGroupOptions,
+} from "./chat-message-group-options.ts";
 import {
   FULL_MESSAGE_RETRY_REVISION_LIMIT,
   hasMessageActionButtons,
-  prepareChatMessageRender,
   resolveMessageActionDetails,
 } from "./chat-message-markdown-view.tsx";
 import {
@@ -33,9 +33,7 @@ import {
 import { extractGroupMeta } from "./chat-message-timestamp-view.tsx";
 import { NO_REPLY_LINE, resolveGroupReplyLine } from "./chat-reply-attribution.ts";
 
-export type NativeMessageGroupOptions = Omit<RenderMessageGroupOptions, "frameContent"> & {
-  frameContent?: JSX.Element[];
-};
+registerChatMessageMetadataEnglish();
 
 export type GroupMessage = MessageGroupData["messages"][number];
 
@@ -45,7 +43,6 @@ export function prepareGroupMessage(
   opts: NativeMessageGroupOptions,
 ) {
   const source = prepareChatMessageRender(item.message);
-  // Run frames give actions to their answer only; unframed groups apply the same rule per message.
   const ownsActions =
     normalizeRoleForGrouping(group.role) !== "assistant" ||
     assistantMessageCanOwnTurnActions(item.message);
@@ -58,67 +55,17 @@ export function prepareGroupMessage(
   });
   const fullMessage = details?.fullMessage;
   if (fullMessage) {
-    const { messageId, state: expansion } = fullMessage;
-    // Retry transient failures on later renders, bounded so a dead loader cannot hot-loop.
+    const { messageId } = fullMessage;
+    const expansion = opts.getAssistantMessageExpansion?.(messageId);
     if (
-      !expansion ||
-      (expansion.status === "error" && expansion.revision < FULL_MESSAGE_RETRY_REVISION_LIMIT)
+      opts.loadFullAssistantMessage &&
+      (!expansion ||
+        (expansion.status === "error" && expansion.revision < FULL_MESSAGE_RETRY_REVISION_LIMIT))
     ) {
       opts.onToggleAssistantMessageExpanded?.(messageId);
     }
   }
   return { item, source, actions: details, ownsActions };
-}
-
-export function isActivityMessageGroup(group: MessageGroupData, bubbleMode = false): boolean {
-  if (normalizeRoleForGrouping(group.role) !== "tool") {
-    return false;
-  }
-  if (
-    bubbleMode &&
-    group.messages.some(
-      (item) => item.hasVisibleContent && resolveMessageRole(item.message) === "assistant",
-    )
-  ) {
-    return false;
-  }
-  const cards = group.messages.flatMap((item) => extractToolCardsCached(item.message));
-  return (
-    bubbleMode ||
-    group.messages.length > 1 ||
-    cards.length > 1 ||
-    (cards.length === 0 &&
-      group.messages.some(({ message }) => hasVisiblePreparedActivity(message))) ||
-    cards.some((card) => readToolApprovalReviews(card.details).length > 0)
-  );
-}
-
-export function resolveFileLinkOwnerOptions(
-  group: MessageGroupData,
-  options: NativeMessageGroupOptions,
-) {
-  const sourceSessionKey = group.senderSession?.sessionKey;
-  const owned: NativeMessageGroupOptions = sourceSessionKey
-    ? {
-        ...options,
-        fileLinkSessionKey: sourceSessionKey,
-        onOpenWorkspaceFile:
-          options.onOpenWorkspaceFile &&
-          ((target) => {
-            const ownedTarget = { ...target, sessionKey: sourceSessionKey };
-            options.onOpenWorkspaceFile?.(ownedTarget);
-          }),
-        onOpenSidebar:
-          options.onOpenSidebar &&
-          ((content) =>
-            options.onOpenSidebar?.(
-              content.kind === "markdown"
-                ? { ...content, fileLinkSessionKey: sourceSessionKey }
-                : content,
-            )),
-      }
-    : options;
-  return owned;
 }
 
 export function prepareMessageGroupFrame(
@@ -131,7 +78,7 @@ export function prepareMessageGroupFrame(
   const sourceOnly = isSourceOnlyUserGroup(group);
   const showAvatar =
     normalizedRole !== "user" || Boolean(group.sender || group.senderLabel?.trim());
-  const assistantName = opts.assistantName ?? "Assistant";
+  const assistantName = opts.assistantName ?? t("chat.messages.agentName");
   const isOwnGroup = isOwnSenderGroup(group, opts.userId);
   const isPeerGroup =
     normalizedRole === "user" && Boolean(opts.userId && group.sender) && !isOwnGroup;
@@ -140,9 +87,6 @@ export function prepareMessageGroupFrame(
   const replyLine = opts.frameContent
     ? (opts.frameReplyLine ?? NO_REPLY_LINE)
     : resolveGroupReplyLine(group, opts.resolveReplyPreview);
-  // Only a strip naming this same participant replaces the sender label; a
-  // shared display name does not. An assistant group is its agent's identity;
-  // a user group without a typed identity has none to compare, so it keeps its name.
   const ownIdentity =
     group.sender?.identity ??
     (normalizedRole === "assistant"
@@ -160,11 +104,17 @@ export function prepareMessageGroupFrame(
     ) &&
     !isForwarded &&
     !sourceOnly &&
+    showAvatar &&
     (normalizedRole !== "user" || !isOwnGroup || opts.showOwnSenderName !== false);
-  const visibleSources = group.sourceClients?.filter(
-    (source) => gatewayClientKind(source) !== "web",
-  );
+  const visibleSources = group.sourceClients?.filter((source) => {
+    const kind = gatewayClientKind(source);
+    return kind !== "web" && kind !== "app";
+  });
   const who = resolveMessageGroupSenderLabel(group, opts);
+  const suggestedByName = formatSenderLabel(group.suggestedBy);
+  const suggestedByLabel = suggestedByName
+    ? t("chat.messages.suggestedBy", { name: suggestedByName })
+    : null;
   const roleClass =
     normalizedRole === "user" || normalizedRole === "assistant" || normalizedRole === "tool"
       ? normalizedRole
@@ -173,13 +123,21 @@ export function prepareMessageGroupFrame(
         : "other";
   const avatarPlacement = opts.avatarPlacement ?? "gutter";
   const meta = extractGroupMeta(group, opts.contextWindow ?? null);
+  const turnDurationMs =
+    normalizedRole === "assistant" && !group.isStreaming && group.runId && !forwardedSource
+      ? opts.turnDurations?.get(group.runId)
+      : undefined;
 
   const ownsRunFrame = opts.frameContent !== undefined;
-  // Tool activity and live narration are blocks of the turn whose answer follows:
-  // no identity, footer or actions of their own, only the run-block gap.
   const isTurnBlock =
     normalizedRole === "tool" ||
-    group.messages.every(({ message }) => isProviderVoiceTranscript(message)) ||
+    (normalizedRole === "assistant" &&
+      !ownsRunFrame &&
+      group.visibleContent === "none" &&
+      group.messages.length > 0 &&
+      group.messages.every(({ message }) => Boolean(extractThinkingCached(message)))) ||
+    (group.messages.length > 0 &&
+      group.messages.every(({ message }) => isProviderVoiceTranscript(message))) ||
     (normalizedRole === "assistant" &&
       !opts.searchResult &&
       !ownsRunFrame &&
@@ -192,18 +150,17 @@ export function prepareMessageGroupFrame(
     : group.messages;
   const preparedMessages = actionOwners.map((item) => prepareGroupMessage(group, item, opts));
   const lastMessageIndex = group.messages.length - 1;
-  // Footer copy stays available (e.g. a commentary search hit); reply was already dropped for non-owners.
   const footerActionDetails = preparedMessages.at(-1)?.actions ?? null;
   const footerActionMessageKey = actionOwners.at(-1)?.key;
+  const pendingSteer =
+    normalizedRole === "user" ? opts.pendingSteer?.(group.messages.at(-1)?.message) : undefined;
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
-  // Source sessions share the stable sender hue machinery; CSS owns contrast
-  // in each theme. Unattributed local messages keep the accent skin.
   const senderHue =
     isForwarded && sourceSessionKey
       ? resolveIdentityHue({ id: sourceSessionKey })
-      : normalizedRole === "user" && group.sender
+      : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
   const sendStatus = readPendingSendStatus(group.messages.at(-1)?.message);
@@ -214,6 +171,7 @@ export function prepareMessageGroupFrame(
     (isPeerGroup || Boolean(preparedMessages[lastMessageIndex]?.source.displayMarkdown));
   const hasAvatar =
     showAvatar &&
+    opts.frameHeader !== false &&
     !isTurnBlock &&
     avatarPlacement === "gutter" &&
     (isForwarded || normalizedRole !== "assistant" || opts.showAssistantAvatar !== false);
@@ -232,15 +190,28 @@ export function prepareMessageGroupFrame(
     showSenderName,
     visibleSources,
     who,
+    suggestedByLabel,
     avatarPlacement,
     meta,
+    turnDurationMs,
+    footerTimestamp:
+      normalizedRole === "user"
+        ? (preparedMessages.at(-1)?.source.normalizedMessage.timestamp ?? group.timestamp)
+        : group.timestamp,
     ownsRunFrame,
     isTurnBlock,
     preparedMessages,
     lastMessageIndex,
     footerActionDetails,
     footerActionMessageKey,
+    rowReactions:
+      normalizedRole === "assistant" &&
+      !forwardedSource &&
+      !opts.bubbleMode &&
+      !isTurnBlock &&
+      opts.frameFooter !== false,
     hasUserFooterActions,
+    pendingSteer,
     sendStatus,
     inlineUserAvatar,
     hasAvatar,
@@ -255,9 +226,10 @@ export function prepareMessageGroupFrame(
         "chat-group--forwarded": isForwarded,
         "chat-group--sender-tint": senderHue !== null,
         "chat-group--reply": holdsReplyRow,
+        "chat-group--frame-fragment": opts.frameFooter === false,
       },
     ],
-    style: senderHue === null ? undefined : `--chat-sender-hue: ${senderHue}`,
+    senderHue,
     sessionKey: sourceSessionKey ?? undefined,
   };
 }

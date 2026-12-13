@@ -18,6 +18,7 @@ import {
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
+import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import {
   resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
@@ -27,12 +28,17 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readDeferredPluginMigrations } from "../../../infra/deferred-plugin-migrations.js";
 import { preserveDeferredPluginSessionSource } from "../../../infra/deferred-plugin-session-sources.js";
 import { loadJsonFileThroughSymlink } from "../../../infra/json-file.js";
+import { prepareArtifactPreservingSqliteRead } from "../../../infra/sqlite-snapshot-source.js";
 import {
   loadLegacySessionStore,
   updateLegacySessionStore,
 } from "../../../infra/state-migrations.legacy-session-store.js";
+import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-model-routes.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../../../sessions/agent-harness-session-key.js";
+import { isModelSelectionLocked } from "../../../sessions/model-overrides.js";
 import { createRetainedAgentDatabaseMatcher } from "../../../state/agent-deletion-discovery.js";
+import { isArtifactPreservingStateRead } from "../../../state/artifact-preserving-state-reads.js";
+import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../../../state/openclaw-state-db-readonly.js";
 import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
 import {
   isOpenAICodexAuthProfileRef,
@@ -51,6 +57,7 @@ import {
   migrateLegacyRuntimeModelRef,
   resolveLegacyRuntimeModelProviderAlias,
 } from "./legacy-runtime-model-providers.js";
+import { createModelAliasCanonicalizer } from "./model-alias-canonicalization.js";
 import { rewriteRenamedSessionRoutes, type ProviderRename } from "./provider-rename.js";
 import type { SessionModelRetirement } from "./retired-model-ref-repair.js";
 import { createRetiredModelRefRepairResolver } from "./retired-model-ref-repair.js";
@@ -163,9 +170,6 @@ function normalizeCodexSessionHarness(
 }
 
 function sessionProviderAllowsScopedModelRef(provider: string | undefined): boolean {
-  // Canonical "openai" pairs keep raw model ids untouched: a configured
-  // OpenAI-compatible model may legitimately be ID'd "codex/<x>". Only an
-  // absent or legacy provider field marks the model string as a scoped ref.
   return !provider || isLegacyCodexProviderId(provider);
 }
 
@@ -250,7 +254,6 @@ function repairSessionAuthProfileReferences(
   return changed;
 }
 
-/** Complete account renames or repair legacy session bindings and model routes. */
 function repairCodexSessionStoreRoutes(params: {
   store: Record<string, SessionEntry>;
   blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
@@ -260,12 +263,20 @@ function repairCodexSessionStoreRoutes(params: {
   retirement?: SessionModelRetirement;
   providerRenames?: readonly ProviderRename[];
   warnings?: string[];
+  onConstrainedSelection?: () => void;
 }): string[] {
   const now = Date.now();
   const sessionKeys: string[] = [];
   for (const [sessionKey, entry] of Object.entries(params.store)) {
     if (!entry) {
       continue;
+    }
+    if (
+      isModelSelectionLocked(entry) ||
+      entry.modelOverrideSource === "user" ||
+      entry.authProfileOverride
+    ) {
+      params.onConstrainedSelection?.();
     }
     if (params.authProfileOnly) {
       if (
@@ -281,7 +292,6 @@ function repairCodexSessionStoreRoutes(params: {
       ? false
       : migrateLegacyClaudeSessionField(entry, sessionKey, params.warnings);
     if (isValidAgentHarnessSessionStoreEntry(sessionKey, entry)) {
-      // Only the binding representation changes; locked identity, route and recency stay owned.
       if (changedCliBinding) {
         sessionKeys.push(sessionKey);
       }
@@ -343,6 +353,7 @@ function repairCodexSessionStoreRoutes(params: {
       entry.agentRuntimeOverride !== selectedRuntime;
     if (changedRuntimePins) {
       entry.agentRuntimeOverride = selectedRuntime;
+      delete entry.agentRuntimeOverrideSource;
     }
     const changedCodexRuntimeHarness =
       selectedRuntime === "codex" ? clearRepairedCodexSessionHarness(entry) : false;
@@ -351,8 +362,6 @@ function repairCodexSessionStoreRoutes(params: {
       legacyCodexHarness,
       wasCodexRoute,
     );
-    // Providerless route repair first needs the legacy profile prefix; only the
-    // auth migration owner's exact collision-aware map may rewrite its identity.
     const changedAuthProfile = repairSessionAuthProfileReferences(entry, params.authProfileIdMap);
     const changedRetiredModel = params.retirement
       ? repairRetiredSessionModelRef(
@@ -428,8 +437,6 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
       if (localCredential) {
         return normalizeString(localCredential.provider) === provider;
       }
-      // A failed local import still owns its account. Never replace it with a
-      // same-named main credential; inheritance is safe only without that source.
       const inheritedCredential = mainProfiles[canonicalProfileId];
       if (localLegacySourceExists) {
         if (!localLegacyProfiles) {
@@ -444,8 +451,6 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
             { ...legacyCredential, provider },
             provider,
           );
-          // A retained mixed-sidecar source still contains successful entries.
-          // Permit deduped main inheritance only when exact account identity matches.
           return (
             canonicalLegacyCredential?.type === "oauth" &&
             inheritedCredential?.type === "oauth" &&
@@ -460,12 +465,13 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
   );
 }
 
-/** Scan or repair all configured agent session stores that still contain legacy Codex routes. */
 export async function maybeRepairCodexSessionRoutes(params: {
   cfg: OpenClawConfig;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
+  modelReplacements?: readonly import("./model-replacement.js").DoctorModelReplacement[];
   env?: NodeJS.ProcessEnv;
   shouldRepair: boolean;
+  canonicalizeModelAliasesOnly?: boolean;
   authProfileOnly?: boolean;
   providerRenameOnly?: boolean;
   blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
@@ -477,6 +483,9 @@ export async function maybeRepairCodexSessionRoutes(params: {
     !params.providerRenameOnly && !params.shouldRepair && params.authProfileOnly === true;
   const shouldRepair = params.shouldRepair || authProfileOnly;
   const warnings: string[] = [];
+  let requiresFullDoctor = false;
+  await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env });
+  await prepareProviderModelPolicySurfaces();
   const pending = readDeferredPluginMigrations({ env });
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(params.cfg, { env }),
@@ -490,12 +499,25 @@ export async function maybeRepairCodexSessionRoutes(params: {
       ? undefined
       : createRetiredModelRefRepairResolver({
           cfg: params.cfg,
+          modelReplacements: params.modelReplacements,
           checkModelPolicy: true,
           retiredModelRefConfig: params.retiredModelRefConfig,
           env,
           warnings,
           agentIds: [...new Set(sessionTargets.map((target) => target.agentId))],
         });
+  const canonicalize = createModelAliasCanonicalizer(params.cfg, params.modelReplacements ?? []);
+  if (isArtifactPreservingStateRead("agent")) {
+    for (const target of sessionTargets) {
+      const sqlite = await prepareSqliteTargetFromSessionStorePath(target.storePath, {
+        agentId: target.agentId,
+        env,
+      });
+      if (fs.existsSync(sqlite.path)) {
+        await prepareArtifactPreservingSqliteRead(sqlite.path);
+      }
+    }
+  }
   const targets = sessionTargets.flatMap((target) => {
     const defaultModelRef = resolveRetired
       ? resolveAgentEffectiveModelPrimary(params.cfg, target.agentId)
@@ -530,8 +552,27 @@ export async function maybeRepairCodexSessionRoutes(params: {
     if (authProfileOnly && !authProfileIdMap?.size) {
       return [];
     }
-    const repair = (store: Record<string, SessionEntry>) =>
-      repairCodexSessionStoreRoutes({
+    const repair = (store: Record<string, SessionEntry>) => {
+      if (params.canonicalizeModelAliasesOnly) {
+        const changed: string[] = [];
+        for (const [key, entry] of Object.entries(store)) {
+          if (!entry.modelOverride || isModelSelectionLocked(entry)) {
+            continue;
+          }
+          const raw = entry.providerOverride
+            ? entry.providerOverride + "/" + entry.modelOverride
+            : entry.modelOverride;
+          const canonical = canonicalize(raw, target.agentId);
+          if (!canonical) {
+            continue;
+          }
+          entry.modelOverride = canonical;
+          delete entry.providerOverride;
+          changed.push(key);
+        }
+        return changed;
+      }
+      return repairCodexSessionStoreRoutes({
         store,
         blockedModelIdentities: params.blockedModelIdentities,
         authProfileIdMap,
@@ -540,8 +581,11 @@ export async function maybeRepairCodexSessionRoutes(params: {
         retirement,
         providerRenames,
         warnings,
+        onConstrainedSelection: () => {
+          requiresFullDoctor = true;
+        },
       });
-    // Preview uses the same owner-bound repair against copies, preserving persisted entries.
+    };
     const scan = (store: Record<string, SessionEntry>) => repair(structuredClone(store));
     const staleSqliteSessionKeys: string[] = [];
     const scanEntry = ({ entry, sessionKey }: { entry: SessionEntry; sessionKey: string }) => {
@@ -549,7 +593,6 @@ export async function maybeRepairCodexSessionRoutes(params: {
         staleSqliteSessionKeys.push(sessionKey);
       }
     };
-    // Preview tolerates malformed legacy rows; repair mode uses strict canonical validation.
     const sqliteEntryCount = shouldRepair
       ? scanDoctorSessionEntriesStrict(sessionScope, scanEntry)
       : scanDoctorSessionEntriesTolerant(sessionScope, scanEntry);
@@ -581,6 +624,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
     });
     return {
       scannedStores: targets.length,
+      ...(requiresFullDoctor ? { requiresFullDoctor } : {}),
       warnings: [
         ...warnings,
         ...(stale.length > 0
@@ -641,6 +685,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
   const repairedScope = `${repairedSessions} session${repairedSessions === 1 ? "" : "s"} across ${repairedStores} store${repairedStores === 1 ? "" : "s"}`;
   return {
     scannedStores: targets.length,
+    ...(requiresFullDoctor ? { requiresFullDoctor } : {}),
     warnings,
     changes:
       repairedSessions > 0

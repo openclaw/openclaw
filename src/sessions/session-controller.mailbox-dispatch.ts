@@ -1,9 +1,8 @@
-/** Selection, preparation and dispatch share one mailbox-owned lifecycle. */
 import {
   prepareNextDeliveryGroup,
   resolveFollowupDeliveryStorageKey,
 } from "../auto-reply/reply/queue/delivery-context.js";
-import { runOutsideAdmittedGenerationScopes } from "../auto-reply/reply/queue/drain-admission-scope.js";
+import { runOutsideAdmittedTurnScopes } from "../auto-reply/reply/queue/drain-admission-scope.js";
 import { requiresIndividualCollectDrain } from "../auto-reply/reply/queue/envelope.js";
 import { updateFollowupRetryHeartbeatsWithCustody } from "../auto-reply/reply/queue/pre-adoption-heartbeat.js";
 import {
@@ -25,6 +24,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { evaluateTurnAdmission, isMutationOwnedTurn } from "./session-controller.admission-rule.js";
 import type {
@@ -56,19 +56,15 @@ function selectSessionControllerMailbox(
   const eligible = mailbox.entries.filter(
     (input) => input.phase !== "consumed" && !input.claim?.operation?.admissionRetired,
   );
-  // A mutation awaits its own turn, so that turn precedes inputs its fence keeps waiting.
   const first =
     eligible.find((input) => isMutationOwnedTurn(owner, input)) ?? priority ?? eligible[0];
   if (!first) {
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
-    // Do not start queued policy preparation that would resume on rollback alone.
     mailbox.dispatchEnabled = false;
     return undefined;
   }
-  // Settled predecessors yield to the next steer before fallback dispatch;
-  // an unresolved raw reservation still needs its earlier turn selected.
   const pendingInjection = eligible.find(
     (input) => !input.claim && !input.injectionOrder.resolved,
   )?.injection;
@@ -140,7 +136,6 @@ function selectSessionControllerMailbox(
   return { first, priority, sources, isSummary, prepareDelivery };
 }
 
-/** The only successor selector; capability preparation finishes before it creates a claim. */
 export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
   if (mailbox.preparing) {
     return;
@@ -202,7 +197,7 @@ async function prepareSessionControllerMailboxSelection(
     }
     for (const source of selection.sources) {
       source.controllerInput?.abortSignal.throwIfAborted();
-      source.controllerInput?.sourceAdapter?.authority?.assertCurrent();
+      source.controllerInput?.sourceAdapter?.authority?.assertCurrent?.();
     }
     currentSelection = current;
   };
@@ -214,7 +209,7 @@ async function prepareSessionControllerMailboxSelection(
       () =>
         runWithGatewayDetachedWorkContinuation(
           () =>
-            runOutsideAdmittedGenerationScopes(() =>
+            runOutsideAdmittedTurnScopes(() =>
               prepareNextDeliveryGroup(() => selection.sources, assertCurrent),
             ),
           "session:mailbox-preparation",
@@ -274,8 +269,6 @@ function claimSessionControllerMailboxSelection(
     settlement: createDeferredCore(),
     abortController: new AbortController(),
   };
-  // Selection can be woken by another Gateway's retiring stack. Attribution
-  // follows the captured source, never that incidental async context.
   bindGatewayContextResolver(claim, getGatewayContextResolver(first));
   mailbox.claim = claim;
   if (mailbox.priority === first) {
@@ -287,7 +280,7 @@ function claimSessionControllerMailboxSelection(
     input.claim = claim;
     logSessionControllerSourceClaim(input, "selected");
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
   if (first.ready) {
     first.ready(claim);
   } else if (first.task) {
@@ -313,12 +306,14 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
   clearTimeout(mailbox.timer);
   if (mailbox.recentSources.size) {
     const expires = Math.min(...[...mailbox.recentSources.values()].map((value) => value.expires));
-    mailbox.timer = setTimeout(
-      () => {
-        mailbox.timer = undefined;
-        disposeSessionControllerMailbox(mailbox);
-      },
-      Math.max(1, expires - now),
+    mailbox.timer = runInDetachedAsyncContext(() =>
+      setTimeout(
+        () => {
+          mailbox.timer = undefined;
+          disposeSessionControllerMailbox(mailbox);
+        },
+        Math.max(1, expires - now),
+      ),
     );
     mailbox.timer.unref?.();
     return;

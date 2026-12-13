@@ -1,6 +1,8 @@
-/** Keeps automatic auth profiles stable unless reset, unavailable, or recovering a preference. */
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import {
+  matchesSessionAuthProfileOverrideSnapshot,
+  resolveSessionAuthProfileOverrideSource,
+} from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import {
   sessionEntryCommitGuardOptions,
@@ -14,7 +16,6 @@ import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessi
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
-import { resolveNativeModelPrimary } from "../agent-scope.js";
 import {
   isConfiguredAwsSdkAuthProfileForProvider,
   isStoredCredentialCompatibleWithAuthProvider,
@@ -31,9 +32,9 @@ import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js"
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
-import { resolveModelCatalogIdentityKey } from "../openai-model-routes.js";
 import { authProfilesLog } from "./constants.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
+import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
 import {
   ensureAuthProfileStoreAsync,
@@ -41,7 +42,6 @@ import {
 } from "./store-runtime.js";
 import type { AuthProfileStore } from "./types.js";
 
-// Read-only auth resolution must not import session persistence.
 const sessionAccessorLoader = createLazyImportLoader(
   () => import("../../config/sessions/session-accessor.js"),
 );
@@ -98,18 +98,6 @@ function applySessionAuthProfileOverrideState(
   entry.updatedAt = Math.max(entry.updatedAt ?? 0, updatedAt);
 }
 
-function matchesSessionAuthProfileOverrideSnapshot(
-  entry: SessionEntry,
-  snapshot: SessionAuthProfileOverrideSnapshot,
-): boolean {
-  return (
-    entry.sessionId === snapshot.sessionId &&
-    entry.authProfileOverride === snapshot.authProfileOverride &&
-    entry.authProfileOverrideSource === snapshot.authProfileOverrideSource &&
-    entry.authProfileOverrideCompactionCount === snapshot.authProfileOverrideCompactionCount
-  );
-}
-
 function synchronizeSessionEntry(entry: SessionEntry, latest: SessionEntry): void {
   for (const key of Object.keys(entry)) {
     if (!Object.hasOwn(latest, key)) {
@@ -153,8 +141,6 @@ async function persistSessionAuthProfileOverrideState(
   ).patchSessionEntryCore(
     { agentId: params.agentId, storePath, sessionKey },
     (current) => {
-      // Compare inside the canonical SQLite writer so a concurrent /model pin
-      // cannot be erased by a stale automatic-selection snapshot.
       if (
         expectedSnapshot &&
         !matchesSessionAuthProfileOverrideSnapshot(current, expectedSnapshot)
@@ -180,8 +166,6 @@ async function persistSessionAuthProfileOverrideState(
   return persisted ?? (expectedSnapshot ? undefined : sessionEntry);
 }
 
-// Current session overrides are only valid when the selected provider can use
-// that profile, including configured aws-sdk profiles without stored secrets.
 function isProfileForProvider(params: {
   cfg: OpenClawConfig;
   providers: readonly string[];
@@ -207,13 +191,50 @@ function isProfileForProvider(params: {
   );
 }
 
+function resolveSessionAuthProfileOverrideCompatibility(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  entry: SessionEntry;
+  store: AuthProfileStore;
+  provider: string;
+  providers: readonly string[];
+}): "available" | "unavailable" | "personal-unavailable" | "incompatible" {
+  const { cfg, agentDir, entry, store, provider, providers } = params;
+  const profileId = entry.authProfileOverride?.trim();
+  if (!profileId) {
+    return "incompatible";
+  }
+  if (
+    !store.profiles[profileId] &&
+    !providers.some((candidateProvider) =>
+      isConfiguredAwsSdkAuthProfileForProvider({ cfg, provider: candidateProvider, profileId }),
+    )
+  ) {
+    if (isUserModelAuthProfileId(profileId)) {
+      return "personal-unavailable";
+    }
+    return providers.some((candidateProvider) =>
+      shouldPreserveUnavailableSessionAuthProfileOverride({
+        cfg,
+        agentDir,
+        entry,
+        store,
+        currentProvider: entry.providerOverride ?? provider,
+        provider: candidateProvider,
+      }),
+    )
+      ? "unavailable"
+      : "incompatible";
+  }
+  return isProfileForProvider({ cfg, providers, profileId, store }) ? "available" : "incompatible";
+}
+
 function uniqueProviders(provider: string, acceptedProviderIds?: readonly string[]): string[] {
   return normalizeUniqueTrimmedStringList(
     acceptedProviderIds?.length ? acceptedProviderIds : [provider],
   );
 }
 
-/** Resolve a person's new-session default through the canonical credential store. */
 export async function resolveUserLinkedAuthProfile(params: {
   cfg: OpenClawConfig;
   agentDir: string;
@@ -260,7 +281,6 @@ function isProfileGloballyInCooldown(store: AuthProfileStore, profileId: string)
   );
 }
 
-/** Clears an auth-profile override from a session and persists it when possible. */
 export async function clearSessionAuthProfileOverride(params: {
   agentId: string;
   sessionEntry: SessionEntry;
@@ -300,6 +320,16 @@ async function resolveSessionAuthProfileOverride(
     return { profileId: sessionEntry?.authProfileOverride, store: undefined };
   }
 
+  let current = sessionEntry.authProfileOverride?.trim();
+  const source = resolveSessionAuthProfileOverrideSource(sessionEntry);
+  if (
+    current &&
+    (source === "user" || source === "user-link") &&
+    params.nativeAuthProfileIds?.includes(current)
+  ) {
+    return { profileId: current, store: undefined };
+  }
+
   const hasConfiguredAuthProfiles =
     Boolean(params.cfg.auth?.profiles && Object.keys(params.cfg.auth.profiles).length > 0) ||
     Boolean(params.cfg.auth?.order && Object.keys(params.cfg.auth.order).length > 0);
@@ -307,7 +337,10 @@ async function resolveSessionAuthProfileOverride(
     !sessionEntry.authProfileOverride?.trim() &&
     !params.requesterProfileId &&
     !hasConfiguredAuthProfiles &&
-    !(await hasAnyAuthProfileStoreSourceAsync(agentDir, params.reader))
+    !(await hasAnyAuthProfileStoreSourceAsync(
+      agentDir,
+      params.reader ? { agentId, reader: params.reader } : undefined,
+    ))
   ) {
     return { profileId: undefined, store: undefined };
   }
@@ -326,9 +359,6 @@ async function resolveSessionAuthProfileOverride(
     }),
   );
   const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
-  let current = sessionEntry.authProfileOverride?.trim();
-  const source = resolveSessionAuthProfileOverrideSource(sessionEntry);
-
   const overrideTarget = {
     agentId,
     sessionEntry,
@@ -338,65 +368,42 @@ async function resolveSessionAuthProfileOverride(
     assertCommitAllowed: params.assertCommitAllowed,
   };
 
-  const currentProfileId = current;
-  if (
-    currentProfileId &&
-    !store.profiles[currentProfileId] &&
-    !providers.some((candidateProvider) =>
-      isConfiguredAwsSdkAuthProfileForProvider({
-        cfg,
-        provider: candidateProvider,
-        profileId: currentProfileId,
-      }),
-    )
-  ) {
-    if (isUserModelAuthProfileId(currentProfileId)) {
-      // A missing personal owner must not let the next participant claim this session's billing.
-      throw new Error(
-        "This session's personal model account is unavailable. Select another account for this session, or reconnect your account and start a new session.",
-      );
-    }
-    if (
-      providers.some((candidateProvider) =>
-        shouldPreserveUnavailableSessionAuthProfileOverride({
-          cfg,
-          agentDir,
-          entry: sessionEntry,
-          store,
-          currentProvider: sessionEntry.providerOverride ?? provider,
-          provider: candidateProvider,
-        }),
-      )
-    ) {
-      authProfilesLog.warn(
-        "selected session auth profile is unavailable; explicit pin remains strict",
-        {
-          event: "session_auth_profile_unavailable",
-          sessionKey,
-          profileId: currentProfileId,
-          recovery:
-            "select a configured model@profile or reconnect the intended account with models auth login --profile-id",
-          tags: ["auth_profiles", "session_recovery"],
-        },
-      );
-      return { profileId: currentProfileId, store };
-    }
+  const compatibility = resolveSessionAuthProfileOverrideCompatibility({
+    cfg,
+    agentDir,
+    entry: sessionEntry,
+    store,
+    provider,
+    providers,
+  });
+  if (compatibility === "personal-unavailable") {
+    throw new Error(
+      "This session's personal model account is unavailable. Select another account for this session, or reconnect your account and start a new session.",
+    );
+  }
+  if (compatibility === "unavailable") {
+    authProfilesLog.warn(
+      "selected session auth profile is unavailable; explicit pin remains strict",
+      {
+        event: "session_auth_profile_unavailable",
+        sessionKey,
+        profileId: current,
+        recovery:
+          "select a configured model@profile or reconnect the intended account with models auth login --profile-id",
+        tags: ["auth_profiles", "session_recovery"],
+      },
+    );
+    return { profileId: current, store };
+  }
+  if (current && compatibility === "incompatible") {
     await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;
   }
 
-  if (current && !isProfileForProvider({ cfg, providers, profileId: current, store })) {
-    await clearSessionAuthProfileOverride(overrideTarget);
-    current = undefined;
-  }
-
-  // Explicit and person-linked pins remain strict while their provider is compatible.
   if ((source === "user" || source === "user-link") && current) {
     return { profileId: current, store };
   }
 
-  // New-session defaults must not repin an existing unpinned/shared session.
-  // Person-linked pins stay sticky across participants and unlinking.
   if (params.requesterProfileId && isNewSession) {
     const linked = await resolveUserLinkedAuthProfile({
       cfg,
@@ -419,7 +426,6 @@ async function resolveSessionAuthProfileOverride(
     }
   }
 
-  // Automatic pins must stay inside the currently configured rotation order.
   if (current && order.length > 0 && !order.includes(current)) {
     await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;
@@ -430,7 +436,6 @@ async function resolveSessionAuthProfileOverride(
   }
 
   if (order.every((profileId) => isProfileGloballyInCooldown(store, profileId))) {
-    // An automatic pin must not trap later turns on an unavailable provider.
     if (current) {
       const latest = await persistSessionAuthProfileOverrideState({
         ...overrideTarget,
@@ -465,11 +470,6 @@ async function resolveSessionAuthProfileOverride(
     isProfileInCooldown(store, profileId, undefined, sessionEntry.model);
   const currentUnavailable = current ? isProfileUnavailableForSessionModel(current) : false;
   const compactionCount = sessionEntry.compactionCount ?? 0;
-  // Compaction is a context-lifecycle event, not an auth-health transition.
-  // Keep the existing credential and avoid rewriting auth state solely because
-  // the compaction counter advanced.
-  // A healthy automatic fallback yields when an explicit preference is eligible to retry,
-  // preventing a metered backup from staying pinned. The real request proves recovery.
   const retryableHigherPriorityProfile =
     source === "auto" && !currentUnavailable && current
       ? orderResolutions
@@ -489,7 +489,6 @@ async function resolveSessionAuthProfileOverride(
     !isNewSession &&
     (currentUnavailable || retryableHigherPriorityProfile !== undefined);
 
-  // Provider artifacts own persisted route stickiness; runtime planning owns cross-route failover.
   const routeResolution =
     shouldRotateCurrent && !retryableHigherPriorityProfile
       ? resolveProviderModelRoutes({
@@ -567,13 +566,13 @@ type SessionAuthSelection = {
   routeRequirement: ProviderModelRouteAuthRequirement | undefined;
 };
 
-/** Resolves the session credential and its prepared route facts. */
 export async function resolveSessionAuthSelection(params: {
   cfg: OpenClawConfig;
   provider: string;
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
+  nativeAuthProfileIds?: readonly string[];
   agentDir: string;
   reader?: SessionEntryCohortReader;
   sessionEntry?: SessionEntry;
@@ -600,28 +599,22 @@ export async function resolveSessionAuthSelection(params: {
       ? (resolveSessionAuthProfileOverrideSource(params.sessionEntry) ?? "auto")
       : "auto"
     : undefined;
-  // Person-linked pins carry user strength and outrank the agent's static @profile.
-  const rotatedPinnedProfileId =
-    rotatedSource === "user" || rotatedSource === "user-link" ? rotatedProfileId : undefined;
-  const configuredProfile = splitTrailingAuthProfile(
-    resolveNativeModelPrimary(params.cfg, params.agentId) ?? "",
-  ).profile;
-  const defaultModel = configuredProfile
-    ? resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId })
-    : undefined;
-  const configuredProfileId =
-    params.configuredProfileId?.trim() ||
-    (defaultModel &&
-    resolveModelCatalogIdentityKey({ provider: params.provider, id: modelId }) ===
-      resolveModelCatalogIdentityKey({ provider: defaultModel.provider, id: defaultModel.model })
-      ? configuredProfile
-      : undefined);
-  const profileId = rotatedPinnedProfileId ?? configuredProfileId ?? rotatedProfileId;
-  if (!profileId) {
+  const preference = resolveSessionAuthProfilePreference({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    provider: params.provider,
+    modelId,
+    configuredProfileId: params.configuredProfileId,
+    sessionProfileId: rotatedProfileId,
+    sessionProfileSource: rotatedSource,
+  });
+  if (!preference) {
     return undefined;
   }
-  // A session pin overrides the configured account; that unused personal credential
-  // does not belong in this operation's private auth view or its validation.
+  const { profileId, source } = preference;
+  if (params.nativeAuthProfileIds?.includes(profileId)) {
+    return { profileId, source, routeRequirement: undefined };
+  }
   const authStore =
     !store || (isUserModelAuthProfileId(profileId) && !store.profiles[profileId])
       ? await ensureAuthProfileStoreAsync(params.agentDir, {
@@ -630,8 +623,7 @@ export async function resolveSessionAuthSelection(params: {
         })
       : store;
   if (
-    !rotatedPinnedProfileId &&
-    profileId === configuredProfileId &&
+    preference.origin === "model" &&
     !isProfileForProvider({
       cfg,
       providers: uniqueProviders(params.provider),
@@ -646,13 +638,11 @@ export async function resolveSessionAuthSelection(params: {
         modelId,
       });
     }
-    throw new Error(
-      `Auth profile "${configuredProfileId}" is not configured for ${params.provider}.`,
-    );
+    throw new Error(`Auth profile "${profileId}" is not configured for ${params.provider}.`);
   }
   return {
     profileId,
-    source: rotatedPinnedProfileId || configuredProfileId ? "user" : "auto",
+    source,
     routeRequirement: profileAuthRequirement({ cfg, store: authStore, profileId }),
   };
 }

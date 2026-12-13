@@ -1,5 +1,5 @@
 import type { Room } from "matrix-js-sdk/lib/models/room.js";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage, materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixRoomKeyBackupReadinessError } from "./backup-health.js";
 import { isMatrixNotFoundError } from "./errors.js";
@@ -127,7 +127,6 @@ export class MatrixClient extends MatrixClientVerification {
       } else {
         await this.recoveryKeyStore.discardStagedRecoveryKey();
       }
-      // Reused keys already have durable diagnostics; new keys need a post-commit read.
       const committedStatus =
         commit && !reusingStoredKey ? await this.getOwnDeviceVerificationStatus() : status;
       return {
@@ -270,9 +269,6 @@ export class MatrixClient extends MatrixClientVerification {
     await this.recoveryKeyStore.drainPendingPersistence();
     previousVersion = await this.resolveRoomKeyBackupVersion();
 
-    // Probe backup-secret access directly before reset. This keeps the reset preflight
-    // focused on durable secret-storage health instead of the broader backup status flow,
-    // and still catches stale SSSS/recovery-key state even when the server backup is gone.
     const forceNewSecretStorage =
       options.rotateRecoveryKey === true ||
       (await this.shouldForceSecretStorageRecreationForBackupReset(crypto));
@@ -294,12 +290,8 @@ export class MatrixClient extends MatrixClientVerification {
 
       await this.recoveryKeyStore.bootstrapSecretStorageWithRecoveryKey(crypto, {
         setupNewKeyBackup: true,
-        // Force SSSS recreation when the existing SSSS key is broken (bad MAC), so
-        // the new backup key is written into a fresh SSSS consistent with recovery_key.json.
         forceNewSecretStorage,
         forceNewRecoveryKey: options.rotateRecoveryKey === true,
-        // Also allow recreation if bootstrapSecretStorage itself surfaces a repairable
-        // error (e.g. bad MAC from a different SSSS entry).
         allowSecretStorageRecreateWithoutRecoveryKey: true,
       });
       await crypto.checkKeyBackupAndEnable();
@@ -357,9 +349,7 @@ export class MatrixClient extends MatrixClientVerification {
     if (requestedUserId) {
       try {
         response = await query();
-      } catch {
-        // Failed diagnostics report unpublished keys.
-      }
+      } catch {}
     }
     const userId = requestedUserId || null;
     const masterKeyPublished = Boolean(userId && response?.master_keys?.[userId]);
@@ -541,6 +531,7 @@ export class MatrixClient extends MatrixClientVerification {
       getSelfUserId: () => this.client.getUserId() ?? this.selfUserId ?? "",
       setCurrentSyncState: (state, error, fromCache) => {
         this.currentSyncState = state;
+        materializeErrorStack(error);
         this.currentSyncError = error;
         this.currentSyncFromCache = fromCache;
       },

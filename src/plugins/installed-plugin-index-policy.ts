@@ -4,7 +4,6 @@ import { listPluginCompatRecords } from "./compat/registry.js";
 import { normalizePluginsConfig } from "./config-state.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
 
-/** Hashes plugin compat registry state that can affect installed index validity. */
 export function resolveCompatRegistryVersion(): string {
   return hashJson(
     listPluginCompatRecords().map((record) => ({
@@ -19,11 +18,8 @@ export function resolveCompatRegistryVersion(): string {
   );
 }
 
-/** Hashes config policy inputs that can change installed plugin activation. */
 export function resolveInstalledPluginIndexPolicyHash(
   config: OpenClawConfig | undefined,
-  // Callers scoped to an explicit env hash that env's state-root mode so
-  // persisted indexes cannot leak activation decisions across roots.
   env?: NodeJS.ProcessEnv,
   behavior: { artifactPreservingReadOnly?: boolean } = {},
 ): string {
@@ -45,9 +41,6 @@ export function resolveInstalledPluginIndexPolicyHash(
       enabled: normalized.enabled,
       allow: normalized.allow,
       deny: normalized.deny,
-      // Machine-state discovery mode changes activation for bundled plugins;
-      // omitting it left persisted indexes stale across doctor's compat
-      // migration (allow-listed installs stayed mass-disabled after --fix).
       bundledDiscovery: readBundledDiscoveryModeMemoized(env, behavior) ?? null,
       slots: normalized.slots,
       entries: Object.fromEntries(
@@ -55,11 +48,13 @@ export function resolveInstalledPluginIndexPolicyHash(
           .flatMap(([pluginId, entry]) =>
             typeof entry.enabled === "boolean" ? [[pluginId, entry.enabled] as const] : [],
           )
-          .toSorted(([left], [right]) => left.localeCompare(right)),
+          // oxlint-disable-next-line unicorn/no-array-sort -- flatMap creates a private array.
+          .sort(([left], [right]) => left.localeCompare(right)),
       ),
     },
     channels: Object.fromEntries(
-      Object.entries(channelPolicy).toSorted(([left], [right]) => left.localeCompare(right)),
+      // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
+      Object.entries(channelPolicy).sort(([left], [right]) => left.localeCompare(right)),
     ),
   });
 }

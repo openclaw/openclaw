@@ -11,7 +11,13 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 type ResultStep = Omit<UpdateStepResult, "command" | "cwd" | "durationMs" | "recoverySteps">;
 
-/** Preserve the failed outcome without attaching command or working-directory metadata. */
+function diagnosticStepKey(kind: string, name: string, index: number): string {
+  return truncateUtf16Safe(
+    `${kind}:${name}${index === 0 ? "" : `:${index + 1}`}`,
+    UPDATE_RUN_TEXT_LIMIT,
+  );
+}
+
 export function createUpdateStepFailureError(step: ResultStep): Error {
   return new Error(summarizeUpdateStepFailure(step), {
     cause: {
@@ -27,7 +33,6 @@ export function createUpdateStepFailureError(step: ResultStep): Error {
   });
 }
 
-/** Physical process success does not erase a failed inspection or incomplete termination. */
 export function isFailedUpdateStep(
   step: Pick<
     UpdateStepResult,
@@ -60,7 +65,6 @@ export function isUpdatePostInstallVerificationDeferred(step: ResultStep): boole
   );
 }
 
-/** Preserve producer-classified diagnostics without turning successful inventory into warnings. */
 export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] {
   const text = (value: string) => truncateUtf16Safe(value, UPDATE_RUN_TEXT_LIMIT);
   const failed = isFailedUpdateStep(step);
@@ -92,11 +96,7 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
           : null,
       }
     : undefined;
-  const warnings = step.warnings?.length
-    ? step.warnings
-    : step.advisory
-      ? [step.advisory.message]
-      : [];
+  const warnings = step.warnings ?? (step.advisory ? [step.advisory.message] : []);
   return [
     {
       step: text(step.name),
@@ -110,7 +110,6 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
         step.stderrTail
           ? truncateUtf16Safe(step.stderrTail, 8192)
           : undefined,
-      // A completed retry replaces diagnostics from the previous attempt with the same ID.
       failureFacts:
         step.failureFacts?.length && !step.advisory ? step.failureFacts.slice(0, 5) : undefined,
       configWriteRefusal,
@@ -134,7 +133,7 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
       { kind: "diagnostic", messages: step.diagnostics ?? [] },
     ].flatMap(({ kind, messages }) =>
       messages.slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT).map((detail, index) => ({
-        step: text(`${kind}:${step.name}${index === 0 ? "" : `:${index + 1}`}`),
+        step: diagnosticStepKey(kind, step.name, index),
         status: "completed" as const,
         detail: text(detail),
       })),
@@ -154,33 +153,40 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
   ];
 }
 
-/** Add late advisory diagnostics to captured output without reopening or regrading history. */
-export function projectUpdateRunResultSteps(
-  record: UpdateRunRecord,
+export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "steps">>(
+  record: T,
   additionalSteps: readonly UpdateStepResult[],
-): UpdateRunRecord {
+): T {
   if (additionalSteps.length === 0) {
     return record;
   }
+  const steps = new Map(record.steps.map((step) => [step.step, step]));
+  for (const step of additionalSteps) {
+    if (step.warnings !== undefined) {
+      for (let index = 0; index < UPDATE_RUN_DIAGNOSTIC_LIMIT; index++) {
+        steps.delete(diagnosticStepKey("warning", step.name, index));
+      }
+    }
+    for (const projected of updateRunStepsFromResultStep(step)) {
+      steps.set(projected.step, projected);
+    }
+  }
   return {
     ...record,
-    steps: [
-      ...new Map(
-        [...record.steps, ...additionalSteps.flatMap(updateRunStepsFromResultStep)].map((step) => [
-          step.step,
-          step,
-        ]),
-      ).values(),
-    ],
+    steps: [...steps.values()],
   };
 }
 
 export function updateRunWarningMessages(steps: readonly UpdateRunStep[]): string[] {
+  const modelRetirementCompleted = steps.some(
+    (step) => step.step === "finalize:doctor:model-retirement" && step.status === "completed",
+  );
   return [
     ...new Set(
       steps.flatMap((step) =>
         (step.step === "reconcile:settle" ||
           (step.status === "completed" && step.step.startsWith("warning:"))) &&
+        !(modelRetirementCompleted && step.step === "warning:finalize:doctor:model-retirement") &&
         step.detail
           ? [step.detail]
           : [],
@@ -189,7 +195,6 @@ export function updateRunWarningMessages(steps: readonly UpdateRunStep[]): strin
   ];
 }
 
-/** Shared bounded receipt for history and rollback-readable diagnostics. */
 export function formatUpdateDoctorLintReceipt(
   step: Pick<
     UpdateStepResult,

@@ -20,13 +20,18 @@ import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-
 import { parseGitHubRemoteUrl } from "./github-remote.js";
 import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
 import {
+  isNamedOperatorRoleEnforcementEnabled,
+  operatorRoleSubject,
+} from "./operator-role-enforcement.js";
+import {
+  resolveOperatorRolePolicy,
   authorizeCurrentOperatorRoleScopes,
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
 import { READ_SCOPE, SESSION_READ_SCOPE } from "./operator-scopes.js";
 import { isGatewayClientProfilePending } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { isSessionCreatorProfile } from "./session-creator.js";
+import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import {
   SessionRowFactsPending,
@@ -40,6 +45,7 @@ import {
   type MaterializedRow,
 } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { sharingIdentity } from "./session-sharing-policy.js";
 import { createSessionListEntryFilter, resolveSessionVisibility } from "./session-sharing.js";
 import type { GatewaySessionEntryRead } from "./session-utils-store.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
@@ -80,10 +86,8 @@ export type ControlUiSessionPrTarget = {
 export type ControlUiSessionPrReadContext = {
   target: ControlUiSessionPrTarget;
   sourceIdentity: string;
-  // Internal consumers can inspect all fetched PRs without expanding the UI.
   projection?: "publication";
   onBranchRead?: (snapshot: ControlUiSessionPullRequests) => void;
-  /** Same-source branch-only facts retained by the subscription owner, not a fresh read. */
   branchSnapshot?: ControlUiSessionPullRequests;
   retainReadAuthority?: (
     assertCurrent: () => void,
@@ -92,7 +96,6 @@ export type ControlUiSessionPrReadContext = {
   assertCurrent: () => void;
 };
 
-/** Git facts and cached snapshots belong to the recorded session and workspace source. */
 export function resolveControlUiSessionPrTarget(
   selected: SelectedSession,
   preparedRepository: GatewaySessionRow["repository"] | null,
@@ -163,15 +166,14 @@ export function resolveProjectedControlUiSessionPrTarget(
   );
 }
 
-/** Audience and lineage are part of snapshot identity, never inherited from another viewer. */
 function withControlUiTaskPrTarget(
-  target: ControlUiSessionPrTarget | undefined,
+  target: ControlUiSessionPrTarget,
   projection: SessionRowProjection,
   root: EntryRow,
-  getAllows: () => ReturnType<typeof createSessionListEntryFilter>,
+  getAllows: Parameters<typeof prepareTaskPublicationSessions>[2],
   ownerProfileId?: string,
-): ControlUiSessionPrTarget | undefined {
-  if (!target || root.entry.incognito || isIncognitoSessionKey(root.key)) {
+): ControlUiSessionPrTarget {
+  if (root.entry.incognito || isIncognitoSessionKey(root.key)) {
     return target;
   }
   const selected = {
@@ -189,16 +191,15 @@ function withControlUiTaskPrTarget(
     branchIdentity: target.branchIdentity ?? target.identity,
     taskReceipts,
     identity: JSON.stringify([target.identity, JSON.stringify(taskReceipts)]),
-    assertCurrent: () => {
-      target.assertCurrent?.();
-      selection.assertCurrent();
-    },
+    assertCurrent: selection.assertCurrent,
   };
 }
 
 export type ControlUiSessionPrRead = () => Promise<ControlUiSessionPrTarget | undefined>;
 
-/** Background facts use the Gateway's current row owner, never a completed caller's grant. */
+export const receiptsOnlyTargetIdentity = (identity: string) =>
+  JSON.stringify([identity, "receipts-only"]);
+
 export async function prepareControlUiSessionPrServiceTarget(
   getProjection: () => SessionRowProjection | undefined,
   query: { sessionKey: string; agentId: string },
@@ -226,7 +227,6 @@ export async function prepareControlUiSessionPrServiceTarget(
         ? {
             ...target,
             assertCurrent: () => {
-              target.assertCurrent?.();
               if (
                 getProjection() !== projection ||
                 projection.capture(lookup) !== record ||
@@ -241,7 +241,6 @@ export async function prepareControlUiSessionPrServiceTarget(
   );
 }
 
-/** A watcher may follow a replaced target, but never a replacement person or access grant. */
 export function createControlUiSessionPrRead(params: {
   allowOwnImportedPullRequest?: boolean;
   taskReceiptsOnly?: boolean;
@@ -265,7 +264,20 @@ export function createControlUiSessionPrRead(params: {
   const actorProfile = actor?.kind === "operator" ? actor.profileId : undefined;
   const profileInput = client.authenticatedUserProfile?.profileId;
   const userInput = client.authenticatedUserId;
-  const scopes = (client.connect.scopes ?? []).toSorted().join("\0");
+  const scopes = [...(client.connect.scopes ?? [])];
+  const scopeKey = scopes.toSorted().join("\0");
+  const hasCurrentScopes = () => {
+    const current = client.connect.scopes;
+    if ((current?.length ?? 0) !== scopes.length) {
+      return false;
+    }
+    for (let index = 0; index < scopes.length; index++) {
+      if (current![index] !== scopes[index]) {
+        return current!.toSorted().join("\0") === scopeKey;
+      }
+    }
+    return true;
+  };
   const access = client.internal?.operatorAccessAuthority;
   const connectionSignal = client.connectionSignal;
   const projection = getSessionRowProjection();
@@ -282,6 +294,7 @@ export function createControlUiSessionPrRead(params: {
         sharing: object | undefined;
         configRevision: ReturnType<typeof getRuntimeConfigSnapshotMetadata>;
         profileVersion: number;
+        member: boolean;
         profile: GatewayClient["preparedSessionProfile"];
         assertAgentAdmitted: () => void;
       }
@@ -300,7 +313,7 @@ export function createControlUiSessionPrRead(params: {
         client.authenticatedUserId !== userInput ||
         currentActor?.kind !== actorKind ||
         (currentActor?.kind === "operator" ? currentActor.profileId : undefined) !== actorProfile ||
-        (client.connect.scopes ?? []).toSorted().join("\0") !== scopes ||
+        !hasCurrentScopes() ||
         client.internal?.operatorAccessAuthority !== access ||
         !hasCurrentGatewayOperatorAccess(access)
       ) {
@@ -318,11 +331,11 @@ export function createControlUiSessionPrRead(params: {
       if (getSessionRowProjection() !== projection) {
         return undefined;
       }
-      // Prepare deferred lineage before consulting the row owner's publication identities.
       void projection.state;
       const sharing = projection.sharingRevision;
       const configRevision = getRuntimeConfigSnapshotMetadata();
       const profileVersion = readUserProfileVersion();
+      const member = operatorRoleSubject(client.preparedSessionProfile).openclawIdMember;
       if (
         capture &&
         sharing &&
@@ -330,14 +343,16 @@ export function createControlUiSessionPrRead(params: {
         capture.cfg === cfg &&
         capture.configRevision === configRevision &&
         capture.profileVersion === profileVersion &&
+        capture.member === member &&
         capture.profile === client.preparedSessionProfile &&
         !client.internal?.operatorRunAuthority &&
-        (!cfg.gateway?.roles ||
+        (!(
+          isNamedOperatorRoleEnforcementEnabled(cfg) ||
+          resolveOperatorRolePolicy(client, cfg) !== undefined
+        ) ||
           actorKind === "system" ||
           (actorProfile && client.preparedSessionProfile?.aliases.has(actorProfile)))
       ) {
-        // Prepared role facts are replaced by their owner. Opaque run/unprepared role
-        // authorities keep their live path; admission and plugin access always stay live.
         capture.assertAgentAdmitted();
         return capture;
       }
@@ -357,14 +372,22 @@ export function createControlUiSessionPrRead(params: {
       }
       const query = { key: sessionKey, agentId: requested.agentId };
       const selected = projection.capture(query);
-      // Exact reads prepare this session; unrelated pending membership must not hide it.
       if (
         !hasEntry(selected) ||
         !projection.isCurrent(selected) ||
         (isIncognitoSessionKey(selected.key)
           ? projection.needsMembershipPreparation()
           : projection.sharingTargetState(query).status !== "ready") ||
-        createSessionListEntryFilter({ cfg, client })?.(selected.key, selected.entry) === false
+        createSessionListEntryFilter({
+          cfg,
+          client,
+          membership: isIncognitoSessionKey(selected.key)
+            ? undefined
+            : projection.readMembership({
+                ...query,
+                storePath: selected.storeTarget.storePath,
+              }),
+        })?.(selected.key, selected.entry) === false
       ) {
         return undefined;
       }
@@ -375,6 +398,7 @@ export function createControlUiSessionPrRead(params: {
         sharing,
         configRevision,
         profileVersion,
+        member,
         profile: client.preparedSessionProfile,
         assertAgentAdmitted: captureAgentDatabaseAdmission(requested.agentId),
       };
@@ -389,7 +413,6 @@ export function createControlUiSessionPrRead(params: {
     captured: NonNullable<ReturnType<typeof captureCurrent>>,
   ) => {
     try {
-      // Authorize transient private rows before preparing presentation; resident rows reuse it.
       const current = read.describe(captured.query, captured.selected);
       const storePath = current?.storeTarget.storePath;
       if (!current || !storePath) {
@@ -448,12 +471,24 @@ export function createControlUiSessionPrRead(params: {
         projectedTarget,
         projection,
         current,
-        () => createSessionListEntryFilter({ cfg: getRuntimeConfig(), client }),
+        () => {
+          const cfg = getRuntimeConfig();
+          const isCreator = prepareSessionCreatorProfile(profileInput ?? actorProfile);
+          const filter = createSessionListEntryFilter({ cfg, client }, isCreator);
+          const identity = sharingIdentity(client, resolveGatewayOperatorRoleActor(client));
+          return filter
+            ? (row) =>
+                filter(
+                  row.key,
+                  row.entry,
+                  identity !== undefined &&
+                    projection.hasMembership(row.storeTarget.storePath, row.key, identity.id),
+                )
+            : undefined;
+        },
         actorProfile,
       );
-      return target
-        ? { target, repository, projectedIdentity: projectedTarget.identity }
-        : undefined;
+      return { target, repository, projectedIdentity: projectedTarget.identity };
     } catch (error) {
       if (error instanceof SessionRowFactsPending) {
         throw error;
@@ -466,7 +501,6 @@ export function createControlUiSessionPrRead(params: {
       if (getSessionRowProjection() !== projection) {
         return undefined;
       }
-      // The retained target already checks its source and live audience at every read.
       if (retained) {
         try {
           retained.assertCurrent?.();
@@ -474,6 +508,9 @@ export function createControlUiSessionPrRead(params: {
         } catch {
           retained = undefined;
         }
+      }
+      if (projection.needsMembershipPreparation()) {
+        await projection.prepareMembership();
       }
       const target = await withReadySessionRows(
         projection,
@@ -519,7 +556,7 @@ export function createControlUiSessionPrRead(params: {
             ...(params.taskReceiptsOnly
               ? {
                   taskReceiptsOnly: true,
-                  identity: JSON.stringify([target.target.identity, "receipts-only"]),
+                  identity: receiptsOnlyTargetIdentity(target.target.identity),
                 }
               : {}),
             assertCurrent: () => {
@@ -544,10 +581,8 @@ export function createControlUiSessionPrRead(params: {
                 (current.selected !== target.captured ||
                   current.selected.databaseFactsRevision !== target.factsRevision ||
                   current.cfg !== target.cfg ||
-                  (current.selected.materialized?.row.repository ?? null) !== target.repository ||
-                  projection.readTaskPublicationRevision() !== target.taskRevision)
+                  (current.selected.materialized?.row.repository ?? null) !== target.repository)
               ) {
-                // Enrichment can replace a row without changing its incarnation or PR source.
                 if (current.selected.generation !== target.captured?.generation) {
                   throw new Error("Session pull-request target changed");
                 }
@@ -568,16 +603,15 @@ export function createControlUiSessionPrRead(params: {
               target.target.assertCurrent?.();
               validated = current;
               if (!original) {
+                target.taskRevision = projection.readTaskPublicationRevision();
                 if (refreshedRow) {
                   target.captured = refreshedRow;
                   target.factsRevision = refreshedRow.databaseFactsRevision;
                   target.cfg = current.cfg;
-                  target.taskRevision = projection.readTaskPublicationRevision();
                   target.repository = refreshedRow.materialized.row.repository ?? null;
                 }
                 return;
               }
-              // Private acquisition creates a new Row; retain only its native incarnation and facts.
               const { selected } = current;
               if (
                 selected.generation !== original.generation ||

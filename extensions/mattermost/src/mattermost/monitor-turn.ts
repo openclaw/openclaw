@@ -1,6 +1,8 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
   isChannelPartialDeliveryError,
+  type BuiltChannelInboundEventContext,
+  type ChannelBotLoopProtectionFacts,
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -11,7 +13,6 @@ import {
   listMessageReceiptPlatformIds,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
-import type { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import type { MattermostPost } from "./client.js";
 import { createMattermostDraftStream } from "./draft-stream.js";
@@ -37,12 +38,13 @@ import { recordMattermostThreadParticipation } from "./thread-participation.js";
 type MattermostInboundTurnParams = {
   post: MattermostPost;
   rawText: string;
-  ctxPayload: ReturnType<typeof finalizeInboundContext>;
+  ctxPayload: BuiltChannelInboundEventContext;
   eventPlan: MattermostEventPlan;
   historyKey: string | null;
   historyLimit: number;
   channelHistories: Map<string, HistoryEntry[]>;
   pinnedMainDmOwner: string | null;
+  botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;
 };
 
@@ -52,6 +54,7 @@ export async function dispatchMattermostInboundTurn(
 ): Promise<void> {
   const { account, cfg, client, core, runtime } = monitor;
   const {
+    botLoopProtection,
     channelHistories,
     ctxPayload,
     eventPlan,
@@ -79,8 +82,6 @@ export async function dispatchMattermostInboundTurn(
       accountId: account.accountId,
       typing: baseReplyPipeline.typing,
     });
-  // Provider drafts are visible before outbound modifiers run. Keep them off whenever a hook
-  // can rewrite or cancel so the original payload cannot escape the durable delivery gate.
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview = !(
     (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
@@ -140,7 +141,6 @@ export async function dispatchMattermostInboundTurn(
       activity === "reasoning" && blockPreviewActivity === "reasoning";
     const continuesCurrentActivity =
       continuingToolActivity || continuingTextActivity || continuingReasoningActivity;
-    // Reasoning placeholders are transient: a visible successor reuses them, while entering from durable text/tool rotates generations.
     const startsNewGeneration = !continuesCurrentActivity && blockPreviewActivity !== "reasoning";
     if (startsNewGeneration) {
       currentAssistantPreviewUsesPrefix = false;
@@ -150,7 +150,6 @@ export async function dispatchMattermostInboundTurn(
       hasStreamedPreview = false;
       boundarySettled = draftStream.forceNewMessage();
     }
-    // Message-start is only a candidate boundary: consecutive tools stay together, while the first visible text or reasoning starts a new block.
     if (!continuesCurrentActivity) {
       progressDraft.resetActivity();
     }
@@ -277,10 +276,8 @@ export async function dispatchMattermostInboundTurn(
     deliver: async (payloadEntry: ReplyPayload, info) => {
       if (info.kind === "final") {
         await enterBlockPreviewActivity("text");
-        // Final text uses only confirmed-visible generations, so join prior boundary work before deciding whether to edit in place.
         await draftStream?.settleBoundaries();
       }
-      // A visible same-thread final can be a send or an in-place draft edit; either path records participation.
       let threadParticipationRecorded = false;
       const markThreadParticipation = async () => {
         if (!threadParticipationRecorded && kind !== "direct" && effectiveReplyToId) {
@@ -302,6 +299,7 @@ export async function dispatchMattermostInboundTurn(
         resolvePreviewFinalText,
         logVerboseMessage: monitor.logVerboseMessage,
         recordThreadParticipation: markThreadParticipation,
+        findPostAfterPreview: draftStream?.findPostAfter,
         deliverPayload: async (payloadToDeliver) => {
           const finalTextResolution =
             info.kind === "final" &&
@@ -369,6 +367,13 @@ export async function dispatchMattermostInboundTurn(
       channel: "mattermost",
       accountId: route.accountId,
       raw: post,
+      log: (event) => {
+        if (event.reason === "bot-loop-protection") {
+          runtime.log?.(
+            `mattermost: drop bot post (bot-loop-protection channel=${channelId} sender=${senderId})`,
+          );
+        }
+      },
       adapter: {
         ingest: () => ({
           id: post.id ?? `${to}:${Date.now()}`,
@@ -388,6 +393,7 @@ export async function dispatchMattermostInboundTurn(
             sessionKey: route.sessionKey,
           },
           ctxPayload,
+          botLoopProtection,
           record: {
             updateLastRoute:
               kind === "direct"
@@ -453,7 +459,6 @@ export async function dispatchMattermostInboundTurn(
               return false;
             },
             onReasoningEnd: () => {
-              // Hidden reasoning has no boundary; only rendered text, reasoning, or tools rotate preview posts.
               lastPartialText = "";
               progressDraft.resetReasoningProgress();
               return false;

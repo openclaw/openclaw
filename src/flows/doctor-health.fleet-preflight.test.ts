@@ -3,11 +3,12 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs, { readFileSync as read } from "node:fs";
 import path from "node:path";
+import { expectDefined as required } from "@openclaw/normalization-core";
 import * as processIdentity from "@openclaw/proc-safe/identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { migrationStepInput } from "../infra/state-migrations.step.test-support.js";
 const { mocks, createDoctorRuntime, stubDoctorEnv } =
   await import("./doctor-health.test-support.js");
-// Start with a cold migration owner; fixture hooks only reset mocks before the first case.
 {
   const agents = await import("../state/openclaw-agent-db.js");
   const state = await import("../state/openclaw-state-db.js");
@@ -58,12 +59,6 @@ const withDoctorState: typeof import("./doctor-health.test-support.js").withDoct
 ) => withOpenClawTestState({ scenario: "minimal", env }, run);
 
 const repairOptions = { repair: true, nonInteractive: true };
-function required<T>(value: T | null | undefined, message: string): T {
-  if (value == null) {
-    throw new Error(message);
-  }
-  return value;
-}
 
 function installAdmissionContribution() {
   const noOp = async () => {};
@@ -72,7 +67,6 @@ function installAdmissionContribution() {
     runGatewayConfigHealth: noOp,
     runAuthProfileMigration: noOp,
     runAuthProfileHealth: noOp,
-    runGatewayAuthHealth: noOp,
     runLegacyStateHealth: noOp,
   }).find((contribution) => contribution.id === "doctor:agent-database-admission")!;
   mocks.runContributions.mockImplementation((ctx) => admission.run(ctx));
@@ -224,8 +218,6 @@ it("reuses the admitted original capture and refuses changed evidence before Doc
         if (!observed || options?.throughPid === process.pid) {
           return observed;
         }
-        // Only the higher supervisor's visibility is denied. The real driver,
-        // executor, maintenance owner and retained capture stay authoritative.
         return { ...observed, complete: false, stoppedBy: "unreadable-parent" };
       });
       for (const [port, inheritedRunId] of [
@@ -377,7 +369,6 @@ it.each(["hardlink", "relocated-copy"] as const)(
         if (kind === "relocated-copy") {
           await closeOpenClawAgentDatabasesAsync();
           await closeOpenClawStateDatabaseAsync();
-          // The state-dir owner preserves the old locator after moving the whole root.
           fs.renameSync(originalRoot, relocatedRoot);
           fs.symlinkSync(relocatedRoot, originalRoot, "dir");
           process.env.OPENCLAW_STATE_DIR = relocatedRoot;
@@ -393,14 +384,7 @@ it.each(["hardlink", "relocated-copy"] as const)(
           ...result,
           stateMigrationStepReceipts: [
             createLegacyStateMigrationStepReceipt(
-              {
-                id: "media-persistence",
-                phase: "shared",
-                source: [],
-                target: [],
-                requiredness: "conditional",
-                reversibility: "checkpoint-required",
-              },
+              migrationStepInput("media-persistence", "conditional", "checkpoint-required"),
               repaired,
             ),
           ],

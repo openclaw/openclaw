@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Check } from "typebox/value";
 import { parseDocument } from "yaml";
+import { hashMatches } from "./hash-fence.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import { mergeRedirects, referenceIds } from "./merge.js";
 import { Envelope, type LoadedRecord } from "./model.js";
@@ -17,7 +18,7 @@ export function assertLifecycleTarget(
   if (
     !r ||
     (correcting && !r.valid) ||
-    r.hash !== input.expectedHash ||
+    !hashMatches(r.hash, input.expectedHash) ||
     r.revision !== input.expectedRevision ||
     r.lifecycle === "withdrawn" ||
     (correcting && (r.lifecycle !== "active" || r.kind === "page"))
@@ -29,11 +30,10 @@ export function assertLifecycleTarget(
   return r;
 }
 
-/** Preserve authored YAML and content; lifecycle metadata is the only original-record edit. */
 export function lifecycleRecord(
   previous: LoadedRecord,
-  lifecycle: "superseded" | "withdrawn",
-  input: WithdrawInput,
+  lifecycle: "superseded" | "withdrawn" | "active",
+  input: Pick<WithdrawInput, "reason" | "requestId">,
   actor: string,
   replacement?: string,
 ): LoadedRecord {
@@ -50,6 +50,9 @@ export function lifecycleRecord(
     },
     ...(replacement ? { superseded_by: replacement } : {}),
   };
+  if (lifecycle === "active") {
+    delete metadata.superseded_by;
+  }
   const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(previous.raw)!;
   const doc = parseDocument(match[1]!);
   for (const key of [
@@ -62,6 +65,9 @@ export function lifecycleRecord(
     // SAFETY: record metadata is parsed frontmatter, a plain object keyed by field name.
     doc.set(key, (metadata as Record<string, unknown>)[key]);
   }
+  if (lifecycle === "active") {
+    doc.delete("superseded_by");
+  }
   const raw = `---\n${doc.toString()}---\n${previous.body}`;
   if (!Check(Envelope, metadata) || Buffer.byteLength(raw) > RECORD_MAX_BYTES) {
     throw new Error("Lifecycle record exceeds limits or has invalid metadata.");
@@ -71,11 +77,9 @@ export function lifecycleRecord(
 
 export function lifecycleImpact(records: LoadedRecord[], target: string) {
   const affected = new Set([target]);
-  // References to pages merged into the target depend on it as well.
   const redirects = mergeRedirects(records);
   const references = (r: LoadedRecord) =>
     referenceIds(r.metadata).map((id) => redirects.get(id) ?? id);
-  // Only deterministic dependencies; never pretend to discover all prose copies.
   let changed = true;
   while (changed) {
     changed = false;
@@ -107,11 +111,9 @@ export function lifecycleImpact(records: LoadedRecord[], target: string) {
   };
 }
 
-/** Durable operational state: unlike indexes, these guards must survive rebuilds/backups. */
 export function observeLifecycleGuards(db: DatabaseSync, records: LoadedRecord[], binding: string) {
   for (const r of records) {
     if (r.lifecycle === "withdrawn" || r.lifecycle === "superseded") {
-      // Withdrawal dominates supersession, and stale restores cannot replace the first guard.
       db.prepare(
         `INSERT INTO lifecycle_guards_v1 VALUES (?,?,?,?) ON CONFLICT(binding,id) DO UPDATE SET lifecycle=excluded.lifecycle, metadata=excluded.metadata WHERE lifecycle_guards_v1.lifecycle='superseded' AND excluded.lifecycle='withdrawn'`,
       ).run(
@@ -124,6 +126,13 @@ export function observeLifecycleGuards(db: DatabaseSync, records: LoadedRecord[]
         }),
       );
     }
+  }
+}
+export function releaseSupersessionGuards(db: DatabaseSync, ids: string[], binding: string) {
+  for (const id of ids) {
+    db.prepare(
+      "DELETE FROM lifecycle_guards_v1 WHERE binding=? AND id=? AND lifecycle='superseded'",
+    ).run(binding, id);
   }
 }
 export function applyLifecycleGuards(db: DatabaseSync, records: LoadedRecord[], binding: string) {

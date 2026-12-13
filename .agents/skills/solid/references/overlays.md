@@ -2,7 +2,7 @@
 
 ## Platform floor
 
-macOS 26.2, iOS 26.2, Safari/WKWebView 26.2, and Chrome/Edge and Firefox from the last ~6 months. This floor landed in `1f634ad4`: deployment targets, appcast minimum, and the boot capability screen with its "Open in browser" path for older browsers. It is what makes the native-first overlay stack possible. Don't add polyfills or fallbacks below it.
+macOS 26.2, iOS 26.2, Safari/WKWebView 26.2, and Chrome/Edge and Firefox from the last ~6 months. This floor is enforced by deployment targets, appcast minimum, and the boot capability screen with its "Open in browser" path for older browsers. It is what makes the native-first overlay stack possible. Don't add polyfills or fallbacks below it.
 
 ## The native-first stack
 
@@ -21,6 +21,7 @@ positioning, keyboard navigation, focus, dismissal, and cleanup.
 - **Dialogs:** native `<dialog>` under the existing modal policy (`modal-dialog.tsx`: focus entry and return, cancellation, native occlusion leases). Restore focus **synchronously** when the target isn't inside an inert subtree; defer only while inertness is still pending, and drop the deferred restore if the owner disconnects, the target is removed, or newer focus took over. Restoring into an inert subtree drops focus to `body` (Chromium, caught by the Workboard E2E); deferring unconditionally broke synchronous callers (markdown table dialogs).
   The `openclaw-modal-dialog` host publishes `overlay-show`, `overlay-after-show`, `overlay-hide`, and `overlay-after-hide`. Before-transition events preserve cancellation; user dismissal also publishes `modal-cancel`. Its light-DOM adapter owns lifecycle dispatch so capture listeners see one host event per phase, with focus settled before completion notifications. Consumers should filter for their modal as the event target so nested overlays cannot complete a parent transition.
 - **Menus:** the shared Solid `<Menu>` on Zag state machines (`@zag-js/menu`, `@zag-js/vanilla`, `@zag-js/rect-utils` at the pinned version) with OpenClaw's own Solid binding and **roving item focus**. Zag highlights with `aria-activedescendant` by default; OpenClaw needs real focus on items for embedded search fields and controls. Never hand-roll a keyboard model.
+  - Build `kind: "content"` entries (separators, titles) once in the component body, not inside the memo that rebuilds the entries. When both neighbors of a submenu are fresh nodes, Solid's keyed reconciler detaches and re-inserts the submenu, and re-insertion silently hides its open popover: the identity menu's Gateway and Help submenus flickered closed this way.
 - **Native occlusion** (`ui/src/lib/native-overlay-occlusion.ts`) still owns overlap with native views: the top layer doesn't cover native views in the macOS app.
 
 ## One lifecycle owner per surface
@@ -36,7 +37,7 @@ Preserve:
 - prompt usable-state focus, and focus the user moved since
 - native Tab exit, and deepest-only nested Escape
 - vetoed transitions, and synchronous rollback of rejected controlled values
-- sibling-submenu switching that keeps parent navigation (the historical #135629 bug class)
+- sibling-submenu switching that keeps parent navigation
 
 ## Proving overlay changes
 

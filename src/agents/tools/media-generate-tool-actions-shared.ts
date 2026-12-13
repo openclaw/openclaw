@@ -4,11 +4,15 @@ import {
   type MediaGenerationCatalogKind,
 } from "../../../packages/media-generation-core/src/catalog.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { listLiveGenerationModels } from "../../media-generation/live-models.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
+
+export const MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE =
+  "action=list shows each provider's live model list when the provider publishes one, otherwise examples: any model id the provider serves works as provider/model. Use the provider and model the user named; if that fails, report the provider's error and ask before switching model or provider.";
 
 export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -27,6 +31,10 @@ export function createMediaGenerateExecute(params: {
     agentSessionKey?: string;
     requesterAgentId?: string;
   };
+  customAction?: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<MediaGenerateActionResult> | undefined;
   list: (
     auth: MediaGenerateProviderAuth,
   ) => MediaGenerateActionResult | Promise<MediaGenerateActionResult>;
@@ -38,6 +46,10 @@ export function createMediaGenerateExecute(params: {
 }): AnyAgentTool["execute"] {
   return async (_toolCallId, rawArgs: Record<string, unknown>, signal) => {
     const args = rawArgs;
+    const customResult = params.customAction?.(args, signal);
+    if (customResult !== undefined) {
+      return customResult;
+    }
     const action = resolveGenerateAction(args);
     const options = params.options;
     if (action === "list") {
@@ -69,6 +81,7 @@ type MediaGenerateProvider = {
   defaultModel?: string;
   models?: readonly string[];
   capabilities: unknown;
+  capabilitiesByModel?: Readonly<Record<string, unknown>>;
   catalogByModel?: Readonly<Record<string, { capabilities?: unknown; modes?: readonly string[] }>>;
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
@@ -92,6 +105,11 @@ export function createMediaGenerateProviderListAction<T extends MediaGeneratePro
       cfg: config,
       providers: params.listProviders({ config }),
     });
+}
+
+function snapshotProviderMetadata<T>(value: T): T {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- Plugin-bound proxies cannot be materialized by structuredClone; the JSON round-trip is the serialization contract.
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T); // SAFETY: JSON round-trip preserves the JSON-serializable subset of T's shape.
 }
 
 export async function createMediaGenerateProviderListActionResult<
@@ -121,12 +139,22 @@ export async function createMediaGenerateProviderListActionResult<
   const providerDetails = await Promise.all(
     params.providers.map(async (provider) => {
       const modes = params.listModes(provider);
-      const models = listMediaGenerationProviderModels(provider);
+      const live = await listLiveGenerationModels({
+        cfg: params.cfg,
+        kind: params.kind,
+        provider: provider.id,
+        authStore: params.authStore,
+        workspaceDir: params.workspaceDir,
+        agentDir: params.agentDir,
+      });
       return {
         id: provider.id,
         ...(provider.label ? { label: provider.label } : {}),
         ...(provider.defaultModel ? { defaultModel: provider.defaultModel } : {}),
-        models,
+        models: live
+          ? [...new Set(live.map((row) => row.model))]
+          : listMediaGenerationProviderModels(provider),
+        complete: Boolean(live),
         modes,
         configured: await isCapabilityProviderConfiguredAsync({
           providers: params.providers,
@@ -138,12 +166,20 @@ export async function createMediaGenerateProviderListActionResult<
         }),
         authEnvVars: getProviderEnvVarsCore(provider.id),
         capabilities: provider.capabilities,
-        // Catalog entries are generated for model browser/search without invoking provider code.
-        catalog: synthesizeMediaGenerationCatalogEntries({
-          kind: params.kind,
-          provider,
-          modes,
-        }),
+        ...(provider.capabilitiesByModel
+          ? { capabilitiesByModel: provider.capabilitiesByModel }
+          : {}),
+        catalog:
+          live ??
+          synthesizeMediaGenerationCatalogEntries({
+            kind: params.kind,
+            provider,
+            modes,
+            modesFromCapabilities:
+              params.kind === "video_generation"
+                ? (capabilities) => params.listModes({ ...provider, capabilities })
+                : undefined,
+          }),
       };
     }),
   );
@@ -152,17 +188,43 @@ export async function createMediaGenerateProviderListActionResult<
     const provider = params.providers[index]!;
     const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
-    const modelLine = details.models.length > 0 ? details.models.join(", ") : "unknown";
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
+    const providerModes = new Set(details.modes);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
-      if (!provider.catalogByModel?.[entry.model]) {
-        return [];
+      const hasCatalogOverride = Boolean(
+        provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
+      );
+      const hasCapabilitiesOverride = Boolean(
+        provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
+      );
+      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
+        if (entry.source !== "live" || (entry.modes === undefined && !entry.capabilities)) {
+          return [];
+        }
+        const modes =
+          entry.modes ??
+          params.listModes({
+            ...provider,
+            capabilities: entry.capabilities,
+            capabilitiesByModel: undefined,
+          });
+        const modelModes = [...new Set(modes)];
+        if (
+          modelModes.length === providerModes.size &&
+          modelModes.every((mode) => providerModes.has(mode))
+        ) {
+          return [];
+        }
+        return [
+          `  model ${entry.model}: modes=${modelModes.length > 0 ? modelModes.join("/") : "none"}`,
+        ];
       }
       const modelProvider = {
         ...provider,
         capabilities: entry.capabilities ?? provider.capabilities,
+        capabilitiesByModel: undefined,
       };
       const modelCapabilities = params.summarizeCapabilities(modelProvider, {
         modes: entry.modes,
@@ -174,10 +236,14 @@ export async function createMediaGenerateProviderListActionResult<
     });
     return [
       `${details.id}${details.defaultModel ? ` (default ${details.defaultModel})` : ""}`,
-      `  models: ${modelLine}`,
+      ...(details.complete
+        ? [`  models: ${details.models.join(", ")}`]
+        : [
+            ...(details.models.length > 0 ? [`  examples: ${details.models.join(", ")}`] : []),
+            `  not a full list: any model id ${details.id} serves is accepted as ${details.id}/<model id>`,
+          ]),
       `  configured: ${details.configured ? "yes" : "no"}`,
       ...(authHint ? [`  auth: ${authHint}`] : []),
-      "  source: static",
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
       ...modelCapabilityLines,
     ];
@@ -187,7 +253,7 @@ export async function createMediaGenerateProviderListActionResult<
     content: [{ type: "text", text: lines.join("\n") }],
     details: {
       kind: params.kind,
-      providers: providerDetails,
+      providers: providerDetails.map(snapshotProviderMetadata),
     },
   };
 }

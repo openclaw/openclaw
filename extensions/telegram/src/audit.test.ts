@@ -76,6 +76,40 @@ it("reports bot not in group when status is left", async () => {
   });
 });
 
+it.each([-60_000, 60_000] as const)(
+  "keeps the audit deadline on the monotonic clock across a %s ms wall-clock jump",
+  async (jumpMs) => {
+    respond = () =>
+      requests.length === 1
+        ? new Promise<Response>((resolve) => {
+            setTimeout(() => resolve(membership("member")), 40_000);
+          })
+        : new Response(
+            new ReadableStream<Uint8Array>({
+              start() {},
+            }),
+          );
+    vi.useFakeTimers();
+    let settled = false;
+    let result: Awaited<ReturnType<typeof auditGroups>> | undefined;
+    const audit = auditGroups(["-1001", "-1002"], 50_000).then((value) => {
+      settled = true;
+      result = value;
+      return value;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + jumpMs);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(settled).toBe(true);
+    expect(result).toMatchObject({ ok: false, checkedGroups: 2 });
+    await audit;
+  },
+);
+
 it.each([
   { name: "stalled body", delay: 0, remaining: 50, groupIds: ["-1001"] },
   { name: "shared timeout budget", delay: 40, remaining: 10, groupIds: ["-1001", "-1002"] },

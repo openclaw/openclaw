@@ -8,10 +8,8 @@ import type {
   ResetSessionEntryLifecycleResult,
 } from "./session-accessor.sqlite-contract.js";
 import { withSqliteSessionDeletions } from "./session-accessor.sqlite-deletion.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 
@@ -29,7 +27,6 @@ export function resetMemorySessionEntryLifecycle(
     {
       authority,
       lifetime: { assertCurrent, assertReadable: assertCurrent },
-      // The reset API also creates its replacement when the prior entry is absent.
       create: true,
     },
     async (memory) => {

@@ -89,7 +89,6 @@ export class ImapAccountWatcher {
   }
 
   private async connect(): Promise<void> {
-    // Finish the previous connection's admission before reinitializing its cursor.
     await this.activeSweep;
     if (this.scheduler.signal.aborted) {
       return;
@@ -142,13 +141,8 @@ export class ImapAccountWatcher {
         if (mailbox.exists === 0) {
           return 0;
         }
-        // This establishes a watermark at the metadata fetch, not a predicted
-        // UIDNEXT or a snapshot at EXAMINE. Arrivals observed before it can join
-        // the baseline; ImapFlow resolves "*" from the current EXISTS count.
         const last = await client.fetchOne("*", { uid: true });
         if (!last || !isImapUid(last.uid)) {
-          // An expunge can race the fetch. Reconnect rather than treating a
-          // missing result as proof of an empty mailbox and replaying old mail.
           throw new Error("imap: could not establish baseline UID from the last message");
         }
         return last.uid;
@@ -181,15 +175,12 @@ export class ImapAccountWatcher {
         this.requestSweep();
       });
     }
-    // IDLE reports mailbox changes, not retry readiness. Reconcile on the same
-    // cadence in both modes so a quiet inbox cannot strand a rejected admission.
     this.pollJob = this.scheduler.schedule({
       id: "poll",
       delayMs: account.watch.pollSeconds * 1_000,
       everyMs: account.watch.pollSeconds * 1_000,
       run: () => this.requestSweep(),
     });
-    // Reconnect always sweeps persisted state, closing the notification gap during disconnect.
     if (initialized.kind === "resume") {
       this.requestSweep();
     }
@@ -251,7 +242,6 @@ export class ImapAccountWatcher {
       return;
     }
     if (this.activeSweep) {
-      // The running sweep snapshotted its UID range; retain pushes for the next sweep.
       this.sweepPending = true;
       return;
     }
@@ -291,15 +281,12 @@ export class ImapAccountWatcher {
       return;
     }
 
-    // Enumerate UIDs without retaining message bodies, then fetch source in small
-    // batches. A mailbox can contain an arbitrarily large backlog after downtime.
     const uids: number[] = [];
     for await (const message of client.fetch(
       `${cursor.lastSeenUid + 1}:*`,
       { uid: true },
       { uid: true },
     )) {
-      // IMAP N:* returns the mailbox's final message even when its UID is below N.
       if (message.uid > cursor.lastSeenUid) {
         uids.push(message.uid);
       }
@@ -323,12 +310,14 @@ export class ImapAccountWatcher {
       );
       messages.sort((left, right) => left.uid - right.uid);
       for (const message of messages) {
+        if (!batchUids.includes(message.uid)) {
+          continue;
+        }
         if (
           this.scheduler.signal.aborted ||
           this.client !== client ||
           !(await this.processMessage(message, cursor.uidValidity))
         ) {
-          // Do not fetch or process later batches after a retryable failure.
           offset = uids.length;
           break;
         }
@@ -352,11 +341,8 @@ export class ImapAccountWatcher {
     }
     let mail: ParsedMail;
     try {
-      // Only consume plain text; avoid generating unused HTML and scanning untrusted links.
       mail = await simpleParser(message.source, { skipImageLinks: true, skipTextToHtml: true });
     } catch {
-      // Parsing runs before sender admission and fails identically on every retry of
-      // the same bytes, so skip it instead of stalling every later UID behind it.
       this.recordSkip(message.uid, undefined, "message-parse-failed");
       return true;
     }
@@ -427,8 +413,6 @@ export class ImapAccountWatcher {
         ...(account.timeoutSeconds ? { timeoutSeconds: account.timeoutSeconds } : {}),
       });
     } catch (error) {
-      // Gateway preflight can throw before admission. Release its claim through
-      // the same bounded retry path; post-admission failures are reported separately.
       result = { ok: false, reason: formatErrorMessage(error) };
     }
     if (result.ok) {

@@ -14,7 +14,7 @@ import {
   waitForSessionTranscriptProjection,
 } from "./session-accessor.sqlite-active-events.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
-import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
@@ -33,7 +33,6 @@ vi.mock("../../state/openclaw-agent-execution.js", async (importOriginal) => {
           command.type === "session.lifecycle.reset" ||
           command.type === "session.lifecycle.project"
         ) {
-          // The snapshot is prepared, but the worker has not begun its transaction.
           const inject = transactionInjection.run;
           transactionInjection.run = null;
           inject?.();

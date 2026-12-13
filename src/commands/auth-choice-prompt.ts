@@ -13,6 +13,8 @@ import type { AuthChoice } from "./onboard-types.js";
 const BACK_VALUE = "__back";
 const MORE_VALUE = "__more";
 const KEEP_CURRENT_AUTH_CHOICE = "__keep-current";
+const PROVIDER_SEARCH_MESSAGE =
+  "Model/auth provider\nProvider not listed? Find community provider plugins at https://clawhub.ai/plugins";
 
 type KeepCurrentAuthChoice = typeof KEEP_CURRENT_AUTH_CHOICE;
 type PromptAuthChoiceResult = AuthChoice | KeepCurrentAuthChoice;
@@ -45,7 +47,6 @@ function groupMatchesProvider(group: AuthChoiceGroup, provider: string | undefin
   return candidates.some((candidate) => normalizeProviderId(candidate) === provider);
 }
 
-/** Prompt for a provider group and auth method, with fallback flat selection when needed. */
 export function promptAuthChoiceGrouped(
   params: PromptAuthChoiceGroupedParams & { allowKeepCurrentProvider: true },
 ): Promise<PromptAuthChoiceResult>;
@@ -72,8 +73,6 @@ export async function promptAuthChoiceGrouped(
   const detectedBuiltInGroups = availableBuiltInGroups
     .filter(isDetectedGroup)
     .toSorted(compareAuthChoiceGroups);
-  // Caller-supplied groups carry pre-vetted context such as detected onboarding routes.
-  // Keep them and reachable local providers ahead of the generic catalog.
   const featuredGroups = [
     ...additionalGroups,
     ...detectedBuiltInGroups,
@@ -110,7 +109,6 @@ export async function promptAuthChoiceGrouped(
     });
   };
 
-  // Without featured providers, the searchable catalog is the root page.
   const hasFeaturedGroups = featuredGroups.length > 0;
   let showingMore = false;
   while (true) {
@@ -142,7 +140,7 @@ export async function promptAuthChoiceGrouped(
       }
     }
     const selection = await params.prompter.select({
-      message: "Model/auth provider",
+      message: searchable ? PROVIDER_SEARCH_MESSAGE : "Model/auth provider",
       options,
       ...(searchable ? { searchable: true } : {}),
     });

@@ -1,8 +1,12 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
-import { readRecentUserAssistantTextForSession } from "../../config/sessions/transcript.js";
+import {
+  readRecentUserAssistantTextForSession,
+  readRecentUserAssistantTurnsForSession,
+} from "../../config/sessions/transcript.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 
@@ -49,7 +53,78 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
   );
 }
 
-/** Merges active canonical transcript turns into the prepared channel history in place. */
+const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
+
+export async function filterAnsweredChannelHistory(params: {
+  agentId: string;
+  history: HistoryEntry[];
+  sessionKey: string;
+  storePath: string;
+}): Promise<HistoryEntry[]> {
+  const history = params.history;
+  const candidates = history.filter((entry) => entry.messageId);
+  if (candidates.length === 0) {
+    return history;
+  }
+  const bodies = new Map(
+    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
+  );
+  const timestamps = candidates.map((entry) => entry.timestamp);
+  const turns = await readRecentUserAssistantTurnsForSession({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    storePath: params.storePath,
+    candidateMessageIds: [...bodies.keys()],
+    ...(timestamps.every((timestamp) => timestamp !== undefined)
+      ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
+      : {}),
+    includeMessageToolSourceReplies: true,
+  });
+  const answered = new Map<string, string>();
+  const completedRuns = new Set<string>();
+  let replied = false;
+  let unidentifiedReply = false;
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index]!;
+    if (turn.role === "assistant") {
+      replied ||= turn.isCompletedAnswer === true;
+      if (turn.isCompletedAnswer && turn.runId) {
+        completedRuns.add(turn.runId);
+      }
+      unidentifiedReply ||= turn.isCompletedAnswer === true && !turn.runId;
+      continue;
+    }
+    const runId = turn.steerTargetRunId ?? turn.runId;
+    if (
+      ((replied && (!runId || unidentifiedReply)) || (runId && completedRuns.has(runId))) &&
+      turn.messageId &&
+      !answered.has(turn.messageId)
+    ) {
+      if (turn.messageIds) {
+        const parts = turn.messageIds.map((id) => bodies.get(id));
+        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
+          for (const id of turn.messageIds) {
+            answered.set(id, bodies.get(id)!.trim());
+          }
+        }
+      } else {
+        answered.set(turn.messageId, turn.text);
+      }
+    }
+    replied = false;
+    unidentifiedReply = false;
+  }
+  if (answered.size > 0) {
+    return history.filter(
+      (entry) =>
+        !entry.messageId ||
+        Boolean(entry.media?.length) ||
+        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
+    );
+  }
+  return history;
+}
+
 export async function mergeSessionTranscriptContext(params: {
   agentId?: string;
   ctx: FinalizedMsgContext;
@@ -59,7 +134,6 @@ export async function mergeSessionTranscriptContext(params: {
   const options = params.ctx.SessionTranscriptContext;
   const limit = Math.max(0, Math.floor(options?.historyLimit ?? 0));
   if (
-    options?.historyKind === "recent" ||
     limit === 0 ||
     isSessionBoundaryCommandText(params.ctx.CommandBody ?? params.ctx.RawBody, {
       botUsername: params.ctx.BotUsername,
@@ -67,22 +141,39 @@ export async function mergeSessionTranscriptContext(params: {
   ) {
     return;
   }
-  // Routed channel turns provide agentId; direct callers may derive only an
-  // explicitly scoped owner. Unscoped keys without routing context fail closed.
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
+  if (options?.historyKind === "recent") {
+    if (agentId && params.ctx.InboundHistory?.length) {
+      params.ctx.InboundHistory = await filterAnsweredChannelHistory({
+        ...params,
+        agentId,
+        history: params.ctx.InboundHistory,
+      });
+    }
+    return;
+  }
   if (!agentId) {
     throw new Error("Session transcript context requires an agent owner.");
   }
   const windows = mergeableChatWindowEntries(params.ctx);
+  if (
+    windows.length === 0 &&
+    !options?.chatWindow &&
+    (params.ctx.SessionKey ?? params.sessionKey) === params.sessionKey
+  ) {
+    return;
+  }
   const turns = await readRecentUserAssistantTextForSession({
     agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
-    // A session-generated window must retain delivered close-outs alongside
-    // their questions. Native channel windows already own their delivery history.
     ...(windows.length === 0 && options?.chatWindow === true
-      ? { includeCronDirectDeliveryContext: true, includeMessageToolSourceReplies: true }
+      ? {
+          includeCronDirectDeliveryContext: true,
+          includeMessageToolSourceReplies: true,
+          ...(options.deliveryOnly ? { deliveryOnly: true } : {}),
+        }
       : {}),
     ...((options?.beforeTimestampMs ?? params.ctx.Timestamp) !== undefined
       ? { beforeTimestampMs: options?.beforeTimestampMs ?? params.ctx.Timestamp }

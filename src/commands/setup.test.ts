@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { setupCommand } from "./setup.js";
@@ -71,31 +73,45 @@ afterEach(() => {
 });
 
 describe("setupCommand", () => {
-  it.each([false, true])("initializes local setup (json: %s)", async (json) => {
-    await withSetupHome(async (home, { runtime, configPath }) => {
-      const workspace = path.join(home, ".openclaw", "workspace");
+  it.each([
+    { json: false, skipBootstrap: false },
+    { json: true, skipBootstrap: false },
+    { json: true, skipBootstrap: true },
+  ])(
+    "initializes local setup (json: $json, skipBootstrap: $skipBootstrap)",
+    async ({ json, skipBootstrap }) => {
+      await withSetupHome(async (home, { runtime, configPath }) => {
+        const workspace = path.join(home, ".openclaw", "workspace");
 
-      await setupCommand({ workspace, json }, runtime);
-      const raw = JSON.parse(await fs.readFile(configPath, "utf-8")) as unknown;
+        await setupCommand({ workspace, json, skipBootstrap }, runtime);
+        const raw = JSON.parse(await fs.readFile(configPath, "utf-8")) as OpenClawConfig;
 
-      expect(raw).toMatchObject({
-        agents: { defaults: { workspace }, entries: { main: {} } },
-        gateway: { mode: "local" },
-        messages: { queue: { allowCollaborativeSteering: false } },
-      });
-      if (json) {
-        expect(runtime.log).toHaveBeenCalledOnce();
-        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toEqual({
-          ok: true,
-          configPath,
-          configStatus: "created",
-          workspaceDir: workspace,
-          sessionsDir: path.join(home, ".openclaw", "agents", "main", "sessions"),
+        expect(raw).toMatchObject({
+          agents: { defaults: { workspace }, entries: { main: {} } },
+          gateway: { mode: "local" },
         });
-      }
-      expect((await fs.stat(path.join(workspace, "AGENTS.md"))).isFile()).toBe(true);
-    });
-  });
+        expect(raw.messages?.queue).toBeUndefined();
+        const snapshot = await readConfigFileSnapshot();
+        expect(snapshot.valid).toBe(true);
+        expect(snapshot.sourceConfig.messages?.queue).toBeUndefined();
+        expect(snapshot.runtimeConfig.messages?.queue).toMatchObject({
+          allowCollaborativeSteering: true,
+        });
+        if (json) {
+          expect(runtime.log).toHaveBeenCalledOnce();
+          expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toEqual({
+            ok: true,
+            configPath,
+            configStatus: "created",
+            workspaceDir: workspace,
+            sessionsDir: path.join(home, ".openclaw", "agents", "main", "sessions"),
+            starterFiles: skipBootstrap ? "skipped" : "first-conversation",
+          });
+        }
+        expect(await fs.readdir(workspace)).toEqual([]);
+      });
+    },
+  );
 
   it.each([false, true])(
     "preserves an included skip-bootstrap leaf (value: %s)",
@@ -248,18 +264,13 @@ describe("setupCommand", () => {
 
         await fs.mkdir(configDir, { recursive: true });
         if (!fresh) {
-          await fs.writeFile(
-            configPath,
-            JSON.stringify({ agents: { defaults: { workspace } } }),
-            "utf-8",
-          );
+          await writeFixtureJson(configPath, { agents: { defaults: { workspace } } });
         }
         const sessionsDir = path.join(home, ".openclaw", "agents", "main", "sessions");
         const sessionMkdirCalls = () =>
           effects.mkdir.mock.calls.filter(([dir]) => dir === sessionsDir).length;
         const beforeFinalWrite = { workspace: 0, sessions: 0, mkdir: 0 };
         effects.replaceConfigFile.mockImplementationOnce(async (params) => {
-          // The facade export is setup's final replace, not first-agent creation's transform.
           await fs.writeFile(configPath, externalRaw, "utf-8");
           beforeFinalWrite.workspace = effects.ensureAgentWorkspace.mock.calls.length;
           beforeFinalWrite.sessions = effects.resolveSessionTranscriptsDir.mock.calls.length;
@@ -272,7 +283,6 @@ describe("setupCommand", () => {
         );
 
         expect(await fs.readFile(configPath, "utf-8")).toBe(externalRaw);
-        // Fresh creation may already provision files; failure must stop subsequent setup effects.
         expect(effects.ensureAgentWorkspace).toHaveBeenCalledTimes(beforeFinalWrite.workspace);
         expect(effects.resolveSessionTranscriptsDir).toHaveBeenCalledTimes(
           beforeFinalWrite.sessions,

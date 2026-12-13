@@ -7,6 +7,7 @@ import { canCallGatewayMethod } from "./gateway-methods.ts";
 type ProjectCatalogSnapshot = {
   result: ProjectsListResult | null;
   ready: boolean;
+  error: unknown;
 };
 export type ProjectCatalog = {
   readonly snapshot: ProjectCatalogSnapshot;
@@ -25,7 +26,7 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
   }
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   const listeners = new Set<() => void>();
-  let snapshot: ProjectCatalogSnapshot = { result: null, ready: false };
+  let snapshot: ProjectCatalogSnapshot = { result: null, ready: false, error: null };
   let signature = "";
   let client = gateway.snapshot.client;
   let presentationKey = gatewayPresentationScope(gateway).key;
@@ -34,7 +35,7 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
   const retire = () => {
     connection.invalidate();
     pending = null;
-    snapshot = { result: null, ready: false };
+    snapshot = { result: null, ready: false, error: null };
   };
   const notify = () => listeners.forEach((listener) => listener());
   const synchronize = () => {
@@ -82,7 +83,7 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
       return Promise.resolve();
     }
     if (!canCallGatewayMethod(gateway.snapshot, "projects.list", "operator.read")) {
-      snapshot = { result: { projects: [] }, ready: true };
+      snapshot = { result: { projects: [] }, ready: true, error: null };
       notify();
       return Promise.resolve();
     }
@@ -97,10 +98,19 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
           snapshot = {
             result,
             ready: true,
+            error: null,
           };
         },
-        () => {
+        (error: unknown) => {
           synchronize();
+          if (!connection.isCurrent(scope)) {
+            return;
+          }
+          snapshot = {
+            result: snapshot.result,
+            ready: snapshot.ready && snapshot.result !== null,
+            error,
+          };
         },
       )
       .finally(() => {
@@ -130,7 +140,6 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
     subscribe(listener) {
       listeners.add(listener);
       if (!unsubscribe) {
-        // Gateway receipts refresh the shared authorized project catalog for New Session and cold chat.
         const unsubscribeGateway = gateway.subscribe(() => {
           if (synchronize()) {
             notify();

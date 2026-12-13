@@ -1,5 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { Stream } from "@anthropic-ai/sdk/core/streaming.js";
+import type { Stream as AnthropicStream } from "@anthropic-ai/sdk/core/streaming.js";
 import type { RawMessageStreamEvent } from "@anthropic-ai/sdk/resources/messages.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
@@ -10,6 +9,7 @@ import {
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
+import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
 import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
@@ -32,7 +32,7 @@ import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 
-type AnthropicCompactionOptions = AnthropicOptions & {
+type AnthropicStreamOptions = AnthropicOptions & {
   authProfileId?: string;
 };
 
@@ -45,6 +45,7 @@ export type {
 const FINE_GRAINED_TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14";
 const INTERLEAVED_THINKING_BETA = "interleaved-thinking-2025-05-14";
 const ANTHROPIC_MIN_THINKING_BUDGET_TOKENS = 1024;
+let anthropicSdkModule: Promise<typeof import("@anthropic-ai/sdk")> | undefined;
 
 function getAnthropicCompat(model: Model<"anthropic-messages">) {
   const isFireworks = model.provider === "fireworks";
@@ -68,13 +69,14 @@ const ANTHROPIC_MESSAGE_EVENTS: ReadonlySet<string> = new Set([
 
 async function* iterateAnthropicEvents(
   response: Response,
+  decoder: typeof AnthropicStream,
   signal?: AbortSignal,
 ): AsyncGenerator<RawMessageStreamEvent> {
   if (!response.body) {
     throw new Error("Attempted to iterate over an Anthropic response with no body");
   }
 
-  for await (const sse of Stream.rawEvents(response)) {
+  for await (const sse of decoder.rawEvents(response)) {
     if (sse.event === "error") {
       throw new Error(sse.data);
     }
@@ -93,7 +95,7 @@ async function* iterateAnthropicEvents(
   }
 }
 
-export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicCompactionOptions> = (
+export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
@@ -105,8 +107,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;
     const maxTokens = options.maxTokens ?? model.maxTokens;
     if (!(budgetTokens >= ANTHROPIC_MIN_THINKING_BUDGET_TOKENS && budgetTokens < maxTokens)) {
-      // Manual thinking is one request-wide mode: replay, sampling, tool choice,
-      // headers, and payload construction must all observe the disabled state.
       requestOptions = { ...options, thinkingEnabled: false, thinkingBudgetTokens: undefined };
     }
   }
@@ -116,13 +116,12 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
     stream,
     options: requestOptions,
     profile: "provider",
-    prepare: () => {
+    prepare: async () => {
       let client = requestOptions?.client;
       let isOAuthToken = false;
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
-      // Injected clients own their headers, so they cannot opt into beta-gated fallbacks.
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
         const dynamicHeaders =
@@ -137,8 +136,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           Boolean(requestContext.tools?.length) &&
           !getAnthropicCompat(model).supportsEagerToolInputStreaming;
         const optionsHeaders = resolveOpencodeSessionHeaders(model, requestOptions);
-        // Adaptive thinking models (Opus 4.6, Sonnet 4.6) have interleaved thinking built-in.
-        // The beta header is deprecated on Opus 4.6 and redundant on Sonnet 4.6, so skip it.
         const needsInterleavedBeta = interleavedThinking && !supportsClaudeAdaptiveThinking(model);
         const betaFeatures: string[] = [];
         if (useFineGrainedToolStreamingBeta) {
@@ -151,11 +148,11 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           /^kimi(?:-|$)/.test(model.provider) && thinkingEnabled
             ? { sanitizeSse: false as const }
             : undefined;
-        // Anthropic supports custom fetch, so sentinels stay opaque until guarded egress.
+        const modelFetch = getAiTransportHost().buildModelFetch(model, undefined, fetchOptions);
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: getAiTransportHost().buildModelFetch(model, undefined, fetchOptions),
+          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
           maxRetries: 0,
         };
         const baseHeaders = {
@@ -215,7 +212,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
             model.headers,
             optionsHeaders,
           );
-          // Binding controls are verified only on direct API-key requests, not OAuth or proxies.
           if (isDirectAnthropicModel(model)) {
             directApiKeyBetaHeader =
               Object.entries(defaultHeaders).findLast(
@@ -223,6 +219,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
               )?.[1] ?? "";
           }
         }
+        const { default: Anthropic } = await (anthropicSdkModule ??= import("@anthropic-ai/sdk"));
         client = new Anthropic({
           ...clientOptions,
           apiKey: configuredApiKey,
@@ -230,6 +227,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           defaultHeaders,
         });
       }
+      const { Stream } = await import("@anthropic-ai/sdk/core/streaming.js");
       return {
         isOAuthToken,
         serverSideFallback,
@@ -248,7 +246,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
               headers,
             })
             .asResponse();
-          return { response, events: iterateAnthropicEvents(response, requestOptions?.signal) };
+          return {
+            response,
+            events: iterateAnthropicEvents(response, Stream, requestOptions?.signal),
+          };
         },
       };
     },
@@ -262,18 +263,19 @@ export const streamSimpleAnthropic: StreamFunction<
   SimpleStreamOptions &
     AnthropicContextManagementOptions & {
       authProfileId?: string;
-      toolChoice?: AnthropicCompactionOptions["toolChoice"];
+      toolChoice?: AnthropicStreamOptions["toolChoice"];
       thinkingDisplay?: AnthropicOptions["thinkingDisplay"];
+      onClaudeCodeVersionRequired?: AnthropicOptions["onClaudeCodeVersionRequired"];
+      onFastModeUnsupported?: AnthropicOptions["onFastModeUnsupported"];
     }
 > = (model, context, options) => {
   const apiKey = requireApiKey(model.provider, options?.apiKey);
 
   const base = {
     ...buildBaseOptions(model, options, apiKey),
-    anthropicServerCompaction: options?.anthropicServerCompaction,
-    anthropicCompactThreshold: options?.anthropicCompactThreshold,
     cacheTtlPruning: options?.cacheTtlPruning,
-    onCompactionRejected: options?.onCompactionRejected,
+    onClaudeCodeVersionRequired: options?.onClaudeCodeVersionRequired,
+    onFastModeUnsupported: options?.onFastModeUnsupported,
     authProfileId: options?.authProfileId,
     maxTokens: clampMaxTokensToModel(model, options?.maxTokens ?? model.maxTokens),
     toolChoice: options?.toolChoice,

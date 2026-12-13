@@ -1,11 +1,13 @@
 import { resolveSubagentLabel } from "../../../auto-reply/reply/subagents-utils.js";
-import { prepareSessionGenerationFacts } from "../../../config/sessions/session-delivery-generation.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
-import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -17,7 +19,10 @@ import {
   type KillTree,
   type KillSelection,
 } from "./subagent-control-kill-scope.js";
-import { settleSubagentKillSources } from "./subagent-control-kill-settlement.js";
+import {
+  isKilledSubagentTarget,
+  settleSubagentKillSources,
+} from "./subagent-control-kill-settlement.js";
 import {
   getLatestOwnedSubagentRun,
   prepareSessionSubagentKillSelection,
@@ -32,10 +37,14 @@ import type {
   ResolvedSubagentController,
   SubagentAdminKillParams,
   SubagentAdminKillResult,
+  SubagentRunKillResult,
 } from "./subagent-control.types.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
-import { captureSubagentExecution } from "./subagent-registry-execution-cleanup.js";
-import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  assertCapturedSubagentExecutionCurrent,
+  captureSubagentExecution,
+} from "./subagent-registry-execution-cleanup.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import { withSubagentKillOwner } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -46,7 +55,6 @@ function killSubagentRun(
   return withSubagentKillOwner(params.entry.runId, () => settleSubagentKill(params));
 }
 
-// Claims, stops, and settles one run's kill, then joins its execution's settlement.
 async function settleSubagentKill(
   params: Parameters<typeof mutateSubagentRunForKill>[0],
 ): ReturnType<typeof mutateSubagentRunForKill> {
@@ -71,8 +79,6 @@ async function settleSubagentKill(
       },
     );
   } finally {
-    // Disposal may mutate the session. Join outside the exclusive mutation while
-    // the caller still owns this execution's retirement and scheduler holds.
     captured ??= captureSubagentExecution(params);
     const execution = captured?.execution;
     if (
@@ -85,25 +91,8 @@ async function settleSubagentKill(
       settlement = await settleSubagentKillSources({ cleanup, execution });
     }
   }
-  if (!stopAcceptance.accepted) {
-    params.cancellationControl.assertCurrent();
-  }
   if (captured) {
-    const input = captured.execution.input;
-    // Async cleanup keeps a consumed input resident until its settlement receipt completes.
-    const cleanupSettled = input.phase === "consumed" && !input.mailbox.entries.includes(input);
-    if (!cleanupSettled) {
-      const entry = getCurrentSubagentRunOwner(subagentRuns, params.entry) ?? captured.entry;
-      const target = input.target;
-      const rpcSource =
-        target && getRpcSourceForGateway(captured.runId, getGatewayContextResolver(input), target);
-      if (
-        entry.runId !== captured.runId ||
-        (rpcSource !== undefined && rpcSource !== captured.execution)
-      ) {
-        throw new Error("Subagent execution owner changed during cancellation");
-      }
-    }
+    assertCapturedSubagentExecutionCurrent(captured, params.entry);
   }
   if (settlement?.failure) {
     const error =
@@ -127,6 +116,7 @@ async function killLatestSubagentRun(params: {
   commands?: ReturnType<typeof captureSubagentCommands>;
   onKilled?: (entry: SubagentRunRecord) => void;
   onContinuationRetired?: () => void;
+  onCancelled?: (entry: SubagentRunRecord) => void;
 }): Promise<{
   entry: SubagentRunRecord;
   session?: SubagentKillSession;
@@ -181,16 +171,13 @@ async function killLatestSubagentRun(params: {
         requiredSessionId: params.requiredSessionId,
         stateContext: scope.stateContext,
         cancellationControl,
-        isCurrent: (candidate, requirePreparedSession) =>
-          tree.isCurrent(candidate, requirePreparedSession) && matchesExpected(candidate),
+        isCurrent: (candidate) => tree.isCurrent(candidate) && matchesExpected(candidate),
         withdrawQueuedReservation: () => tree.dispatchHold?.withdraw(),
         refreshDescendants: scope.refresh,
       })
     : { killed: false, superseded: true };
   tree.completedCleanupError = result.completedCleanupError;
   tree.cleanupPending = result.cleanupPending;
-  // Committed retirement preserves the captured request and descendant scope;
-  // a newer generation or a refusal on a live row remains fenced.
   if (result.superseded && !tree.isCurrent(entry) && tree.canTraverse() && matchesExpected(entry)) {
     result = {
       killed: false,
@@ -205,8 +192,10 @@ async function killLatestSubagentRun(params: {
     params.onContinuationRetired?.();
   }
   if (result.killed) {
-    // Later command or ownership failures cannot erase the committed native outcome.
     params.onKilled?.(tree.entry);
+  }
+  if (result.killed || result.continuationRetired) {
+    params.onCancelled?.(entry);
   }
   if (commands && !result.superseded && !result.declined && !result.error) {
     for (
@@ -215,18 +204,13 @@ async function killLatestSubagentRun(params: {
       pending = cancellationControl.prepareRead()
     ) {
       await pending;
-      cancellationControl.assertCurrent();
     }
-    cancellationControl.assertCurrent();
-    if (!tree.canTraverse() || !matchesExpected(tree.entry)) {
+    if (!(result.killed ? tree.ownsRun() : tree.canTraverse()) || !matchesExpected(tree.entry)) {
       return { entry: tree.entry, session, result: { ...result, superseded: true } };
     }
-    // A terminal model result can retain ordinary commands after its run signal
-    // is gone. Drain that exact request without replacing the completed task receipt.
     commands.observe(tree.entry);
     commands.cancel(() => {
-      cancellationControl.assertCurrent();
-      if (!tree.canTraverse() || !matchesExpected(tree.entry)) {
+      if (!(result.killed ? tree.ownsRun() : tree.canTraverse()) || !matchesExpected(tree.entry)) {
         throw new Error("Subagent ownership changed during command cancellation.");
       }
     });
@@ -252,8 +236,6 @@ function collectKillErrors(trees: KillTree[], unlabeledRoot?: KillTree) {
     }
     tree.children.forEach(collect);
   };
-  // No authority checks or I/O here: a later sibling can fault an already-visited node.
-  // Failures count stable selected nodes, independent of later replacements and killed counts.
   trees.forEach(collect);
   return { errors, failed };
 }
@@ -261,9 +243,9 @@ function collectKillErrors(trees: KillTree[], unlabeledRoot?: KillTree) {
 type KillTraversal = {
   scope: KillScope;
   exactRunSelection?: boolean;
-  /** A requester-wide Stop or reset cancels the tree; that requester needs no report. */
   suppressTaskDelivery?: boolean;
   stopRequestCommands?: boolean;
+  onCancelled?: (entry: SubagentRunRecord) => void;
 };
 
 async function visitAll(work: Promise<void>[]): Promise<void> {
@@ -320,8 +302,6 @@ async function killSubagentRunTree(
           } catch (error) {
             failure = { error };
           }
-          // Observe every captured owner even when another authorized path canceled
-          // it before a freshness failure, decline, replacement, or output eviction.
           result.execAborted = commands?.owners.some((owner) => owner.signal.aborted) === true;
           try {
             await commands?.settle();
@@ -352,8 +332,6 @@ async function killSubagentRunTree(
             stopped.result.completedCleanupError ||
             stopped.result.declined
           ) {
-            // A parent's failed Stop cannot retire the completion it still owns.
-            // Keep trying live descendants under the existing best-effort policy.
             result.suppressCompletedWakes = false;
           }
           if (stopped.result.superseded) {
@@ -382,12 +360,9 @@ async function killSubagentRunTree(
   let selected: number;
   do {
     selected = await params.scope.refresh();
-    // First visits interrupt siblings together; descendants still wait for their parent.
     await visitAll(
       params.trees.map((tree) => visit(tree, params.suppressCompletedWakes !== false)),
     );
-    // A sibling's drain can capture children beneath an already visited branch.
-    // Complete that frontier before releasing holds, without stopping a session twice.
   } while ((await params.scope.refresh()) !== selected);
   const collectLabels = (trees: KillTree[]): string[] =>
     trees.flatMap((tree) => {
@@ -414,7 +389,6 @@ async function killSubagentRoot(params: Parameters<typeof killLatestSubagentRun>
     execAborted: false,
   };
   try {
-    // Explicit root cancellation also reconciles terminal execution state.
     stopped = await killLatestSubagentRun(params);
     if (stopped.result.error) {
       params.tree.errors.add(stopped.result.error);
@@ -423,7 +397,6 @@ async function killSubagentRoot(params: Parameters<typeof killLatestSubagentRun>
       await pending;
     }
     if (!stopped.result.superseded && !stopped.result.declined && params.tree.canTraverse()) {
-      // Exact admin constraints belong only to its selected root, not each descendant.
       cascade = await killSubagentRunTree({
         exactRunSelection: params.exactRunSelection,
         suppressTaskDelivery: params.suppressTaskDelivery,
@@ -441,7 +414,6 @@ async function killSubagentRoot(params: Parameters<typeof killLatestSubagentRun>
   return { ...stopped, cascade };
 }
 
-/** Kills every currently controlled child run and its descendants. */
 export async function killAllControlledSubagentRuns(params: {
   cfg: OpenClawConfig;
   controller: ResolvedSubagentController;
@@ -449,7 +421,8 @@ export async function killAllControlledSubagentRuns(params: {
   requestSelection?: ReturnType<typeof captureExecRequestSubagentSelection>;
   assertCurrent?: () => void;
   suppressTaskDelivery?: boolean;
-  /** False declines traversal; the scope still releases every reservation hold. */
+  deferInertRoots?: boolean;
+  onCancelled?: (entry: SubagentRunRecord) => void;
   beforeKill?: (sealRootSelection: () => void) => boolean | Promise<boolean>;
 }): Promise<
   | Awaited<ReturnType<typeof killSelectedSubagentRuns>>
@@ -486,7 +459,7 @@ export async function killAllControlledSubagentRuns(params: {
   if (!params.requestSelection?.sessionGeneration && !params.requestSelection?.prepare) {
     return killSelectedSubagentRuns(selection);
   }
-  let generation: Awaited<ReturnType<typeof prepareSessionGenerationFacts>> | undefined;
+  let generation: TranscriptLease | undefined;
   const assertCurrent = () => {
     params.assertCurrent?.();
     generation?.assertCurrent();
@@ -503,7 +476,7 @@ export async function killAllControlledSubagentRuns(params: {
       }
       const origin = params.requestSelection?.sessionGeneration;
       if (origin) {
-        generation = await prepareSessionGenerationFacts(origin);
+        generation = await acquireTranscriptLease(chatRef(origin), origin);
       }
       prepared = true;
     })());
@@ -523,7 +496,6 @@ export async function killAllControlledSubagentRuns(params: {
   }
 }
 
-/** Lifecycle cleanup owns both the completion requester and its separately scoped controller. */
 export async function killSessionSubagentRuns(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -541,6 +513,7 @@ async function killSelectedSubagentRuns(
   params: KillSelection & {
     preparationErrors?: string[];
     suppressTaskDelivery?: boolean;
+    onCancelled?: (entry: SubagentRunRecord) => void;
     beforeKill?: (sealRootSelection: () => void) => boolean | Promise<boolean>;
   },
 ) {
@@ -551,9 +524,9 @@ async function killSelectedSubagentRuns(
       await scope.refresh();
     }
     const acceptedTrees = accepted ? trees : [];
-    // The bulk signal was consumed above; never forward caller hooks into child kills.
     const stopped = await killSubagentRunTree({
       suppressTaskDelivery: params.suppressTaskDelivery,
+      onCancelled: params.onCancelled,
       stopRequestCommands: true,
       trees: acceptedTrees,
       scope,
@@ -582,7 +555,6 @@ async function killSelectedSubagentRuns(
   };
 }
 
-/** Admin kill path for a subagent session key, bypassing caller ownership checks. */
 export async function killSubagentRunAdmin(
   params: SubagentAdminKillParams,
   control?: {
@@ -616,7 +588,6 @@ export async function killSubagentRunAdmin(
   }
   const expectedTaskRunId = params.expectedTaskRunId?.trim();
   if (
-    (expectedRunId && entry.runId !== expectedRunId) ||
     (expectedTaskRunId && (entry.taskRunId ?? entry.runId) !== expectedTaskRunId) ||
     (params.expectedGeneration !== undefined && entry.generation !== params.expectedGeneration) ||
     (params.expectedOwnerKey?.trim() &&
@@ -637,7 +608,8 @@ export async function killSubagentRunAdmin(
     });
   }
 
-  let rootStopSuperseded = false;
+  const exactRunning = exactRunSelection && entry.execution.status === "running";
+  let rootStop: SubagentRunKillResult | undefined;
   return withSubagentKillScope<SubagentAdminKillResult>(
     {
       cfg: params.cfg,
@@ -671,20 +643,17 @@ export async function killSubagentRunAdmin(
         expectedOwnerKey: params.expectedOwnerKey?.trim() || undefined,
       });
       const { result: stopResult, cascade } = stopped;
-      rootStopSuperseded = stopResult.superseded === true;
-      // Descendant cleanup can yield long enough for the target run to finish.
-      // Return the freshest registry state so task cancellation cannot make a stale kill sticky.
+      rootStop = stopResult;
       const targetState = resolveSubagentKillTargetState(tree.entry) ?? stopResult.targetState;
-      const killedTarget =
-        targetState?.state === "terminal" && targetState.task.status === "cancelled";
       const stopResultAlreadyClearedAbort =
-        stopResult.targetState !== undefined &&
-        !(
-          stopResult.targetState.state === "terminal" &&
-          stopResult.targetState.task.status === "cancelled"
-        );
+        stopResult.targetState !== undefined && !isKilledSubagentTarget(stopResult.targetState);
       const resolved = stopped.session;
-      if (targetState && !killedTarget && !stopResultAlreadyClearedAbort && resolved) {
+      if (
+        targetState &&
+        !isKilledSubagentTarget(targetState) &&
+        !stopResultAlreadyClearedAbort &&
+        resolved
+      ) {
         await persistSubagentAbortedLastRun({
           childSessionKey: targetSessionKey,
           session: resolved,
@@ -706,20 +675,19 @@ export async function killSubagentRunAdmin(
       if (!result.found || !tree) {
         return result;
       }
-      // Completion can commit during the awaited handoff. Fence both the retained
-      // run and its session incarnation before any synchronous result publication.
-      const ownsOutcome = !rootStopSuperseded && tree.ownsRun() && tree.canTraverse();
+      const ownsOutcome =
+        !rootStop?.superseded && tree.ownsRun() && (rootStop?.killed || tree.canTraverse());
       if (!ownsOutcome) {
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
       const targetState = ownsOutcome ? resolveSubagentKillTargetState(tree.entry) : undefined;
+      const killed = isKilledSubagentTarget(targetState);
       const { errors } = collectKillErrors([tree], tree);
       const caller = getGatewayToolCallerIdentity();
       const instance = caller?.operationalRunInstance;
       if (
         errors.length === 0 &&
-        targetState?.state === "terminal" &&
-        targetState.task.status === "cancelled" &&
+        killed &&
         caller &&
         instance &&
         instance.runId === tree.entry.requesterTurnRunId &&
@@ -727,16 +695,16 @@ export async function killSubagentRunAdmin(
         caller.agentId === authority.requesterAgentId &&
         getActiveAgentRunDelegatedAuthority(instance)?.operationalRunInstance === instance
       ) {
-        // Reconcile only the final acknowledged cancellation, after native cleanup
-        // and outcome ownership checks, before its registry witness is released.
         retireAcceptedSessionSpawnCompletionForRun(instance, {
           runId: tree.entry.taskRunId ?? tree.entry.runId,
           childSessionKey: tree.entry.childSessionKey,
         });
       }
+      const reason = exactRunning && killed && rootStop?.killed ? rootStop.reason : undefined;
       return {
         ...result,
         ...(targetState ? { targetState } : {}),
+        ...(reason ? { reason } : {}),
         ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
       };
     },

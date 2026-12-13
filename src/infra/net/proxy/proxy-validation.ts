@@ -44,12 +44,6 @@ type ProxyValidationCheck = {
 
 type ProxyValidationOutcome = Omit<ProxyValidationCheck, "kind" | "url">;
 
-export type ProxyValidationResult = {
-  ok: boolean;
-  config: ProxyValidationResolvedConfig;
-  checks: ProxyValidationCheck[];
-};
-
 type ProxyValidationFetchCheckParams = {
   proxyUrl: string;
   proxyTls?: ManagedProxyTlsOptions;
@@ -82,7 +76,6 @@ function validateProxyUrl(value: string | undefined): string[] {
   return [];
 }
 
-/** Resolves validation config precedence: explicit override, config, then env. */
 function resolveProxyValidationConfig(
   options: ResolveProxyValidationConfigOptions,
 ): ProxyValidationResolvedConfig {
@@ -170,15 +163,10 @@ type ProxyValidationDeniedTarget = {
   expectedCanaryToken?: string;
 };
 
-type LoopbackValidationCanary = {
-  url: string;
-  token: string;
-  close: () => Promise<void>;
-};
+type LoopbackValidationCanary = Awaited<ReturnType<typeof createLoopbackValidationCanary>>;
 
-async function createLoopbackValidationCanary(): Promise<LoopbackValidationCanary> {
+async function createLoopbackValidationCanary() {
   const token = randomUUID();
-  // Only the per-probe token distinguishes our listener from a proxy response.
   const server = createServer((_request, response) => {
     response.writeHead(204, {
       [DENIED_CANARY_HEADER]: token,
@@ -202,7 +190,6 @@ async function createLoopbackValidationCanary(): Promise<LoopbackValidationCanar
   };
 }
 
-/** Probes the active runtime route, independently of explicit proxy-denial checks. */
 export async function probeManagedProxyLoopback(
   options: ResolveProxyValidationConfigOptions,
 ): Promise<boolean | null> {
@@ -237,9 +224,7 @@ async function runValidationCheck(
   }
 }
 
-export async function runProxyValidation(
-  options: RunProxyValidationOptions,
-): Promise<ProxyValidationResult> {
+export async function runProxyValidation(options: RunProxyValidationOptions) {
   const config = resolveProxyValidationConfig(options);
   if (config.errors.length > 0 || !config.proxyUrl) {
     return { ok: false, config, checks: [] };
@@ -299,7 +284,6 @@ export async function runProxyValidation(
           target.expectedCanaryToken !== undefined &&
           result.deniedCanaryToken !== target.expectedCanaryToken
         ) {
-          // Only the token proves forwarding; an unverified success is not a denial.
           return result.ok
             ? {
                 ok: false,
@@ -346,7 +330,6 @@ export async function runProxyValidation(
             authority: apnsAuthority,
             timeoutMs,
           });
-          // The invalid-token response proves the tunnel reached Apple without an apns-id header.
           return result.responseHeaders["apns-id"] ||
             (result.status === 403 &&
               parseApnsErrorReason(result.body) === APNS_REACHABILITY_REASON)

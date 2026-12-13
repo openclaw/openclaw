@@ -2,15 +2,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
   buildModelAliasIndex,
+  inferUniqueProviderFromConfiguredModels,
   legacyModelKey,
   modelKey,
   resolveModelRefFromString,
   type ModelRef,
 } from "../../agents/model-selection.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import {
   type OpenClawConfig,
   type ConfigFileSnapshot,
@@ -37,7 +39,7 @@ export { formatTokenK } from "./list.format.js";
 
 export function ensureFlagCompatibility(opts: { json?: boolean; plain?: boolean }): void {
   if (opts.json && opts.plain) {
-    throw new Error("Choose either --json or --plain, not both.");
+    throwExpectedCliError("Choose either --json or --plain, not both.");
   }
 }
 
@@ -75,7 +77,6 @@ type ModelEntryMergeOptions = Partial<
   Pick<UpdateConfigContext, "canonicalModelKeys" | "restoreSourceEntry">
 >;
 
-/** Reads source config, applies a mutator, and writes only the source-form config. */
 export async function updateConfig(
   mutator: (
     cfg: OpenClawConfig,
@@ -106,7 +107,6 @@ export async function updateConfig(
       const context: UpdateConfigContext = {
         runtimeConfig: snapshot.runtimeConfig,
         restoreSourceEntry: (from, to, entry) => {
-          // Equal runtime values can still move an authored key; record that write intent.
           explicitSetPaths.push(["agents", "defaults", "models", to]);
           if (!authoredModels) {
             const authored = asNonArrayRecord(
@@ -117,7 +117,6 @@ export async function updateConfig(
             const defaults = asNonArrayRecord(asNonArrayRecord(authored.agents).defaults);
             authoredModels = asNonArrayRecord(defaults.models);
           }
-          // Source snapshots expand env values; restore while the authored key is known.
           const restored = restoreEnvVarRefs(entry, authoredModels[from], envSnapshotForRestore);
           // SAFETY: Only string leaves change; the validated entry shape remains intact.
           return restored as AgentModelEntryConfig;
@@ -130,8 +129,6 @@ export async function updateConfig(
           const canonicalizer = createModelCatalogProviderAliasCanonicalizer({ cfg });
           context.canonicalModelKeys = new Map(
             Object.keys(sourceConfig.agents?.defaults?.models ?? {}).map((key) => {
-              // Stored keys are refs, not user-facing aliases. Resolve them only
-              // after the command's provider generation has been prepared.
               const resolved = resolveModelRefFromString({
                 cfg,
                 raw: key,
@@ -155,7 +152,6 @@ export async function updateConfig(
             mutate,
           )
         : await mutate();
-      // The public SDK returns the mutator's value; persisted readback may restore env refs.
       return { nextConfig, result: nextConfig };
     },
   });
@@ -167,12 +163,26 @@ function resolveModelInput(params: { raw: string; cfg: OpenClawConfig }) {
     cfg: params.cfg,
     defaultProvider: DEFAULT_PROVIDER,
   });
-  return resolveModelRefFromString({
+  const resolved = resolveModelRefFromString({
     cfg: params.cfg,
     raw: params.raw,
     defaultProvider: DEFAULT_PROVIDER,
     aliasIndex,
   });
+  if (!resolved || resolved.alias || params.raw.includes("/")) {
+    return resolved;
+  }
+  const provider = inferUniqueProviderFromConfiguredModels({
+    cfg: params.cfg,
+    model: params.raw.trim(),
+  });
+  return provider
+    ? resolveModelRefFromString({
+        cfg: params.cfg,
+        raw: params.raw,
+        defaultProvider: provider,
+      })
+    : resolved;
 }
 
 export function resolveModelTarget(params: { raw: string; cfg: OpenClawConfig }): ModelRef {
@@ -223,7 +233,6 @@ function resolveKnownAgentId(cfg: OpenClawConfig, rawAgentId: string): string {
 
 type ModelsTargetMode = { kind: "read"; agentDirOverride?: string } | { kind: "mutation" };
 
-/** Resolves model-command scope and retains configured auth ownership through read overrides. */
 export function resolveModelsTargetAgent(
   cfg: OpenClawConfig,
   rawAgentId: string | undefined,
@@ -231,7 +240,7 @@ export function resolveModelsTargetAgent(
 ) {
   const requested = rawAgentId?.trim();
   if (rawAgentId !== undefined && !requested) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
   const requestedAgentId = requested ? resolveKnownAgentId(cfg, requested) : undefined;
   const resolvedAgentId =
@@ -250,7 +259,6 @@ export function resolveModelsTargetAgent(
 
 type PrimaryFallbackConfig = NonNullable<ReturnType<typeof toAgentModelListLike>>;
 
-/** Upserts the canonical model entry and folds legacy key metadata into it. */
 export function upsertCanonicalModelConfigEntry(
   models: Record<string, AgentModelEntryConfig>,
   params: ModelRef,
@@ -258,10 +266,9 @@ export function upsertCanonicalModelConfigEntry(
 ) {
   const key = modelKey(params.provider, params.model);
   const { canonicalModelKeys } = options;
-  // Prepared ownership facts replace legacy guesses, including an empty selection.
   const sourceKeys = canonicalModelKeys
     ? Object.keys(models).filter((sourceKey) => canonicalModelKeys.get(sourceKey) === key)
-    : [legacyModelKey(params.provider, params.model), `${params.provider}/${key}`];
+    : [legacyModelKey(params.provider, key)];
   const legacyKeys = new Set(
     sourceKeys.filter(
       (legacyKey): legacyKey is string =>
@@ -280,7 +287,6 @@ export function upsertCanonicalModelConfigEntry(
     );
   }
 
-  // Canonical values override migrated fields while omitted settings survive.
   models[key] = mergeAgentModelEntryForConfig(legacyEntry, models[key] ?? {});
   for (const legacyKey of legacyKeys) {
     delete models[legacyKey];
@@ -342,7 +348,6 @@ function resolveDefaultModelPrimaryTarget(params: {
     : resolveModelTarget({ raw: params.modelRaw, cfg: params.cfg });
 }
 
-/** Rejects a model selection whose provider no installed plugin or config declares. */
 export function requireKnownModelProvider(
   cfg: OpenClawConfig,
   ref: ModelRef,
@@ -407,4 +412,4 @@ export async function updateDefaultModelPrimaryConfig(params: {
 }
 
 export { modelKey };
-export { DEFAULT_MODEL, DEFAULT_PROVIDER };
+export { DEFAULT_PROVIDER };

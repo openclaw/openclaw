@@ -1,4 +1,3 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
@@ -8,6 +7,7 @@ import {
   sessionPlacementActionReason,
   sessionPlacementRetry,
 } from "../../components/session-placement-action.ts";
+import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
@@ -20,6 +20,18 @@ registerSessionOrganizationSharedEnglish();
 registerNewSessionRuntimeEnglish();
 
 registerSessionPlacementEnglish();
+
+export function hasOfflineChatDevice(session: GatewaySessionRow | undefined): boolean {
+  const p = session?.placement;
+  return p?.state === "active" && p.runner?.kind === "device" && p.runner.status === "offline";
+}
+
+export function showsChatMachineMenu(session: GatewaySessionRow | undefined) {
+  return (
+    isCloudWorkerPlacementState(session?.placement?.state ?? "local") ||
+    repositorySessionNeedsWorker(session)
+  );
+}
 
 type ChatPanePlacementComposerState =
   | { kind: "ready" }
@@ -84,8 +96,6 @@ function resolvePlacementComposerState(params: {
           : {}),
       };
     default:
-      // Local, active, and reclaimed placements can all accept a turn. Reclaimed
-      // placements intentionally redispatch when the next turn is admitted.
       return { kind: "ready" };
   }
 }
@@ -105,7 +115,6 @@ export function resolvePlacementComposer(params: {
   onRetryMove: () => void;
 }) {
   const controls = resolveChatPanePlacement(params);
-  // Sync status does not reopen admission closed by Stop, Restart, or a local/durable Move.
   const canSendDuringWorkspaceSync =
     params.workspaceResultReconciling &&
     params.row?.placement?.state === "active" &&
@@ -152,10 +161,7 @@ export function resolvePlacementComposer(params: {
       placement?.state === "active" || placement?.state === "provisioning"
         ? placement.workerRuntimeInstall
         : undefined,
-    runError:
-      failureReason && !controls.restarting
-        ? { summary: t("chat.cloudWorkerFailed", { error: failureReason }) }
-        : null,
+    runError: failureReason && !controls.restarting ? { summary: failureReason } : null,
     failedUnavailableMessage: t("sessionsView.failedSessionUnavailable"),
   };
   if (params.startupPending || !params.row || canRecoverOnSend) {
@@ -222,9 +228,6 @@ export function resolveChatPaneWorkerPresentation(
   startup: Pick<ApplicationPlacementStartupStatus, "phase" | "targetKind"> | null | undefined,
 ) {
   const placement = session.placement;
-  // Active ownership wins even when cloud placements omit runner. Failed startup
-  // intent is retained for retry, not evidence of a later placement's target;
-  // only a live initial handoff can identify a not-yet-active worker.
   let targetKind = startup?.phase !== "failed" ? startup?.targetKind : undefined;
   if (placement?.state === "active") {
     targetKind = placement.runner?.kind === "device" ? "device" : "profile";
@@ -241,8 +244,8 @@ export function resolveChatPaneWorkerPresentation(
         : undefined;
     label =
       worker?.providerId && worker.profileId
-        ? `${worker.providerId} · ${worker.profileId}`
-        : t("newSession.runsOn", { place: t("newSession.cloud") });
+        ? t("sessionsView.cloudDeviceProfile", { profile: worker.profileId })
+        : t("sessionsView.cloudDevice");
     stopKey = "sessionsView.stopCloudWorker";
   } else {
     label = t("sessionsView.runsOnWorker");
@@ -254,28 +257,6 @@ export function resolveChatPaneWorkerPresentation(
     confirmMessage: t(`${stopKey}Confirm`, { session: session.label || session.key }),
     confirmLabel: t(`${stopKey}ConfirmAction`),
   };
-}
-
-export function resolveChatPaneDesktopTarget(
-  session: GatewaySessionRow | undefined,
-): string | null {
-  if (!session) {
-    return null;
-  }
-  const placement = session.placement;
-  if (placement && placement.state !== "local") {
-    // Wait for the active owner; starting or reclaimed sessions do not own a desktop yet.
-    if (placement.state !== "active") {
-      return null;
-    }
-    if (placement.runner?.kind === "device") {
-      const nodeId = normalizeOptionalString(placement.runner.deviceId);
-      return placement.runner.status === "available" && nodeId ? `node:${nodeId}` : null;
-    }
-    return normalizeOptionalString(placement.environmentId) ?? null;
-  }
-  const execNode = normalizeOptionalString(session.execNode);
-  return execNode ? `node:${execNode}` : "gateway";
 }
 
 export function resolveChatPanePlacement(params: {
@@ -300,8 +281,7 @@ export function resolveChatPanePlacement(params: {
   const dispatchRequired = repositorySessionNeedsWorker(params.row);
   const recoveryAction =
     placementState === "failed" ? params.row?.placement?.recoveryAction : undefined;
-  const runner = placementState === "active" ? params.row?.placement?.runner : undefined;
-  const deviceOffline = runner?.kind === "device" && runner.status === "offline";
+  const deviceOffline = hasOfflineChatDevice(params.row);
   const moveDisabledReason = moving
     ? t("common.loading")
     : reclaiming || !params.row

@@ -1,7 +1,10 @@
-// Keep the publication fixture installed before importing runtime consumers.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
+import { createApiRegistry, createNodeLlmRuntime } from "@openclaw/ai";
+import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
+import { Type } from "typebox";
 import { beforeEach, expect, it, vi } from "vitest";
+import { sseResponse } from "../../packages/ai/src/providers/provider-stream.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { installScriptedRunnerMocks } from "./embedded-agent-runner.mock-test-support.js";
@@ -22,14 +25,12 @@ const oldUrl = "http://127.0.0.1:21431/v1";
 const currentUrl = "http://127.0.0.1:21432/v1";
 const remoteUrl = "https://model.example/v1";
 const attempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
-// Load the runtime during collection, before lifecycle hook deadlines start.
 
 installScriptedRunnerMocks({
   runEmbeddedAttempt: (params) => attempt(params),
   resolveModel: false,
   backoff: { computeBackoff: () => 0, sleepWithAbort: async () => {} },
 });
-// The transport and credentials must come from production preparation, not fixture answers.
 vi.doUnmock("./prepared-model-runtime.js");
 vi.doUnmock("./runtime-plan/prepare-auth.js");
 vi.doUnmock("./runtime-plan/materialize-model.js");
@@ -61,6 +62,7 @@ beforeEach(() => {
 function config(
   current = false,
   options: {
+    api?: "google-interactions";
     baseUrl?: string;
     noAuth?: boolean;
     limits?: { contextWindow: number; maxTokens: number };
@@ -75,7 +77,7 @@ function config(
     models: {
       providers: {
         "local-fixture": {
-          api: "openai-completions",
+          api: options.api ?? "openai-completions",
           baseUrl: options.baseUrl ?? (current ? currentUrl : oldUrl),
           ...(!options.noAuth ? { apiKey: `synthetic-${epoch}-key` } : {}),
           headers: { "X-Local-Route": `${epoch}-route` },
@@ -139,7 +141,7 @@ type TransportCase = {
   serverError?: boolean;
 };
 
-async function run(cfg: OpenClawConfig, runId: string) {
+async function run(cfg: OpenClawConfig, runId: string, disableTools = true) {
   const admission = prepareSystemAgentRunAdmission(cfg, runId, "test", "transport-refresh-fixture");
   try {
     return await runEmbeddedAgent({
@@ -160,7 +162,7 @@ async function run(cfg: OpenClawConfig, runId: string) {
       provider: "local-fixture",
       model: "chat",
       prompt: "Preserve this admitted request exactly.",
-      disableTools: true,
+      disableTools,
       timeoutMs: 5000,
       enqueue: immediateEnqueue,
     });
@@ -168,6 +170,81 @@ async function run(cfg: OpenClawConfig, runId: string) {
     admission.close();
   }
 }
+
+it("sends typed Interactions records again after a strict proxy retry with a warm schema cache", async () => {
+  const { finalizeAgentTools } = await import("./agent-tools.finalize.js");
+  const { extractModelCompat } = await import("../plugins/provider-model-compat.js");
+  const { normalizeAgentRuntimeTools } = await import("./runtime-plan/tools.js");
+  const { fakeTool } = await import("./test-helpers/fake-tool.js");
+  const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+  const native = config(false, { baseUrl, api: "google-interactions" });
+  const proxy = config(true, { baseUrl: remoteUrl, api: "google-interactions" });
+  const reset = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  const send = vi
+    .fn<typeof fetch>(async () =>
+      sseResponse([
+        { event_type: "step.delta", delta: { type: "text", text: "recovered" } },
+        { event_type: "interaction.completed", interaction: { status: "completed" } },
+      ]),
+    )
+    .mockRejectedValueOnce(reset)
+    .mockRejectedValueOnce(reset);
+  const runtime = createNodeLlmRuntime(createApiRegistry(), { buildModelFetch: () => send });
+  registerBuiltInApiProviders(runtime.registry);
+  const parameters = Type.Object({
+    env: Type.Record(Type.String(), Type.String(), { additionalProperties: false }),
+  });
+  const tool = { ...fakeTool("set_env", "Set environment values"), parameters };
+  const schemas: unknown[] = [];
+  await publish(native);
+  attempt.mockImplementation(async (params) => {
+    const { model, provider } = params;
+    const prepared = finalizeAgentTools({
+      tools: [tool],
+      modelProvider: provider,
+      modelId: model.id,
+      modelApi: model.api,
+      modelCompat: extractModelCompat(model),
+      preparedModelRuntime: params.preparedModelRuntime,
+      hookContext: {},
+      wrapBeforeToolCallHook: false,
+    });
+    schemas.push(prepared[0]?.parameters);
+    const tools = normalizeAgentRuntimeTools({ ...params, tools: prepared, modelApi: model.api });
+    const lastAssistant = await runtime.completeSimple(
+      model,
+      { messages: [], tools },
+      { apiKey: params.resolvedApiKey },
+    );
+    if (lastAssistant.stopReason === "error" && schemas.length <= 2) {
+      await publish(schemas.length === 1 ? proxy : native);
+    }
+    return makeEmbeddedRunnerAttempt({
+      sessionIdUsed: params.sessionId,
+      lastAssistant,
+      assistantTexts: lastAssistant.content.flatMap((block) =>
+        block.type === "text" ? [block.text] : [],
+      ),
+    });
+  });
+  await run(native, "gemini-record-retry", false);
+  const requests = send.mock.calls.map(([input, init]) => new Request(input, init));
+  expect(requests.map((request) => request.url)).toEqual(
+    [baseUrl, remoteUrl, baseUrl].map((root) => root + "/interactions?alt=sse"),
+  );
+  for (const [index, request] of requests.entries()) {
+    const body: unknown = await request.json();
+    expect
+      .soft(body)
+      .toHaveProperty(
+        "tools.0.parameters.properties.env",
+        index === 1
+          ? { type: "object" }
+          : { type: "object", additionalProperties: { type: "string" } },
+      );
+  }
+  expect(schemas[2]).toBe(schemas[0]);
+});
 
 it.each(["rejecting release", "hung release", "rejecting discard"] as const)(
   "preserves the successful turn after %s",
@@ -284,14 +361,7 @@ it.each<TransportCase>([
     ];
     const observations: EmbeddedRunAttemptParams[] = [];
     attempt.mockImplementation(async (params) => {
-      // Run disposal clears continuation payloads; record their dispatch-time facts.
-      observations.push({
-        ...params,
-        continuation: params.continuation && {
-          prompt: params.continuation.prompt,
-          messages: [...params.continuation.messages],
-        },
-      });
+      observations.push({ ...params });
       if (observations.length === 1) {
         if (!serverError) {
           expect(params).toMatchObject({
@@ -307,7 +377,6 @@ it.each<TransportCase>([
           terminal: assistantFailure
             ? { kind: "ok" }
             : failure(params.sessionId, serverError).terminal,
-          // The SDK can retain the connection class only in a diagnostic, without an error code.
           lastAssistant: assistantFailure
             ? buildEmbeddedRunnerAssistant({
                 api: "openai-completions",
@@ -362,7 +431,10 @@ it.each<TransportCase>([
           ...(localNoAuth ? { Authorization: null } : {}),
         },
       },
-      continuation: { prompt: "Preserve this admitted request exactly.", messages: history },
+      continuation: undefined,
+      prompt: expect.stringContaining("Continue the current task from the existing transcript"),
+      skipPreparedUserTurnMessage: true,
+      suppressNextUserMessagePersistence: true,
     });
     expect(first.admittedRunContext).toBeDefined();
     expect(retry.admittedRunContext).toBe(first.admittedRunContext);

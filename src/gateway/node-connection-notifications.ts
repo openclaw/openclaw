@@ -1,4 +1,3 @@
-// Routes node connection alerts to the Mac most recently used by the operator.
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -41,7 +40,6 @@ function connectionLabel(node: NodeSession): string {
   return sliceUtf16Safe(raw.replace(/\s+/g, " "), 0, 80);
 }
 
-/** One Gateway-runtime router for staged first-connection alerts. */
 class NodeConnectionNotificationRouter {
   private readonly pendingByNodeId = new Map<string, PendingConnectionAlert>();
 
@@ -51,8 +49,6 @@ class NodeConnectionNotificationRouter {
   ) {}
 
   onConnected(source: NodeSession, isFirstConnection: boolean): void {
-    // A rapid replacement may take over an already-pending first-connection alert.
-    // Ordinary reconnects have no pending claim and remain silent.
     if (!isFirstConnection && !this.pendingByNodeId.has(source.nodeId)) {
       return;
     }
@@ -85,8 +81,13 @@ class NodeConnectionNotificationRouter {
     const primary = connected
       .filter(isMacNotificationNode)
       .filter((node) => node.lastActiveAtMs !== undefined)
-      .toSorted(compareActivity)
+      // oxlint-disable-next-line unicorn/no-array-sort -- filter creates a private notification candidate array.
+      .sort(compareActivity)
       .at(0);
+    if (primary?.nodeId === source.nodeId) {
+      this.finishAlert(pending);
+      return;
+    }
     const delivered = primary ? await this.notify(primary, source, pending) : false;
     if (!this.attemptIsCurrent(pending)) {
       return;
@@ -114,7 +115,7 @@ class NodeConnectionNotificationRouter {
     }
     const targets = connected
       .filter(isMacNotificationNode)
-      .filter((node) => node.connId !== attemptedConnId);
+      .filter((node) => node.nodeId !== source.nodeId && node.connId !== attemptedConnId);
     await Promise.all(targets.map(async (node) => await this.notify(node, source, pending)));
     this.finishAlert(pending);
   }
@@ -136,8 +137,6 @@ class NodeConnectionNotificationRouter {
   }
 
   private attemptIsCurrent(pending: PendingConnectionAlert): boolean {
-    // Object identity lets a replacement invalidate both staged jobs and
-    // in-flight deliveries without a second generation bookkeeping path.
     return !this.scheduler.signal.aborted && this.pendingByNodeId.get(pending.nodeId) === pending;
   }
 
@@ -190,7 +189,6 @@ class NodeConnectionNotificationRouter {
 
 const routersByRegistry = new WeakMap<NodeRegistry, NodeConnectionNotificationRouter>();
 
-/** Schedules a staged alert for one newly connected node. */
 export function scheduleNodeConnectionNotification(
   registry: NodeRegistry,
   source: NodeSession,
@@ -199,7 +197,6 @@ export function scheduleNodeConnectionNotification(
   routersByRegistry.get(registry)?.onConnected(source, options.isFirstConnection);
 }
 
-/** Registers the Gateway's alert owner and returns its shutdown cleanup. */
 export function startNodeConnectionNotifications(
   registry: NodeRegistry,
   scheduler: GatewayScheduler,

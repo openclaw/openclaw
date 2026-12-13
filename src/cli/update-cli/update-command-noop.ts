@@ -77,6 +77,7 @@ export async function finishAlreadyCurrentUpdate(
     const inspection = {
       ...params,
       roots: [params.root],
+      packageAlreadyCurrent: true,
       updateInstallKind: params.result.mode === "git" ? ("git" as const) : ("package" as const),
       jsonMode: Boolean(params.opts.json),
       timeoutMs: params.updateStepTimeoutMs,
@@ -190,8 +191,6 @@ export async function finishAlreadyCurrentUpdate(
         ? context.legacyConfigPlan
         : undefined;
     if (!configSnapshot.valid && !plan && context.configValidation === "candidate") {
-      // An identical artifact skips rehearsal, but its admitted config repairs still belong
-      // to the installed Doctor. Refresh its source-bound plan before converging plugins.
       ({ configSnapshot, legacyConfigPlan: plan } = await withOwnedManagedUpdateEnv(env, () =>
         readUpdateChannelConfig(true),
       ));
@@ -201,6 +200,8 @@ export async function finishAlreadyCurrentUpdate(
     );
     const beforeRepair = configSnapshot;
     if (plan) {
+      await params.opts.run?.captureOriginal?.();
+      assertCurrent();
       configSnapshot = await withOwnedManagedUpdateEnv(env, () =>
         withPluginLifecycleLease({ assertCurrent }, () =>
           withConfigWriteLock(

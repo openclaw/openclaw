@@ -12,3 +12,28 @@ export type WorktreeTemplateRecord = {
   createdAt: number;
   lastUsedAt: number;
 };
+
+export const retainedWorktreeTemplateKey = (cacheKey: string, contentKey: string) =>
+  `retained:${cacheKey}:${contentKey}`;
+
+export function worktreeTemplateMutationKey(cacheKey: string): string {
+  return cacheKey.startsWith("retained:")
+    ? cacheKey.slice("retained:".length, cacheKey.lastIndexOf(":"))
+    : cacheKey;
+}
+
+export type WorktreeWarmPoolRequest = {
+  template: WorktreeTemplateRecord;
+  sourceOnly: boolean;
+  cloneBytes?: number;
+  targetCommit?: string;
+  backgroundUsedAt?: number;
+};
+
+export type RecentWorktreeTemplate = {
+  request: WorktreeWarmPoolRequest;
+  usedAt: number;
+  nextFetchAt: number;
+  targetCommit: string;
+  preparedCommit: string;
+};

@@ -4,7 +4,9 @@ import { resolveThreadBindingSpawnPolicy } from "../../../channels/thread-bindin
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ContextEngine, SubagentSpawnPreparation } from "../../../context-engine/types.js";
+import { rememberCliForkRequester } from "../../cli-fork-requester.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
 import {
   ensureContextEnginesInitialized,
   forkSessionEntryFromParent,
@@ -64,6 +66,10 @@ export async function prepareSubagentSessionContext(params: {
     }
 
     params.assertActive?.();
+    const requester = captureGatewayForkRequester(
+      parentTarget.canonicalKey,
+      params.requesterAgentId,
+    );
     const forkedResult = await forkSessionEntryFromParent({
       commitGuard: params.assertActive,
       storePath: childTarget.readSource?.path ?? childTarget.storePath,
@@ -72,6 +78,12 @@ export async function prepareSubagentSessionContext(params: {
       sessionKey: childTarget.canonicalKey,
       sessionStoreKeys: childTarget.storeKeys,
       agentId: params.requesterAgentId,
+      entryPatch: {
+        preserveVisibility: true,
+        forked: {
+          forkRequesterUserEntryId: requester?.userEntryId,
+        },
+      },
     });
     if (forkedResult.status === "missing-parent") {
       throw new Error(
@@ -97,6 +109,7 @@ export async function prepareSubagentSessionContext(params: {
         forkFallbackNote,
       };
     }
+    rememberCliForkRequester(childTarget, forkedResult.sessionEntry, requester);
     return {
       status: "ok",
       mode: "fork",
@@ -138,8 +151,6 @@ export async function prepareContextEngineSubagentSpawn(params: {
     engine = await resolveContextEngine(params.cfg, {
       initialize: ensureContextEnginesInitialized,
     });
-    // Resolution may outlive the caller. Returned preparation must still reach
-    // the pipeline rollback owner before its next authority check.
     params.assertActive?.();
     const preparation = await engine.prepareSubagentSpawn?.({
       parentSessionKey: params.requesterInternalKey,
@@ -165,7 +176,6 @@ export async function prepareContextEngineSubagentSpawn(params: {
           }
         })()),
       async dispose() {
-        // Cancellation may already be rolling back while its caller unwinds.
         await rollback?.catch(() => {});
         await dispose();
       },
@@ -185,7 +195,6 @@ export async function rollbackPreparedContextEngine(
     await preparation?.rollback();
     return true;
   } catch {
-    // Best-effort cleanup only.
     return false;
   }
 }

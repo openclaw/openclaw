@@ -12,7 +12,6 @@ import {
   WorkerProcessObservationResultSchema,
 } from "./worker-process-observation.js";
 
-/** Private JSONL protocol between one node supervisor and its environment-owned worker. */
 export type WorkerProcessInput = ReturnType<typeof parseWorkerProcessRequest>;
 
 export function buildWorkerProcessTurn<T extends WorkerLaunchPlan>(
@@ -27,7 +26,6 @@ export function buildWorkerProcessTurn<T extends WorkerLaunchPlan>(
     descriptor,
     ...(idleRetention ? { idleRetention: true as const } : {}),
     ...(canonicalWorkspace ? { canonicalWorkspace: true as const } : {}),
-    // Both sides must opt in: older supervisors reject unknown stdout frames.
     ...(processChanges &&
     descriptor.admission.handshake.protocolFeatures.includes(
       NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
@@ -41,8 +39,6 @@ export function measureWorkerProcessTurnBytes(
   plan: WorkerLaunchPlan,
   idleRetention = false,
 ): number {
-  // The node supplies the endpoint privately. Replace only its JSON null placeholder
-  // with the parser-owned bound and reserve the node-owned feature markers.
   return (
     Buffer.byteLength(
       JSON.stringify(
@@ -97,7 +93,28 @@ const ProcessResultSchema = workerProtocolObject({
       result.status === "completed" ||
       (result.status === "failed" && result.reason === "turn-failed")),
 );
+const mcpCallIdentity = { turnId: TurnIdSchema, requestId: TurnIdSchema };
+const McpResultSchema = z.union([
+  workerProtocolObject({
+    type: z.literal("mcp-result"),
+    ...mcpCallIdentity,
+    result: workerProtocolObject({
+      content: z.array(z.unknown()),
+      structuredContent: z.record(z.string(), z.unknown()).optional(),
+      isError: z.boolean().optional(),
+    }),
+  }),
+  workerProtocolObject({ type: z.literal("mcp-result"), ...mcpCallIdentity, error: z.string() }),
+]);
+export type WorkerMcpResult = z.infer<typeof McpResultSchema>;
 const ProcessMessageSchema = z.union([
+  workerProtocolObject({
+    type: z.literal("mcp-call"),
+    ...mcpCallIdentity,
+    toolId: TurnIdSchema,
+    arguments: z.record(z.string(), z.unknown()),
+  }),
+  workerProtocolObject({ type: z.literal("mcp-cancel"), ...mcpCallIdentity }),
   WorkerProcessObservationResultSchema,
   workerProtocolObject({ type: z.literal("processes-changed") }),
   ProcessResultSchema,
@@ -112,6 +129,9 @@ export type WorkerProcessResult = z.infer<typeof ProcessResultSchema>;
 export type WorkerProcessMessage = z.infer<typeof ProcessMessageSchema>;
 
 export function parseWorkerProcessRequest(value: unknown) {
+  if (isRecord(value) && value.type === "mcp-result") {
+    return McpResultSchema.parse(value);
+  }
   const observation = WorkerProcessObservationRequestSchema.safeParse(value);
   if (observation.success) {
     return observation.data;

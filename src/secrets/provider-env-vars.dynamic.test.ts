@@ -1,7 +1,10 @@
-/** Tests dynamic provider env-var discovery from plugin metadata. */
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeEnvVars } from "../agents/sandbox/sanitize-env-vars.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as pluginConfigState from "../plugins/config-state.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
@@ -331,11 +334,21 @@ describe("provider env vars dynamic manifest metadata", () => {
       resolveProviderAuthLookupMaps({ config: frozen }),
     );
 
-    // A mutable config can change in place, so every read recomputes its maps.
     const mutable: OpenClawConfig = { plugins: {} };
     expect(resolveProviderAuthLookupMaps({ config: mutable })).not.toBe(
       resolveProviderAuthLookupMaps({ config: mutable }),
     );
+
+    try {
+      setRuntimeConfigSnapshot(mutable);
+      const published = resolveProviderAuthLookupMaps({ config: mutable });
+      expect(resolveProviderAuthLookupMaps({ config: mutable })).toBe(published);
+      mutable.plugins = { allow: ["edited-in-place"] };
+      setRuntimeConfigSnapshot(mutable);
+      expect(resolveProviderAuthLookupMaps({ config: mutable })).not.toBe(published);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it.each([false, true])("requires workspace trust for auth evidence (trusted: %s)", (trusted) => {

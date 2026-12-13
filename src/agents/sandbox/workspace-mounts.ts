@@ -7,17 +7,12 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { normalizeContainerPathCore } from "./path-utils.js";
 import type { SandboxWorkspaceAccess } from "./types.js";
 
 export const SANDBOX_MOUNT_FORMAT_VERSION = 4;
-
-/** Managed skill directory projected read-only into the sandbox workspace. */
-export type ReadOnlyWorkspaceSkillMount = {
-  hostPath: string;
-  containerPath: string;
-};
 
 type WorkspaceSkillMountParams = {
   workspaceDir: string;
@@ -40,12 +35,10 @@ export function normalizeMountContainerPath(containerPath: string): string {
   return normalizeContainerPathCore(containerPath).replace(/\/+$/, "") || "/";
 }
 
-/** Hidden workspace used to materialize non-workspace skills for rw sandboxes. */
 export function resolveMaterializedSandboxSkillsWorkspaceDir(rootDir: string): string {
   return path.join(rootDir, ...MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS);
 }
 
-/** Returns true when a skill mount source exists inside the canonical mount root. */
 function isExistingWorkspaceSkillMountSource(params: {
   rootDir: string;
   hostPath: string;
@@ -63,14 +56,11 @@ function isExistingWorkspaceSkillMountSource(params: {
   return isPathInside(agentRoot, canonicalSource);
 }
 
-/** Protects managed skills inside writable shared or private sandbox workspaces. */
 function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMountParams) {
   if (params.workspaceAccess === "ro") {
     return [];
   }
 
-  // Private workspaces protect their own synced instructions, never mount the
-  // shared agent workspace merely to obtain its skill sources.
   const rootDir =
     params.workspaceAccess === "none" ? params.workspaceDir : params.agentWorkspaceDir;
   const mounts = [
@@ -102,11 +92,11 @@ function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMoun
   return mounts;
 }
 
-/** Materialize protected sources before selecting the first sandbox's mounts. */
 export async function ensureReadOnlyWorkspaceSkillMountSources(
   params: WorkspaceSkillMountParams,
   assertCurrent?: () => void,
-): Promise<void> {
+): Promise<string[]> {
+  const created: string[] = [];
   for (const mount of resolveReadOnlyWorkspaceSkillMountCandidates(params)) {
     const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(path.resolve(mount.rootDir));
     const canonicalSource = resolveSandboxHostPathViaExistingAncestor(path.resolve(mount.hostPath));
@@ -128,12 +118,9 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
     if (!ancestor || !fs.lstatSync(ancestor).isDirectory()) {
       continue;
     }
-    // Create through the canonical source, with custody and alias checks at every
-    // mkdir, so a replaced workspace parent cannot redirect host preparation.
     const directory = await createWorkspaceRoot(ancestor, {
       mutationSymlinks: "reject",
       assertBeforeMutation: () => {
-        assertCurrent?.();
         if (
           resolveSandboxHostPathViaExistingAncestor(path.resolve(mount.rootDir)) !==
             canonicalRoot ||
@@ -144,11 +131,20 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
             `Sandbox skill mount source changed during preparation: ${mount.hostPath}`,
           );
         }
+        assertCurrent?.();
       },
     });
     await directory.mkdir(path.relative(ancestor, canonicalSource));
     assertCurrent?.();
+    for (
+      let createdDirectory = canonicalSource;
+      createdDirectory !== ancestor;
+      createdDirectory = path.dirname(createdDirectory)
+    ) {
+      created.push(createdDirectory);
+    }
   }
+  return created;
 }
 
 export function resolveReadOnlyWorkspaceSkillMounts(
@@ -164,7 +160,6 @@ export type SandboxSelectedMount = ManagedWorkspaceMount & {
   source: "workspace" | "agent" | "bind" | "protectedSkill";
 };
 
-/** Resolves Gateway-local sources before the container lifecycle selects daemon paths. */
 export function resolveWorkspaceMounts(params: {
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -199,13 +194,10 @@ export function resolveWorkspaceMounts(params: {
   return mounts;
 }
 
-/** Select exact-target winners without rewriting the operator's daemon-host bind strings. */
 function selectSandboxBindMounts(binds: readonly string[] | undefined): string[] {
   const selected = new Map<string, string>();
   for (const bind of binds ?? []) {
     const parsed = splitSandboxBindSpec(bind);
-    // Unparsed entries still reach validation/the engine; dropping one would
-    // silently turn an invalid mount request into a different filesystem.
     selected.set(parsed ? normalizeMountContainerPath(parsed.container) : bind, bind);
   }
   return [...selected.values()];
@@ -233,14 +225,14 @@ export function resolveSandboxBindMounts(
   });
 }
 
-/** One selection owns container creation, file projection, and file-tool permissions. */
 export function resolveSandboxMountSelection(
   params: Parameters<typeof resolveWorkspaceMounts>[0] & {
     binds?: readonly string[];
     readOnlyResourceMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   },
 ) {
-  const readOnlyWorkspaceSkillMounts = resolveReadOnlyWorkspaceSkillMounts(params);
+  const readOnlyWorkspaceSkillMounts =
+    params.readOnlyWorkspaceSkillMounts ?? resolveReadOnlyWorkspaceSkillMounts(params);
   const managed = resolveWorkspaceMounts({ ...params, readOnlyWorkspaceSkillMounts });
   const resources = params.readOnlyResourceMounts ?? [];
   const protectedTargets = new Set(
@@ -248,8 +240,6 @@ export function resolveSandboxMountSelection(
       normalizeMountContainerPath(mount.containerPath),
     ),
   );
-  // Keep one authoritative read-only instruction mount at each protected target.
-  // Unparsed binds still reach validation/the engine instead of silently disappearing.
   const allowed = (params.binds ?? []).filter((bind) => {
     const spec = splitSandboxBindSpec(bind);
     return !spec || !protectedTargets.has(normalizeMountContainerPath(spec.container));
@@ -280,7 +270,60 @@ export function resolveSandboxMountSelection(
   };
 }
 
-/** Docker keeps the final ro/rw flag; Podman rejects conflicting flags before creation. */
+export type ProtectedMountAncestor = SandboxSelectedMount & {
+  ownerHostPath: string;
+  relativePath: string;
+};
+
+export function resolveProtectedMountAncestors(
+  mounts: readonly SandboxSelectedMount[],
+): ProtectedMountAncestor[] {
+  const byTarget = new Map(
+    mounts.map((mount) => [normalizeMountContainerPath(mount.containerPath), mount] as const),
+  );
+  const ancestors = new Map<string, ProtectedMountAncestor>();
+  for (const mount of mounts) {
+    if (mount.source !== "protectedSkill") {
+      continue;
+    }
+    const chain: string[] = [];
+    let owner: SandboxSelectedMount | undefined;
+    let ownerTarget = "/";
+    for (
+      let current = path.posix.dirname(normalizeMountContainerPath(mount.containerPath));
+      ;
+      current = path.posix.dirname(current)
+    ) {
+      owner = byTarget.get(current);
+      if (owner || current === "/") {
+        ownerTarget = current;
+        break;
+      }
+      chain.push(current);
+    }
+    if (!owner || owner.readOnly || (owner.source !== "workspace" && owner.source !== "agent")) {
+      continue;
+    }
+    for (const ancestor of chain) {
+      if (ancestors.has(ancestor)) {
+        continue;
+      }
+      const relativePath = path.posix.relative(ownerTarget, ancestor);
+      ancestors.set(ancestor, {
+        hostPath: path.join(owner.hostPath, ...relativePath.split("/")),
+        containerPath: ancestor,
+        readOnly: false,
+        source: owner.source,
+        ownerHostPath: owner.hostPath,
+        relativePath,
+      });
+    }
+  }
+  return [...ancestors.values()].toSorted(
+    (a, b) => a.containerPath.length - b.containerPath.length,
+  );
+}
+
 export function sandboxMountOptionsReadOnly(options: string): boolean {
   let readOnly = false;
   for (const option of options.split(",")) {

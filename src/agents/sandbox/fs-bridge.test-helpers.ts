@@ -52,7 +52,6 @@ async function loadFreshFsBridgeModuleForTest(beforeRead?: BeforeAsyncRead) {
   const descriptor = Object.getOwnPropertyDescriptor(fsSync.readFile, promisify.custom);
   if (beforeRead) {
     const readFileAsync = promisify(fsSync.readFile);
-    // Gate only the promise captured by the fresh bridge; keep native fs APIs intact.
     Object.defineProperty(fsSync.readFile, promisify.custom, {
       configurable: true,
       value: async (...args: Parameters<typeof readFileAsync>) => {
@@ -100,7 +99,6 @@ export function createSandboxFsBridge(
 
 export const mockedExecDockerRaw = hoisted.execDockerRaw;
 export const mockedOpenRootFile = hoisted.openRootFile;
-// docker exec -i <name> sh -c <script> <argv0> <script arguments...>
 export const getDockerScript = (args: string[]): string => args[5] ?? "";
 export const getDockerArg = (args: string[], position: number): string => args[6 + position] ?? "";
 export const getScriptsFromCalls = (): string[] =>
@@ -123,10 +121,6 @@ export function mockContainerCanonicalPaths(paths: Readonly<Record<string, strin
   });
 }
 
-export function findCallByScriptFragment(fragment: string) {
-  return mockedExecDockerRaw.mock.calls.find(([args]) => getDockerScript(args).includes(fragment));
-}
-
 export function findCallByDockerArg(position: number, value: string) {
   return mockedExecDockerRaw.mock.calls.find(([args]) => getDockerArg(args, position) === value);
 }
@@ -140,16 +134,6 @@ export function createSandbox(overrides?: Partial<SandboxContext>): SandboxConte
     overrides,
     dockerOverrides: { image: "openclaw-sandbox:trixie-slim", containerPrefix: "openclaw-sbx-" },
   });
-}
-
-export async function createSeededSandboxFsBridge(stateDir: string, rootContents = "hello") {
-  const workspaceDir = path.join(stateDir, "workspace");
-  await fs.mkdir(path.join(workspaceDir, "nested"), { recursive: true });
-  await fs.writeFile(path.join(workspaceDir, "from.txt"), rootContents, "utf8");
-  const bridge = createSandboxFsBridge({
-    sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
-  });
-  return { workspaceDir, bridge };
 }
 
 export async function withTempDir<T>(

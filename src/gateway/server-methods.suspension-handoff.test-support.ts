@@ -164,7 +164,7 @@ export function registerSuspensionHandoffLifecycleTests() {
           terminalPolicy: "terminate",
           drain: true,
         });
-        expectDraining(prepared, 200);
+        expectStatus(prepared, { status: "ready", activeCount: 200, writeCustody: [] });
         const { suspensionId } = expectDefined(
           prepared.mock.calls[0],
           "suspension prepare response",
@@ -174,7 +174,7 @@ export function registerSuspensionHandoffLifecycleTests() {
             suspensionId,
             ...(includeLifecycle ? { includeLifecycle } : {}),
           });
-        expectDraining(await status(), 200);
+        expectStatus(await status(), { status: "ready", writeCustody: [] });
         const blocked = Promise.allSettled(
           Array.from({ length: 200 }, () => beginGatewayRootWorkAdmissionWhenOpen()),
         );
@@ -193,7 +193,7 @@ export function registerSuspensionHandoffLifecycleTests() {
         });
         written.resolve();
         await mutation;
-        expectDraining(await status(), 200, { writeCustody: [] });
+        expectStatus(await status(), { status: "ready", writeCustody: [] });
         if (restart === "handoff") {
           expectStatus(
             await request("handoff", {
@@ -222,7 +222,6 @@ export function registerSuspensionHandoffLifecycleTests() {
           phase: "interrupting",
         });
         expect(validateGatewaySuspendStatusResult(legacy)).toBe(true);
-        // Expiry cannot reopen a committed shutdown, even after all old roots settle.
         roots.forEach((root) => root?.release());
         await vi.advanceTimersByTimeAsync(120_000);
         expectDraining(await status(true), 0, { phase: "interrupting" });
@@ -277,7 +276,7 @@ export function registerSuspensionHandoffAuthorizationTests() {
       drain: true,
       inspect: { getRootRequests: () => 1, getTerminalPersistence: () => 0 },
     });
-    assert(lease.status === "draining", "expected a held drain");
+    assert(lease.status === "ready", "expected persistence to be ready despite the active root");
     try {
       const result = dispatch({
         method: "gateway.suspend.handoff",
@@ -300,7 +299,6 @@ export function registerSuspensionHandoffAuthorizationTests() {
           logGateway: { warn: vi.fn() },
         } as unknown as Parameters<typeof handleGatewayRequest>[0]["context"],
       });
-      // Retire after async dispatch but before the synchronous commit.
       if (mode === "retired-host") {
         await host.retire();
       }

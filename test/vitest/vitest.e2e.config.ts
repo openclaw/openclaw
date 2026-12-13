@@ -1,4 +1,3 @@
-// Vitest e2e config wires the e2e test shard.
 import { defineConfig } from "vitest/config";
 import { BUNDLED_PLUGIN_E2E_TEST_GLOB } from "./vitest.bundled-plugin-paths.ts";
 import baseConfig from "./vitest.config.ts";
@@ -6,7 +5,7 @@ import { RepoE2eSequencer } from "./vitest.e2e.sequencer.ts";
 import { vitestE2eTestGlob } from "./vitest.pattern-file.ts";
 import { resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { tuiPtyTestFiles } from "./vitest.test-shards.mjs";
-import { uiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
+import { controlUiE2eTestGlobs, uiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
 
 function resolveE2EWorkerCount(env: Record<string, string | undefined>): number {
   const requestedWorkers = Number.parseInt(env.OPENCLAW_E2E_WORKERS ?? "", 10);
@@ -27,12 +26,11 @@ const { projects: _projects, ...baseTest } = baseTestWithProjects as {
 const exclude = [
   ...(baseTest.exclude ?? []).filter((pattern) => pattern !== vitestE2eTestGlob),
   ...tuiPtyTestFiles,
-  // Browser suites, including plugin-local files, need the Control UI project's setup.
+  ...controlUiE2eTestGlobs,
   ...uiE2eRealGatewayTestFiles,
 ];
 
 export function createE2EVitestConfig(env: Record<string, string | undefined> = process.env) {
-  // Keep e2e runs deterministic by default; callers can still opt into parallelism.
   const e2eWorkers = resolveE2EWorkerCount(env);
   const verboseE2E = env.OPENCLAW_E2E_VERBOSE === "1";
 
@@ -41,8 +39,6 @@ export function createE2EVitestConfig(env: Record<string, string | undefined> = 
     test: {
       ...baseTest,
       pool: "forks",
-      // Abandoned Gateway cleanup retains process-global owners, not just modules.
-      // Retire the process between files instead of resetting a still-closing owner.
       isolate: true,
       maxWorkers: e2eWorkers,
       reporters: [...sharedVitestConfig.test.reporters, "default"],

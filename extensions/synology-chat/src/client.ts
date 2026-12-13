@@ -15,11 +15,8 @@ import type { SynologyHostedMediaUrl } from "./outbound-media.js";
 
 const MIN_SEND_INTERVAL_MS = 500;
 export const SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT = 2_000;
-/** user_list JSON can be larger than inbound webhook pre-auth payloads. */
 const USER_LIST_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
-/** Wall-clock budget for user_list fetch including response body. */
 const USER_LIST_REQUEST_TIMEOUT_MS = 15_000;
-/** Wall-clock budget for outgoing webhook requests including response body. */
 const POST_REQUEST_TIMEOUT_MS = 30_000;
 
 type SendSlotState = {
@@ -28,8 +25,6 @@ type SendSlotState = {
   waiters: number;
 };
 
-// Pace sends per incoming webhook endpoint so a burst on one account cannot
-// head-of-line block an independent account's webhook.
 const sendSlots = new Map<string, SendSlotState>();
 
 const UNPROVEN_TRANSPORT_ERROR_BRANCH = "unproven transport error branch";
@@ -52,8 +47,6 @@ function isProvenPreConnectFailure(error: unknown): boolean {
       candidate && typeof candidate === "object"
         ? nestedTransportErrorCandidates(candidate as Record<string, unknown>)
         : [];
-    // A webhook POST is safe to replay only when every terminal transport branch
-    // proves it failed before connect; aggregate summary codes cannot hide a reset.
     if (nested.length > 0) {
       if (classification === "ambiguous") {
         return false;
@@ -67,12 +60,6 @@ function isProvenPreConnectFailure(error: unknown): boolean {
   }
   return foundPreConnectLeaf;
 }
-
-// Synology Chat uses two different user_id spaces:
-//   - Outgoing webhook user_id: per-integration sequential ID (e.g. 1)
-//   - Chat API user_id: global internal ID (e.g. 4)
-// The chatbot API (method=chatbot) requires the Chat API user_id in the
-// user_ids array. We resolve via the user_list API and cache the result.
 
 type ChatUser = z.infer<typeof ChatUserSchema>;
 
@@ -110,11 +97,9 @@ const ChatPostResponseSchema = z.object({
   data: z
     .object({ succ: z.object({ user_id_post_map: z.record(z.string(), z.unknown()) }) })
     .optional()
-    // Malformed identity metadata must not hide an explicit rejection.
     .catch(undefined),
 });
 
-// Cache user lists per bot endpoint to avoid cross-account bleed.
 const chatUserCache = new Map<string, { users: ChatUser[]; cachedAt: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -132,9 +117,7 @@ export async function sendMessage(
   for (const chunk of chunks.length > 0 ? chunks : [text]) {
     let initiated = false;
     try {
-      // Synology Chat API requires numeric user_ids to specify the recipient.
       const body = buildWebhookBody({ text: chunk }, userId);
-      // Retry only proven pre-connect failures; ambiguous webhook replays can duplicate messages.
       await waitForSendSlot(incomingUrl);
       await onPlatformSendDispatch?.();
       const result = await retryAsync(
@@ -178,7 +161,6 @@ export async function sendMessage(
       return false;
     }
   }
-  // Every physical send needs an identity before the aggregate can be confirmed.
   return { messageIds: messageIds.length === acceptedChunks.length ? messageIds : [] };
 }
 
@@ -206,13 +188,10 @@ export async function sendHostedFileUrl(
     if (!initiated) {
       throw error;
     }
-    // Proven pre-connect failures cannot have queued the capability. All other
-    // transport errors stay indeterminate because Synology may have the POST.
     return { status: isProvenPreConnectFailure(error) ? "not-dispatched" : "indeterminate" };
   }
 }
 
-// Cache user lists for CACHE_TTL_MS to avoid excessive API calls.
 async function fetchChatUsers(
   incomingUrl: string,
   allowInsecureSsl = false,
@@ -278,21 +257,12 @@ async function waitForSendSlot(incomingUrl: string): Promise<void> {
 function pruneIdleSendSlots(): void {
   const now = Date.now();
   for (const [incomingUrl, slot] of sendSlots) {
-    // Retire a slot only after its cooldown elapses so a follow-up send to the
-    // same endpoint still honors the minimum interval.
     if (slot.waiters === 0 && now - slot.lastSendTime >= MIN_SEND_INTERVAL_MS) {
       sendSlots.delete(incomingUrl);
     }
   }
 }
 
-/**
- * Resolve a mutable webhook username/nickname to the correct Chat API user_id.
- *
- * Synology Chat outgoing webhooks send a user_id that may NOT match the
- * Chat-internal user_id needed by the chatbot API (method=chatbot).
- * The webhook's "username" field corresponds to the Chat user's "nickname".
- */
 export async function resolveLegacyWebhookNameToChatUserId(params: {
   incomingUrl: string;
   mutableWebhookUsername: string;
@@ -302,7 +272,6 @@ export async function resolveLegacyWebhookNameToChatUserId(params: {
   const users = await fetchChatUsers(params.incomingUrl, params.allowInsecureSsl, params.log);
   const lower = normalizeLowercaseStringOrEmpty(params.mutableWebhookUsername);
 
-  // Match by nickname first (webhook "username" field = Chat "nickname")
   const byNickname = users.find((u) => normalizeLowercaseStringOrEmpty(u.nickname) === lower);
   if (byNickname) {
     return byNickname.user_id;
@@ -350,8 +319,6 @@ function requestSynology(
           chunks.push(chunk);
         } else {
           chunks.length = 0;
-          // Lookup responses fail closed; POST responses must still be drained
-          // because an oversized envelope cannot undo HTTP200 acceptance.
           if (body === undefined) {
             reject(new Error(`user_list response exceeded ${USER_LIST_RESPONSE_MAX_BYTES} bytes`));
             res.destroy();
@@ -369,8 +336,6 @@ function requestSynology(
       res.on("error", reject);
       res.resume();
     };
-    // Synology NAS may use self-signed certs; only the operator's explicit
-    // allowInsecureSsl setting skips certificate verification.
     const requestOptions = { rejectUnauthorized: !allowInsecureSsl };
     try {
       req =
@@ -389,14 +354,12 @@ function requestSynology(
               readResponse,
             );
     } catch {
-      // No request exists yet, so a hosted capability cannot have been sent.
       resolve(undefined);
       return;
     }
     req.on("error", (error) =>
       reject(body === undefined ? new Error(`HTTP error — ${formatErrorMessage(error)}`) : error),
     );
-    // One absolute budget includes connect, upload, and response drain.
     deadlineTimer = setTimeout(
       () => {
         reject(new Error(body === undefined ? "request timed out" : "Request timeout"));
@@ -404,8 +367,7 @@ function requestSynology(
         req.destroy();
       },
       body === undefined ? USER_LIST_REQUEST_TIMEOUT_MS : POST_REQUEST_TIMEOUT_MS,
-    );
-    deadlineTimer.unref?.();
+    ).unref();
     if (body !== undefined) {
       req.write(body);
       req.end();
@@ -440,6 +402,5 @@ async function doPost(
     );
     return { status: "accepted", ...(id == null ? {} : { messageId: String(id) }) };
   }
-  // A proxy 5xx can follow acceptance, so it cannot prove rejection.
   return { status: (response.statusCode ?? 500) >= 500 ? "indeterminate" : "rejected" };
 }

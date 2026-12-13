@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
       },
   helper: {
     connectedSockets: 2,
-    connectedHelperBundles: ["com.apple.FaceTime", "com.apple.mobilephone"],
+    connectedHelperBundles: ["com.apple.FaceTime", "com.apple.FaceTime.FTConversationService"],
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
     answerCall: vi.fn(),
@@ -57,10 +57,7 @@ vi.mock("../src/helper-supervisor.js", () => ({
     stop() {}
     status() {
       return (
-        [
-          ["FaceTime", "com.apple.FaceTime", "com.apple.FaceTime.FTConversationService"],
-          ["Phone", "com.apple.mobilephone", "com.apple.TelephonyUtilities"],
-        ] as const
+        [["FaceTime", "com.apple.FaceTime", "com.apple.FaceTime.FTConversationService"]] as const
       ).map(([target, ...bundles]) => ({
         target,
         connected: bundles.some((bundle) => mocks.helper.connectedHelperBundles.includes(bundle)),
@@ -139,7 +136,7 @@ export const completeAction = (owner: Record<string, unknown>) => ({
 export const completeSharedAction = (owner: Record<string, unknown>) => ({
   ...helperResult([
     { ...owner, helperBundleIdentifier: "com.apple.FaceTime" },
-    { ...owner, helperBundleIdentifier: "com.apple.mobilephone" },
+    { ...owner, helperBundleIdentifier: "com.apple.FaceTime.FTConversationService" },
   ]),
   ...owner,
 });
@@ -177,7 +174,7 @@ export const pendingDialCarrierResult = () =>
       helperBundleIdentifier: "com.apple.FaceTime",
       helperPeer: { ...carrierPeer },
     },
-    { found: false, helperBundleIdentifier: "com.apple.mobilephone" },
+    { found: false, helperBundleIdentifier: "com.apple.FaceTime.FTConversationService" },
   ]);
 
 export const pendingDialCancellationResult = (callUUID?: string) => ({
@@ -190,7 +187,11 @@ export const pendingDialCancellationResult = (callUUID?: string) => ({
       found: false,
       ...(callUUID ? { call_uuid: callUUID } : {}),
     },
-    { helperBundleIdentifier: "com.apple.mobilephone", cancelled: false, found: false },
+    {
+      helperBundleIdentifier: "com.apple.FaceTime.FTConversationService",
+      cancelled: false,
+      found: false,
+    },
   ],
 });
 
@@ -209,13 +210,13 @@ export const dialReply = (call_uuid = "outbound-call", extra: Record<string, unk
 
 export const createRuntime = (
   state: PluginStateKeyedStore<unknown, 2> = emptyState(),
-  ownerHandles = ["owner@example.com"],
+  allowedCallers = ["owner@example.com"],
   storeOpeners?: {
     openKeyedStoreV2: () => PluginStateKeyedStore<unknown, 2>;
   },
 ) =>
   createFaceTimeRuntime({
-    config: resolveFaceTimeConfig({ ownerHandles }),
+    config: resolveFaceTimeConfig({ allowedCallers }),
     fullConfig: {} as never,
     runtime: {
       system: { runCommandWithTimeout: mocks.systemRun },
@@ -277,7 +278,10 @@ export async function resetRuntimeTestState() {
   vi.clearAllMocks();
   mocks.helperParams = undefined;
   mocks.helper.connectedSockets = 2;
-  mocks.helper.connectedHelperBundles = ["com.apple.FaceTime", "com.apple.mobilephone"];
+  mocks.helper.connectedHelperBundles = [
+    "com.apple.FaceTime",
+    "com.apple.FaceTime.FTConversationService",
+  ];
   mocks.carrierProcessAlive = false;
   const exitedCarrierPids = new Set<string>();
   mocks.systemRun.mockImplementation(async (argv: string[]) => {

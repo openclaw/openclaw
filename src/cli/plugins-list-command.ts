@@ -1,4 +1,4 @@
-// `openclaw plugins list`: builds registry reports and defers terminal-only formatting modules.
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
@@ -14,7 +14,6 @@ export async function runPluginsListCommand(
   runtime: RuntimeEnv = defaultRuntime,
 ): Promise<void> {
   const { buildPluginRegistrySnapshotReport } = await import("../plugins/status-snapshot.js");
-  // The inventory projector owns plugin metadata validation from the installed index.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const report = buildPluginRegistrySnapshotReport({
     config: cfg,
@@ -31,8 +30,6 @@ export async function runPluginsListCommand(
         diagnostics: report.registryDiagnostics,
       },
       plugins: list.map((plugin) => {
-        // Snapshot listing never imports plugin runtimes, so it cannot observe harness registrations.
-        // Omit the field instead of serializing the registry-compatible empty placeholder.
         const { agentHarnessIds: _agentHarnessIds, ...record } = plugin;
         return record;
       }),
@@ -64,7 +61,7 @@ export async function runPluginsListCommand(
   );
   for (const { level, message } of diagnostics) {
     const format = level === "error" ? theme.error : theme.warn;
-    runtime.log(format(`${level === "error" ? "Error" : "Warning"}: ${message}`));
+    runtime.log(format(terminalText`${level === "error" ? "Error" : "Warning"}: ${message}`));
   }
   if (diagnostics.length > 0) {
     runtime.log("");
@@ -95,18 +92,22 @@ export async function runPluginsListCommand(
     const usedRoots = new Set<keyof typeof sourceRoots>();
     const rows = list.map((plugin) => {
       const error = plugin.status === "error" && plugin.error;
-      const desc = error ? theme.error(error) : theme.muted(plugin.description ?? "");
+      const desc = error
+        ? theme.error(terminalText`${error}`)
+        : theme.muted(terminalText`${plugin.description ?? ""}`);
       const formattedSource = formatPluginSourceForTable(plugin, sourceRoots);
       if (formattedSource.rootKey) {
         usedRoots.add(formattedSource.rootKey);
       }
       return {
-        Name: plugin.name || plugin.id,
-        ID: plugin.name && plugin.name !== plugin.id ? plugin.id : "",
-        Format: plugin.format ?? "openclaw",
+        Name: terminalText`${plugin.name || plugin.id}`,
+        ID: plugin.name && plugin.name !== plugin.id ? terminalText`${plugin.id}` : "",
+        Format: terminalText`${plugin.format ?? "openclaw"}`,
         Status: formatPluginStatus(plugin),
-        Source: desc ? `${formattedSource.value}\n${desc}` : formattedSource.value,
-        Version: plugin.version ?? "",
+        Source: desc
+          ? `${terminalText`${formattedSource.value}`}\n${desc}`
+          : terminalText`${formattedSource.value}`,
+        Version: terminalText`${plugin.version ?? ""}`,
         Trust: formatPluginTrustLabel(plugin),
       };
     });
@@ -121,7 +122,7 @@ export async function runPluginsListCommand(
         if (!dir) {
           continue;
         }
-        runtime.log(`  ${theme.command(`${key}:`)} ${theme.muted(dir)}`);
+        runtime.log(`  ${theme.command(`${key}:`)} ${theme.muted(terminalText`${dir}`)}`);
       }
       runtime.log("");
     }

@@ -1,4 +1,3 @@
-/** Doctor-owned conversion of legacy heartbeat task definitions. */
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -9,17 +8,14 @@ import {
 } from "../cron/proactive-job-receipt.kernel.js";
 import type { CronJobScratchState } from "../cron/scratch-contract.js";
 import { computeJobNextRunAtMs } from "../cron/service/jobs-scheduling.js";
-import { cronStoreKey } from "../cron/store/key.js";
 import {
   assertCronStoreCanPersist,
   loadedCronStoreFromRows,
   loadCronRows,
   upsertCronJobRow,
 } from "../cron/store/row-codec.js";
-import {
-  loadCronRuntimeAuthorities,
-  replaceCronRuntimeAuthorityRows,
-} from "../cron/store/runtime-authority-store.js";
+import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
+import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { getCronStoreKysely } from "../cron/store/schema.js";
 import type { CronStoredJob as CronJob } from "../cron/types.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
@@ -216,7 +212,7 @@ export function loadHeartbeatTaskPlanningSnapshot(
   db: EngineConnection,
   storePath: string,
 ): CronPlanningSnapshot {
-  const rows = loadCronRows(db, cronStoreKey(storePath));
+  const rows = loadCronRows(db, storePath);
   const sortOrderByJobId = new Map(rows.map((row) => [row.job_id, row.sort_order] as const));
   return {
     jobs: loadedCronStoreFromRows(rows).store.jobs,
@@ -253,7 +249,7 @@ export function commitHeartbeatTaskMigrationInDatabase(params: {
   nowMs: number;
   plan: AgentTaskMigrationPlan;
 }): MigrationCommitResult {
-  const storeKey = cronStoreKey(params.storePath);
+  const storeKey = params.storePath;
   const { db } = params;
   if (readScratchRevision(db, storeKey, params.plan.monitor.id) !== params.plan.scratchRevision) {
     return { ok: false, reason: "revision-conflict" } as const;
@@ -331,6 +327,5 @@ export function commitHeartbeatTaskMigrationInDatabase(params: {
   if (updated.numAffectedRows !== 1n) {
     throw new Error("scratch revision changed inside task migration transaction");
   }
-  // The scheduler reloads these durable due times and owns timer arming.
   return { ok: true, currentRevision: params.plan.scratchRevision + 1 } as const;
 }

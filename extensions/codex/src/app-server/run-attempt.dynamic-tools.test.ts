@@ -249,8 +249,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
   });
 
   it("prepares hosted search policy for a recovered dashboard turn", async () => {
-    // Restart recovery resumes Control UI sessions before the Gateway projection
-    // serves their just-rewritten rows, so policy must prepare its own facts.
     vi.stubEnv("OPENCLAW_STATE_DIR", `${tempDir}/state`);
     const sessionKey = "agent:main:dashboard:recovered";
     const harness = createStartedThreadHarness();
@@ -274,7 +272,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
 
   it("retains a required command as one native pending call until terminal collection", async () => {
     const command = createRequiredExecRuntimeContract();
-    // Keep fixture I/O from spending the attempt clock before the command starts.
     const { harness, run } = await startTool(
       { ...command.tool, name: "sandbox_exec" },
       { clock: true },
@@ -322,7 +319,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       },
       { harness, clock: true },
     );
-    // Protocol acceptance owns this test; host I/O must not spend the execution watchdog.
     try {
       await Promise.race([
         turnStarted.promise,
@@ -387,7 +383,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     });
     try {
       await harness.waitForMethod("turn/start");
-      // Start I/O on real time; control only the active tool's deadline.
       vi.useFakeTimers();
       let settled = false;
       const response = callTool(harness, "secrets", "credential-wait", {
@@ -552,4 +547,79 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       toolCallId: "call-echo-1",
     });
   });
+
+  it.each([
+    { verboseLevel: "on" as const, forced: false, outcome: "success" },
+    { verboseLevel: "full" as const, forced: false, outcome: "success" },
+    { verboseLevel: "off" as const, forced: true, outcome: "success" },
+    { verboseLevel: "full" as const, forced: false, outcome: "error" },
+    { verboseLevel: "full" as const, forced: false, outcome: "timeout" },
+  ])(
+    "keeps hidden $outcome progress private at $verboseLevel (forced=$forced)",
+    async ({ verboseLevel, forced, outcome }) => {
+      const pending = pendingTool("hidden_plugin_tool", "hidden output");
+      const hiddenTool = { ...pending.tool, hideFromChannelProgress: true };
+      if (outcome !== "timeout") {
+        hiddenTool.execute = vi.fn(async () => {
+          if (outcome === "error") {
+            throw new Error("hidden failure");
+          }
+          return { content: [{ type: "text" as const, text: "hidden output" }], details: {} };
+        });
+      }
+      const visibleTool = {
+        ...createRuntimeDynamicTool("visible_plugin_tool"),
+        hideFromChannelProgress: false,
+      };
+      const onEvent = vi.fn<NonNullable<ReturnType<typeof createTestParams>["onAgentEvent"]>>();
+      const onToolResult = vi.fn();
+      const onAgentToolResult = vi.fn();
+      const { harness, run } = await startTool([hiddenTool, visibleTool], {
+        onAgentEvent: onEvent,
+        onToolResult,
+        onAgentToolResult,
+        verboseLevel,
+        ...(forced ? { shouldEmitToolResult: () => true, shouldEmitToolOutput: () => true } : {}),
+        timeoutMs: MAX_TIMER_TIMEOUT_MS,
+        clock: outcome === "timeout",
+      });
+      try {
+        await run.waitForTurnAccepted();
+        const response = callTool(harness, hiddenTool.name, "hidden");
+        if (outcome === "timeout") {
+          await pending.started;
+          await vi.advanceTimersByTimeAsync(90_000);
+        }
+        await expect(response).resolves.toMatchObject({ success: outcome === "success" });
+        expect(onToolResult).not.toHaveBeenCalled();
+        expect(
+          onEvent.mock.calls
+            .map(([event]) => event)
+            .filter((event) => event.stream === "tool" && event.data?.toolCallId === "hidden"),
+        ).toEqual([]);
+        expect(onAgentToolResult).toHaveBeenCalledWith(
+          expect.objectContaining({
+            toolName: hiddenTool.name,
+            isError: outcome !== "success",
+          }),
+        );
+        await expect(callTool(harness, visibleTool.name, "visible")).resolves.toMatchObject({
+          success: true,
+        });
+        expect(onToolResult).toHaveBeenCalled();
+        expect(onToolResult.mock.calls.every(([payload]) => !/hidden/i.test(payload.text))).toBe(
+          true,
+        );
+        expect(
+          onEvent.mock.calls.some(
+            ([event]) => event.stream === "tool" && event.data?.toolCallId === "visible",
+          ),
+        ).toBe(true);
+        await completeRun(harness, run);
+      } finally {
+        pending.finish();
+        vi.useRealTimers();
+      }
+    },
+  );
 });

@@ -42,7 +42,7 @@ type DiscordWebhookSendOpts = {
   avatarUrl?: string;
   tableMode?: MarkdownTableMode;
   wait?: boolean;
-  /** Opt into configured line limits; omission preserves character-only chunking. */
+  signal?: AbortSignal;
   chunking?: { maxChars?: number; maxLines?: number };
   onPlatformSendDispatch?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
@@ -63,8 +63,6 @@ async function throwWebhookResponseError(
   signal: AbortSignal | undefined,
 ): Promise<never> {
   const raw = await readResponseTextLimited(response, DISCORD_WEBHOOK_ERROR_BODY_LIMIT_BYTES, {
-    // The request deadline owns every body read; a shorter shared idle bound
-    // would turn a stalled Discord response into the wrong error class.
     chunkTimeoutMs: DISCORD_WEBHOOK_TIMEOUT_MS,
   }).catch(() => {
     throwIfWebhookDeadlineExpired(signal);
@@ -108,8 +106,6 @@ export async function sendWebhookMessageDiscord(
   });
   const threadConversationId = opts.threadId == null ? "" : String(opts.threadId).trim();
   if (threadConversationId) {
-    // Reserve the webhook source before the request so an immediate gateway echo
-    // cannot outrun the response that supplies the concrete message id.
     recordOutboundMessageIdentity({
       channel: "discord",
       accountId: account.accountId,
@@ -129,11 +125,10 @@ export async function sendWebhookMessageDiscord(
   }
   const deadline = buildTimeoutAbortSignal({
     timeoutMs: DISCORD_WEBHOOK_TIMEOUT_MS,
+    signal: opts.signal,
     operation: "discord.webhook.send",
   });
   const request = createDiscordRetryRunner({ signal: deadline.signal });
-  // Alias expansion happens after the outer delivery planner. Bound the actual
-  // wire text here, retaining each accepted part before another can fail.
   const chunks = chunkDiscordTextWithMode(textWithMentions, {
     maxChars: textLimit,
     maxLines: opts.chunking
@@ -166,8 +161,6 @@ export async function sendWebhookMessageDiscord(
           return attemptResponse;
         },
         "webhook",
-        // Webhooks cannot enforce a Discord nonce, so replay only explicit 429s
-        // and proven pre-connect failures; an ambiguous 5xx could duplicate delivery.
         { safety: "non-idempotent-create" },
       );
 
@@ -190,9 +183,7 @@ export async function sendWebhookMessageDiscord(
           accountId: account.accountId,
           direction: "outbound",
         });
-      } catch {
-        // Best-effort telemetry only.
-      }
+      } catch {}
       const result = createDiscordSendResult({
         result: payload,
         fallbackChannelId: opts.threadId ? String(opts.threadId) : "",
@@ -217,13 +208,11 @@ export async function sendWebhookMessageDiscord(
       ? last
       : { ...last, receipt: createDiscordSendReceiptFromResults({ results }) };
   } catch (error) {
-    // A later rejection cannot authorize replay of earlier accepted chunks.
     if (results.length) {
       recordDiscordMessageCreateAmbiguity(error);
     }
     throw error;
   } finally {
-    // The same deadline owns the request and every response-body read.
     deadline.cleanup();
   }
 }

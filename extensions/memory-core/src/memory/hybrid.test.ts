@@ -1,5 +1,5 @@
 import { INVALID_PROJECT_ANNOTATION_KEY } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   mergeHybridResults,
   scoreExactPathTieForTemporalDecay,
@@ -58,6 +58,31 @@ const select = (
 ) => selectHybridSearchResults({ merged, keyword, vectorCandidates, maxResults, minScore });
 
 describe("memory hybrid helpers", () => {
+  it("sorts private ranking tiers without copying them or mutating inputs", async () => {
+    const keyword = [0, 1, 2, 3].flatMap((specificity) =>
+      ["z", "a"].map((name) =>
+        keywordHit(`${specificity}-${name}`, 0.5, {
+          exactPathSpecificity: specificity as 0 | 1 | 2 | 3,
+        }),
+      ),
+    );
+    const before = structuredClone(keyword);
+    keyword.forEach(Object.freeze);
+    Object.freeze(keyword);
+    const copies = vi.spyOn(Array.prototype, "toSorted");
+    let copyCount: number;
+    let result: Awaited<ReturnType<typeof merge>>;
+    try {
+      result = await merge({ keyword });
+      copyCount = copies.mock.calls.length;
+    } finally {
+      copies.mockRestore();
+    }
+    expectPaths(result, "3-a", "3-z", "2-a", "2-z", "1-a", "1-z", "0-a", "0-z");
+    expect(keyword).toEqual(before);
+    expect(copyCount).toBe(0);
+  });
+
   it("bm25RankToScore is monotonic and clamped", () => {
     expect(bm25RankToScore(0)).toBeCloseTo(1);
     expect(bm25RankToScore(1)).toBeCloseTo(0.5);
@@ -151,7 +176,6 @@ describe("memory hybrid helpers", () => {
         vectorHit("closer-meaning", 0.55),
         vectorHit("weak-keyword-a", 0.5),
         vectorHit("weak-keyword-b", 0.48),
-        // Completed stored scores for keyword candidates outside the vector window.
         vectorHit("full-query", 0.45),
         vectorHit("partial-path", 0.2),
         vectorHit("excluded", 0.9, { projectKey: INVALID_PROJECT_ANNOTATION_KEY }),
@@ -160,9 +184,7 @@ describe("memory hybrid helpers", () => {
         keywordHit("full-query", 0.9, { rankingScore: 0.95 }),
         keywordHit("weak-keyword-a", 0.5, { rankingScore: 0.75 }),
         keywordHit("weak-keyword-b", 0.45, { rankingScore: 0.7 }),
-        // SQLite's path substring fallback reports 1 without a rank.
         keywordHit("partial-path", 0, { pathScore: 1 }),
-        // Malformed project annotations never reach results.
         keywordHit("excluded", 0.95, {
           rankingScore: 0.99,
           projectKey: INVALID_PROJECT_ANNOTATION_KEY,
@@ -170,8 +192,6 @@ describe("memory hybrid helpers", () => {
       ],
     });
 
-    // Weak keyword matches rank below a closer meaning, and the strongest keyword
-    // match (or an unranked one) earns up to the best returned vector score.
     expect(merged.map((entry) => entry.path)).toEqual([
       "memory/full-query.md",
       "memory/closer-meaning.md",
@@ -354,7 +374,6 @@ describe("memory hybrid helpers", () => {
 
     expect(merged).toHaveLength(1);
     expect(merged[0]?.snippet).toBe("kw-a");
-    // Keyword credit is capped at the best vector score.
     expect(merged[0]?.score).toBeCloseTo(0.5 * 0.2 + 0.5 * 0.2);
     expect(merged[0]?.vectorScore).toBeCloseTo(0.2);
     expect(merged[0]?.textScore).toBeCloseTo(1);
@@ -381,7 +400,6 @@ describe("memory hybrid helpers", () => {
         keyword,
       });
 
-      // LIKE strength breaks tied confidence without turning recall into a scored match.
       expect(merged.map((entry) => entry.path)).toEqual(["memory/zzz.md", "memory/aaa.md"]);
       expect(merged).toEqual(
         Array.from({ length: 2 }, () =>
@@ -442,7 +460,6 @@ describe("memory hybrid helpers", () => {
     expect(byPath.get(paths.vectorMedia)?.score).toBeCloseTo(0.8);
     expect(byPath.get(paths.vectorText)?.score).toBeCloseTo(0.7 * 0.8);
     expect(byPath.get(paths.keywordMedia)?.score).toBeCloseTo(0.3 * 0.9);
-    // Relevance 0.8 / (1 - 0.8) = 4 against the strongest 0.9 / (1 - 0.9) = 9.
     expect(byPath.get(paths.bothMedia)?.score).toBeCloseTo(0.7 * 0.95 + 0.3 * (4 / 9) * 0.95);
     expect(byPath.get(paths.bothMedia)?.textScore).toBeCloseTo(0.8);
     expect(byPath.get(paths.bothText)?.score).toBeCloseTo(0.7 * 0.6 + 0.3 * 0.9);

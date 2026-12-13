@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { observeSettlement as trackSettlement } from "../agents/promise-settlement.test-support.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
@@ -17,7 +18,6 @@ import {
   expectFiles,
   closeDatabases,
   execSql,
-  trackSettlement,
 } from "./database-preflight-fixtures.test-support.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db.js";
 
@@ -44,7 +44,6 @@ beforeEach(() => {
 
 function createPreflightState(stateDir: string) {
   const fixture = databaseFixture(stateDir);
-  // Reader lifecycle fixtures need known empty deletion history; missing history holds stores.
   const statePath = fs.realpathSync.native(fixture.state().path);
   closeOpenClawStateDatabaseForTest();
   return { ...fixture, statePath };
@@ -202,7 +201,6 @@ it.each([
         ),
       ).toHaveLength(source === "snapshot" ? 2 : 0);
       expect(cleanedSnapshots.size).toBe(0);
-      // Snapshot-copy workers use spawn; this counts the two schema-reader children.
       expect(fork).toHaveBeenCalledTimes(2);
       expect(fs.existsSync(marker("close-2"))).toBe(false);
       const readLocations = source === "snapshot" ? locations : sources;
@@ -252,7 +250,6 @@ it.each([
               "failed-close child snapshot did not clean up after exit",
             );
           }
-          // Drain the first child's result before checking the still-owned peer.
           await setImmediate();
           expect(settled()).toBe(false);
           if (source === "snapshot") {
@@ -278,6 +275,12 @@ it.each([
           schemaProcessCount: 2,
           schemaInspectionCount: 3,
           schemaSnapshotCount: 0,
+          statePreflightMs: expect.any(Number),
+          agentPreflightMs: expect.any(Number),
+          stateIntegrityCheckCount: 1,
+          stateIntegrityMs: expect.any(Number),
+          stateIntegrityReason: "maintenance",
+          stateSealCount: 0,
         });
       }
       expectFiles(
@@ -309,7 +312,6 @@ function createSnapshotCandidates() {
   const directory = tempDirs.make("openclaw-preflight-lifecycle-agents-");
   const paths = [0, 1, 2].map((index) => path.join(directory, `agent-${index}.sqlite`));
 
-  // Closed WAL families retain the private snapshot recovery path.
   for (const pathname of paths) {
     execSql(
       pathname,

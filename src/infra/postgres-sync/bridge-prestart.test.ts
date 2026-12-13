@@ -9,18 +9,10 @@ import type { BridgeWorkerData } from "./protocol.js";
 
 const observed = vi.hoisted(() => ({ workers: [] as Worker[], connections: [] as Int32Array[] }));
 
-// Observe native transports without replacing their bootstrap, module loading, or messages.
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  return {
-    ...actual,
-    Worker: class extends actual.Worker {
-      constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-        super(...args);
-        observed.workers.push(this);
-      }
-    },
-  };
+  const { observeWorkerConstructors } = await import("../../../test/helpers/worker-observer.js");
+  return observeWorkerConstructors(actual, observed.workers);
 });
 
 const params = {
@@ -40,7 +32,6 @@ afterEach(async () => {
 });
 
 function observeConnections() {
-  // Capture the native method; Reflect.apply below preserves each port's receiver.
   // oxlint-disable-next-line typescript/unbound-method
   const post = MessagePort.prototype.postMessage;
   vi.spyOn(MessagePort.prototype, "postMessage").mockImplementation(function (
@@ -116,7 +107,6 @@ it.each(["dispose", "abort"] as const)(
       await scope[Symbol.asyncDispose]();
     }
     await scope[Symbol.asyncDispose]();
-    // Disposal must not terminate shared services needed by another connection.
     open();
     expect(observed.connections).toHaveLength(2);
     expect(Atomics.load(observed.connections[0]!, 0)).toBe(0);

@@ -57,7 +57,7 @@ paths.
       logsExporter: "otlp", // otlp | stdout | both
       sampleRate: 0.2, // root-span sampler, 0.0..1.0
       flushIntervalMs: 60000, // metric export interval (min 1000ms)
-      captureContent: false,
+      captureContent: false, // raw model/tool content + session identity (gen_ai.conversation.id, openclaw.session.id) on spans
     },
   },
 }
@@ -109,6 +109,11 @@ with another host SDK; replacing them while it is running is best effort.
   OpenTelemetry SDK default (always-on).
 - **Metrics:** `diagnostics.otel.flushIntervalMs` (clamped to a minimum of
   `1000`); unset uses the SDK's periodic-export default.
+- **Shutdown:** when the Gateway stops, a hot reload replaces the exporter, or
+  a one-shot run ends, the plugin flushes buffered signals and waits at most 3
+  seconds for the collector. A collector that is down or slow can't hold
+  shutdown longer than that; the plugin logs a warning that unsent telemetry
+  may be lost and lets shutdown continue.
 - **Logs:** OTLP logs respect `logging.level` (file log level) and use the
   diagnostic log-record redaction path, not console formatting. High-volume
   installs should prefer OTLP collector sampling/filtering over local

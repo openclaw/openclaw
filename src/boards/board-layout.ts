@@ -37,12 +37,11 @@ function comparePosition(a: { position: number }, b: { position: number }): numb
 }
 
 export function normalizeBoardLayout(layout: BoardLayout): BoardLayout {
-  return normalizeOwnedLayout(structuredClone(layout));
+  return normalizeOwnedBoardLayout(structuredClone(layout));
 }
 
-// Public operations take ownership once; successive operations only reorder that copy.
-/* oxlint-disable unicorn/no-array-sort -- Private helpers sort cloned layouts or fresh filtered arrays. */
-function normalizeOwnedLayout(layout: BoardLayout): BoardLayout {
+/* oxlint-disable unicorn/no-array-sort -- Owned layouts and fresh filtered arrays are safe to sort. */
+export function normalizeOwnedBoardLayout(layout: BoardLayout): BoardLayout {
   const tabs = layout.tabs.sort(comparePosition);
   tabs.forEach((tab, position) => {
     tab.position = position;
@@ -214,8 +213,6 @@ function applyBoardOp(layout: BoardLayout, op: BoardOp): void {
       const widget = requireWidget(layout, op.name);
       widget.sizeW = clampInteger(op.sizeW, 1, 12);
       widget.sizeH = clampInteger(op.sizeH, 1, 20);
-      // A resize is always explicit user intent: legacy clients omit heightMode
-      // and must still pin, or the next content report undoes their resize.
       widget.heightMode = op.heightMode ?? "fixed";
       return;
     }
@@ -232,9 +229,11 @@ export function applyBoardOps(layout: BoardLayout, ops: readonly BoardOp[]): Boa
   const next = structuredClone(layout);
   for (const op of ops) {
     applyBoardOp(next, op);
-    normalizeOwnedLayout(next);
+    normalizeOwnedBoardLayout(next);
   }
-  return ops.length > 0 ? { tabs: next.tabs, widgets: next.widgets } : normalizeOwnedLayout(next);
+  return ops.length > 0
+    ? { tabs: next.tabs, widgets: next.widgets }
+    : normalizeOwnedBoardLayout(next);
 }
 
 export function insertBoardWidget(
@@ -245,9 +244,6 @@ export function insertBoardWidget(
   const next = structuredClone(layout);
   const index = next.widgets.findIndex((candidate) => candidate.name === widget.name);
   const existing = next.widgets[index];
-  // The producer fully materializes the replacement widget. Preserve position
-  // only because layout movement is explicit below; omitted optional metadata
-  // must not survive from the previous revision.
   const inserted: BoardWidget = { ...structuredClone(widget), tabId: placement.tabId };
   if (existing) {
     inserted.position = existing.position;
@@ -258,5 +254,5 @@ export function insertBoardWidget(
   if (!existing || placement.move) {
     moveWidget(next, inserted, placement.tabId, undefined, placement.after);
   }
-  return normalizeOwnedLayout(next);
+  return normalizeOwnedBoardLayout(next);
 }

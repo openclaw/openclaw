@@ -19,6 +19,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import * as logger from "../../logger.js";
+import { createEmptyPluginSetupRegistry } from "../../plugins/setup-registry.test-support.js";
 import * as statusText from "../../status/status-text.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildStatusPluginsReply, buildStatusText } from "./commands-status.js";
@@ -241,13 +242,7 @@ describe("buildStatusReply subagent summary", () => {
   beforeEach(async () => {
     setRuntimeConfigSnapshot(baseCfg);
     cliBackendsTesting.setDepsForTest({
-      resolvePluginSetupRegistry: () => ({
-        providers: [],
-        cliBackends: [],
-        configMigrations: [],
-        autoEnableProbes: [],
-        diagnostics: [],
-      }),
+      resolvePluginSetupRegistry: () => createEmptyPluginSetupRegistry(),
       resolveRuntimeCliBackends: () => [
         {
           id: "claude-cli",
@@ -326,6 +321,58 @@ describe("buildStatusReply subagent summary", () => {
       },
       { env: { OPENAI_API_KEY: "status-env-key-placeholder", OPENAI_OAUTH_TOKEN: undefined } },
     );
+  });
+
+  it("uses the first turn's automatic Claude account when status is the first command", async () => {
+    await withTempHome(async (dir) => {
+      const profileId = "anthropic:work";
+      const agentDir = path.join(dir, ".openclaw", "agents", "main", "agent");
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-b" } },
+        },
+        agentDir,
+      );
+      const text = await renderStatus({
+        cfg: { auth: { order: { anthropic: [profileId] } } },
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+        resolvedHarness: "claude-cli",
+      });
+      expectText(text, ["token (anthropic:work)", "quota unavailable for the selected account"]);
+      expect(providerUsageMock.loadProviderUsageSummary).toHaveBeenCalledWith(
+        expect.objectContaining({ requiredAuthProfileId: profileId }),
+      );
+    });
+  });
+
+  it("reports the resumed native Claude account despite an automatic saved-token preference", async () => {
+    providerUsageMock.loadProviderUsageSummary.mockImplementation(async (options) => ({
+      updatedAt: Date.now(),
+      providers:
+        options?.requiredAuthProfileId === "anthropic:claude-cli"
+          ? [
+              {
+                provider: "anthropic",
+                displayName: "Claude",
+                windows: [{ label: "5h", usedPercent: 89 }],
+              },
+            ]
+          : [],
+    }));
+    const text = await renderStatus({
+      provider: "anthropic",
+      model: "claude-sonnet-5",
+      resolvedHarness: "claude-cli",
+      sessionEntry: {
+        ...statusDefaults.sessionEntry,
+        authProfileOverride: "anthropic:work",
+        authProfileOverrideSource: "auto",
+        cliSessionBindings: { "claude-cli": { sessionId: "native-conversation" } },
+      },
+    });
+    expectText(text, ["native (claude-cli)", "5h 11% left"], ["anthropic:work"]);
   });
 
   it("does not forward stale non-OpenAI profile overrides to Codex usage", async () => {

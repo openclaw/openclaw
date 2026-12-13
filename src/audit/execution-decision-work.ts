@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Private, bounded decision work projected by the canonical audit writer. */
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -85,7 +84,6 @@ function buildReceipt(params: {
   };
 }
 
-/** Revalidate closed work before queue cloning, key access, or database access. */
 export function parseExecutionDecisionWork(value: unknown): ExecutionDecisionWork {
   if (
     !isClosedPayloadRecord(value) ||
@@ -181,7 +179,6 @@ export function parseExecutionDecisionWork(value: unknown): ExecutionDecisionWor
   };
 }
 
-/** Project raw private refs at the audit owner, then persist only the bounded receipt. */
 export function processExecutionDecisionWorkInDatabase(
   value: unknown,
   options: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase },
@@ -242,7 +239,6 @@ export function processExecutionDecisionWorkInDatabase(
   return recordExecutionDecisionFactInDatabase(receipt, options);
 }
 
-/** Install the current process writer sink; callers never create a second writer. */
 export function configureExecutionDecisionWorkSink(sink: ExecutionDecisionWorkSink): () => void {
   state.sink = sink;
   return () => {
@@ -252,7 +248,6 @@ export function configureExecutionDecisionWorkSink(sink: ExecutionDecisionWorkSi
   };
 }
 
-/** Offer one private work item to the lifecycle-owned FIFO. */
 export function recordExecutionDecisionWork(work: ExecutionDecisionWork): boolean {
   return state.sink?.(work) ?? false;
 }

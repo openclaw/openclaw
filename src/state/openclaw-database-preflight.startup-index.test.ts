@@ -1,9 +1,10 @@
 import { deepStrictEqual } from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
 import { resolveGatewayStartupFailureExitCode } from "../cli/gateway-cli/startup-maintenance.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -12,6 +13,7 @@ import {
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { prepareGatewayStartupSessions } from "../gateway/server-startup-session-migration.js";
 import {
   readSqliteDatabaseCleanClose,
@@ -48,7 +50,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const repairMessage = "Rebuilt canonical agent SQLite indexes";
 
 afterEach(async () => {
@@ -74,7 +76,6 @@ async function createFixture(
   const logPath = path.join(stateDir, "startup.log");
   const configPath = path.join(stateDir, "openclaw.json");
   const config = {
-    // Keep unrelated age-based reclamation from reopening writers during fixture shutdown.
     session: { maintenance: { mode: "warn" as const } },
     agents: {
       ownership: "explicit" as const,
@@ -143,12 +144,15 @@ function activateStartup(
   config: OpenClawConfig,
 ) {
   const activate = admission.activate.bind(admission);
-  // Keep real worker opening and session preparation; model publication is unrelated.
   vi.spyOn(admission, "activate").mockImplementation((activation) =>
     activate({ ...activation, publishAgent: async () => {} }),
   );
+  const context = createContext([], () => config);
+  context.agentDatabaseStartup = admission.observation;
   activateGatewayAgentDatabaseStartup({
     admission,
+    context,
+    defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
     preparationReady: Promise.resolve(),
     waitForPostReadyWork: async () => {},
     getConfig: () => config,
@@ -229,7 +233,6 @@ it.for(["missing", "drifted"] as const)(
       }
       expect(loadSessionEntry(agent.session)).toEqual(agent.entry);
     }
-    // Worker-local log queues drain on close; the parent logger cannot flush them.
     await closeOpenClawAgentDatabasesAsync();
     await flushLogger();
     const repairs = () =>
@@ -361,8 +364,14 @@ function expectRefusal(env: NodeJS.ProcessEnv) {
   return refused;
 }
 
-async function createFtsFixture(failure?: "mixed" | "backup" | "rebuild" | "writer") {
-  const fixture = await createFixture(["main"], undefined, () => "retained");
+async function createFtsFixture(
+  failure?: "mixed" | "backup" | "rebuild" | "writer" | "background",
+) {
+  const fixture = await createFixture(
+    ["main"],
+    failure === "background" ? undefined : "missing",
+    () => "retained",
+  );
   const { env, config, logPath } = fixture;
   const stateDir = env.OPENCLAW_STATE_DIR;
   const { session, entry, path: pathname } = fixture.agents[0]!;
@@ -417,7 +426,9 @@ async function createFtsFixture(failure?: "mixed" | "backup" | "rebuild" | "writ
       const owner = admission.adopt();
       try {
         activateStartup(admission, config);
-        await admission.pendingPreparation;
+        while (admission.pendingPreparation) {
+          await admission.pendingPreparation;
+        }
       } finally {
         await owner.stop();
       }
@@ -425,7 +436,7 @@ async function createFtsFixture(failure?: "mixed" | "backup" | "rebuild" | "writ
   return { env, session, entry, pathname, rows, logPath, start, foreignLease };
 }
 
-it("admits a tokenizer-mismatched agent at Gateway startup with preserved content and backup", async () => {
+it("repairs tokenizer mismatch during required startup index repair with preserved content and backup", async () => {
   const fixture = await createFtsFixture();
   const { session, entry, pathname, rows, logPath, env } = fixture;
   await fixture.start();
@@ -447,12 +458,41 @@ it("admits a tokenizer-mismatched agent at Gateway startup with preserved conten
   await closeStateDatabaseForTest();
   closeOpenClawAgentDatabasesForTest();
   installSqliteFtsTokenizerMismatch(pathname, "session_transcript_fts");
+  {
+    using db = openRawDatabase(pathname);
+    db.exec("DROP INDEX idx_agent_session_nodes_active");
+  }
   retireSqliteDatabaseAdmissionForPath(pathname);
   await fixture.start();
   const refused = expectRefusal(env);
   expect(refused?.reason).toContain("Startup FTS repair failed");
   expectContents(pathname, rows, malformedFts);
   expect(backupPaths(pathname)).toHaveLength(1);
+});
+
+it("admits an exact schema before background FTS quarantine without changing content", async () => {
+  const fixture = await createFtsFixture("background");
+  let admitted = false;
+  const unsubscribe = sessionChanges.subscribe((change) => {
+    if (
+      "all" in change &&
+      typeof change.scope === "object" &&
+      change.scope.agentId === "main" &&
+      !readAgentDatabaseAdmissionRefusal("main", { env: fixture.env })
+    ) {
+      admitted = true;
+    }
+  });
+  try {
+    await fixture.start();
+    expect(admitted).toBe(true);
+    expectRefusal(fixture.env);
+    expect(() => loadSessionEntry(fixture.session)).toThrow(/integrity_check|quarantined/);
+    expectContents(fixture.pathname, fixture.rows, malformedFts);
+    expect(backupPaths(fixture.pathname)).toEqual([]);
+  } finally {
+    unsubscribe();
+  }
 });
 
 it.each(["mixed", "backup", "rebuild", "writer"] as const)(

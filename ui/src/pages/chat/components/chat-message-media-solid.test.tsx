@@ -27,11 +27,10 @@ function attachment(
   kind: AttachmentItem["attachment"]["kind"],
   label: string,
   url: string,
-  artifactId?: string,
 ): AttachmentItem {
   return {
     type: "attachment",
-    attachment: { kind, label, url, ...(artifactId ? { artifactId } : {}) },
+    attachment: { kind, label, url },
   };
 }
 const commentResponse = (text: string) =>
@@ -87,7 +86,7 @@ it.each([
     const second = createDeferred<Response>();
     const fetchMock = fetchResponses([first.promise, second.promise]);
     const initialComments = ["first", "second"].map((name) =>
-      commentAttachment(`/__openclaw__/fixtures/${name}.txt`),
+      commentAttachment(`/__openclaw__/fixtures/${retirement}-${name}.txt`),
     );
     const view = mountComments(initialComments, inline, {});
     if (!inline) {
@@ -133,8 +132,13 @@ it.each([
 ] as const)("clears the previous annotation when %s changes", async (_name, changed) => {
   const pending = createDeferred<Response>();
   const fetchMock = fetchResponses([commentResponse("Original passage")], pending.promise);
-  const view = mountComments([commentAttachment("blob:scope")]);
+  const items = [commentAttachment(`blob:scope-${_name}`)];
+  let view = mountComments(items);
   await waitForSolid(() => expect(view.container.textContent).toContain("Original passage"));
+  view.unmount();
+  view = mountComments(items);
+  await waitForSolid(() => expect(view.container.textContent).toContain("Original passage"));
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   view.setOptions({ ...commentOptions, ...changed });
   await waitForSolid(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   expect(view.container.textContent).not.toContain("Original passage");
@@ -145,12 +149,11 @@ it.each([
 it.each(["denied", "oversized"])(
   "clears a retained annotation when its replacement is %s",
   async (reason) => {
-    vi.stubGlobal("IntersectionObserver", undefined);
     const fetchMock = fetchResponses(
       [commentResponse("Original passage")],
       Response.json({ available: false, reason: "Unavailable annotation", retryable: false }),
     );
-    const item = commentAttachment("blob:annotation");
+    const item = commentAttachment(`blob:annotation-${reason}`);
     const view = mountComments([item]);
     await waitForSolid(() => expect(view.container.textContent).toContain("Original passage"));
     view.setComments([
@@ -268,13 +271,7 @@ it("cancels an offscreen poster request and releases a parked poster without rep
   const [presented, setPresented] = createSignal(true);
   const view = mountSolid(() => (
     <ContentPresentation value={presented}>
-      <MessageVideoPreview
-        key="video"
-        src="/fixture.mp4"
-        label="Fixture video"
-        onOpen={() => {}}
-        fallback={<p>Preview unavailable</p>}
-      />
+      <MessageVideoPreview key="video" src="/fixture.mp4" label="Fixture video" onOpen={() => {}} />
     </ContentPresentation>
   ));
   const button = view.getByRole("button");
@@ -304,6 +301,31 @@ it("cancels an offscreen poster request and releases a parked poster without rep
   await waitForSolid(() => expect(view.container.querySelector("img")).not.toBeNull());
   view.unmount();
   expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the focused Play target and original download when the poster fails", async () => {
+  const intersections: ((visible: boolean) => void)[] = [];
+  stubManualIntersectionObserver((_target, notify) => intersections.push(notify));
+  vi.mocked(requestVideoPoster).mockResolvedValueOnce(null);
+  const play = vi.fn();
+  const view = mountSolid(() => (
+    <MessageVideoPreview key="video" src="/fixture.mp4" label="Fixture video" onOpen={play} />
+  ));
+  const button = view.getByRole("button", { name: "Play: Fixture video" });
+  button.focus();
+  intersections[0]!(true);
+
+  await waitForSolid(() => {
+    const download = view.getByRole("link", { name: "Download Fixture video" });
+    expect(download.getAttribute("href")).toBe("/fixture.mp4");
+    expect(download.getAttribute("download")).toBe("Fixture video");
+  });
+  expect(document.activeElement).toBe(button);
+  expect(view.getByRole("button", { name: "Play: Fixture video" })).toBe(button);
+  expect(view.queryByRole("img")).toBeNull();
+  expect(play).not.toHaveBeenCalled();
+  button.click();
+  expect(play).toHaveBeenCalledOnce();
 });
 
 it("preserves the playback element when the same attachment snapshot is refreshed", () => {

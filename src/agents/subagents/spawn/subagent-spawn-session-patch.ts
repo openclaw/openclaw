@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import {
-  acquireSessionActorStorage,
   runWithSessionActorStorage,
   type SessionActorStorageBinding,
 } from "../../../config/sessions/session-actor-storage-binding.js";
@@ -22,12 +22,15 @@ import type { InternalSessionEntry, SessionEntry } from "../../../config/session
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { buildDashboardSessionTitleSource } from "../../../gateway/dashboard-session-title.js";
 import type { FreshChildSession } from "../../../gateway/in-process-session-run.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import type { ProjectRequester } from "../../../gateway/project-access.js";
 import {
   normalizeTrustedGroupMetadata,
   resolveAgentSessionGroup,
   type TrustedGroupMetadata,
 } from "../../../gateway/server-methods/agent-subagent-registration.js";
 import type { PreparedGatewaySessionLifecycle } from "../../../gateway/session-create-service.types.js";
+import { isSessionVisibilityAllowed } from "../../../gateway/session-sharing-policy.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../../gateway/session-utils-store.types.js";
 import {
   prepareSessionWorktreeCreation,
@@ -43,18 +46,34 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
+import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { captureDelegatedToolPolicyAssertion } from "../../delegated-tool-policy.js";
+import { getSessionToolUsageRanking } from "../../embedded-agent-runner/session-prompt-state.js";
 import { inheritedToolAllowPatch, inheritedToolDenyPatch } from "../../inherited-tool-deny.js";
+import { readSessionToolUsageRankingSnapshot } from "../../session-tool-usage-snapshot.js";
 import type { resolveSpawnAdmission } from "../../spawn-plan.js";
 import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
 import { captureSpawnParentLineage } from "./spawn-parent-lineage.js";
 import { withSubagentSessionSource } from "./subagent-session-source.js";
 import type { SpawnSubagentParams } from "./subagent-spawn-contract.js";
 import type { resolveSubagentModelAndThinkingPlan } from "./subagent-spawn-plan.js";
-import { emitSessionLifecycleEvent, upsertSessionEntryCore } from "./subagent-spawn.runtime.js";
+import {
+  emitSessionLifecycleEvent,
+  getRuntimeConfig,
+  upsertSessionEntryCore,
+} from "./subagent-spawn.runtime.js";
+
+type InitialSubagentSession = {
+  status: "ok";
+  storePath: string;
+  controllerTarget: SessionTarget;
+  entry?: SessionEntry;
+  freshChild?: FreshChildSession;
+};
 
 export async function createInitialSubagentSession(input: {
   cfg: OpenClawConfig;
+  projectRequester: ProjectRequester;
   requesterAgentId: string;
   targetAgentId: string;
   childSessionKey: string;
@@ -66,6 +85,8 @@ export async function createInitialSubagentSession(input: {
   gitContributorProfileId?: string;
   expectedParentSessionId?: string;
   assertActive?: SessionSourceAssertion;
+  signal?: AbortSignal;
+  onCreated?: (session: InitialSubagentSession) => void;
   creationPolicy: Pick<Parameters<typeof buildSessionCreationStamp>[0], "actor" | "sandbox">;
   completionOwnerSessionKey: string;
   spawnedWorkspaceDir?: string;
@@ -78,7 +99,8 @@ export async function createInitialSubagentSession(input: {
   >["childSessionPatch"];
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
-  inheritedToolPolicySource?: "sender";
+  inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
   modelPatch: Partial<
     Extract<
@@ -88,18 +110,10 @@ export async function createInitialSubagentSession(input: {
   >;
   swarmGroupId?: string;
   collect: boolean;
+  blind?: boolean;
   outputSchema?: Record<string, unknown>;
   firstAdmission?: { delivery?: DeliveryContext; group: TrustedGroupMetadata };
-}): Promise<
-  | {
-      status: "ok";
-      storePath: string;
-      controllerTarget: SessionTarget;
-      entry?: SessionEntry;
-      freshChild?: FreshChildSession;
-    }
-  | { status: "error"; error: string }
-> {
+}): Promise<InitialSubagentSession | { status: "error"; error: string }> {
   const params = {
     ...input,
     assertActive: composeSessionSourceAssertion([
@@ -111,6 +125,7 @@ export async function createInitialSubagentSession(input: {
   const initialChildSessionPatch: Partial<InternalSessionEntry> = {
     ...admissionPatch,
     ...(subagentRole ? { subagentRole } : {}),
+    blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,
     ...(params.delegatedToolPolicy ? { delegatedToolPolicy: params.delegatedToolPolicy } : {}),
     ...(params.inheritedToolPolicySource
@@ -119,12 +134,13 @@ export async function createInitialSubagentSession(input: {
     ...inheritedToolAllowPatch(params.inheritedToolAllowlist),
     ...inheritedToolDenyPatch(params.inheritedToolDenylist),
     ...params.modelPatch,
+    ...(params.operatorAuthority?.participationCeiling
+      ? { delegatedOperatorSource: captureQueuedOperatorRecoverySource(params.operatorAuthority) }
+      : {}),
     ...(params.collect ? { swarmCollector: true } : {}),
     ...(params.outputSchema ? { swarmOutputSchema: params.outputSchema } : {}),
     ...(params.incognito ? { incognito: true } : {}),
   };
-  // Navigation and control lineage commit with the creation stamp so a
-  // launch failure cannot leave a durable but parentless child row.
   for (const [key, raw] of [
     ["spawnedBy", params.requesterInternalKey],
     ["completionOwnerSessionKey", params.completionOwnerSessionKey],
@@ -149,8 +165,27 @@ export async function createInitialSubagentSession(input: {
         let childMemory: SessionActorStorageBinding | undefined;
         try {
           const parentTarget = params.parentTarget;
-          // Request preparation joined participant writes and captured this complete row.
           const parentEntry = parentTarget.store[parentTarget.canonicalKey];
+          const toolUsageRankingSeed =
+            params.cfg.agents?.defaults?.experimental?.usageRankedToolIndex === true && parentEntry
+              ? (getSessionToolUsageRanking(parentEntry.sessionId) ??
+                (await readSessionToolUsageRankingSnapshot({
+                  agentId: params.requesterAgentId,
+                  sessionKey: params.requesterInternalKey,
+                  config: params.cfg,
+                  assertCurrent: () => params.assertActive?.(),
+                })))
+              : undefined;
+          const assertDraftCreationAllowed = () => {
+            if (
+              parentEntry?.visibility === "draft" &&
+              !isSessionVisibilityAllowed(getRuntimeConfig(), "draft")
+            ) {
+              throw new Error(
+                "session visibility is disabled: draft. Continue in the existing Draft or ask an administrator to enable Draft creation.",
+              );
+            }
+          };
           if (params.firstAdmission) {
             const group = resolveAgentSessionGroup({
               sessionKey: params.childSessionKey,
@@ -174,6 +209,7 @@ export async function createInitialSubagentSession(input: {
             expectedParentSessionId: params.expectedParentSessionId,
             senderIsOwner: params.senderIsOwner,
           });
+          assertDraftCreationAllowed();
           if (params.incognito) {
             const assertCurrent = () => {
               params.assertActive?.();
@@ -196,13 +232,10 @@ export async function createInitialSubagentSession(input: {
               throw new Error("Incognito child actor is unavailable");
             }
           }
-          // Spawn owns a fresh child lifecycle. Cleanup freezes both fields before
-          // launch so it cannot delete a reset successor that reuses the session id.
           const childSessionIdentity = {
             sessionId: randomUUID(),
             lifecycleRevision: randomUUID(),
           };
-          // The child key is newly minted: select its configured store without searching history.
           const childScope = {
             agentId: params.targetAgentId,
             sessionKey: params.childSessionKey,
@@ -221,7 +254,12 @@ export async function createInitialSubagentSession(input: {
               throw new Error("projectId cannot be combined with cwd");
             }
             const project = projectId
-              ? await resolveSessionProjectRoot(params.cfg, projectId, true)
+              ? await resolveSessionProjectRoot(
+                  params.cfg,
+                  projectId,
+                  true,
+                  params.projectRequester,
+                )
               : undefined;
             params.assertActive?.();
             if (project && !project.ok) {
@@ -241,6 +279,7 @@ export async function createInitialSubagentSession(input: {
                 !projectId && !params.spawnedCwd && parentTarget.agentId === params.targetAgentId
                   ? params.requesterInternalKey
                   : undefined,
+              projectRequester: params.projectRequester,
               name: params.worktree.worktreeName,
               baseRef: params.worktree.worktreeBaseRef,
               deferWorktree: true,
@@ -248,6 +287,7 @@ export async function createInitialSubagentSession(input: {
               titleSource: buildDashboardSessionTitleSource({ message: params.worktree.task }),
               useRequestedTitleSelection: false,
               runSetupScript: false,
+              signal: params.signal,
               commitGuard: composeSessionSourceAssertion([params.assertActive]),
               onTitleError: (error) => console.warn("subagent worktree title failed", error),
               onTitleStateChanged: () =>
@@ -260,7 +300,7 @@ export async function createInitialSubagentSession(input: {
               throw new Error(prepared.error.message);
             }
             preparedWorktree = prepared.value;
-            initialChildSessionPatch.projectId = projectId;
+            initialChildSessionPatch.projectId = projectId ?? preparedWorktree.projectId;
             initialChildSessionPatch.pendingWorktree = preparedWorktree.pendingWorktree;
           }
           const commit = async (assertSourceCurrent?: SessionSourceAssertion) => {
@@ -272,7 +312,6 @@ export async function createInitialSubagentSession(input: {
                 },
                 {
                   ...initialChildSessionPatch,
-                  // Native spawn keeps agent RPC label semantics, not sessions.patch's uniqueness policy.
                   ...(params.label ? { label: params.label } : {}),
                   ...(params.sessionPermissionPolicy
                     ? {
@@ -280,21 +319,22 @@ export async function createInitialSubagentSession(input: {
                         ...(!params.worktree
                           ? {
                               sessionRoot: resolveUserPath(
-                                params.inheritedToolPolicySource === "sender"
-                                  ? params.sessionPermissionPolicy.root
-                                  : (params.spawnedWorkspaceDir ??
-                                      params.sessionPermissionPolicy.root),
+                                params.operatorAuthority?.participationCeiling?.source.root ??
+                                  (params.inheritedToolPolicySource === "sender"
+                                    ? params.sessionPermissionPolicy.root
+                                    : (params.spawnedWorkspaceDir ??
+                                      params.sessionPermissionPolicy.root)),
                               ),
                             }
                           : {}),
                       }
                     : {}),
                   ...childSessionIdentity,
-                  // Stamp after all request patches so model input cannot create a grant.
+                  ...(toolUsageRankingSeed ? { toolUsageRankingSeed } : {}),
                   ...parentLineage,
+                  ...(parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),
                   ...(parentEntry?.skillLibrarySelections
                     ? {
-                        // Committed pins belong to the admitted turn, even if the parent refreshes.
                         skillLibrarySelections: parentEntry.skillLibrarySelections,
                       }
                     : {}),
@@ -317,37 +357,42 @@ export async function createInitialSubagentSession(input: {
                   }),
                 },
                 sessionEntryCommitGuardOptions(
-                  composeSessionSourceAssertion([params.assertActive, assertSourceCurrent]),
+                  composeSessionSourceAssertion([
+                    params.assertActive,
+                    assertSourceCurrent,
+                    assertDraftCreationAllowed,
+                  ]),
                 ),
               );
-            return childMemory
+            const entry = childMemory
               ? await runWithSessionActorStorage(childMemory, write)
               : await write();
+            const session: InitialSubagentSession = {
+              status: "ok",
+              storePath: physicalStorePath,
+              controllerTarget: captureSessionTarget({
+                storeScope: storePath,
+                sessionKey: params.childSessionKey,
+                agentId: params.targetAgentId,
+                incarnation: entry?.sessionId,
+              }),
+              entry: entry ?? undefined,
+              ...(params.firstAdmission && entry
+                ? {
+                    freshChild: {
+                      agentId: params.targetAgentId,
+                      storePath,
+                      entry,
+                    },
+                  }
+                : {}),
+            };
+            params.onCreated?.(session);
+            return session;
           };
-          const entry = preparedWorktree?.withCommit
+          return preparedWorktree?.withCommit
             ? await preparedWorktree.withCommit(commit)
             : await commit();
-          return {
-            status: "ok" as const,
-            storePath: physicalStorePath,
-            controllerTarget: captureSessionTarget({
-              storeScope: storePath,
-              sessionKey: params.childSessionKey,
-              agentId: params.targetAgentId,
-              incarnation: entry?.sessionId,
-            }),
-            entry: entry ?? undefined,
-            ...(params.firstAdmission && entry
-              ? {
-                  freshChild: {
-                    agentId: params.targetAgentId,
-                    // Lifecycle admission uses the store selector, not the physical database path.
-                    storePath,
-                    entry,
-                  },
-                }
-              : {}),
-          };
         } finally {
           await childMemory?.actor.release();
         }

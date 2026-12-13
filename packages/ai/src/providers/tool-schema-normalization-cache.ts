@@ -11,9 +11,12 @@ export type PreparedToolSchemaNormalization = {
 
 let preparedSchemas: ReadonlyMap<object, PreparedToolSchemaNormalization> | undefined;
 
+export function isPreparedToolSchemaNormalization(schema: unknown): boolean {
+  return schema !== null && typeof schema === "object" && preparedSchemas?.has(schema) === true;
+}
+
 const MAX_CACHE_ENTRIES_PER_SCHEMA = 8;
 
-/** Only synchronous conversion owns these fresh projections; no facts survive its return. */
 export function withPreparedToolSchemaNormalization<T>(
   schemas: ReadonlyMap<object, PreparedToolSchemaNormalization>,
   convert: () => T,
@@ -47,7 +50,6 @@ function createBoundedSchemaCache<T>() {
   };
 }
 
-/** Prepared variants cannot evict direct callers' identity-preserving cache entries. */
 export function createToolSchemaNormalizationCache<T>() {
   const directCache = createBoundedSchemaCache<T>();
   const preparedCache = createBoundedSchemaCache<{

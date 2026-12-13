@@ -1,5 +1,3 @@
-// Gateway server integration tests cover startup, auth, device pairing, session
-// routing, OpenAI-compatible paths, and environment isolation for local servers.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +14,7 @@ import {
 import { resetConfigOverrides, setConfigOverride } from "../config/runtime-overrides.js";
 import type { GatewayAuthConfig, GatewayTailscaleConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readDeviceAuthTokenForTest } from "../infra/device-auth-store.test-support.js";
+import { loadDeviceAuthToken as readDeviceAuthTokenForTest } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
@@ -87,7 +85,6 @@ describe("gateway e2e", () => {
 
   afterEach(async () => {
     try {
-      // Vitest starts hooks on timeout without joining the body's async finally.
       await workspacePluginCleanup;
     } finally {
       workspacePluginCleanup = undefined;
@@ -136,7 +133,7 @@ describe("gateway e2e", () => {
       expect(persisted.gateway?.auth?.token).toBeUndefined();
       const identity = loadOrCreateDeviceIdentity();
       expect(
-        readDeviceAuthTokenForTest({ deviceId: identity.deviceId, role: "operator" }),
+        await readDeviceAuthTokenForTest({ deviceId: identity.deviceId, role: "operator" }),
       ).toMatchObject({
         scopes: expect.arrayContaining(["operator.admin"]),
       });
@@ -619,8 +616,6 @@ describe("gateway e2e", () => {
                 },
               },
             },
-            // The request below runs sessionKey "agent:dev:mock-openai"; the
-            // gateway rejects session keys whose agent id is not declared.
             entries: { dev: {} },
           },
           models: {
@@ -640,7 +635,6 @@ describe("gateway e2e", () => {
         });
 
         try {
-          // Agent admission needs the reply runtime published by normal sidecar startup.
           await server.startupSettled;
           const sessionKey = "agent:dev:mock-openai";
 
@@ -733,7 +727,6 @@ module.exports = {
       void workspacePluginCleanup.catch(() => {});
 
       try {
-        // Startup settles after the fixture's synchronous registration write.
         await withinTest(server.startupSettled, signal);
         const beforeCount = Number.parseInt(await fs.readFile(registerCountPath, "utf8"), 10);
         expect(beforeCount).toBeGreaterThan(0);
@@ -853,7 +846,6 @@ module.exports = {
         );
         expect(next.status).toBe("done");
 
-        // The wizard writes config before its outro and terminal done response.
         const persisted = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
         expect(persisted.gateway?.auth?.token).toBe(wizardToken);
       } finally {

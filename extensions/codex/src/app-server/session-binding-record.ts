@@ -1,4 +1,3 @@
-/** Generation-aware binding reads and ownership checks over the canonical persisted codec. */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
@@ -53,18 +52,20 @@ export type CodexBindingStateStore = Omit<
 > &
   Pick<PluginStateSyncKeyedStore<StoredCodexAppServerBinding>, "lookup"> & {
     prepareRead: Parameters<typeof prepareCurrentCodexAppServerBindingRead>[0]["prepareRead"];
+    prepareGuard(
+      key: string,
+      assertValueCurrent: (value: StoredCodexAppServerBinding | undefined) => void,
+    ): Promise<{ assertCurrent: () => void; release: () => void } | undefined>;
     asyncReads: Pick<
       PluginStateKeyedStore<StoredCodexAppServerBinding, 2>,
       "lookup" | "lookupMany" | "entries"
     >;
   };
 
-/** Stable owner of one Codex thread binding. */
 export type CodexAppServerBindingIdentity =
   | { kind: "session"; agentId: string; sessionId: string; sessionKey?: string }
   | { kind: "conversation"; bindingId: string };
 
-/** Resolves the same agent scope OpenClaw uses for transcript/session ownership. */
 export function sessionBindingIdentity(params: {
   sessionId: string;
   sessionKey?: string;
@@ -81,7 +82,6 @@ export function sessionBindingIdentity(params: {
   };
 }
 
-/** Stable plugin-state key for one current binding owner. */
 export function bindingStoreKey(identity: CodexAppServerBindingIdentity): string {
   if (identity.kind === "session") {
     const rawAgentId = identity.agentId.trim();
@@ -116,7 +116,6 @@ export function ownsStoredSessionGeneration(
   );
 }
 
-/** Legacy effect guards; prepared readers also observe raw SDK binding writes. */
 export function readCurrentCodexAppServerBinding(
   state: Pick<PluginStateSyncKeyedStore<StoredCodexAppServerBinding>, "lookup">,
   identity: CodexAppServerBindingIdentity,
@@ -174,7 +173,24 @@ function decodeCurrentCodexAppServerBinding(
     : undefined;
 }
 
-/** Acquire fresh rows off-thread; decode lazily to preserve caller failure ordering. */
+export function prepareCodexNativeSubagentBindingGuard(
+  state: Pick<CodexBindingStateStore, "prepareGuard">,
+  identity: CodexAppServerBindingIdentity,
+  owner: CodexNativeSubagentHistoryOwner,
+) {
+  const key = bindingStoreKey(identity);
+  return state.prepareGuard(key, (raw) => {
+    const binding = decodeCurrentCodexAppServerBinding(key, raw, identity);
+    if (
+      !binding ||
+      (identity.kind === "session" && owner.sessionId !== identity.sessionId) ||
+      !matchesCodexNativeSubagentSubmissionBinding(binding, owner)
+    ) {
+      throw new Error("Native subagent binding is no longer current.");
+    }
+  });
+}
+
 export async function* readCurrentCodexAppServerBindings(
   state: Pick<PluginStateKeyedStore<StoredCodexAppServerBinding, 2>, "lookupMany">,
   identities: readonly CodexAppServerBindingIdentity[],
@@ -182,7 +198,6 @@ export async function* readCurrentCodexAppServerBindings(
   for (let offset = 0; offset < identities.length; offset += 10_000) {
     const batch = identities.slice(offset, offset + 10_000);
     const keys = batch.map(bindingStoreKey);
-    // Query failures retain the storage owner's terminal handling; never retry the read.
     const values = await state.lookupMany(keys);
     for (let index = 0; index < batch.length; index++) {
       const value = values[index]!;
@@ -205,7 +220,6 @@ export function matchesCodexNativeSubagentSubmissionBinding(
   );
 }
 
-/** Unknown metadata stays opaque through ordinary binding writes. */
 export function preserveCodexNativeSubagentSubmissions(
   currentBinding: CodexAppServerThreadBinding,
   nextBinding: CodexAppServerThreadBinding,
@@ -270,7 +284,6 @@ export function preserveNativeTaskImport(current: StoredCodexAppServerBinding | 
     : {};
 }
 
-/** Preserve inventory through native rotation, never across a connection-policy change. */
 export function preserveNativePendingAssignments(
   current: CodexAppServerThreadBinding,
   next: CodexAppServerThreadBinding,
@@ -298,7 +311,6 @@ export function assertCodexBindingMayBeReplaced(
   operation: string,
   expected?: EmbeddedRunAttemptParamsV2["expectedSessionRuntimeOwnership"],
 ): void {
-  // A native-prepared attempt has no host-selected model for a replacement thread.
   if (expected) {
     throw new AgentHarnessPreflightError(
       `Codex native model ownership prevents ${operation}. Continue or compact the original session in its native runtime, or create a new chat with a concrete model; the original binding was preserved.`,

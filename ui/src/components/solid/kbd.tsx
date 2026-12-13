@@ -5,6 +5,7 @@ import {
   isApplePlatform,
   type KeyboardShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
+import { keyboardHintsVisible } from "../../lib/reactive/keyboard-hints.ts";
 import { hasKeyboardIcon, KeyboardIcon } from "./icon.tsx";
 
 export type KbdOptions = {
@@ -13,6 +14,7 @@ export type KbdOptions = {
   slot?: string;
   ariaHidden?: boolean;
   hidden?: boolean;
+  always?: boolean;
   ref?: (element: HTMLElement) => void;
 };
 
@@ -55,23 +57,24 @@ function Key(props: { value: string }) {
   );
 }
 
-/** Literal key labels; chords use KeyboardShortcut rather than parsed display strings. */
 export function Kbd(props: KbdOptions & { keys: string | number | readonly string[] }) {
   const parts = () =>
     typeof props.keys === "string" || typeof props.keys === "number"
       ? [String(props.keys)]
       : props.keys;
   return (
-    <kbd
-      class={["shortcut-kbd", props.class]}
-      style={props.inline ? { font: "inherit" } : undefined}
-      slot={props.slot}
-      aria-hidden={props.ariaHidden ? "true" : undefined}
-      hidden={props.hidden}
-      ref={(element) => props.ref?.(element)}
-    >
-      <For each={parts()}>{(key) => <Key value={key} />}</For>
-    </kbd>
+    <Show when={props.always || keyboardHintsVisible()}>
+      <kbd
+        class={["shortcut-kbd", props.class]}
+        style={props.inline ? { "font-size": "inherit" } : undefined}
+        slot={props.slot}
+        aria-hidden={props.ariaHidden ? "true" : undefined}
+        hidden={props.hidden}
+        ref={(element) => props.ref?.(element)}
+      >
+        <For each={parts()}>{(key) => <Key value={key} />}</For>
+      </kbd>
+    </Show>
   );
 }
 
@@ -82,22 +85,19 @@ export function KeyboardShortcut(
     applePlatform?: boolean;
   },
 ) {
-  const apple = () => props.applePlatform ?? isApplePlatform();
-  const parts = () => formatKeyboardShortcutParts(props.combo, apple());
-  const keys = () =>
-    apple() ? parts() : parts().flatMap((part, index) => (index === 0 ? [part] : ["+", part]));
+  const parts = () =>
+    formatKeyboardShortcutParts(props.combo, props.applePlatform ?? isApplePlatform());
   return (
     <>
       {props.separateKeys ? (
         <For each={parts()}>{(part) => <Kbd {...props} keys={part} />}</For>
       ) : (
-        <Kbd {...props} keys={keys()} />
+        <Kbd {...props} keys={parts()} />
       )}
     </>
   );
 }
 
-/** Label followed by a keycap chip; the separating space keeps announced text readable. */
 export function ShortcutHint(props: { label: string; combo: KeyboardShortcutCombo }) {
   return (
     <span class="shortcut-hint">
@@ -107,16 +107,21 @@ export function ShortcutHint(props: { label: string; combo: KeyboardShortcutComb
   );
 }
 
-/** Each placeholder gets its own nodes, preserving translated sentence order. */
-export function ShortcutText(props: { text: string; shortcut: () => JSX.Element }) {
+export function ShortcutText(props: {
+  text: string;
+  shortcut: () => JSX.Element;
+  fallback?: JSX.Element;
+}) {
   return (
-    <For each={props.text.split("{shortcut}")}>
-      {(part, index) => (
-        <>
-          {index() > 0 && props.shortcut()}
-          {part}
-        </>
-      )}
-    </For>
+    <Show when={keyboardHintsVisible()} fallback={props.fallback}>
+      <For each={props.text.split("{shortcut}")}>
+        {(part, index) => (
+          <>
+            {index() > 0 && props.shortcut()}
+            {part}
+          </>
+        )}
+      </For>
+    </Show>
   );
 }

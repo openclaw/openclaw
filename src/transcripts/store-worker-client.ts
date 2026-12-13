@@ -1,7 +1,7 @@
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
-import type { OpenClawStateLeaseContext } from "../state/openclaw-state-lease-context.js";
+import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease-context.js";
 import { runWithOpenClawStateLeaseWorker } from "../state/openclaw-state-lease-worker-operation.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerOperations } from "../state/openclaw-state-worker-contract.js";
@@ -12,7 +12,6 @@ import type { TranscriptReadRequests } from "./store-worker-contract.js";
 import type { TranscriptExportWriteKey } from "./store-worker.types.js";
 import type { TranscriptWriteOperations } from "./store-write.worker-contract.js";
 
-/** One captured database generation spans planning, filesystem work, and persistence. */
 export function createTranscriptStoreOperation(
   options: Pick<OpenClawStateDatabaseOptions, "env" | "path" | "readOnly">,
   assertOwner?: () => void,
@@ -24,6 +23,7 @@ export function createTranscriptStoreOperation(
     assertOwner?.();
   };
   return {
+    context,
     assertCurrent,
     databaseOptions: { env: context.environment, path: context.admission.databasePath, readOnly },
     async streamExport(
@@ -31,7 +31,6 @@ export function createTranscriptStoreOperation(
       consume: (chunk: TranscriptExportChunk, signal: AbortSignal) => Promise<void>,
       signal?: AbortSignal,
     ) {
-      // Existing canonical schema already includes meeting tables. Only an absent store needs creation.
       if (!context.admission.identity.key.startsWith("file:") && !readOnly) {
         await runOpenClawStateWorkerOperation(context, async () => undefined, { assertCurrent });
       }
@@ -63,7 +62,7 @@ export function createTranscriptStoreOperation(
     async writeExport<Key extends TranscriptExportWriteKey>(
       type: Key,
       request: TranscriptWriteOperations[Key]["input"],
-      lease: OpenClawStateLeaseContext,
+      lease: OpenClawStateAsyncLeaseContext,
     ): Promise<void> {
       const input = { ...request, readOnly };
       assertCurrent();

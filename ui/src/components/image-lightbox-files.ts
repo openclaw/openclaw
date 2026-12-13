@@ -1,4 +1,5 @@
 import { BROWSER_IMAGE_MIME_TYPES } from "../../../src/shared/browser-image-mime-types.js";
+import { downloadBlobFile } from "../lib/download.ts";
 import { downloadImageBlob } from "../lib/image-download.ts";
 import { resolveSafeExternalUrl } from "../lib/open-external-url.ts";
 
@@ -8,7 +9,6 @@ export function externalLightboxImageUrl(image: { src: string; originalSrc?: str
     return "";
   }
   const url = new URL(safe);
-  // External hosts may display in IMG while disallowing CORS blob downloads.
   return (url.protocol === "https:" || url.protocol === "http:") && url.origin !== location.origin
     ? url.href
     : "";
@@ -31,7 +31,6 @@ export async function resolveLightboxOriginalUrl(
   }
   const mediaType = prefix === "data:" ? /^data:([^,]*)/i.exec(source)?.[1] : undefined;
   const sourceType = mediaType === undefined ? undefined : mimeTypeEssence(mediaType);
-  // Top-level active blobs inherit the app origin; only browser image MIME is safe.
   if (prefix === "data:" && (!sourceType || !BROWSER_IMAGE_MIME_TYPES.has(sourceType))) {
     return null;
   }
@@ -60,8 +59,14 @@ export async function downloadLightboxImage(
         }
         return response.blob();
       });
-  if (!BROWSER_IMAGE_MIME_TYPES.has(mimeTypeEssence(blob.type))) {
+  const mimeType = mimeTypeEssence(blob.type);
+  if (mimeType === "image/svg+xml") {
+    downloadBlobFile(title, new Blob([blob], { type: "application/octet-stream" }), 30_000);
+    return;
+  }
+  const heifOriginal = mimeType === "image/heic" || mimeType === "image/heif";
+  if (!heifOriginal && !BROWSER_IMAGE_MIME_TYPES.has(mimeType)) {
     throw new Error("Unsupported image download");
   }
-  downloadImageBlob(blob, title);
+  downloadImageBlob(blob, title, { attachmentOnly: heifOriginal });
 }

@@ -1,4 +1,3 @@
-/** Type-only runtime bridge for original TypeScript compiled into the standalone image. */
 export function createStandaloneSourceGlobals() {
   return `import type { Dirent, PathLike, Stats } from "node:fs";
 import type { createRequire } from "node:module";
@@ -43,6 +42,8 @@ type StandaloneNativeRequire = {
 declare global {
   var __openclawStandaloneRootUrl: string;
   var __openclawStandaloneUnrenderedModuleUrl: (marker: string) => string;
+  var __openclawStandaloneExternalModulePath: (pathname: string) => string | undefined;
+  var __openclawStandaloneExternalModuleResolution: (pathname: string) => { path: string; namespace: string };
   var __openclawStandaloneEmbeddedPath: (pathname: string) => string | undefined;
   var __openclawStandaloneOriginalPath: (filename: string) => string;
   var __openclawStandaloneResolve: (parent: string, specifier: string, from?: string) => string;
@@ -79,7 +80,6 @@ declare global {
     rootDir: string,
     selected?: string | readonly string[],
   ) => StandaloneOperationArtifact;
-  var __openclawStandaloneFingerprintArtifact: <T extends { origin: string; rootDir: string; source?: string; sourcePreferred?: boolean }>(record: T) => string | undefined;
 }
 `;
 }

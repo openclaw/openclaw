@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { loadSettings } from "../../app/settings.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -15,12 +16,7 @@ import {
 } from "./composer-queue-persistence.ts";
 
 const SESSION_KEY = "agent:main";
-const agentsList = {
-  defaultId: "main",
-  mainKey: "main",
-  scope: "per-sender" as const,
-  agents: [{ id: "main" }],
-};
+const agentsList = makeBootRoster();
 const queued = (id: string, createdAt = 1_000): ChatQueueItem => ({ id, text: id, createdAt });
 const admission = (host: ReturnType<typeof makeChatHost>, agentId?: string) =>
   captureChatOutboxAdmission(host, host.sessionKey, agentId);
@@ -119,7 +115,6 @@ it.each(["ordered", "equal-time", "write-failure"] as const)(
     );
     const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
     let writes = 0;
-    // A per-row writer would leave a partial permutation after the first write.
     vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
       if (++writes > 1 || scenario === "write-failure") {
         throw new DOMException("quota exceeded", "QuotaExceededError");
@@ -178,7 +173,6 @@ it("keeps the equal-time delivery barrier at the tail in place", () => {
 });
 
 it("rejects a two-row batch instead of committing a mixed permutation when one row went stale", () => {
-  // Simulate a second tab writing between the original read and the CAS commit.
   const { host, unsubscribe } = queueHost([{}, {}, {}]);
   unsubscribe();
 

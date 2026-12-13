@@ -208,11 +208,10 @@ it("does not settle payload preparation under a pending connected recovery owner
 it("hydrates queued attachment bytes after offline reload before a new hello", async () => {
   const host = hostFor();
   const original = await prepare(host, "offline-blob");
-  const reloaded = {
-    ...host,
+  const reloaded = Object.assign(makeChatHost(), host, {
     connected: false,
     client: new GatewayBrowserClient({ url: gatewayUrl, offlineRecoveryScope: "principal-a" }),
-  };
+  });
   await expectBytes(reloaded, original);
   reloaded.client.retireOfflineRecoveryScope();
   await expectUnavailable(reloaded, original, "unavailable");
@@ -296,7 +295,6 @@ it.each(["failed-write", "failed-remove"])(
     const unrelated = await prepare(host, "destination-only", host.sessionKey);
     seed([item], "global", 4);
     if (failure.endsWith("write")) {
-      // A retained row makes source retirement write instead of remove the bucket.
       const store = readStore(sessionStorage, target);
       store.sessions[storedChatOutboxScopeKey({ sessionKey: "agent:main:other" })] = {
         draft: "unrelated legacy draft",
@@ -339,7 +337,6 @@ it.each(["failed-write", "failed-remove"])(
     expect(Object.values(committed.recovery).flatMap((row) => row.session.queue ?? [])).toEqual(
       entry.session.queue,
     );
-    // Unrelated retirement must not collect bytes owned by either inert staging copy.
     committed.sessions[destinationKey] = { updatedAt: 10, queue: [unrelated] };
     writeStore(sessionStorage, ownedTarget, committed);
     clearOutbox(host);
@@ -352,7 +349,6 @@ it.each(["failed-write", "failed-remove"])(
     const foreignDestination = destinationFor(foreign, scope);
     expect(restoreRecovery(foreign, entry, foreignDestination)).toBe("conflict");
 
-    // Another failed recovery/deletion must preserve the same source bytes too.
     expect(restoreRecovery(host, entry, capture())).toBe("storage-failed");
     clearOutbox(host);
     await settleCleanup(cleanup);
@@ -362,7 +358,6 @@ it.each(["failed-write", "failed-remove"])(
 
     retirement.mockRestore();
 
-    // Once source retirement succeeds, the destination is the last owner.
     expect(restoreRecovery(host, entry, capture())).toBe("restored");
     expectEmptyRecovery(host);
     await expectBytes(host, item);
@@ -417,7 +412,6 @@ it.each(["failed-remove", "deferred-legacy", "unreadable-legacy"])(
     const item = await prepare(host, "retire", "agent:main:topic");
     seed([item], "agent:main:topic");
     const store = readStore(sessionStorage, target);
-    // Exercise removal rather than receipt-bearing writes as well as deferred sources.
     delete store.legacyReceipts;
     writeStore(sessionStorage, target, store);
     const cleanup = vi.spyOn(payloadStore, "removeOutboxPayloads");

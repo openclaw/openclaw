@@ -1,4 +1,3 @@
-import type { PreparedCompactionAppend } from "../../agents/sessions/session-compaction-persistence.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   resolveOpenClawAgentSqlitePath,
@@ -12,17 +11,20 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { requireTranscriptEventAppendSnapshot } from "./session-accessor.sqlite-transcript-append-result.js";
 import { resolveTranscriptMessageAppendParent } from "./session-accessor.sqlite-transcript-parent.js";
+import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { assertLockedTranscriptWriteAllowed } from "./session-accessor.sqlite-transcript-write-guard.js";
-import { appendTranscriptEventSnapshotSync } from "./session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptEventSnapshotSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import type {
   SessionTranscriptRuntimeTarget,
   SessionTranscriptWriteScope,
 } from "./session-accessor.types.js";
+import type { PreparedCompactionAppend } from "./session-compaction-persistence.types.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type {
   CompactionBoundaryOperations,
   InitialSessionEntryCommit,
 } from "./session-manager-write-contract.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 import {
@@ -48,7 +50,6 @@ type CompactionWorkerContext = {
   admit(stage: "transaction" | "commit"): void;
 };
 
-/** The metadata worker borrows its canonical connection for the atomic boundary. */
 export function persistCompactionBoundaryWithSessionEntryInWorker(
   scope: CompactionScope,
   params: CompactionParams & { initialWriterRunId?: string },
@@ -102,6 +103,17 @@ export function persistCompactionBoundaryWithSessionEntryInWorker(
           appendIntent: params.prepared.appendIntent,
         }),
       };
+      const expectedVersion = params.prepared.expectedVersion;
+      if (
+        expectedVersion &&
+        (readTranscriptContextVersionInTransaction(database, resolved.sessionId).generation !==
+          expectedVersion.generation ||
+          (params.prepared.appendIntent === "active-branch" &&
+            event.parentId !==
+              resolveTranscriptMessageAppendParent(database, resolved.sessionId, {})))
+      ) {
+        throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
+      }
       let projectionNeedsReconcile = false;
       const appended = appendTranscriptEventSnapshotSync(
         preparedScope,
@@ -114,14 +126,12 @@ export function persistCompactionBoundaryWithSessionEntryInWorker(
           },
         },
         undefined,
-        // Catching an inner failure and continuing requires a savepoint on PostgreSQL.
         database,
       );
       const committed = requireTranscriptEventAppendSnapshot(
         appended,
         `Session transcript entry was not persisted: ${event.id}`,
       );
-      // The append can publish degraded-summary and CLI-boundary metadata in this transaction.
       const fresh = readSessionEntryRow(database, resolved.sessionKey)?.entry;
       const entry = projectCanonicalSessionEntryShape({
         ...fresh!,

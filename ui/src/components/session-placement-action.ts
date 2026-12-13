@@ -1,7 +1,8 @@
 import type { SessionMoveTarget } from "../../../packages/gateway-protocol/src/index.js";
 import { assertRequiredWorkerMove } from "../../../src/config/required-worker-profile.js";
-import type { GatewaySessionRow } from "../api/types.ts";
+import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -14,7 +15,6 @@ export function repositorySessionNeedsWorker(row: GatewaySessionRow | undefined)
   return Boolean(row?.repositoryWorkspaceId && (!row.placement || row.placement.state === "local"));
 }
 
-/** Draining failures can retry the Gateway's exact durable intent; other states retain their recovery owner. */
 export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
   return row?.sessionId &&
     !row.archived &&
@@ -24,7 +24,6 @@ export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
     : undefined;
 }
 
-/** Presentation eligibility; the Gateway remains the authority at dispatch/move admission. */
 export function sessionPlacementAction(
   row: GatewaySessionRow | undefined,
 ): "move" | "dispatch" | "retry" | undefined {
@@ -38,7 +37,16 @@ export function sessionPlacementAction(
   return state === "active" ? "move" : !state || state === "local" ? "dispatch" : undefined;
 }
 
-/** Translate the shared required-profile contract into a UI reason. */
+export function sessionMenuPlacementAction(
+  row: GatewaySessionRow | undefined,
+  roster: AgentsListResult | null | undefined,
+) {
+  const action = sessionPlacementAction(row);
+  return action === "dispatch" && !roster?.sessionPlacement?.hasDispatchableCloudProfile
+    ? undefined
+    : action;
+}
+
 export function sessionPlacementTargetReason(
   requiredProfile: string | undefined,
   target: SessionMoveTarget,
@@ -69,8 +77,11 @@ export function sessionPlacementActionReason(
   }
   const access = readSessionMethodAccess(snapshot, {
     method: action === "dispatch" ? "sessions.dispatch" : "sessions.move",
+    missingScopeReasonKey: "sessionsView.movePermissionDenied",
     requiredScope:
-      retry?.target.kind === "profile" || requiredProfile ? "operator.admin" : "operator.write",
+      action !== "dispatch" && (retry?.target.kind === "profile" || requiredProfile)
+        ? "operator.admin"
+        : "operator.write",
   });
   if (!access.allowed) {
     return access.reason;
@@ -99,7 +110,6 @@ export function sessionPlacementActionReason(
   return undefined;
 }
 
-/** Menu hosts supply their live row owner, never the stale menu projection. */
 export async function moveSessionFromMenu(params: {
   context: ApplicationContext;
   row: GatewaySessionRow;
@@ -121,9 +131,12 @@ export async function moveSessionFromMenu(params: {
     context.gateway.connectionRevision === revision &&
     context.gateway.snapshot.hello === hello;
   const publishError: (error: unknown) => void =
-    params.publishError ?? ((error) => showToast({ message: formatUiError(error) }));
+    params.publishError ??
+    ((error) => showToast({ severity: "error", message: formatUiError(error) }));
   try {
-    const { changeSessionPlacement } = await import("./session-placement.runtime.ts");
+    const { changeSessionPlacement } = await retryControlUiImport(
+      () => import("./session-placement.runtime.ts"),
+    );
     await changeSessionPlacement({
       client,
       gatewaySnapshot: context.gateway.snapshot,

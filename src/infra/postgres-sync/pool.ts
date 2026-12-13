@@ -6,10 +6,8 @@ import {
   type MessagePort,
   Worker,
   threadId,
-  workerData,
 } from "node:worker_threads";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import {
   getDatabaseEngineSelection,
   type DatabaseEngineSelection,
@@ -18,13 +16,15 @@ import { resolveRuntimeProcessEntrypointUrl } from "../runtime-process-url.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../runtime-worker-url.js";
 import { recordPostgresPoolSelfRoot, trackNativeWorkerForCpu } from "../worker-cpu.js";
 import { workerScriptName } from "../worker-diagnostic-script.js";
+import {
+  closePostgresPool,
+  postgresPoolState as state,
+  type PostgresPoolEndpoint,
+  type PostgresPoolEndpoints,
+} from "./pool-state.js";
 
-export type PostgresPoolEndpoint = { port: MessagePort; signal: SharedArrayBuffer };
-export type PostgresPoolEndpoints = {
-  services: PostgresPoolEndpoint[];
-  allocation: SharedArrayBuffer;
-  nextStep?: string;
-};
+export { closePostgresPool } from "./pool-state.js";
+
 export type PostgresPoolSetup =
   | { host: MessagePort }
   | { connection: import("./protocol.js").BridgeWorkerData };
@@ -34,14 +34,6 @@ export type PostgresPoolWorkerData = {
   peers: PostgresPoolEndpoint[];
 };
 
-type PoolState = {
-  endpoints?: PostgresPoolEndpoints;
-  workers?: Worker[];
-  nextStep?: string;
-  ready: Promise<void>[];
-  refresh?: () => void;
-  failure?: Error;
-};
 type PoolService = {
   channel: MessageChannel;
   signal: SharedArrayBuffer;
@@ -49,49 +41,13 @@ type PoolService = {
 };
 
 const selfRootDiagnostic = createDiagnosticChannel("openclaw.postgres.pool.self-root");
-const inherited: { postgresPool?: PostgresPoolEndpoints } | null = workerData;
-const state = resolveGlobalSingleton<PoolState>(Symbol.for("openclaw.postgresIoPool"), () => ({
-  endpoints: inherited?.postgresPool,
-  workers: undefined,
-  nextStep: undefined,
-  ready: [],
-  refresh: undefined,
-  failure: undefined,
-}));
-
-/** A failed service invalidates this SQL host; its existing task owner retires it. */
-export function recordPostgresPoolFailure(error: Error): void {
-  if (!state.nextStep && !state.endpoints?.nextStep) {
-    state.failure ??= error;
-  }
-}
-
-export function postgresPoolWorkerFailure(): Error | undefined {
-  return state.failure;
-}
-
-export function bindPostgresPool(endpoints: PostgresPoolEndpoints): void {
-  if (state.endpoints) {
-    // Reused carriers keep their original hosts and the connections owned by them.
-    if (state.endpoints === endpoints) {
-      return;
-    }
-    for (const { port } of endpoints.services) {
-      port.close();
-    }
-    return;
-  }
-  state.endpoints = endpoints;
-}
 
 function startPool(): PostgresPoolEndpoints {
   if (!isMainThread && recordPostgresPoolSelfRoot()) {
     const event = { threadId, owner: workerScriptName(process.argv[1] ?? "") };
     selfRootDiagnostic.publish(event);
-    // Diagnostics cross thread boundaries even for externally constructed plugin workers.
     const diagnostics = new BroadcastChannel("openclaw.postgres.pool.self-root");
     diagnostics.unref();
-    // Node BroadcastChannel has no targetOrigin argument.
     // oxlint-disable-next-line unicorn/require-post-message-target-origin
     diagnostics.postMessage(event);
     diagnostics.close();
@@ -105,7 +61,6 @@ function startPool(): PostgresPoolEndpoints {
     signal: new SharedArrayBuffer(8),
     peers: [],
   }));
-  // A surviving service publishes peer death even when MAIN cannot run events.
   for (let i = 0; i < services.length; i++) {
     for (let j = i + 1; j < services.length; j++) {
       const { port1, port2 } = new MessageChannel();
@@ -160,7 +115,6 @@ function startPool(): PostgresPoolEndpoints {
       Atomics.notify(signal, 1);
       failedServices.add(index);
     });
-    // A synchronous caller can expire the service while MAIN cannot receive events.
     void Promise.resolve(Atomics.waitAsync(signal, 1, 0).value).then(async () => {
       if (!exited) {
         await worker.terminate();
@@ -171,8 +125,6 @@ function startPool(): PostgresPoolEndpoints {
   state.refresh = () => {
     for (const index of failedServices) {
       failedServices.delete(index);
-      // Only failed clients retire. Replacement hosts inherit the new setup endpoint;
-      // checked-out connections are never moved or replayed.
       const replacement: PoolService = {
         channel: new MessageChannel(),
         signal: new SharedArrayBuffer(8),
@@ -212,7 +164,6 @@ export function getPostgresPool(): PostgresPoolEndpoints {
   return state.endpoints ?? startPool();
 }
 
-/** A child inherits setup endpoints, never a forwarding hop for SQL requests. */
 export function createPostgresPoolEndpoints(
   selection: DatabaseEngineSelection | undefined = getDatabaseEngineSelection(),
 ): PostgresPoolEndpoints | undefined {
@@ -259,18 +210,4 @@ export async function preparePostgresPoolForUpdate(nextStep: string): Promise<vo
       workers.forEach((worker) => worker.unref());
     }
   }
-}
-
-/** Executable cleanup calls this after SQL hosts and native backend-close settlement. */
-export async function closePostgresPool(): Promise<void> {
-  const workers = state.workers;
-  state.workers = undefined;
-  for (const { port } of state.endpoints?.services ?? []) {
-    port.close();
-  }
-  state.endpoints = undefined;
-  state.ready = [];
-  state.refresh = undefined;
-  state.failure = undefined;
-  await Promise.all(workers?.map((worker) => worker.terminate()) ?? []);
 }

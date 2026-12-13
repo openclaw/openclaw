@@ -27,7 +27,6 @@ const currentBundledPath = bundledDistPluginRootAt(path.resolve("node_modules/op
 
 describe("bundled plugin load path repair", () => {
   beforeEach(() => {
-    // Layout cases use inspected metadata rather than filesystem discovery.
     vi.spyOn(discovery, "discoverConfiguredPluginLoadPaths").mockReturnValue({
       candidates: [],
       diagnostics: [],
@@ -76,14 +75,7 @@ describe("bundled plugin load path repair", () => {
 
   it("formats a doctor hint for legacy bundled plugin paths", () => {
     const warnings = collectBundledPluginLoadPathWarnings({
-      hits: [
-        {
-          pluginId: "feishu",
-          fromPath: legacyPath,
-          toPath: bundledPath,
-          pathLabel: "plugins.load.paths",
-        },
-      ],
+      hits: scanBundledPluginLoadPathMigrations(createPluginLoadPathConfig([legacyPath])),
       doctorFixCommand: "openclaw doctor --fix",
     });
 

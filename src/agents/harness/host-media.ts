@@ -1,11 +1,11 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
+import { resolveAttemptFsWorkspaceOnly } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { bindHarnessReplyMedia } from "./reply-media.js";
 
-/** Bind media capabilities to the same captured attempt policy and host lifetime. */
 export function bindHarnessMedia(params: {
   attempt: Partial<EmbeddedRunAttemptParams>;
   config?: OpenClawConfig;
@@ -39,7 +39,6 @@ export function bindHarnessMedia(params: {
     attempt.promptMode !== "none" &&
     (!attempt.permissionMode || attempt.permissionMode === "full") &&
     !resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId: attempt.agentId });
-  // Selection supplies its already-resolved policy before handing the capability to the plugin.
   let inputReadAllowed = false;
   const prepareInputAttachments: AgentHarnessHostCapabilities["prepareInputAttachments"] =
     inputWorkspaceDir && inputTimeoutMs !== undefined
@@ -79,8 +78,17 @@ export function bindHarnessMedia(params: {
       agentWorkspaceDir: attempt.workspaceDir,
       modelInput: attempt.model.input,
       agentId: attempt.agentId,
+      sessionKey: attempt.sessionKey,
+      sessionId: attempt.sessionId,
       channelId: attempt.messageChannel ?? attempt.messageProvider,
       accountId: attempt.agentAccountId,
+      workspaceOnly: resolveAttemptFsWorkspaceOnly({
+        config,
+        sessionAgentId: attempt.agentId,
+        requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+        admittedRunContext: attempt.admittedRunContext,
+      }),
+      permissionMode: attempt.permissionMode,
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
         ? {
             sandbox: {
@@ -102,15 +110,22 @@ export function bindHarnessMedia(params: {
         ...request,
         ...contextMedia,
         assertCurrent,
+        signal: attemptSignal,
       });
       assertCurrent();
       return result;
     };
   }
   const prepareReplyMedia = bindHarnessReplyMedia(params);
+  const fitCurrentInput: AgentHarnessHostCapabilities["fitCurrentInput"] = async (request) => {
+    assertActive();
+    const { fitOversizedCurrentInput } = await import("./current-input-budget.js");
+    return await fitOversizedCurrentInput(request);
+  };
   return {
     capabilities: {
       resolveInputAttachmentMedia,
+      fitCurrentInput,
       ...(prepareContextMedia ? { prepareContextMedia } : {}),
       ...(prepareInputAttachments ? { prepareInputAttachments } : {}),
       ...(prepareReplyMedia ? { prepareReplyMedia } : {}),

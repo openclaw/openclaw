@@ -25,7 +25,7 @@ import {
 
 const statusSummaryMocks = vi.hoisted(() => ({
   readProactiveJobs:
-    vi.fn<typeof import("../cron/proactive-job-receipt.js").readDefaultProactiveJobsAsync>(),
+    vi.fn<typeof import("../cron/proactive-job-receipt.js").readDefaultProactiveJobsByKeyAsync>(),
   hasConfiguredChannelsForReadOnlyScopeAsync: vi.fn<
     typeof import("../plugins/channel-plugin-ids.js").hasConfiguredChannelsForReadOnlyScopeAsync
   >(async () => true),
@@ -48,6 +48,7 @@ const statusSummaryMocks = vi.hoisted(() => ({
 // mock-isolation: Project fixed receipt-owned jobs without opening shared-state storage in the aggregation fixture.
 vi.mock("../cron/proactive-job-receipt.js", () => ({
   readDefaultProactiveJobsAsync: statusSummaryMocks.readProactiveJobs,
+  readDefaultProactiveJobsByKeyAsync: statusSummaryMocks.readProactiveJobs,
 }));
 
 // mock-isolation: Keep plugin discovery outside this status aggregation fixture.
@@ -92,28 +93,12 @@ vi.mock("../status/summary.runtime.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../agents/defaults.js", () => ({
-  DEFAULT_CONTEXT_TOKENS: 200_000,
-  DEFAULT_MODEL: "gpt-5.5",
-  DEFAULT_PROVIDER: "openai",
-}));
-
+// mock-isolation: Keep manifest discovery offline and exercise the provider fallback with fixture data.
 vi.mock("../agents/embedded-agent-runner/model.static-catalog.js", () => ({
-  createBundledStaticCatalogModelResolver: vi.fn(() =>
-    vi.fn(({ provider, modelId }) =>
-      provider === "openai" && modelId === "gpt-5.5"
-        ? { contextWindow: 1_000_000, contextTokens: 272_000 }
-        : undefined,
-    ),
-  ),
+  createBundledStaticCatalogModelResolver: () => () => undefined,
   createBundledProviderStaticCatalogContextResolver: vi.fn(
     () => statusSummaryMocks.resolveProviderStaticModel,
   ),
-}));
-
-vi.mock("../config/io.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/io.js")>()),
-  loadConfig: vi.fn(() => ({})),
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -185,27 +170,6 @@ vi.mock("../infra/channel-summary.js", () => ({
 vi.mock("../infra/system-events.js", () => ({
   peekSystemEvents: vi.fn(() => []),
 }));
-
-vi.mock("../routing/session-key.js", async () => {
-  const actual = await vi.importActual<typeof import("../routing/session-key.js")>(
-    "../routing/session-key.js",
-  );
-  return {
-    ...actual,
-    LEGACY_IMPLICIT_AGENT_ID: "main",
-    normalizeAgentId: vi.fn((value: string) => value),
-    normalizeMainKey: vi.fn((value?: string) => value ?? "main"),
-    parseAgentSessionKey: vi.fn(actual.parseAgentSessionKey),
-  };
-});
-
-vi.mock("../version.js", async () => {
-  const actual = await vi.importActual<typeof import("../version.js")>("../version.js");
-  return {
-    ...actual,
-    resolveRuntimeServiceVersion: vi.fn(() => "2026.3.8"),
-  };
-});
 
 vi.mock("../status/link-channel.js", () => ({
   resolveLinkChannelContext: vi.fn(async () => undefined),
@@ -310,6 +274,20 @@ describe("getStatusSummary", () => {
   });
   registerStatusSummaryWalCases((options) => getStatusSummary(options));
 
+  it("prepares session snapshots while channel summary is pending", async () => {
+    const channel = Promise.withResolvers<string[]>();
+    statusSummaryMocks.buildChannelSummary.mockReturnValueOnce(channel.promise);
+    const reading = getStatusSummary();
+    try {
+      await vi.waitFor(() => expect(statusSummaryMocks.buildChannelSummary).toHaveBeenCalled());
+      await vi.waitFor(() => expect(statusSummaryMocks.listSessionEntriesCore).toHaveBeenCalled());
+    } finally {
+      channel.resolve(["ok"]);
+      await reading;
+    }
+    expect((await reading).channelSummary).toEqual(["ok"]);
+  });
+
   it("summarizes every configured agent's global pending events without an ambient owner", async () => {
     const config = setExplicitAgents("global", "inbox");
     vi.mocked(peekSystemEvents).mockImplementation((key) => [`pending: ${key}`]);
@@ -364,7 +342,6 @@ describe("getStatusSummary", () => {
         }),
       ),
     );
-    // Distinct physical stores keep each agent's literal global row separate.
     vi.mocked(resolveSessionStorePathCore).mockImplementation(
       (_store, options) => `/tmp/${options?.agentId}/sessions.json`,
     );

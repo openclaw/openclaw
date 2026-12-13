@@ -183,6 +183,7 @@ describe
           appendSessionManagerActor({
             actor,
             toolResult: false,
+            message: input.kind === "message" ? { role: "user" } : null,
             assertCurrent() {},
             append: input,
           });
@@ -263,7 +264,6 @@ describe
         });
         const afterRefusal = await first.actor.read(authority);
         expect(afterRefusal.entry?.updatedAt).toBe(543);
-        // Both engines invalidate attempted-write witnesses, even when the data rolls back.
         expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
         expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
 

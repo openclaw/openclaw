@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import type {
-  AgentMessage,
-  ContextEngineProjection,
+import {
+  isTranscriptOnlyOpenClawAssistantMessage,
+  type AgentMessage,
+  type ContextEngineProjection,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
@@ -89,6 +90,7 @@ export async function prepareCodexContextEngineHistory(params: {
   const { assembled, projectionParams, startupBinding, assertCurrent } = params;
   const prepareSeed = params.runtimeParams.hostCapabilities.prepareBoundedSeed;
   const includeMessage = (message: AgentMessage) =>
+    !isTranscriptOnlyOpenClawAssistantMessage(message) &&
     (message.role !== "custom" || isCodexDurableCustomMessage(message)) &&
     !(
       message.role === "user" &&
@@ -142,7 +144,6 @@ export async function prepareCodexContextEngineHistory(params: {
     ? undefined
     : prepareSeed
       ? async (assertSeedCurrent: () => void) => {
-          // Retain the host's message identities and their prepared media snapshots.
           const seed = (
             await prepareSeed({
               assertCurrent: assertSeedCurrent,
@@ -180,7 +181,6 @@ export async function prepareCodexContextEngineHistory(params: {
   };
 }
 
-/** Append only an acknowledged prefix's suffix; fresh threads use the complete selection. */
 export async function injectCodexHistoryDelta(
   params: CodexStartOrResumeThreadParams,
   options: {
@@ -208,7 +208,6 @@ export async function injectCodexHistoryDelta(
     );
   }
   try {
-    // A crash after append but before acknowledgement must rotate, never replay this suffix.
     const pendingContextEngine = contextEngineBinding?.projection
       ? {
           ...contextEngineBinding,
@@ -258,7 +257,6 @@ export async function injectCodexHistoryDelta(
     }
     thread.contextEngine = acknowledged;
   } catch (error) {
-    // Preserve the native transcript but retire uncertain delivery from future reuse.
     await params.bindingStore.mutate(
       bindingIdentity,
       { kind: "clear", threadId: thread.threadId, clientId: thread.clientId },
@@ -285,7 +283,6 @@ export async function injectCodexHistoryDelta(
   assert();
 }
 
-/** A provisional thread must acknowledge its full selection before the binding can commit. */
 export async function seedCodexHistory(
   params: CodexStartOrResumeThreadParams,
   options: {

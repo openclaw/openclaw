@@ -1,8 +1,8 @@
 import { expect, test, vi } from "vitest";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { makeConfiguredModel as configuredModel } from "../../agents/test-helpers/provider-model-fixture.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
-import { makeConfiguredModel as configuredModel } from "./model-selection.inputs.test-support.js";
 import { createModelSelectionState } from "./model-selection.js";
 
 vi.mock("../../agents/auth-profiles.runtime.js", async (importOriginal) => ({
@@ -19,12 +19,6 @@ const configuredModelIds = [
   "google/gemma-4-31B-turbo-TEE",
 ];
 
-/**
- * `agents.defaults.models` is an exact allowlist and `defaultModel` is the model
- * id of the resolved provider/model pair, so ids that contain a slash (normal for
- * Chutes/OpenRouter-style providers) must survive resolution as the configured
- * default instead of being replaced by the allowlist's first entry.
- */
 test.each([
   ["zai-org/GLM-5.2-TEE", "chutes/zai-org/GLM-5.2-TEE"],
   ["google/gemma-4-31B-turbo-TEE", "chutes/google/gemma-4-31B-turbo-TEE"],

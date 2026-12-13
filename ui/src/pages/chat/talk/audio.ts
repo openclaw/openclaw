@@ -60,16 +60,15 @@ export class RealtimeTalkPcmInputPump {
     media: MediaStream,
     context: AudioContext,
     onSamples: (samples: Float32Array) => void,
+    bufferSize = 4096,
   ): void {
     this.stop();
     this.source = context.createMediaStreamSource(media);
-    this.processor = context.createScriptProcessor(4096, 1, 1);
+    this.processor = context.createScriptProcessor(bufferSize, 1, 1);
     this.sink = context.createGain();
     this.sink.gain.value = 0;
     this.processor.onaudioprocess = (event) => onSamples(event.inputBuffer.getChannelData(0));
     this.source.connect(this.processor);
-    // Keep the processor in the rendered graph without turning capture into a
-    // local microphone monitor that can feed speakers back into barge-in.
     this.processor.connect(this.sink);
     this.sink.connect(context.destination);
   }
@@ -92,6 +91,7 @@ export class RealtimeTalkMediaStreamMeter {
   private source: MediaStreamAudioSourceNode | null = null;
   private analyser: AnalyserNode | null = null;
   private timer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private releaseVisibility: (() => void) | undefined;
   private ownsContext = false;
   private level = 0;
   private noiseFloor = 0.01;
@@ -113,18 +113,25 @@ export class RealtimeTalkMediaStreamMeter {
       analyser.fftSize = this.samples.length;
       analyser.smoothingTimeConstant = 0;
       source.connect(analyser);
-      this.timer = globalThis.setInterval(() => this.publishCurrentLevel(), 100);
-      // The initial level callback can synchronously stop its owning transport.
-      // Own the interval first so that reentrant cleanup cannot leave it behind.
-      this.publishCurrentLevel();
+      this.releaseVisibility = listen(document, "visibilitychange", () => {
+        const meterContext = this.context;
+        if (this.ownsContext && meterContext) {
+          void (document.hidden ? meterContext.suspend() : meterContext.resume()).catch(() => {});
+        }
+        this.updateSampling();
+      });
+      if (document.hidden && this.ownsContext) {
+        void context.suspend().catch(() => {});
+      }
+      this.updateSampling();
     } catch {
-      // Metering is feedback only; capture must still work if Web Audio analysis
-      // is unavailable in an otherwise functional WebRTC browser.
       this.stop();
     }
   }
 
   stop(notify = true): void {
+    this.releaseVisibility?.();
+    this.releaseVisibility = undefined;
     if (this.timer !== null) {
       globalThis.clearInterval(this.timer);
       this.timer = null;
@@ -146,11 +153,22 @@ export class RealtimeTalkMediaStreamMeter {
     }
   }
 
+  private updateSampling(): void {
+    if (this.timer !== null) {
+      globalThis.clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (!this.analyser || document.hidden) {
+      return;
+    }
+    this.timer = globalThis.setInterval(() => this.publishCurrentLevel(), 100);
+    this.publishCurrentLevel();
+  }
+
   private publishCurrentLevel(): void {
     if (!this.analyser) {
       return;
     }
-    this.samples.fill(0);
     this.analyser.getFloatTimeDomainData(this.samples);
     const frame = measureRealtimeTalkAudioFrame(this.samples);
     const signal = 0.65 * frame.rms + 0.35 * frame.peak;
@@ -183,7 +201,6 @@ const REALTIME_TALK_PCM_OUTPUT_MAX_SOURCES = 4_096;
 
 type RealtimeTalkPcmOutputQueuePlayResult = "queued" | "ignored" | "overflow";
 
-// Owns Web Audio sources and their completion callbacks; stop retires sources before ending them.
 export class RealtimeTalkPcmOutputQueue {
   private context: AudioContext | null = null;
   private sampleRateHz = 0;
@@ -239,8 +256,6 @@ export class RealtimeTalkPcmOutputQueue {
         samples[i] = view.getInt16(i * 2, true) / 0x8000;
       }
     } catch {
-      // Malformed base64 in a relayed frame must not throw back into the
-      // realtime event path; drop it like any other ignorable frame.
       return "ignored";
     }
     if (samples.length === 0) {
@@ -268,8 +283,6 @@ export class RealtimeTalkPcmOutputQueue {
   }
 
   stop(): void {
-    // Release ownership first so synchronous or late `ended` events from stopped
-    // sources cannot affect audio queued by a replacement playback turn.
     const sources = [...this.sources];
     this.sourceListeners?.abort();
     this.sourceListeners = null;

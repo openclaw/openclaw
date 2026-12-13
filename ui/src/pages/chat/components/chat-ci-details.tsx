@@ -71,16 +71,18 @@ function CheckStatus(props: { state: CheckState }) {
       aria-label={label()}
       title={label()}
     >
-      <Show
-        when={props.state !== "skipped"}
-        fallback={
-          <StrokeIcon aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <path d="M8 12h8" />
-          </StrokeIcon>
-        }
-      >
-        <Icon name={CHECK_PRESENTATION[props.state][1]} />
+      <Show when={props.state !== "running"} fallback={<span class="btn__spinner" />}>
+        <Show
+          when={props.state !== "skipped"}
+          fallback={
+            <StrokeIcon aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M8 12h8" />
+            </StrokeIcon>
+          }
+        >
+          <Icon name={CHECK_PRESENTATION[props.state][1]} />
+        </Show>
       </Show>
     </span>
   );
@@ -94,7 +96,6 @@ function duration(item: { startedAt?: string; completedAt?: string }, running: b
     : "";
 }
 
-/** Presentation-only details: the Gateway owns GitHub discovery, joins, and caching. */
 type DetailsState = {
   retryAt: number;
   expandedJobs: Record<number, boolean>;
@@ -102,7 +103,6 @@ type DetailsState = {
 const inputHandlers = new WeakMap<HTMLElement, (key: keyof ChatCiDetailsProps) => void>();
 
 type ChatCiDetailsProps = ChatCiDisclosureProps & {
-  /** Opt summaries into the containing Menu's native control navigation. */
   menuControls?: boolean;
   controls?: MenuControls;
 };
@@ -116,8 +116,6 @@ declare global {
 }
 
 function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElement) {
-  const retryRef = props.controls?.ref();
-  const skippedRef = props.controls?.ref();
   const [state, setState] = createStore<DetailsState>({
     retryAt: 0,
     expandedJobs: {},
@@ -153,7 +151,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
     const gateway = host.gateway;
     connection.transition(gateway?.snapshot ?? { client: null, phase: "stopped" });
     reset();
-    // Revoke in-flight request scopes on every connection edge, before later acknowledgments.
     stopGateway = gateway
       ? subscribeCiGatewayUpdates(gateway, "details", (snapshot) => {
           if (connection.transition(snapshot)) {
@@ -176,7 +173,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
     if (target === next) {
       return false;
     }
-    // Head changes refresh the same open monitor; session changes dismiss it.
     if (sessionKey && sessionKey !== host.sessionKey) {
       disclosure.close();
     }
@@ -257,7 +253,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
       disclosure.visible() && requestController === controller && connection.isCurrent(scope);
     const pending = request();
     void setReceipt(pending);
-    // The read boundary observes failures even if this disclosure closes first.
     void pending.catch(() => {});
 
     async function request(): Promise<ControlUiSessionPullRequestCheckDetails | undefined> {
@@ -294,13 +289,11 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
         if (retryAt > Date.now()) {
           scheduleRetryAvailability(retryAt);
         } else if (result.status === "ready") {
-          // Completed jobs can be rerun on the same head without changing the summary counts.
           refreshTimer = setTimeout(load, REFRESH_MS);
         }
         return result;
       } catch (error) {
         if (current()) {
-          // Only explicit stale responses authorize retaining previous details.
           accepted = undefined;
           throw new Error(formatUiError(error, t("chat.pullRequests.checksUnavailable")), {
             cause: error,
@@ -341,8 +334,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
     result()?.status === "unavailable" ||
     result()?.error;
   const job = (check: () => ControlUiSessionPullRequestCheck) => {
-    const summaryRef = props.controls?.ref();
-    const linkRef = props.controls?.ref();
     const jobState = (): CheckState =>
       check().state === "running" && check().status !== "in_progress" ? "queued" : check().state;
     const url = () =>
@@ -366,18 +357,22 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
           });
         }}
       >
-        <summary
-          ref={(element) => summaryRef?.(element)}
-          class="chat-ci__job-summary"
-          data-form-control={props.menuControls ? "" : undefined}
-        >
-          <CheckStatus state={jobState()} />
-          <span class="chat-ci__name">{check().name}</span>
-          <span class="chat-ci__duration">{duration(check(), jobState() === "running")}</span>
-          <span class="chat-ci__chevron" aria-hidden="true">
-            <Icon name="chevronDown" />
-          </span>
-        </summary>
+        <Show when={{ ref: props.controls?.ref() }} keyed>
+          {(binding) => (
+            <summary
+              ref={binding.ref}
+              class="chat-ci__job-summary"
+              data-form-control={props.menuControls ? "" : undefined}
+            >
+              <CheckStatus state={jobState()} />
+              <span class="chat-ci__name">{check().name}</span>
+              <span class="chat-ci__duration">{duration(check(), jobState() === "running")}</span>
+              <span class="chat-ci__chevron" aria-hidden="true">
+                <Icon name="chevronDown" />
+              </span>
+            </summary>
+          )}
+        </Show>
         <div class="chat-ci__job-detail">
           <Show
             when={check().steps?.length}
@@ -410,20 +405,24 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
           </Show>
           <Show when={url()}>
             {(href) => (
-              <a
-                ref={(element) => linkRef?.(element)}
-                class="chat-ci__job-link"
-                href={href()}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t(
-                  check().source === "actions"
-                    ? "chat.pullRequests.openJob"
-                    : "chat.pullRequests.openCheck",
+              <Show when={{ ref: props.controls?.ref() }} keyed>
+                {(binding) => (
+                  <a
+                    ref={binding.ref}
+                    class="chat-ci__job-link"
+                    href={href()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {t(
+                      check().source === "actions"
+                        ? "chat.pullRequests.openJob"
+                        : "chat.pullRequests.openCheck",
+                    )}
+                    <Icon name="externalLink" />
+                  </a>
                 )}
-                <Icon name="externalLink" />
-              </a>
+              </Show>
             )}
           </Show>
         </div>
@@ -451,15 +450,19 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
             })
           : undefined}
       </span>
-      <button
-        ref={(element) => retryRef?.(element)}
-        class="chat-ci__retry"
-        type="button"
-        disabled={loading() || retryWait() > 0}
-        onClick={() => retry()}
-      >
-        {t("common.retry")}
-      </button>
+      <Show when={{ ref: props.controls?.ref() }} keyed>
+        {(binding) => (
+          <button
+            ref={binding.ref}
+            class="chat-ci__retry"
+            type="button"
+            disabled={loading() || retryWait() > 0}
+            onClick={() => retry()}
+          >
+            {t("common.retry")}
+          </button>
+        )}
+      </Show>
     </div>
   );
   const loadingNotice = () => (
@@ -503,18 +506,24 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
           </For>
           <Show when={skipped().length}>
             <details class="chat-ci__skipped">
-              <summary
-                ref={(element) => skippedRef?.(element)}
-                data-form-control={props.menuControls ? "" : undefined}
-              >
-                <CheckStatus state="skipped" />
-                <span>
-                  {t("chat.pullRequests.checksSkippedCount", { count: String(skipped().length) })}
-                </span>
-                <span class="chat-ci__chevron" aria-hidden="true">
-                  <Icon name="chevronDown" />
-                </span>
-              </summary>
+              <Show when={{ ref: props.controls?.ref() }} keyed>
+                {(binding) => (
+                  <summary
+                    ref={binding.ref}
+                    data-form-control={props.menuControls ? "" : undefined}
+                  >
+                    <CheckStatus state="skipped" />
+                    <span>
+                      {t("chat.pullRequests.checksSkippedCount", {
+                        count: String(skipped().length),
+                      })}
+                    </span>
+                    <span class="chat-ci__chevron" aria-hidden="true">
+                      <Icon name="chevronDown" />
+                    </span>
+                  </summary>
+                )}
+              </Show>
               <For each={skipped()} keyed={(check) => check.id}>
                 {job}
               </For>
@@ -536,15 +545,19 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
   );
 }
 
-defineSolidBridge<ChatCiDetailsProps>("openclaw-chat-ci-details", ChatCiDetailsContent, {
-  propertyChanged: (host, key) => inputHandlers.get(host)?.(key),
-  properties: {
-    gateway: { default: undefined, attribute: false },
-    pullRequest: { default: undefined, attribute: false },
-    sessionKey: { default: "", attribute: false },
-    presented: { default: true, type: Boolean },
-    inline: { default: false, attribute: false },
-    menuControls: { default: false, attribute: false },
-    controls: { default: undefined, attribute: false },
+export const ChatCiDetails = defineSolidBridge<ChatCiDetailsProps>(
+  "openclaw-chat-ci-details",
+  ChatCiDetailsContent,
+  {
+    propertyChanged: (host, key) => inputHandlers.get(host)?.(key),
+    properties: {
+      gateway: { default: undefined, attribute: false },
+      pullRequest: { default: undefined, attribute: false },
+      sessionKey: { default: "", attribute: false },
+      presented: { default: true, type: Boolean },
+      inline: { default: false, attribute: false },
+      menuControls: { default: false, attribute: false },
+      controls: { default: undefined, attribute: false },
+    },
   },
-});
+);

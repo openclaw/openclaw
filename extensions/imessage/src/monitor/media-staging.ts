@@ -10,11 +10,6 @@ import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plug
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import type { IMessageAttachment } from "./types.js";
 
-type StagedIMessageAttachments = {
-  attachments: ChannelInboundMediaInput[];
-  unavailableCount: number;
-};
-
 function createTypeOnlyIMessageAttachment(
   attachment: IMessageAttachment,
 ): ChannelInboundMediaInput {
@@ -59,7 +54,6 @@ async function readAttachmentBuffer(params: {
       throw new Error("attachment path resolves outside allowed roots");
     }
   }
-  // The inode can grow after the pinned open; keep the allocation bounded as well as the stat.
   const buffer = await readFileHandleBounded(opened.handle, params.maxBytes).catch(
     (error: unknown) => {
       if (error instanceof FsSafeError && error.code === "too-large") {
@@ -108,7 +102,7 @@ export async function stageIMessageAttachments(
     maxBytes: number;
     allowedRoots?: readonly string[];
   },
-): Promise<StagedIMessageAttachments> {
+) {
   const staged: ChannelInboundMediaInput[] = [];
   let unavailableCount = 0;
 

@@ -293,7 +293,6 @@ describe("SQLite transcript history events", () => {
   });
 
   it("excludes pre-reset custom metadata while retaining the reset prefix and later markers", async () => {
-    // Valid transcript JSON can exceed SQLite's 1,000-level JSON nesting limit.
     const details: unknown = JSON.parse(`${"[".repeat(1_001)}0${"]".repeat(1_001)}`);
     const oldNotice = {
       type: "custom_message",
@@ -391,7 +390,6 @@ describe("SQLite transcript history events", () => {
           customType: "boundary-notice",
           content: "boundary",
           display: true,
-          // SQLite rejects valid JSON beyond its nesting limit.
           details: JSON.parse("[".repeat(1001) + "0" + "]".repeat(1001)),
         },
       ],

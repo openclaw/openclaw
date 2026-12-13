@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { createRetainedOperation, type RetainedOperation } from "./retained-operation.js";
+import {
+  createRetainedOperation,
+  flatMapRetainedOperation,
+  type RetainedOperation,
+} from "./retained-operation.js";
 import type { WorkerLifecycle } from "./worker-lifecycle.js";
 import {
   serviceNativeWorkerPass,
@@ -16,9 +20,11 @@ import type { Slot, WorkerTaskPoolOptions } from "./worker-task-pool.types.js";
 
 const WORKER_WARM_WINDOW_MS = 5 * 60_000;
 
-/** Repeated idle notifications preserve the deadline; only admitted work clears it. */
+export function isWorkerIdleForPressure(idleSince: number | undefined, critical = false): boolean {
+  return idleSince !== undefined && (critical || performance.now() - idleSince >= 1_000);
+}
+
 export function createWorkerIdleTimers(runInContext: <T>(operation: () => T) => T) {
-  // Replies may arrive under another clock; retain the execution owner's clock.
   const schedule = setTimeout;
   const cancel = clearTimeout;
   return {
@@ -44,6 +50,7 @@ export function createWorkerIdleTimers(runInContext: <T>(operation: () => T) => 
 export function createWorkerTaskPoolRetirement<Input, Output>({
   slots,
   options,
+  retainOneIdleWorker,
   runInContext,
   dispatch,
   onRotationComplete,
@@ -53,30 +60,57 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
 }: {
   slots: Set<Slot<Input, Output>>;
   options: WorkerTaskPoolOptions<Output>;
+  retainOneIdleWorker?: true;
   runInContext: <T>(operation: () => T) => T;
   dispatch: () => void;
   onRotationComplete: () => void;
   serviceDeadlines: () => void;
   markWorkerRetirement: WorkerTaskHost["workerRetiring"];
-  serviceHost: Pick<WorkerTaskHost, "serviceNativeWorkers" | "flushWorkerDiagnostics">;
+  serviceHost: Pick<
+    WorkerTaskHost,
+    "serviceNativeWorkers" | "flushWorkerDiagnostics" | "workerStopped"
+  >;
 }) {
   const artifactCleanups = new Map<Promise<void>, RetainedOperation<void>>();
   let lastIdleRetirementAt = -Infinity;
   let warmSlot: Slot<Input, Output> | undefined;
+  let lastBurstRetirementAt = -Infinity;
+  let warmBurstSlot: Slot<Input, Output> | undefined;
   let rotation: RetainedOperation<void> | undefined;
   let rotationFailed = false;
   const idleTimers = createWorkerIdleTimers(runInContext);
   const now = performance.now.bind(performance);
-  const clearIdle = idleTimers.clear;
-  const isBurstSlot = (slot: Slot<Input, Output>) => {
-    if (options.burstIdleTimeoutMs !== undefined) {
-      for (const available of slots) {
-        if (!available.retiring && !available.retirementFailed) {
-          return available !== slot;
-        }
+  const idleSlots = retainOneIdleWorker ? new Set<Slot<Input, Output>>() : undefined;
+  let shared: Slot<Input, Output> | undefined;
+  function newestIdle() {
+    if (!idleSlots) {
+      return undefined;
+    }
+    let newest: Slot<Input, Output> | undefined;
+    for (const slot of idleSlots) {
+      newest = slot;
+    }
+    return newest;
+  }
+  function clearIdle(slot: Slot<Input, Output>): void {
+    slot.idleSince = undefined;
+    idleSlots?.delete(slot);
+    idleTimers.clear(slot);
+  }
+  function primarySlot() {
+    if (shared) {
+      return shared;
+    }
+    for (const slot of slots) {
+      if (!slot.retiring && !slot.retirementFailed) {
+        return slot;
       }
     }
-    return false;
+    return undefined;
+  }
+  const isBurstSlot = (slot: Slot<Input, Output>) => {
+    const primary = options.burstIdleTimeoutMs === undefined ? undefined : primarySlot();
+    return primary !== undefined && primary !== slot;
   };
 
   function startRotate(): RetainedOperation<void> {
@@ -136,6 +170,8 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
           if (cleaned.status === "rejected") {
             throw cleaned.error;
           }
+          lastIdleRetirementAt = -Infinity;
+          lastBurstRetirementAt = -Infinity;
           rotation = undefined;
           onRotationComplete();
           completion.resolve();
@@ -159,13 +195,21 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     slot: Slot<Input, Output>,
     reason: WorkerRetirementReason = "closed",
   ): RetainedOperation<void> {
-    if (reason === "idle_timeout" && !isBurstSlot(slot)) {
-      lastIdleRetirementAt = now();
-    } else if (reason === "rotation") {
-      lastIdleRetirementAt = -Infinity;
+    if (reason === "idle_timeout") {
+      if (isBurstSlot(slot)) {
+        lastBurstRetirementAt = now();
+      } else {
+        lastIdleRetirementAt = now();
+      }
     }
     if (warmSlot === slot) {
       warmSlot = undefined;
+    }
+    if (warmBurstSlot === slot) {
+      warmBurstSlot = undefined;
+    }
+    if (shared === slot) {
+      shared = undefined;
     }
     if (slot.worker) {
       markWorkerRetirement(slot.worker, reason);
@@ -216,7 +260,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
                 return;
               }
             } catch {
-              // Telemetry cannot prevent native termination or turn it into a failed retirement.
               diagnosticFlush = null;
             }
             if (slot.native) {
@@ -224,10 +267,22 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
             } else {
               const stopped = createRetainedOperation<void>(() => {});
               nativeStop = stopped.operation;
-              // Direct SDK Workers retain their existing awaited native barrier.
               void Promise.resolve()
                 .then(() => slot.worker!.terminate())
                 .then(() => stopped.resolve(), stopped.reject);
+            }
+            if (serviceHost.workerStopped) {
+              const worker = slot.worker;
+              nativeStop = flatMapRetainedOperation(nativeStop, () => {
+                const settled = createRetainedOperation<void>(() => {});
+                const finishing = serviceHost.workerStopped?.(worker);
+                if (finishing) {
+                  void finishing.then(() => settled.resolve(), settled.reject);
+                } else {
+                  settled.resolve();
+                }
+                return settled.operation;
+              });
             }
             void nativeStop.result.then(advance, advance);
           }
@@ -248,12 +303,9 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
                 } catch (error) {
                   try {
                     process.emitWarning(`Worker task resource release failed: ${String(error)}`);
-                  } catch {
-                    // Warning sinks cannot replace the task's original outcome.
-                  }
+                  } catch {}
                 }
               })();
-              // Release execution capacity at exit; terminal close still joins disposable files.
               const settled = createRetainedOperation<void>(() => {});
               artifactCleanups.set(cleanup, settled.operation);
               void cleanup.then(() => {
@@ -273,10 +325,7 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
         } catch (error) {
           try {
             void Promise.resolve(options.onRetirementFailure?.(error)).catch(() => undefined);
-          } catch {
-            // Observer failures cannot replace native custody or its original failure.
-          }
-          // Keep native custody and queued input charges until a later close/rotation joins exit.
+          } catch {}
           slot.retirementFailed = true;
           slot.retiring = undefined;
           completion.reject(error);
@@ -285,7 +334,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
         }
       });
     slot.retiring = completion.operation;
-    // Constructor observers may retire before the returned Worker is installed.
     void Promise.resolve().then(advance);
     return completion.operation;
   }
@@ -318,7 +366,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     return joined.operation;
   }
 
-  /** Join failed native retirements without interrupting healthy tasks. */
   async function retryFailedRetirements(): Promise<void> {
     const outcomes = await Promise.allSettled(
       [...slots].filter((slot) => slot.retirementFailed).map((slot) => retire(slot)),
@@ -337,22 +384,44 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     }
   }
 
-  function idle(slot: Slot<Input, Output>, elapsedIdleMs = 0): void {
+  function idle(slot: Slot<Input, Output>): void {
     const burst = isBurstSlot(slot);
     const idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 60_000;
+    const scheduledAt = now();
+    const idleSince = (slot.idleSince ??= scheduledAt);
     if (idleMs <= 0) {
       return;
     }
-    // A promptly reused pool retains one isolate; excess slots keep their own timeout.
+    if (idleSlots && !idleSlots.has(slot)) {
+      const previous = newestIdle();
+      idleSlots.add(slot);
+      if (previous && !previous.idleTimer) {
+        void retire(previous, "idle_timeout").catch(() => undefined);
+      }
+    }
     if (!burst && !warmSlot && now() - lastIdleRetirementAt < WORKER_WARM_WINDOW_MS) {
       warmSlot = slot;
     }
-    const startedAt = burst ? now() : 0;
-    const timeoutMs = warmSlot === slot ? Math.max(idleMs, WORKER_WARM_WINDOW_MS) : idleMs;
-    idleTimers.arm(slot, Math.max(0, timeoutMs - elapsedIdleMs), () => {
-      // A cancellation can leave this formerly surplus worker as the first live slot.
+    if (
+      burst &&
+      (!warmBurstSlot || !isBurstSlot(warmBurstSlot)) &&
+      now() - lastBurstRetirementAt < WORKER_WARM_WINDOW_MS
+    ) {
+      warmBurstSlot = slot;
+    }
+    const timeoutMs = burst
+      ? warmBurstSlot === slot
+        ? idleMs * 3
+        : idleMs
+      : warmSlot === slot
+        ? Math.max(idleMs, WORKER_WARM_WINDOW_MS)
+        : idleMs;
+    idleTimers.arm(slot, Math.max(0, timeoutMs - (scheduledAt - idleSince)), () => {
+      if (newestIdle() === slot) {
+        return;
+      }
       if (burst && !isBurstSlot(slot)) {
-        idle(slot, now() - startedAt);
+        idle(slot);
         return;
       }
       void retire(slot, "idle_timeout").catch(() => undefined);
@@ -360,6 +429,30 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
   }
 
   return {
+    preferShared(this: void, slot: Slot<Input, Output>) {
+      if (
+        options.burstIdleTimeoutMs === undefined ||
+        idleSlots ||
+        slot.retiring ||
+        slot.retirementFailed
+      ) {
+        return;
+      }
+      const previous = primarySlot();
+      shared = slot;
+      if (previous && previous !== slot) {
+        if (warmSlot === previous) {
+          warmSlot = undefined;
+        }
+        if (previous.idleSince !== undefined) {
+          idleTimers.clear(previous);
+          idle(previous);
+        }
+      }
+    },
+    get preferredIdle() {
+      return newestIdle() ?? (shared?.task ? undefined : shared);
+    },
     get dispatchAllowed() {
       return rotation === undefined && !rotationFailed;
     },
@@ -375,13 +468,14 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     },
     clearIdle,
     idle,
-    retireIdle(resourceClosures: WeakMap<WorkerLifecycle, { pending: number }>) {
+    retireIdle(resourceClosures: WeakMap<WorkerLifecycle, { pending: number }>, critical = false) {
       for (const slot of slots) {
         if (
           !slot.task &&
           !slot.retiring &&
           !slot.retirementFailed &&
           slot.worker &&
+          isWorkerIdleForPressure(slot.idleSince, critical) &&
           !resourceClosures.get(slot.worker)?.pending
         ) {
           void retire(slot, "memory_pressure").catch(() => undefined);

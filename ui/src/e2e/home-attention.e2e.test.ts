@@ -52,7 +52,6 @@ const scrollTo = (scroller: Locator, fraction: number) =>
     el.scrollTop = (el.scrollHeight - el.clientHeight) * ratio;
   }, fraction);
 
-// Sample real mask pixels: correct observer attributes do not rule out a hard clip.
 async function expectClearEdge(scroller: Locator) {
   const page = scroller.page();
   await scroller.evaluate((element) => {
@@ -72,7 +71,6 @@ async function expectClearEdge(scroller: Locator) {
     const height = image.get_height();
     const pixels = image.get_raw_pixels();
     const sample = (y: number) => pixels[(y * width + Math.floor(width / 2)) * 4]!;
-    // Skip the rounded outer pixel, which can include the parent border.
     for (const edge of ["top", "bottom"]) {
       const ramp = Array.from({ length: 36 }, (_, y) =>
         sample(edge === "top" ? y + 1 : height - 2 - y),
@@ -111,7 +109,8 @@ suite.define(() => {
     try {
       const gateway = await installMockGateway(page, {
         assistantName: initialName,
-        historyMessages: [],
+        historyMessages: [{ role: "assistant", content: "Ready to help with the garden." }],
+        sessions: [{ key: mainSessionKey, kind: "group", updatedAt: 1 }],
         communityInvite: false,
         methodResponses: {
           "agent.identity.get": identity(initialName, initialAvatar),
@@ -119,8 +118,8 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "main"));
-      const heading = page.locator(".agent-chat__welcome-identity h2");
-      const avatar = page.locator(".agent-chat__welcome-avatar");
+      const heading = page.locator(".chat-group.assistant .chat-sender-name").first();
+      const avatar = page.locator(".chat-group.assistant .chat-avatar").first();
       const avatarText = avatar.locator(".identity-avatar__text");
       const composer = page.locator(".agent-chat__composer-combobox textarea");
       await expect.poll(() => heading.textContent()).toBe(initialName);
@@ -128,7 +127,7 @@ suite.define(() => {
       await expect.poll(() => composer.getAttribute("placeholder")).toContain(initialName);
       await composer.fill(draft);
       const sessionUrl = page.url();
-      expect(await page.locator(".chat-group").count()).toBe(0);
+      expect(await page.locator(".chat-group").count()).toBe(1);
 
       const refreshes = [];
       for (const [method, response] of [
@@ -157,7 +156,7 @@ suite.define(() => {
       };
       expect(await composer.inputValue()).toBe(draft);
       expect(page.url()).toBe(sessionUrl);
-      expect(await page.locator(".chat-group").count()).toBe(0);
+      expect(await page.locator(".chat-group").count()).toBe(1);
       expect((await gateway.getRequests("chat.send")).length).toBe(0);
 
       await page.getByRole("button", { name: "Send message" }).click();
@@ -168,7 +167,7 @@ suite.define(() => {
       await gateway.emitChatFinal({ runId, text: reply });
       await page.locator(".chat-group.assistant .chat-text", { hasText: reply }).waitFor();
       const sender = (
-        await page.locator(".chat-group.assistant .chat-sender-name").first().textContent()
+        await page.locator(".chat-group.assistant .chat-sender-name").last().textContent()
       )?.trim();
       expect(page.url()).toBe(sessionUrl);
       expect((await gateway.getRequests("chat.send")).length).toBe(1);
@@ -233,7 +232,6 @@ suite.define(() => {
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.waitFor();
         if (width > 768) {
-          // Expand the capped list so the compact header still leaves a real scroll range.
           await page.getByRole("button", { name: "Show more", exact: true }).click();
           await page.setViewportSize({ width, height: 500 });
           const sidebar = page.locator(".sidebar-shell__body");
@@ -329,7 +327,7 @@ suite.define(() => {
         await expectStyles(compact, {
           width: "20px",
           height: "20px",
-          "background-image": expect.stringContaining(`compact/${theme}/mp3.svg`),
+          "background-image": expect.stringContaining(`compact/${theme}/wav.svg`),
         });
         await expectStyles(documentCard, { display: "block", padding: "0px" });
         const danger = await unavailable.evaluate((card) => {

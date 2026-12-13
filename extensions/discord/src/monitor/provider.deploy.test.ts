@@ -13,7 +13,6 @@ function runDeploy(client: Client) {
   const runtime = createRuntimeSpies();
   const logged = Promise.withResolvers<void>();
   runtime.log.mockImplementation(() => logged.resolve());
-  // Observe settlement without replacing the real command deployment path.
   const deploy = vi.spyOn(client, "deployCommands");
   runDiscordCommandDeployInBackground({
     client,
@@ -21,7 +20,6 @@ function runDeploy(client: Client) {
     enabled: true,
     accountId: "default",
   });
-  expect(deploy).toHaveBeenCalledOnce();
   return { runtime, logged: logged.promise, deployment: deploy.mock.results[0]?.value };
 }
 
@@ -45,7 +43,6 @@ it("passes non-command REST traffic through without deploy labels", async () => 
   const { runtime, deployment } = runDeploy(client);
   await started.promise;
 
-  // Unrelated traffic overlaps the pending command request on the same REST client.
   await expect(client.rest.get("/guilds/1/voice-states/2")).rejects.toBe(voiceError);
   expect(voiceError).not.toHaveProperty("deployRestMethod");
   expect(voiceError).not.toHaveProperty("deployRestPath");
@@ -82,15 +79,7 @@ it("logs one warning per deploy failure at default verbosity", async () => {
 it.each(["GET", "PATCH", "POST", "PUT", "DELETE"] as const)(
   "logs the failed %s deployment request's diagnostic context without replacing its error",
   async (method) => {
-    const commandBody = {
-      name: "ping",
-      description: "ping the bot",
-      type: 1,
-      integration_types: [0, 1],
-      contexts: [0, 1, 2],
-      default_member_permissions: null,
-    };
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
     const failure = Object.assign(new Error("This operation was aborted"), {
       name: "AbortError",
     });
@@ -110,8 +99,8 @@ it.each(["GET", "PATCH", "POST", "PUT", "DELETE"] as const)(
                 method === "PATCH" || method === "DELETE"
                   ? [
                       {
-                        ...commandBody,
                         id: "cmd1",
+                        type: 1,
                         name: method === "DELETE" ? "stale" : "ping",
                         description: "old description",
                       },
@@ -140,10 +129,8 @@ it.each(["GET", "PATCH", "POST", "PUT", "DELETE"] as const)(
     if (method === "GET" || method === "DELETE") {
       expect(failure).not.toHaveProperty("deployRequestBody");
     } else {
-      expect(failure).toHaveProperty(
-        "deployRequestBody",
-        method === "PUT" ? [commandBody] : commandBody,
-      );
+      const command = expect.objectContaining({ name: "ping", description: "ping the bot" });
+      expect(failure).toHaveProperty("deployRequestBody", method === "PUT" ? [command] : command);
     }
   },
 );

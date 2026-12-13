@@ -38,7 +38,6 @@ beforeEach(() => {
     expect(init?.method ?? "GET").toBe("GET");
     const key = new Headers(init?.headers).get("Authorization")?.replace("Bearer sk-fixture-", "");
     if (url.hostname === "api.openai.com" && url.pathname === "/v1/models") {
-      // Identical base-model availability says nothing about these accounts' grants.
       return Response.json({ data: [{ id: "gpt-6.1-sol", object: "model" }] });
     }
     expect(url.origin + url.pathname).toBe("https://chatgpt.com/backend-api/codex/models");
@@ -54,9 +53,14 @@ beforeEach(() => {
       models: [
         {
           slug: "gpt-6.1-sol",
+          service_tiers: [{ id: "priority", name: "Fast" }],
           ...(cyber === undefined ? {} : { available_access_programs: { cyber } }),
         },
-        { slug: "gpt-unlisted-fixture", available_access_programs: { cyber: ["daybreak_red"] } },
+        {
+          slug: "gpt-unlisted-fixture",
+          service_tiers: [],
+          available_access_programs: { cyber: ["daybreak_red"] },
+        },
       ],
     });
   });
@@ -75,13 +79,22 @@ it("discovers explicit per-key programs independently of identical model availab
     ["standard", "daybreak_red"],
   ].entries()) {
     expect(results[index]?.providers.openai?.models.map(({ id }) => id)).toEqual(["gpt-6.1-sol"]);
-    expect(results[index]?.outcomes?.[0]?.modelAccessPrograms).toEqual([
+    expect(results[index]?.outcomes?.[0]?.modelAccessPrograms).toEqual(
+      ["openclaw", "codex"].map((runtimeId) => ({
+        modelId: "gpt-6.1-sol",
+        runtimeId,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        cyber,
+      })),
+    );
+    expect(results[index]?.outcomes?.[0]?.modelServiceTiers).toEqual([
       {
         modelId: "gpt-6.1-sol",
         runtimeId: "openclaw",
         api: "openai-responses",
         baseUrl: "https://api.openai.com/v1",
-        cyber,
+        serviceTiers: ["priority"],
       },
     ]);
   }

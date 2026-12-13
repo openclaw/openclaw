@@ -2,6 +2,7 @@ import { expect, onTestFinished, vi } from "vitest";
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { SessionOrigin } from "../config/sessions/types.js";
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
+import type { SqliteWorkerAdmissionFactory } from "../infra/sqlite-worker-operation-admission.js";
 import { normalizeLegacySessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { OpenClawStateWorkerOperations } from "../state/openclaw-state-worker-contract.js";
@@ -13,7 +14,6 @@ import type { RegisterSubagentRunParams } from "./subagents/registry/subagent-re
 import type * as RegistryState from "./subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagents/registry/subagent-registry.types.js";
 
-/** Worker commands use a closed discriminant; generic execute callers retain correlated inputs. */
 type WorkerCommand = SqliteWorkerCommand<OpenClawStateWorkerOperations>;
 export function isSubagentRegistryWriteCommand(
   command: Parameters<DomainScope["execute"]>[0],
@@ -52,7 +52,18 @@ export type MockSubagentRegistryRows = (
   runIds: readonly string[],
 ) => void | Promise<void>;
 
-/** Policy fixtures retain the real row owner and stub only the worker transport ACK. */
+export async function acknowledgeMockSubagentRegistryWrite(
+  createAdmission: SqliteWorkerAdmissionFactory | undefined,
+  writeId: string,
+): Promise<void> {
+  if (!createAdmission) {
+    throw new Error("Registry policy fixture requires a native receipt consumer");
+  }
+  const { admission } = createAdmission({ settled: Promise.resolve({ kind: "completed" }) });
+  Object.defineProperty(admission, "committed", { value: { facts: { writeId, notices: [] } } });
+  await admission.finish();
+}
+
 export async function configureMockSubagentRegistryPersistence(methods: {
   persistRegistryRows: MockSubagentRegistryRows;
 }) {
@@ -91,7 +102,7 @@ export async function configureMockSubagentRegistryPersistence(methods: {
           );
           await methods.persistRegistryRows(rows, [...rows.keys(), ...write.deleteRunIds]);
           options?.assertCurrent?.();
-          return { writeId: write.writeId, notices: [] };
+          await acknowledgeMockSubagentRegistryWrite(options?.createAdmission, write.writeId);
         }),
       });
     });
@@ -103,7 +114,6 @@ export function createSubagentStateMock(
   publishCommittedRows: typeof RegistryState.publishSubagentRunsAfterAtomicStore,
 ) {
   return {
-    // Policy fixtures supply retained rows in memory; worker custody uses the real state owner.
     getSubagentSessionListRunsSnapshotForRead: (runs: Map<string, SubagentRunRecord>) =>
       new Map([...runs].map(([id, entry]) => [id, projectSubagentRunForSessionList(entry)])),
     withSubagentRunReadSnapshot: (async (runs, select, consume) => {
@@ -145,10 +155,6 @@ export function createSessionEntry(overrides: SessionEntryFixture = {}): Interna
     updatedAt: 1,
     ...overrides,
   } as InternalSessionEntry);
-}
-
-export function createAssistantToolCallMessage(content: unknown[]) {
-  return { role: "assistant", content, stopReason: "toolUse" };
 }
 
 export type SubagentRunParamsOverrides = Pick<RegisterSubagentRunParams, "runId"> &
@@ -200,7 +206,7 @@ export function createSubagentRunRecord(overrides: SubagentRunRecordOverrides): 
 
 type TaskCompletionEvent = Extract<AgentInternalEvent, { type: "task_completion" }>;
 
-export function createTaskCompletionEvent(
+function createTaskCompletionEvent(
   overrides: Partial<TaskCompletionEvent> = {},
 ): TaskCompletionEvent {
   return {

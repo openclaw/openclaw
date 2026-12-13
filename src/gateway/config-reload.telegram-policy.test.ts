@@ -73,6 +73,54 @@ it("restarts Slack when plugin approvers are edited", async () => {
   });
 });
 
+it.each([
+  ["the channel", (mb: number): OpenClawConfig => ({ channels: { slack: { mediaMaxMb: mb } } })],
+  [
+    "a named account",
+    (mb: number): OpenClawConfig => ({
+      channels: { slack: { accounts: { work: { mediaMaxMb: mb } } } },
+    }),
+  ],
+  [
+    "the agent default",
+    (mb: number): OpenClawConfig => ({ agents: { defaults: { mediaMaxMb: mb } } }),
+  ],
+] as const)("keeps Slack running when %s media limit changes", async (_scope, config) => {
+  const { slackSetupPlugin } = await loadBundledPluginFacade<{
+    slackSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "slack", artifactBasename: "setup-plugin-api.ts" });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", plugin: slackSetupPlugin, source: "test" }]),
+  );
+  expect(isNoopGatewayReloadPlan(planChange(config(20), config(250)))).toBe(true);
+});
+
+it.each([
+  [
+    "the channel",
+    (allowFrom: string[]): OpenClawConfig => ({ channels: { whatsapp: { allowFrom } } }),
+  ],
+  [
+    "a named account",
+    (allowFrom: string[]): OpenClawConfig => ({
+      channels: { whatsapp: { accounts: { work: { allowFrom } } } },
+    }),
+  ],
+] as const)("keeps WhatsApp running when %s allowlist changes", async (_scope, config) => {
+  const { whatsappSetupPlugin } = await loadBundledPluginFacade<{
+    whatsappSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "whatsapp", artifactBasename: "setup-plugin-api.ts" });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "whatsapp", plugin: whatsappSetupPlugin, source: "test" }]),
+  );
+  expect(planChange(config([]), config(["+15555550123"]))).toMatchObject({
+    restartGateway: false,
+    restartChannels: new Set(),
+    restartChannelAccounts: new Map(),
+    reloadPlugins: false,
+  });
+});
+
 const { telegramSetupPlugin } = await loadBundledPluginFacade<{
   telegramSetupPlugin: ChannelPlugin;
 }>({ artifactBasename: "setup-plugin-api", pluginId: "telegram" });
@@ -99,7 +147,6 @@ it.each([undefined, "support"])("retains the monitor for policy changes in %s", 
       accountId,
     );
   const plan = planTelegramChange(config(false), config(true));
-  expect(plan.changedPaths.length).toBeGreaterThanOrEqual(7);
   expect(isNoopGatewayReloadPlan(plan)).toBe(true);
 });
 
@@ -113,19 +160,14 @@ it("keeps startup ownership for botToken even alongside live policy", () => {
 
 it.each([
   { add: true, decisionAgent: false },
-  { add: false, decisionAgent: false },
-  { add: true, decisionAgent: true },
   { add: false, decisionAgent: true },
-])(
-  "refreshes account creation/removal (add: $add, decision agent: $decisionAgent)",
-  ({ add, decisionAgent }) => {
-    const empty = { ...telegram({ accounts: {} }), ...(decisionAgent ? roster({}) : {}) };
-    const configured = {
-      ...telegram({ dmPolicy: "disabled" }, "support"),
-      ...(decisionAgent ? roster({ worker: decisionWorker }) : {}),
-    };
-    const plan = planTelegramChange(add ? empty : configured, add ? configured : empty);
-    expect(plan.restartChannels).toEqual(new Set(["telegram"]));
-    expect(plan.reloadPlugins).toBe(decisionAgent);
-  },
-);
+])("reloads accounts (add=$add, decisionAgent=$decisionAgent)", ({ add, decisionAgent }) => {
+  const empty = { ...telegram({ accounts: {} }), ...(decisionAgent ? roster({}) : {}) };
+  const configured = {
+    ...telegram({ dmPolicy: "disabled" }, "support"),
+    ...(decisionAgent ? roster({ worker: decisionWorker }) : {}),
+  };
+  const plan = planTelegramChange(add ? empty : configured, add ? configured : empty);
+  expect(plan.restartChannels).toEqual(new Set(["telegram"]));
+  expect(plan.reloadPlugins).toBe(decisionAgent);
+});

@@ -1,8 +1,10 @@
 import { isMainThread } from "node:worker_threads";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
 } from "../../infra/sqlite-worker-identity.js";
+import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { ownedWorkerBytes } from "../../infra/worker-transfer-bytes.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { hasAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
@@ -13,6 +15,11 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
+import type {
+  AgentDatabaseExecutionFileIdentity,
+  OpenClawAgentDatabaseExecution,
+} from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
@@ -30,6 +37,7 @@ import type {
   SessionDeletionPlanningOperation,
   SessionDeletionPlanningResult,
   SessionMaintenanceLiveProtection,
+  SessionMaintenanceMcpRelease,
   SqliteArchiveReclamationPlan,
   SqliteSessionReclamationPlan,
   SqliteSessionReclamationResult,
@@ -84,7 +92,6 @@ export async function runSessionDeletionPlanning(
   diagnostics?: SqliteSessionReclamationDiagnostics,
 ): Promise<SessionDeletionPlanningResult> {
   const databaseOptions = toDatabaseOptions(resolved);
-  // Boot migration handoffs and maintenance owners retain native planning.
   if (params.expectedDatabaseIdentity !== undefined || hasNativeReclamationOwner()) {
     return await runExclusiveSqliteSessionWrite(
       resolved,
@@ -122,14 +129,21 @@ export async function runSessionDeletionPlanning(
 }
 
 type SqliteSessionReclamationParams = {
+  retainedExecution?: OpenClawAgentDatabaseExecution;
+  readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   diagnostics?: SqliteSessionReclamationDiagnostics;
-  assertCommitAllowed?: () => void;
+  assertCommitAllowed?: (operation?: RetainedWorkerTransactionAdmission) => void;
   refreshMaintenanceProtection?: () => SessionMaintenanceLiveProtection;
-  assertMaintenanceCommitAllowed?: (plans?: readonly SessionMaintenancePreservationPlan[]) => void;
+  assertMaintenanceCommitAllowed?: (
+    plans?: readonly SessionMaintenancePreservationPlan[],
+    operation?: RetainedWorkerTransactionAdmission,
+  ) => void;
   onInProcessCommit?: (database: OpenClawAgentDatabase) => void;
+  onMaintenanceMcpCommit?: (release: SessionMaintenanceMcpRelease) => void;
   onWorkerResult?: (
     result: SqliteSessionReclamationResult,
     databaseIdentity: string | symbol,
+    fileIdentity?: AgentDatabaseExecutionFileIdentity,
   ) => void;
   plan: SqliteSessionReclamationPlan;
 };
@@ -152,7 +166,6 @@ export async function runSqliteSessionReclamation(
   if (params.diagnostics) {
     params.diagnostics.kind = params.plan.kind;
   }
-  // Doctor/migrations retain exclusive native ownership; worker callers cannot redispatch.
   const native = hasNativeReclamationOwner();
   if (
     !native &&
@@ -170,8 +183,9 @@ export async function runSqliteSessionReclamation(
       return deleteSessionWithNativeBindingsInWorker(
         params.plan,
         participants,
-        () => params.assertCommitAllowed?.(),
+        (operation) => params.assertCommitAllowed?.(operation),
         params.onWorkerResult,
+        params.onMaintenanceMcpCommit,
       );
     }
   }
@@ -195,7 +209,12 @@ export async function runSqliteSessionReclamation(
                 }
               },
               onCommit: (database, result) => {
-                // The native connection now sees its own removals; row guards ran before mutation.
+                const release = result?.kind === "maintenance-finalize" && result.value.mcpRelease;
+                if (release && params.onMaintenanceMcpCommit) {
+                  stageSqliteTransactionState(database.db, {
+                    commit: () => params.onMaintenanceMcpCommit?.(release),
+                  });
+                }
                 const publish = prepareReclamationPublication(
                   params.plan,
                   readOpenClawAgentDatabaseIdentity(database).identity,
@@ -216,15 +235,15 @@ export async function runSqliteSessionReclamation(
     );
   }
   const maintenanceIdentity =
-    params.plan.kind === "maintenance-plan"
+    params.plan.kind === "maintenance-plan" && !params.retainedExecution
       ? readDatabasePathIdentitySync(params.plan.databaseOptions.path)
       : undefined;
   return await withSqliteMutationWorkerLifetime(
     params.plan.databaseOptions,
     async ({ assertCurrent, signal }) => {
-      const assertRequestCurrent = () => {
+      const assertRequestCurrent = (operation?: RetainedWorkerTransactionAdmission) => {
         assertCurrent();
-        params.assertCommitAllowed?.();
+        params.assertCommitAllowed?.(operation);
         if (maintenanceIdentity) {
           assertExistingDatabaseIdentity(
             params.plan.databaseOptions.path,
@@ -235,9 +254,11 @@ export async function runSqliteSessionReclamation(
       };
       const runWorker = async (
         claim: SqliteReclamationClaim,
-        nativeLocation: string,
+        fileIdentity: AgentDatabaseExecutionFileIdentity,
         validationOwner?: SqliteMutationWorkerValidationOwner,
+        retainedExecution?: OpenClawAgentDatabaseExecution,
       ) => {
+        const nativeLocation = fileIdentity.nativeLocation;
         const plan = {
           ...params.plan,
           databaseOptions: { ...params.plan.databaseOptions, path: nativeLocation },
@@ -252,6 +273,8 @@ export async function runSqliteSessionReclamation(
           return await runSessionMaintenanceMetadataInWorker({
             plan,
             claim,
+            retainedExecution,
+            readCustody: params.readCustody,
             refreshMaintenanceProtection: params.refreshMaintenanceProtection,
             assertMaintenanceCommitAllowed: params.assertMaintenanceCommitAllowed,
             assertCurrent: () => {
@@ -260,7 +283,8 @@ export async function runSqliteSessionReclamation(
             },
             signal,
             diagnostics: params.diagnostics,
-            onWorkerResult: params.onWorkerResult,
+            onWorkerResult: (result, identity) =>
+              params.onWorkerResult?.(result, identity, fileIdentity),
           });
         }
         return withSqliteReclamationWorker(
@@ -271,6 +295,7 @@ export async function runSqliteSessionReclamation(
               { ...params, plan },
               {
                 nativeLocation,
+                fileIdentity,
                 validationOwner,
                 claim,
                 worker,
@@ -283,7 +308,6 @@ export async function runSqliteSessionReclamation(
           params.plan.databaseOptions.path,
         );
       };
-      // Metadata uses its worker's generation claim, not a host read admission.
       const retained =
         params.plan.kind === "maintenance-plan" ||
         params.plan.kind === "maintenance-statistics" ||
@@ -294,7 +318,6 @@ export async function runSqliteSessionReclamation(
               async () => {
                 assertRequestCurrent();
                 const database = getOpenClawAgentDatabaseIfOpen(params.plan.databaseOptions);
-                // Reuse an already-owned handle, but never open a host connection for reclamation.
                 return database && !database.db.isTransaction
                   ? retainOpenClawAgentDatabaseReadOnly(params.plan.databaseOptions)
                   : undefined;
@@ -307,35 +330,46 @@ export async function runSqliteSessionReclamation(
       if (retained?.found) {
         const { database, claim } = retained;
         try {
-          return await runWorker(claim, readOpenClawAgentDatabaseIdentity(database).filename, {
-            database,
-            isCurrent: claim.isCurrent,
-          });
+          const identity = readOpenClawAgentDatabaseIdentity(database);
+          return await runWorker(
+            claim,
+            {
+              kind: "file",
+              physicalIdentity: identity.identity,
+              birthtime: identity.birthtime,
+              nativeLocation: identity.canonicalPath,
+            },
+            {
+              database,
+              isCurrent: claim.isCurrent,
+            },
+          );
         } finally {
           claim.release();
         }
       }
       const plan = params.plan;
-      const execution = captureOpenClawAgentDatabaseExecution(
-        plan.databaseOptions,
-        maintenanceIdentity?.key.startsWith("file:")
-          ? {
-              expectedIdentity: {
-                kind: "file",
-                physicalIdentity: maintenanceIdentity.key.slice(5),
-                birthtime: maintenanceIdentity.birthtime,
-                nativeLocation: maintenanceIdentity.canonicalPath,
-              },
-            }
-          : undefined,
-      );
+      const execution =
+        params.retainedExecution ??
+        captureOpenClawAgentDatabaseExecution(
+          plan.databaseOptions,
+          maintenanceIdentity?.key.startsWith("file:")
+            ? {
+                expectedIdentity: {
+                  kind: "file",
+                  physicalIdentity: maintenanceIdentity.key.slice(5),
+                  birthtime: maintenanceIdentity.birthtime,
+                  nativeLocation: maintenanceIdentity.canonicalPath,
+                },
+              }
+            : undefined,
+        );
       try {
         if (
           plan.kind === "maintenance-plan" ||
           plan.kind === "maintenance-statistics" ||
           plan.kind === "maintenance-age"
         ) {
-          // Metadata keeps its existing executor; archive preparation uses the reclaimer below.
           const admitted = await withSessionEntryWorker(
             plan.databaseOptions,
             undefined,
@@ -350,13 +384,20 @@ export async function runSqliteSessionReclamation(
             throw new Error("SQLite session reclamation lost its prepared database");
           }
           const claim = execution.captureGenerationClaim();
-          return await runWorker(claim, identity.nativeLocation, {
-            source: { agentId: execution.agentId, path: identity.nativeLocation },
+          return await runWorker(
             claim,
-          });
+            identity,
+            {
+              source: {
+                agentId: execution.agentId,
+                path: identity.nativeLocation,
+                canonicalPath: identity.nativeLocation,
+              },
+              claim,
+            },
+            execution,
+          );
         }
-        // Capture an opening expectation, never a substitute native claim. The existing
-        // reclamation actor performs its own validation without occupying the foreground opener.
         const original = execution.fileIdentity;
         const observed = readDatabasePathIdentitySync(plan.databaseOptions.path);
         const expectedSource = Object.freeze(
@@ -372,15 +413,19 @@ export async function runSqliteSessionReclamation(
           ...plan.databaseOptions,
           path: expectedSource.canonicalPath,
         };
-        const assertOpeningCurrent = () => {
-          assertRequestCurrent();
+        const assertOpeningCurrent = (operation?: RetainedWorkerTransactionAdmission) => {
+          assertRequestCurrent(operation);
           execution.assertCurrent();
         };
         return await withSqliteReclamationWorker(
           databaseOptions,
           expectedSource,
           async (worker) => {
-            const validationSource = { agentId: execution.agentId, path: databaseOptions.path };
+            const validationSource = {
+              agentId: execution.agentId,
+              path: databaseOptions.path,
+              canonicalPath: expectedSource.canonicalPath,
+            };
             const receiveValidation =
               captureOpenClawAgentDatabaseValidationTransfer(validationSource);
             const prepared = await worker.prepare({
@@ -413,6 +458,12 @@ export async function runSqliteSessionReclamation(
               { ...params, plan: { ...plan, databaseOptions } },
               {
                 nativeLocation: prepared.source.filename,
+                fileIdentity: {
+                  kind: "file",
+                  physicalIdentity: prepared.source.identity,
+                  birthtime: prepared.source.birthtime,
+                  nativeLocation: prepared.source.canonicalPath,
+                },
                 claim: prepared.claim,
                 validationOwner: { source: validationSource, claim: prepared.claim },
                 worker,
@@ -426,7 +477,9 @@ export async function runSqliteSessionReclamation(
           params.plan.databaseOptions.path,
         );
       } finally {
-        await execution.release();
+        if (!params.retainedExecution) {
+          await execution.release();
+        }
       }
     },
   );
@@ -449,27 +502,30 @@ function prepareReclamationWorkerTransferList(plan: SqliteArchiveReclamationPlan
 async function runPreparedSqliteSessionReclamation(
   params: {
     diagnostics?: SqliteSessionReclamationDiagnostics;
+    onMaintenanceMcpCommit?: (release: SessionMaintenanceMcpRelease) => void;
     onWorkerResult?: (
       result: SqliteSessionReclamationResult,
       databaseIdentity: string | symbol,
+      fileIdentity?: AgentDatabaseExecutionFileIdentity,
     ) => void;
     plan: SqliteArchiveReclamationPlan;
   },
   owner: {
     nativeLocation: string;
+    fileIdentity: AgentDatabaseExecutionFileIdentity;
     validationOwner?: SqliteMutationWorkerValidationOwner;
     claim: SqliteReclamationClaim;
     worker: SqliteReclamationWorker;
-    assertRequestCurrent: () => void;
+    assertRequestCurrent: (operation?: RetainedWorkerTransactionAdmission) => void;
     signal: AbortSignal;
   },
 ): Promise<SqliteSessionReclamationResult> {
   const { claim, worker, assertRequestCurrent } = owner;
   const identity = claim.identity;
   const { plan } = params;
-  const assertCommitAllowed = () => {
+  const assertCommitAllowed = (operation?: RetainedWorkerTransactionAdmission) => {
     worker.assertCurrent(plan.databaseOptions, claim);
-    assertRequestCurrent();
+    assertRequestCurrent(operation);
   };
   assertCommitAllowed();
   return await worker.run({
@@ -477,7 +533,14 @@ async function runPreparedSqliteSessionReclamation(
     validationOwner: owner.validationOwner,
     plan,
     diagnostics: params.diagnostics,
-    withWriteAdmission: async (run, reclamationAdmission) =>
+    onResultReceived: params.onMaintenanceMcpCommit
+      ? (result) => {
+          if (result.kind === "maintenance-finalize" && result.value.mcpRelease) {
+            params.onMaintenanceMcpCommit?.(result.value.mcpRelease);
+          }
+        }
+      : undefined,
+    withWriteAdmission: async (run, reclamationAdmission, operation) =>
       await runExclusiveSqliteSessionWrite(
         plan.databaseOptions,
         async () => {
@@ -488,7 +551,7 @@ async function runPreparedSqliteSessionReclamation(
           let refusal: { error: unknown } | undefined;
           let publishCommitted: (() => void) | undefined;
           try {
-            assertCommitAllowed();
+            assertCommitAllowed(operation);
             publishCommitted = prepareReclamationPublication(plan, identity);
             if (
               ![
@@ -514,7 +577,6 @@ async function runPreparedSqliteSessionReclamation(
             );
           }
           if (completed) {
-            // Publish captured identities after transaction settlement, before releasing the writer.
             const publishRemoval =
               plan.kind === "maintenance-finalize" || plan.kind === "lifecycle-projection-commit"
                 ? prepareReclamationPublication(plan, identity, completed)
@@ -536,7 +598,7 @@ async function runPreparedSqliteSessionReclamation(
               },
               collectReclamationChangedSessionKeys(plan, completed),
               () => {
-                params.onWorkerResult?.(completed, identity);
+                params.onWorkerResult?.(completed, identity, owner.fileIdentity);
                 publishSessionLifecycleWorkerEffects(plan, completed);
                 publishRemoval?.();
               },
@@ -548,8 +610,6 @@ async function runPreparedSqliteSessionReclamation(
         "worker",
         owner.signal,
       ).catch((error: unknown) => {
-        // Queue cancellation must retain the domain owner's more specific
-        // claim/authority refusal, just like an admitted callback does.
         if (owner.signal.aborted) {
           assertCommitAllowed();
         }

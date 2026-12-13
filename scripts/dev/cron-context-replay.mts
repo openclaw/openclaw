@@ -1,12 +1,3 @@
-// Development replay for the scheduled-run execution context.
-//
-// Copies a Gateway's state database and agent session databases into a private
-// temporary directory with SQLite's online backup, then, using only the copies,
-// builds each stored job's execution context and labels where it differs from
-// the decisions the existing code makes. The live databases are only read.
-//
-//   node --import tsx scripts/dev/cron-context-replay.mts [--state-dir ~/.openclaw]
-//     [--config <path>] [--json] [--emit-fixtures <file>]
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -24,7 +15,7 @@ import {
 import {
   assembleScheduledAdmissionFacts,
   parentRowFactsFromEntry,
-  scheduledParentLinkOf,
+  scheduledParentOf,
 } from "../../src/cron/execution-context-admission.js";
 import {
   compareScheduledDecisions,
@@ -42,6 +33,7 @@ import {
 import { resolveCronSessionTargetSessionKey } from "../../src/cron/session-target.js";
 import { resolveCronRunToolsAllow } from "../../src/cron/tools-allow.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../../src/gateway/operator-role-enforcement.js";
 import { decodeGatewayOperatorRecoverySource } from "../../src/gateway/operator-run-recovery-source.codec.js";
 
 type Args = { stateDir: string; configPath?: string; json: boolean; emitFixtures?: string };
@@ -109,8 +101,6 @@ function runSessionKeyFor(job: CronStoredJob, agentId: string) {
 
 type ParentRow = NonNullable<ScheduledAdmissionFacts["parentRow"]>;
 
-// Keeps the discriminators the builder reads from a stored operator source. A
-// source that does not decode stays undecodable, so the fixture keeps failing.
 function anonymizeOperatorSource(
   operatorSource: NonNullable<CronStoredJob["operatorSource"]>,
   agentId: string,
@@ -123,41 +113,76 @@ function anonymizeOperatorSource(
     return { source: { version: 1 }, executionRevision: "execution-1" } as never;
   }
   const { snapshot } = source;
+  const principal = snapshot.openclawIdPrincipal;
+  const fixtureBase = {
+    profileId: "profile-1",
+    ...(principal
+      ? {
+          openclawIdPrincipal: {
+            ...(principal.kind === "member"
+              ? { kind: principal.kind, accountId: "account-1", role: principal.role }
+              : { kind: principal.kind }),
+            peerKey: `iroh:${"00".repeat(32)}`,
+            authority: {
+              clawId: "claw-1",
+              rootPub: "root-1",
+              listedSeq: 1,
+              ...(principal.authority.ownerDevice ? { ownerDevice: "owner-device-1" } : {}),
+            },
+          },
+        }
+      : {}),
+    scopes: [...snapshot.scopes],
+    assignedRole: snapshot.assignedRole === null ? null : "role",
+    githubLogin: null,
+    grant: null,
+    aliasBindingIds: [],
+  };
+  const fixtureSnapshot =
+    snapshot.sourceIngress === "principal"
+      ? {
+          ...fixtureBase,
+          sourceIngress: "principal" as const,
+          ingress: {
+            pluginId: "plugin-1",
+            audienceId: "audience-1",
+            recoveryId: "issuance-1",
+          },
+          controlUiAdmin: false as const,
+          localOperator: false as const,
+        }
+      : {
+          ...fixtureBase,
+          authPolicy: {
+            generation: "" as const,
+            grantGeneration: "generation",
+            role: "operator" as const,
+            authMethod: snapshot.authPolicy.authMethod,
+          },
+          controlUiAdmin: snapshot.controlUiAdmin,
+          localOperator: snapshot.localOperator,
+          sourceIngress: snapshot.sourceIngress,
+        };
+  const shared = {
+    version: 1 as const,
+    agentId: source.agentId === agentId ? "main" : "other",
+    sourceRunId: "source-run",
+    snapshot: fixtureSnapshot,
+  };
   return {
     executionRevision: "execution-1",
-    source: {
-      version: 1,
-      agentId: source.agentId === agentId ? "main" : "other",
-      sessionKey: key(source.sessionKey),
-      sessionId: "parent-session",
-      ...(source.lifecycleRevision ? { lifecycleRevision: "rev-1" } : {}),
-      sourceRunId: "source-run",
-      snapshot: {
-        profileId: "profile-1",
-        scopes: [...snapshot.scopes],
-        assignedRole: snapshot.assignedRole === null ? null : "role",
-        githubLogin: null,
-        grant: null,
-        aliasBindingIds: [],
-        authPolicy: {
-          generation: "",
-          grantGeneration: "generation",
-          role: "operator",
-          authMethod: snapshot.authPolicy.authMethod,
-        },
-        controlUiAdmin: snapshot.controlUiAdmin,
-        localOperator: snapshot.localOperator,
-        sourceIngress: snapshot.sourceIngress,
-      },
-    },
+    source:
+      source.kind === "gateway"
+        ? { ...shared, kind: "gateway" }
+        : {
+            ...shared,
+            sessionKey: key(source.sessionKey),
+            sessionId: "parent-session",
+            ...(source.lifecycleRevision ? { lifecycleRevision: "rev-1" } : {}),
+          },
   };
 }
 
-/**
- * Replaces a parent row's private values while keeping how it relates to the
- * job's stored parent link: same or replaced session, same or changed lifecycle
- * revision, and whether its worktree still exists.
- */
 export function anonymizeParentRow(
   row: ParentRow | undefined,
   job: CronStoredJob,
@@ -165,7 +190,10 @@ export function anonymizeParentRow(
   if (!row || row.missing) {
     return row;
   }
-  const link = scheduledParentLinkOf(job);
+  const source = job.operatorSource
+    ? decodeGatewayOperatorRecoverySource(job.operatorSource.source)
+    : undefined;
+  const link = source && source.kind !== "gateway" ? source : job.sourceConversation;
   const worktreePath = "/work/parent/worktree";
   return {
     sessionId: row.sessionId === link?.sessionId ? "parent-session" : "replaced-session",
@@ -180,7 +208,6 @@ export function anonymizeParentRow(
   };
 }
 
-// Long agent-turn creator snapshots reduce to whether automations was allowed.
 function anonymizeAgentToolsAllow(toolsAllow: string[]): string[] {
   if (toolsAllow.length <= 5) {
     return toolsAllow;
@@ -188,8 +215,6 @@ function anonymizeAgentToolsAllow(toolsAllow: string[]): string[] {
   return isRuntimeToolAllowed("automations", toolsAllow) ? ["read", "automations"] : ["read"];
 }
 
-// Every payload kind keeps its tool cap fields; prompts, text, argv and script
-// bodies become placeholders.
 function anonymizePayload(payload: CronStoredJob["payload"]): CronStoredJob["payload"] {
   const tools = {
     ...("toolsAllow" in payload && payload.toolsAllow
@@ -219,12 +244,6 @@ function anonymizePayload(payload: CronStoredJob["payload"]): CronStoredJob["pay
   return { kind: "command", argv: ["true"] };
 }
 
-/**
- * Fixture jobs keep the fields the builder and tool-cap resolver read;
- * identifiers, names, prompts, scripts and paths become stable placeholders, so
- * the shape stays a valid stored job. Equal session keys stay equal, so parent
- * and requester relationships survive.
- */
 export function anonymize(job: CronStoredJob, agentId: string, index: number): CronStoredJob {
   const keys = new Map<string, string>();
   const key = (value: string) => {
@@ -325,15 +344,6 @@ export function anonymize(job: CronStoredJob, agentId: string, index: number): C
           },
         }
       : {}),
-    ...(job.inferenceBinding
-      ? {
-          inferenceBinding: {
-            ...job.inferenceBinding,
-            profileId: "provider:profile",
-            authorizationId: "authorization",
-          },
-        }
-      : {}),
   } as CronStoredJob;
 }
 
@@ -395,13 +405,13 @@ async function main() {
         continue;
       }
       const runSessionKey = runSessionKeyFor(job, agentId);
-      const parentKey = scheduledParentLinkOf(job)?.sessionKey;
+      const parent = scheduledParentOf(job, agentId);
       let parentRow;
-      if (parentKey) {
+      if (parent) {
         const node = agentDbs
-          .get(agentId)
+          .get(parent.agentId)
           ?.prepare("select entry_json, archived_at from session_nodes where session_key = ?")
-          .get(parentKey) as { entry_json: string; archived_at: number | null } | undefined;
+          .get(parent.sessionKey) as { entry_json: string; archived_at: number | null } | undefined;
         const entry = node
           ? {
               ...JSON.parse(node.entry_json),
@@ -422,13 +432,13 @@ async function main() {
           owner =
             profiles.has(requester.profileId) &&
             !profiles.get(requester.profileId) &&
-            (!cfg.gateway?.roles || requester.profileId === GATEWAY_OWNER_PROFILE_ID);
+            (!isNamedOperatorRoleEnforcementEnabled(cfg) ||
+              requester.profileId === GATEWAY_OWNER_PROFILE_ID);
           ownerCheck = "checked";
         } else if (requester.kind === "unknown") {
           owner = false;
           ownerCheck = "checked";
         } else {
-          // Operator-source and channel checks need the live Gateway's authority owners.
           owner = false;
           ownerCheck = "unverified";
         }

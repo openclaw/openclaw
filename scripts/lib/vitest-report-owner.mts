@@ -28,14 +28,11 @@ const consoleReporters = new Set([
   "hanging-process",
 ]);
 
-/** CLI overrides establish output ownership without evaluating each config twice. */
 export function canParallelizeVitestOutput(
   options: Pick<CliOptions, "coverage" | "outputFile" | "reporter" | "reporters">,
   reportOwner: boolean,
 ) {
   const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
-  // JSON needs the existing artifact owner; github-actions can append a shared
-  // config-owned job summary even when its name was explicitly selected by CLI.
   return (
     reporters.length > 0 &&
     reporters.every(
@@ -75,7 +72,6 @@ function caseInventory(reports: JsonTestResults[]) {
     .toSorted();
 }
 
-/** Own file artifacts only; callers retain admission, environment and process ownership. */
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
   if (
     invocations.length < 2 ||
@@ -94,7 +90,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
   }
   const runOptions = parsed.map((entry) => entry!.options);
   const requests = runOptions.map((option) => {
-    // Native CLI's singular alias is distinct from config-defined reporters.
     const reporters = (option as typeof option & { reporter?: string[] }).reporter ?? [];
     const output =
       typeof option.outputFile === "string" ? option.outputFile : option.outputFile?.json;
@@ -117,11 +112,11 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     ),
     "Multi-invocation JSON supports native JSON plus console reporters. Run other file/custom reporters separately with unique destinations.",
   );
-  const { readJsonFile, validateVitestJsonReport } = await import("../test-report-utils.mts");
+  const { readJsonFile, readVitestJsonReport } = await import("../test-report-utils.mts");
   function readNativeReport(file: string) {
-    const invalid = validateVitestJsonReport(file);
-    assert.equal(invalid, null);
-    return readJsonFile(file) as JsonTestResults;
+    const report = readVitestJsonReport(file);
+    assert(report.ok, report.ok ? "" : report.error);
+    return report.value as unknown as JsonTestResults;
   }
 
   const requested = path.resolve(cwd, request.output);
@@ -288,7 +283,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
             {
               root: cwd,
               test: {
-                // An omitted list lets native Vitest host a wholly empty blob replay.
                 projects: projectConfigs.length ? projectConfigs : undefined,
                 coverage: { enabled: false },
                 passWithNoTests: captures.every((capture) => capture.passWithNoTests),
@@ -311,8 +305,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
           "--config",
           config,
           "--configLoader=runner",
-          // Replay loads project configs but needs no transformed test modules.
-          // A CLI override also prevents their caches invalidating the root cache.
           "--fsModuleCache=false",
           `--outputFile.json=${staged}`,
         ];
@@ -334,7 +326,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
           captures.reduce((total, capture) => total + capture.ended!.unhandledErrors, 0),
           "Native merge added or lost unhandled errors",
         );
-        // Exit 1 also represents a complete failed test run. A replay failure must not be mistaken for it.
         const expectedFailure = captures.some(
           (capture) =>
             capture.ended!.reason === "failed" ||
@@ -369,8 +360,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
         recordFailure(error);
         exitCode = vitestInfrastructureExitCode(index.merge?.code);
       }
-      // The final index is part of publication, including after an assertion-red merge.
-      // A failure here must return infrastructure status, never escape as Node exit 1.
       try {
         save();
       } catch (error) {

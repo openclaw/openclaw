@@ -5,13 +5,13 @@ import type { OpenClawPluginApi } from "./types.js";
 
 type BuildPluginApiParams = Omit<
   OpenClawPluginApiWithoutFacades,
-  keyof typeof noops | "registerNodeCliFeature" | "runtimeSource" | "inlineView"
+  keyof typeof pluginApiDefaultHandlers | "registerNodeCliFeature" | "runtimeSource" | "inlineView"
 > & {
   runtimeSource?: string;
-  handlers?: Partial<Pick<OpenClawPluginApiWithoutFacades, keyof typeof noops>>;
+  handlers?: Partial<Pick<OpenClawPluginApiWithoutFacades, keyof typeof pluginApiDefaultHandlers>>;
 };
 
-const noops = {
+export const pluginApiDefaultHandlers = {
   registerCli: () => {},
   registerTool: () => {},
   registerHook: () => {},
@@ -21,6 +21,7 @@ const noops = {
   registerChannel: () => {},
   registerGatewayMethod: () => {},
   registerGatewayAccessPolicy: () => {},
+  registerRepositoryIntegration: () => {},
   registerSessionCatalog: () => {},
   registerReload: () => {},
   registerNodeHostCommand: () => {},
@@ -51,7 +52,6 @@ const noops = {
   onConversationBindingResolved: () => {},
   registerCommand: () => {},
   registerContextEngine: () => {},
-  registerCompactionProvider: () => {},
   registerDecisionProvider: () => {},
   registerAgentHarness: () => {},
   registerAgentToolResultMiddleware: () => {},
@@ -83,12 +83,13 @@ const noops = {
   scheduleSessionTurn: async () => undefined,
   unscheduleSessionTurnsByTag: async () => ({ removed: 0, failed: 0 }),
   registerMemoryCapability: () => {},
+  registerLearnContribution: () => {},
   registerMemoryPromptSupplement: () => {},
   registerMemoryPromptPreparation: () => {},
   registerMemoryCorpusSupplement: () => {},
   on: () => {},
 } satisfies Partial<OpenClawPluginApiWithoutFacades>;
-const noopEntries = Object.entries(noops);
+const noopEntries = Object.entries(pluginApiDefaultHandlers);
 
 export function createUnavailableRuntime(
   registrationMode: "cli-metadata" | "setup-only",
@@ -114,16 +115,14 @@ export function createUnavailableRuntime(
 
 export function buildPluginApi(params: BuildPluginApiParams): OpenClawPluginApi {
   const handlers = params.handlers ?? {};
-  // Iterate the declared surface so inherited handlers and nullish defaults keep
-  // the same behavior without maintaining a second list of every API method.
   const registrations = Object.fromEntries(
     noopEntries.map(([key, fallback]) => [
       key,
-      // SAFETY: Object.entries reads only the fixed noops declaration, which defines these handler keys.
-      handlers[key as keyof typeof noops] ?? fallback,
+      // SAFETY: Object.entries reads only the fixed default-handler declaration, which defines these handler keys.
+      handlers[key as keyof typeof pluginApiDefaultHandlers] ?? fallback,
     ]),
     // SAFETY: Every declared method receives its typed handler or matching default.
-  ) as Pick<OpenClawPluginApiWithoutFacades, keyof typeof noops>;
+  ) as Pick<OpenClawPluginApiWithoutFacades, keyof typeof pluginApiDefaultHandlers>;
   const api: OpenClawPluginApiWithoutFacades = {
     id: params.id,
     inlineView: (viewId, payload, options) =>
@@ -139,6 +138,7 @@ export function buildPluginApi(params: BuildPluginApiParams): OpenClawPluginApi 
     pluginConfig: params.pluginConfig,
     runtime: params.runtime,
     logger: params.logger,
+    ...(params.metrics ? { metrics: params.metrics } : {}),
     ...registrations,
     ...(params.registerSubagentProfile
       ? { registerSubagentProfile: params.registerSubagentProfile }

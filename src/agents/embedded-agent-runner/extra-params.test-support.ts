@@ -63,11 +63,14 @@ type ExtraParamsApi =
   | "openai-chatgpt-responses"
   | "azure-openai-responses";
 type RunExtraParamsCaseParams<TPayload extends Record<string, unknown>> = {
+  agentId?: string;
   applyModelId?: string;
   applyProvider?: string;
   callerHeaders?: SimpleStreamOptions["headers"];
   cfg?: OpenClawConfig;
   model: Model<ExtraParamsApi>;
+  runtimeModel?: Model;
+  policyOptions?: Parameters<typeof applyExtraParamsToAgent>[11];
   mockProviderRuntime?: boolean;
   options?: SimpleStreamOptions;
   payload: TPayload;
@@ -83,7 +86,6 @@ export function runExtraParamsCase<TPayload extends Record<string, unknown>>(
     captured.headers = options?.headers;
     captured.options = options;
     options?.onPayload?.(params.payload, model);
-    // Wrappers need push/result/iterate, but no real provider.
     return {
       push() {},
       result: async () => undefined,
@@ -103,8 +105,12 @@ export function runExtraParamsCase<TPayload extends Record<string, unknown>>(
       params.applyModelId ?? params.model.id,
       undefined,
       params.thinkingLevel,
-      undefined,
+      params.agentId,
       params.workspaceDir,
+      params.runtimeModel,
+      undefined,
+      undefined,
+      params.policyOptions,
     );
   } finally {
     if (params.mockProviderRuntime === true) {

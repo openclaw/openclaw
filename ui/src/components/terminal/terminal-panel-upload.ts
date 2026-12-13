@@ -26,21 +26,6 @@ type TerminalUploadTab = {
   controller: GhosttyTerminalController;
 };
 
-type TerminalPanelUploadHost = {
-  config?: () => ApplicationConfigCapability | undefined;
-  activeTab: () => TerminalUploadTab | undefined;
-  client: () => TerminalGatewayClient | null;
-  isCurrent: (tab: TerminalUploadTab) => boolean;
-  fileInput: () => HTMLInputElement | null;
-  setError: (message: string | null) => void;
-  /** An embedded composer may retain editable arguments; never submit them here. */
-  stagePaths?: (
-    tab: TerminalUploadTab,
-    paths: readonly string[],
-    files: readonly File[],
-  ) => boolean;
-};
-
 type TerminalUploadBatch = {
   tab: TerminalUploadTab;
   files: File[];
@@ -64,12 +49,23 @@ function isRetryableUploadError(error: unknown): boolean {
   return true;
 }
 
-export function createTerminalPanelUpload(host: TerminalPanelUploadHost) {
+export function createTerminalPanelUpload(host: {
+  config?: () => ApplicationConfigCapability | undefined;
+  activeTab: () => TerminalUploadTab | undefined;
+  client: () => TerminalGatewayClient | null;
+  isCurrent: (tab: TerminalUploadTab) => boolean;
+  fileInput: () => HTMLInputElement | null;
+  setError: (message: string | null) => void;
+  stagePaths?: (
+    tab: TerminalUploadTab,
+    paths: readonly string[],
+    files: readonly File[],
+  ) => boolean;
+}) {
   const [dragActive, setDragActive] = createSignal(false);
   let activeBatch: TerminalUploadBatch | null = null;
   let dragDepth = 0;
   let notifyBatch = () => {};
-  // Transport admission and cancellation remain synchronous; Solid reads that owner.
   const currentBatch = projectSource(() => activeBatch, {
     read: (read) => read(),
     subscribe: (_read, notify) => {
@@ -262,8 +258,6 @@ export function createTerminalPanelUpload(host: TerminalPanelUploadHost) {
       }
 
       batch.paths.push(uploadedPath);
-      // Start conservatively before staging: a retained batch must never paste
-      // its early paths after the host's cleanup deadline may have passed.
       batch.expiresAtMs ??= uploadStartedAtMs + TERMINAL_UPLOAD_RETENTION_MS;
       batch.nextIndex += 1;
       notifyBatch();
@@ -276,8 +270,6 @@ export function createTerminalPanelUpload(host: TerminalPanelUploadHost) {
     if (!host.client() || !ensureCurrent(batch) || !ensureUploadsRetained(batch)) {
       return;
     }
-    // Ghostty preserves bracketed-paste mode. This produces editable input,
-    // never Enter, so adding a file cannot execute a shell command.
     if (!host.stagePaths?.(batch.tab, batch.paths, batch.files)) {
       batch.tab.controller.terminal.paste(batch.paths.join(" "));
       batch.tab.controller.terminal.focus();
@@ -375,6 +367,16 @@ export function createTerminalPanelUpload(host: TerminalPanelUploadHost) {
         return;
       }
       uploadFiles(Array.from(event.dataTransfer?.files ?? []));
+    },
+    handlePaste(event: ClipboardEvent): void {
+      const files = Array.from(event.clipboardData?.items ?? [])
+        .filter((item) => item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null);
+      if (files.length) {
+        event.preventDefault();
+        uploadFiles(files);
+      }
     },
     insertCompleted(this: void): void {
       const batch = activeBatch;

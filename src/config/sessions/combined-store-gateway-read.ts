@@ -5,6 +5,7 @@ import { resolveStoredSessionKeyForAgentStore } from "../../gateway/session-stor
 import { createGatewaySessionLineageReaderAsync } from "../../gateway/session-utils-store-lineage.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
+import { readAgentDatabaseReadAdmissionRefusal } from "../../state/agent-database-admission.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
@@ -28,12 +29,13 @@ import type {
 import { captureMemoryExactSessionReader } from "./session-accessor.memory-exact-read.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
+import { readSessionEntryListing } from "./session-entry-read-pages.js";
 import {
   captureSessionStoreReadCandidates,
   prepareSessionStoreTargetInventory,
 } from "./session-store-target-inventory.js";
 import {
-  targetDiscoveryLane,
+  sessionStoreLane,
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "./session-transcript-worker-runtime.js";
@@ -67,6 +69,7 @@ export async function loadCombinedSessionStoreForGatewayCoreAsync(
       listConfiguredSessionStoreAgentIds(config),
       env,
       "recovery",
+      "read",
     );
     const discovery = options.discovery ?? {
       env,
@@ -79,7 +82,6 @@ export async function loadCombinedSessionStoreForGatewayCoreAsync(
   return options.discovery ? read() : readWithSessionStoreTopology(read);
 }
 
-/** Capture missing owners' lineage before synchronous display and model projection. */
 export async function prepareCombinedSessionStoreLineage(
   cfg: OpenClawConfig,
   prepared: PreparedCombinedSessionStore,
@@ -141,6 +143,7 @@ export async function prepareCombinedSessionStoreLineage(
       const owner = normalizeAgentId(parsed.agentId);
       if (
         !owners.has(owner) &&
+        !readAgentDatabaseReadAdmissionRefusal(owner, { env: discovery?.env }) &&
         !excluded(resolveOpenClawAgentSqlitePath({ agentId: owner, env: discovery?.env }), owner)
       ) {
         parents.set(identity(agentId, parentKey), {
@@ -188,7 +191,6 @@ export async function prepareCombinedSessionStoreLineage(
   };
 }
 
-/** Prepare durable topology in one worker request before a synchronous projection publication. */
 export async function prepareCombinedSessionStoreForGatewayAsync(
   cfg: OpenClawConfig,
   options: CombinedReadOptions,
@@ -200,6 +202,7 @@ export async function prepareCombinedSessionStoreForGatewayAsync(
     listConfiguredSessionStoreAgentIds(cfg),
     env,
     "recovery",
+    "read",
   );
   return readCombinedSessionStoreTopology(inventory, options, scopeAgentIds);
 }
@@ -215,17 +218,19 @@ async function readCombinedSessionStoreTopology(
     snapshot: (await prepareAgentDatabaseDeletionSnapshotRead({ env }, "runtime-discovery").read())
       .snapshot,
   };
-  // Discovery leaves deleting stores before their resource owner starts closing readers.
   const excluded = createGatewayRetainedStoreMatcher(config, discovery);
+  const unavailable = inventory.recoveryExclusions;
+  const unavailablePaths = new Set(unavailable?.databasePaths);
   const candidates = [
     ...inventory.candidates,
-    ...(discovery.snapshot?.registeredAgentDatabases ?? []).flatMap(({ path }) =>
-      captureSessionStoreReadCandidates(path),
+    ...(discovery.snapshot?.registeredAgentDatabases ?? []).flatMap(({ agentId, path }) =>
+      unavailable?.agentIds.includes(agentId) ? [] : captureSessionStoreReadCandidates(path),
     ),
   ].filter(
     (candidate) =>
-      // Existing siblings are captured exactly; family custody would also retain excluded files.
       candidate.scope !== "sibling-family" &&
+      !unavailablePaths.has(candidate.path) &&
+      !unavailablePaths.has(candidate.physicalPath) &&
       !excluded(candidate.path) &&
       !excluded(candidate.physicalPath),
   );
@@ -234,7 +239,11 @@ async function readCombinedSessionStoreTopology(
     async (owner) => {
       const result = await owner.readCombinedTopology({
         config,
-        options: { ...options, includeIncognito: false, discovery },
+        options: {
+          ...options,
+          includeIncognito: false,
+          discovery: { ...discovery, recoveryExclusions: unavailable },
+        },
         scopeAgentIds,
       });
       result.prepared.targets.incognitoTargets =
@@ -259,18 +268,16 @@ async function readCombinedSessionStoreTopology(
       }));
       return result;
     },
-    targetDiscoveryLane,
+    sessionStoreLane,
   );
 }
 
-/** Descriptive listings consume one captured topology; later changes belong to the next read. */
 async function loadCombinedSessionStore(
   inventory: ReturnType<typeof prepareSessionStoreTargetInventory>,
   options: CombinedReadOptions,
 ): Promise<GatewayCombinedSessionStore> {
   const { config, env } = inventory;
   const { prepared } = await readCombinedSessionStoreTopology(inventory, options);
-  // Windows environment proxies cannot cross the worker boundary.
   const transferEnv = { ...env, OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR };
   return withSessionHistoryWorkerDatabases(
     prepared.reads.map(({ storeTarget }) => ({
@@ -292,12 +299,15 @@ async function loadCombinedSessionStore(
                 projection: "list",
                 env: transferEnv,
               })
-            : await source.readEntries({
-                ...storeTarget,
-                env: transferEnv,
-                projection: prepared.projection,
-                clone: false,
-              });
+            : await readSessionEntryListing(
+                { reader: source, assertCurrent: () => source.assertCurrent() },
+                {
+                  ...storeTarget,
+                  env: transferEnv,
+                  projection: prepared.projection,
+                  clone: false,
+                },
+              );
           return [storeTargetKey(storeTarget), entries] as const;
         }),
       );
@@ -314,7 +324,6 @@ async function loadCombinedSessionStore(
             ...selectedRows.map(({ entry }) => entry.sessionId.trim()).filter(Boolean),
           ]),
         ];
-        // Complete aliases across retained stores; one-store reads finish above.
         await Promise.all(
           prepared.reads.map(async ({ storeTarget }, index) => {
             const result = await expectDefined(
@@ -329,7 +338,6 @@ async function loadCombinedSessionStore(
             entries.set(storeTargetKey(storeTarget), result.entries);
           }),
         );
-        // Newly discovered aliases can collide with a different ID in an earlier store.
         const aliasKeys = [
           ...new Set(
             [...entries.values()].flatMap((selected) => selected.map((row) => row.sessionKey)),
@@ -351,7 +359,6 @@ async function loadCombinedSessionStore(
       }
       const readEntries = (target: SessionStoreTarget) =>
         expectDefined(entries.get(storeTargetKey(target)), "prepared session entries");
-      // Visibility consumes stored privacy facts, not display or model lineage.
       const lineage = selection
         ? undefined
         : await prepareCombinedSessionStoreLineage(

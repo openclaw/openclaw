@@ -236,6 +236,35 @@ it("serves queued writes through pages, exact reads, accounting, summaries, and 
   });
 });
 
+it.each([false, true])(
+  "never returns partial usage while scanning artifacts (oversized: %s)",
+  async (oversized) => {
+    const { scope, appendMessage } = await fixture();
+    await appendMessage("middle", "answer", {
+      role: "assistant",
+      content: oversized ? "x".repeat(9 * 1024 * 1024) : "Small",
+      usage: { input: 900, output: 1 },
+    });
+    await appendMessage("tail", "middle", {
+      role: "assistant",
+      content: [{ type: "file", fileName: "after.txt", mimeType: "text/plain", data: "eA==" }],
+      usage: { input: 100, output: 1, usageReport: { state: "available" } },
+    });
+    expect(await artifacts(scope)).toMatchObject({
+      artifacts: [{ title: "after.txt", messageSeq: 4 }],
+    });
+    if (oversized) {
+      await expect(usage(scope)).rejects.toThrow(
+        "Chat history message exceeds the 8388608-byte page limit",
+      );
+    } else {
+      expect(await usage(scope)).toMatchObject({
+        usage: { inputTokens: 1010, usageReport: { state: "available" } },
+      });
+    }
+  },
+);
+
 it("reads sibling and cross-agent windows while absent history stays absent", async () => {
   const root = await fixture();
   const sibling = await fixture("two");
@@ -381,5 +410,11 @@ it("reads unbound Gateway transcript state after an in-process append without cr
     storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "absent", env }),
   };
   expect(await readCount(missing)).toBe(0);
+  const emptyTitles = await readSessionTitleFieldsFromTranscriptAsync(missing);
+  expect(emptyTitles).toEqual({ firstUserMessage: null, lastMessagePreview: null });
+  expect(await readSessionTitleFieldsFromTranscriptAsync(missing)).toBe(emptyTitles);
+  expect(readSessionTitleFieldsFromTranscript(missing)).toBe(
+    readSessionTitleFieldsFromTranscript(missing),
+  );
   expect(memorySessionActorOwners.list()).toHaveLength(1);
 });

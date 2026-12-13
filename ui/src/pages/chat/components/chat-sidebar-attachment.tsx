@@ -16,6 +16,7 @@ import {
   safePlainTextAttachmentHref,
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
+import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
@@ -43,6 +44,7 @@ type SidebarAttachmentProps = {
   attachment?: FileSessionAttachment;
   back?: MobileFileBack;
   onOpenImage?: (item: ImageLightboxItem) => void;
+  onBrowseFiles?: () => void;
 };
 
 function prepareAttachment(input: SidebarAttachmentProps, onSourceChange: () => void) {
@@ -100,13 +102,21 @@ function prepareAttachment(input: SidebarAttachmentProps, onSourceChange: () => 
 }
 
 export function SidebarAttachment(props: SidebarAttachmentProps) {
-  // Download-only attachments never resolve preview sources.
   return (
     <>
-      <Show when={!props.mobile && props.attachment}>
+      <Show when={!props.mobile && (props.attachment || props.content.file)}>
         <div class="sidebar-file-view__path-bar session-panel-rail" data-presentation="desktop">
           <span class="sidebar-file-view__path-field">{props.content.title}</span>
           <div class="session-panel-rail__actions">
+            <Show when={props.content.file}>
+              {(file) => (
+                <FileDownloadButton
+                  scopeKey={props.content.sourceIdentity ?? file().path}
+                  download={file().download}
+                  class="btn btn--sm session-panel-rail__button"
+                />
+              )}
+            </Show>
             <FileSessionMenu attachment={props.attachment} />
           </div>
         </div>
@@ -171,7 +181,6 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
   const sourceModel = createMemo(() => {
     sourceKey();
     const sourceChanged = () => void refresh(currentModel);
-    // Resource notifications refresh the model without retiring its subscription.
     onCleanup(() => releaseChatMediaResourceOwner(sourceChanged));
     const currentModel = createMemo(() => prepareAttachment(props, sourceChanged));
     return currentModel;
@@ -199,7 +208,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
     >
       <Match
         when={
-          (model().src || model().pending) &&
+          (model().src || model().pending || props.content.file) &&
           model().kind === "document" &&
           isPdfAttachment(model().mimeType, props.content.title) &&
           !isCrossOriginHttpSource(model().src ?? "")
@@ -211,6 +220,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           label={props.content.title}
           mimeType={props.content.mimeType ?? ""}
           sizeBytes={model().source?.sizeBytes ?? props.content.sizeBytes}
+          file={props.content.src || props.content.resolveSource ? undefined : props.content.file}
         />
       </Match>
       <Match
@@ -230,6 +240,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           label={props.content.title}
           mimeType={props.content.mimeType ?? ""}
           sizeBytes={model().source?.sizeBytes ?? props.content.sizeBytes}
+          onBrowseFiles={props.onBrowseFiles}
         />
       </Match>
       <Match when={model().kind === "video" && (model().src || model().pending)}>
@@ -283,20 +294,28 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           back={props.back}
           attachment={props.attachment}
           actions={
-            <Show when={model().src}>
-              {(src) => (
-                <a
-                  class="sidebar-file-mobile__button"
-                  href={src()}
-                  download={props.content.title}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={t("chat.mediaPlayer.download", { filename: props.content.title })}
-                >
-                  <Icon name="download" />
-                </a>
-              )}
-            </Show>
+            props.content.file ? (
+              <FileDownloadButton
+                scopeKey={props.content.sourceIdentity ?? props.content.file.path}
+                download={props.content.file.download}
+                class="sidebar-file-mobile__button"
+              />
+            ) : (
+              <Show when={model().src}>
+                {(src) => (
+                  <a
+                    class="sidebar-file-mobile__button"
+                    href={src()}
+                    download={props.content.title}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={t("chat.mediaPlayer.download", { filename: props.content.title })}
+                  >
+                    <Icon name="download" />
+                  </a>
+                )}
+              </Show>
+            )
           }
         />
       </Show>

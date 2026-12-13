@@ -41,7 +41,7 @@ export function usePlaybackFixture(prefix: string, mocks: string[]) {
     }
   });
   return {
-    async createSource(fileName: string, contents: string | Uint8Array = "source") {
+    async createSource(this: void, fileName: string, contents: string | Uint8Array = "source") {
       const filePath = path.join(home.home, fileName);
       await fs.writeFile(filePath, contents);
       return await readPlaybackSource(filePath);
@@ -53,8 +53,6 @@ export function usePlaybackFixture(prefix: string, mocks: string[]) {
 
 const pendingSourceCleanup = new Set<Promise<void>>();
 
-// The outer source descriptor closes after workspace disposal and cache publication.
-// Track actual native opens/disposal, not the earlier ffmpeg completion.
 export async function observePlaybackSourceOpen(
   pending: ReturnType<typeof import("../infra/fs-safe.js").openLocalFileSafely>,
 ) {
@@ -81,8 +79,6 @@ export async function observePlaybackSourceOpen(
   }
 }
 
-// Stop issuing requests and release fixture gates first. Physical source cleanup
-// precedes only synchronous pool/failure bookkeeping; inspect outcomes via the resolver.
 export async function waitForPlaybackSourceCleanup(mode: "next" | "all" = "all"): Promise<void> {
   const sources = [...pendingSourceCleanup];
   if (sources.length > 0) {

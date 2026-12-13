@@ -13,7 +13,13 @@ import type {
 } from "../../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
+import {
+  registerSessionPatchEntry,
+  settleTurnObjectScope,
+} from "../../infra/turn-object-census.js";
+import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
+import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type {
   AgentDatabaseExecutionFileIdentity,
   AgentDatabaseExecutionScope,
@@ -22,7 +28,10 @@ import type {
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { retainSessionEntryWorkerPublication } from "./session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
-import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
+import {
+  sqliteSessionEntriesEqual,
+  type SqliteLifecycleTargetSnapshot,
+} from "./session-accessor.sqlite-entry-equality.js";
 import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import {
   withSessionEntryWorker,
@@ -30,6 +39,10 @@ import {
 } from "./session-accessor.sqlite-replacement-worker.js";
 import type { SessionEntryCommitContext } from "./session-accessor.types.js";
 import { readSessionActorEntryFacts } from "./session-actor-replica.js";
+import {
+  projectSessionEntryPatch,
+  type SessionEntryPatchWriteIntent,
+} from "./session-entry-patch-operation.js";
 import type {
   SessionEntryPatchCommit,
   SessionEntryPatchCommitted,
@@ -38,6 +51,7 @@ import type {
   SessionEntryPatchReduction,
   SessionEntryPatchSelection,
 } from "./session-entry-patch.types.js";
+import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -48,27 +62,13 @@ import {
 } from "./session-source-authority.js";
 import { retainSessionTranscriptWorkerPublication } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
-import { collectSessionEntryLookupKeys } from "./store-entry.js";
+import { collectSessionEntryLookupKeys, normalizeStoreSessionKey } from "./store-entry.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-// Persisted entries are JSON; isolate mutable containers without copying immutable strings.
-function copySessionEntryForResult(entry: SessionEntry): SessionEntry {
-  const copied = { ...entry };
-  const pending: object[] = [copied];
-  while (pending.length) {
-    const parent = pending.pop()!;
-    for (const key of Object.keys(parent)) {
-      const value: unknown = Reflect.get(parent, key);
-      if (value === null || typeof value !== "object") {
-        continue;
-      }
-      const child = Array.isArray(value) ? [...value] : { ...value };
-      Reflect.set(parent, key, child);
-      pending.push(child);
-    }
-  }
-  return copied;
-}
+type SessionEntryPatchResult = {
+  entry: Readonly<SessionEntry> | null;
+  writtenSource?: AgentDatabaseExecutionFileIdentity;
+};
 
 export async function patchSessionEntryInWorker(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
@@ -86,7 +86,7 @@ export async function patchSessionEntryInWorker(params: {
   prepare(snapshot: SqliteLifecycleTargetSnapshot): Promise<SessionEntryPatchCommit | undefined>;
   onCommitted?: SessionEntryPatchCommitObserver;
   onCommittedSource?: (source: CapturedSessionEntryReadSource, entry: SessionEntry) => void;
-}): Promise<{ entry: SessionEntry | null; wrote: boolean }> {
+}): Promise<SessionEntryPatchResult> {
   let source = params.preparedSource;
   const sourceChecks = source?.checks ?? [];
   const releaseSource = () => {
@@ -100,22 +100,35 @@ export async function patchSessionEntryInWorker(params: {
   let commitRefusal: Error | undefined;
   let committing = false;
   let retainedEntry: SessionEntry | undefined;
-  return await runSessionEntryWorkerOperation<
+  let standaloneCensus: ReturnType<typeof registerSessionPatchEntry>;
+  const operation = runSessionEntryWorkerOperation<
     SessionEntryPatchCommitted,
-    { entry: SessionEntry | null; wrote: boolean }
+    SessionEntryPatchResult
   >({
     ...params,
+    workspaceEvidence: source?.workspaceEvidence,
+    readCustody: source?.readCustody,
     releaseSource,
     candidateKind: "session-entry-patch",
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
+        const key = normalizeStoreSessionKey(
+          params.selection.kind === "entry"
+            ? params.selection.sessionKey
+            : params.selection.target.canonicalKey,
+        );
+        standaloneCensus = registerSessionPatchEntry(
+          candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+          standaloneCensus,
+        );
         return;
       }
       if (!retainedEntry) {
         throw new Error("Session patch delta omitted its retained preimage");
       }
       const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
+      standaloneCensus = registerSessionPatchEntry(entry, standaloneCensus);
       for (const key of delta.removed) {
         Reflect.deleteProperty(entry, key);
       }
@@ -133,9 +146,8 @@ export async function patchSessionEntryInWorker(params: {
       if (actor) {
         actor.entry = entry;
       }
-      // Public results remain mutable and detached from the resident publication.
       if (delta.returnEntry) {
-        candidate.entry = copySessionEntryForResult(entry);
+        candidate.entry = { ...freezeTrustedJsonSnapshot(entry) };
       }
       delete candidate.entryDelta;
     },
@@ -148,7 +160,6 @@ export async function patchSessionEntryInWorker(params: {
         sourceChecks[candidate.refusedSource.index]?.refuse(candidate.refusedSource.facts);
         throw new Error("Session source refusal omitted its prepared assertion");
       }
-      // Omitted results still need authority; only absent/refused selections skip this grant.
       if (candidate.entry !== null) {
         params.assertCommitAllowed?.();
         params.guard?.assertCurrent?.();
@@ -195,17 +206,42 @@ export async function patchSessionEntryInWorker(params: {
             params.assertCurrent();
             params.guard?.assertCurrent?.();
             source?.assertCurrent();
-            const snapshot = await runOpenClawAgentWorkerWrite(params.database, () =>
-              execution.runExisting(executionSource, (worker) =>
-                worker.execute({ type: "session.entry.patch.prepare", input: params.selection }),
-              ),
-            );
+            const snapshot = await runOpenClawAgentWorkerWrite(params.database, async () => {
+              const generation = execution.capturePreparedGenerationClaim();
+              const selection = params.selection;
+              const sessionKey =
+                selection.kind === "entry"
+                  ? selection.exact
+                    ? selection.sessionKey
+                    : selection.sessionKey.trim()
+                  : selection.target.canonicalKey;
+              const singleEntry =
+                selection.kind === "entry" ||
+                (sessionKey === normalizeStoreSessionKey(sessionKey) &&
+                  selection.target.storeKeys.every((key) => key === sessionKey));
+              const retained =
+                singleEntry && generation
+                  ? readRetainedSessionEntryFacts(
+                      params.database,
+                      {
+                        sessionKeys: [sessionKey],
+                        projection: "full",
+                      },
+                      generation,
+                    )
+                  : undefined;
+              return (
+                retained?.entries ??
+                execution.runExisting(executionSource, (worker) =>
+                  worker.execute({ type: "session.entry.patch.prepare", input: params.selection }),
+                )
+              );
+            });
             if (!snapshot) {
               throw new Error("Session database disappeared before patching");
             }
             params.assertCurrent();
             params.guard?.assertCurrent?.();
-            // Async planning releases the writer FIFO; commit compares the snapshot with current rows.
             input = await params.prepare(snapshot);
             params.assertCurrent();
             params.guard?.assertCurrent?.();
@@ -215,7 +251,7 @@ export async function patchSessionEntryInWorker(params: {
     async run(worker, commit, identity) {
       const prepared = input;
       if (!prepared) {
-        return { entry: null, wrote: false };
+        return { entry: null };
       }
       if (source) {
         prepared.sources = sourceChecks.map((check) => check.predicate);
@@ -226,6 +262,50 @@ export async function patchSessionEntryInWorker(params: {
         sessionKey: prepared.sessionKey,
       });
       retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
+      if (
+        retainedEntry &&
+        "operation" in prepared &&
+        prepared.preserveActivity &&
+        prepared.operation.kind !== "public-fields" &&
+        prepared.selection.kind === "entry" &&
+        collectSessionEntryLookupKeys(prepared.sessionKey).length === 1 &&
+        !prepared.consumePendingReset &&
+        !prepared.providerReviewMutation &&
+        !prepared.shouldCommitIf &&
+        !prepared.conversation &&
+        !prepared.ensureIdentitySource &&
+        !sourceChecks.length &&
+        !source?.workspaceEvidence?.length &&
+        !source?.readCustody?.length &&
+        !source?.nativeSource &&
+        !params.onCommitted &&
+        !params.onCommittedSource
+      ) {
+        const writeIntent: SessionEntryPatchWriteIntent = {};
+        const next = projectSessionEntryPatch({
+          ...prepared,
+          writeIntent,
+          existing: retainedEntry,
+          writeBase: retainedEntry,
+        });
+        if (
+          !writeIntent.invalidateArchiveUndo &&
+          !writeIntent.shellCallMutation &&
+          (!next || sqliteSessionEntriesEqual(next, retainedEntry))
+        ) {
+          params.assertCurrent();
+          params.assertCommitAllowed?.();
+          params.guard?.assertCurrent?.();
+          source?.assertCurrent();
+          params.guard?.assertMutationAllowed?.();
+          if (params.shouldCommit?.() === false) {
+            return { entry: null };
+          }
+          return {
+            entry: prepared.returnEntry === false ? null : structuredClone(retainedEntry),
+          };
+        }
+      }
       if (retainedEntry && resident) {
         prepared.retainedEntry = {
           writeToken: resident.writeToken,
@@ -251,7 +331,7 @@ export async function patchSessionEntryInWorker(params: {
         );
       }
     },
-    async onCommitted(committed, published, identity) {
+    async onCommitted(committed, published, identity, _context, fileIdentity) {
       try {
         if (committed.applied && committed.entry) {
           if (committed.lifecycleEffects) {
@@ -277,16 +357,25 @@ export async function patchSessionEntryInWorker(params: {
           );
         }
       }
-      // This write may change its source; callers authorize subsequent effects separately.
       await releaseSource();
-      return { entry: committed.entry ?? null, wrote: Boolean(committed.publication) };
+      return {
+        entry: committed.entry ?? null,
+        writtenSource: committed.publication ? fileIdentity : undefined,
+      };
     },
-  }).catch((error: unknown) => {
-    if (error === commitRefusal) {
-      return { entry: null, wrote: false };
-    }
-    throw error;
   });
+  try {
+    const result = await operation;
+    settleTurnObjectScope(standaloneCensus, "ok");
+    return result;
+  } catch (error) {
+    if (error === commitRefusal) {
+      settleTurnObjectScope(standaloneCensus, "aborted");
+      return { entry: null };
+    }
+    settleTurnObjectScope(standaloneCensus, "error");
+    throw error;
+  }
 }
 
 export async function runSessionEntryWorkerOperation<
@@ -297,13 +386,15 @@ export async function runSessionEntryWorkerOperation<
   },
   Result,
 >(params: {
+  workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"];
+  readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
   expectedCreationIdentity?: DatabasePathIdentity;
   agentId: string;
   assertCurrent: () => void;
   assertPrepared?: () => void;
-  assertCandidate?: (candidate: Candidate) => void;
+  assertCandidate?: (candidate: Candidate, operation: RetainedWorkerTransactionAdmission) => void;
   decodeCandidate?: (candidate: Candidate) => void;
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
@@ -329,6 +420,7 @@ export async function runSessionEntryWorkerOperation<
     commit: (send: () => Promise<unknown>) => Promise<Result>,
     identity: AgentDatabaseExecutionFileIdentity,
   ): Promise<Result>;
+  onAgentCommitReceipt?: (candidate: Candidate) => void;
   onAcknowledged?: (candidate: Candidate, fileIdentity: AgentDatabaseExecutionFileIdentity) => void;
   onTransactionFacts?: (facts: unknown) => boolean;
   onCommitted(
@@ -396,7 +488,6 @@ export async function runSessionEntryWorkerOperation<
         params.run(
           worker,
           async (send) => {
-            // One locked callback may settle several independent commits in this FIFO turn.
             settlement = {};
             transfer = createTransfer();
             committing = true;
@@ -414,8 +505,11 @@ export async function runSessionEntryWorkerOperation<
                 settlement.admitted.admission.settlement?.kind !== "completed" ||
                 (unknown && !acknowledged);
             }
+            const committed = acknowledged ? settlement.candidate : undefined;
+            if (committed) {
+              params.onAgentCommitReceipt?.(committed);
+            }
             const nativeOutcome = await params.nativeSettlement?.settle(outcome, acknowledged);
-            // Completed native failure without a receipt is rollback, not an unknown write.
             unknown ||=
               nativeOutcome === "unknown" ||
               (!acknowledged &&
@@ -423,7 +517,6 @@ export async function runSessionEntryWorkerOperation<
                   Boolean(
                     settlement.admitted?.admission.committed && nativeOutcome !== "rolled-back",
                   )));
-            const committed = acknowledged ? settlement.candidate : undefined;
             let publicationError: unknown;
             let publishedResult: { value: Result } | undefined;
             try {
@@ -435,7 +528,6 @@ export async function runSessionEntryWorkerOperation<
               } catch (error) {
                 failures.push(error);
               }
-              // Confirmed writes must release publication custody even if acknowledgment work fails.
               try {
                 const transcriptChanges = transcriptPublication?.settle(
                   Boolean(committed),
@@ -500,7 +592,7 @@ export async function runSessionEntryWorkerOperation<
       if (!isRecord(facts) || !matchesReceipt(facts.publication) || !settlement.candidate) {
         throw new Error("Session patch commit omitted its exact candidate");
       }
-      params.assertCandidate?.(settlement.candidate);
+      params.assertCandidate?.(settlement.candidate, retained);
       settlement.admitted = { admission, retained };
       transcriptPublication?.begin(
         settlement.candidate.publication?.transcriptPublication
@@ -554,5 +646,8 @@ export async function runSessionEntryWorkerOperation<
     params.releaseSource,
     "write",
     params.expectedCreationIdentity,
+    undefined,
+    params.workspaceEvidence,
+    params.readCustody,
   );
 }

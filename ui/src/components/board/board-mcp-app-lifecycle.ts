@@ -23,14 +23,12 @@ type AppViewCallbacks = {
   refreshWidgetAppView: (name: string, revision: number) => Promise<BoardWidgetAppViewState>;
 };
 
-type LifecycleHost = {
+export function createBoardMcpAppLifecycle(host: {
   active: () => boolean;
   connected: () => boolean;
   sessionKey: () => string;
   widget: () => BoardWidget | undefined;
-};
-
-export function createBoardMcpAppLifecycle(host: LifecycleHost) {
+}) {
   let state: BoardWidgetAppViewState | undefined;
   let loading = false;
   let callbacks: AppViewCallbacks | undefined;
@@ -40,14 +38,12 @@ export function createBoardMcpAppLifecycle(host: LifecycleHost) {
   let renewalTimer: number | undefined;
   let expiryTimer: number | undefined;
   const visibility = new NearViewportObserver(600, visibilityChanged);
-  // The lease owner keeps synchronous admission; rendering receives the same facts together.
   const read = () => ({
     state,
     loading,
     active: host.active(),
     nearVisible: visibility.nearVisible,
   });
-  // Later activity publishes with visibility from synchronize(), never independently.
   const [snapshot, setSnapshot] = createSignal(untrack(read));
   const publish = () => {
     if (host.connected()) {

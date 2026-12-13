@@ -28,12 +28,11 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import type { AgentDatabaseMigrationTarget } from "./state-migrations.media-persistence-targets.js";
 
-/** Doctor alone may remove windows whose logical node no longer exists. */
-export function repairDoctorSessionWindowOrphans(
+export async function repairDoctorSessionWindowOrphans(
   database: DatabaseSync,
   pathname: string,
   assertCurrent: () => void,
-): string[] {
+): Promise<string[]> {
   assertCurrent();
   const schemaVersion = readSqliteUserVersion(database);
   if (
@@ -44,10 +43,9 @@ export function repairDoctorSessionWindowOrphans(
   }
   if (readExistingAgentSchemaMeta(database)?.schemaVersion !== schemaVersion) {
     throw new SqliteSchemaMismatchError(
-      `Agent schema markers disagree for ${pathname}; repair ownership metadata before orphan-window repair.`,
+      `Agent schema markers disagree for ${pathname}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`,
     );
   }
-  // Preserve schema-24 repair before its schema-25 migration or backup.
   assertOpenClawAgentSchemaContains(
     database,
     pathname,
@@ -56,20 +54,24 @@ export function repairDoctorSessionWindowOrphans(
     true,
   );
   database.exec("PRAGMA foreign_keys = ON;");
+  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
+  const windows = db
+    .selectFrom("session_windows")
+    .leftJoin("session_nodes", "session_nodes.session_key", "session_windows.session_key")
+    .where("session_nodes.session_key", "is", null)
+    .select("session_windows.session_id");
+  if (!executeSqliteQueryTakeFirstSync(database, windows)) {
+    return [];
+  }
+  const backupPath = await backupDoctorSqliteRepair(pathname, "session-window");
+  assertCurrent();
   return runSqliteImmediateTransactionSync(
     database,
     () => {
       assertCurrent();
-      const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
-      const windows = db
-        .selectFrom("session_windows")
-        .leftJoin("session_nodes", "session_nodes.session_key", "session_windows.session_key")
-        .where("session_nodes.session_key", "is", null)
-        .select("session_windows.session_id");
       if (!executeSqliteQueryTakeFirstSync(database, windows)) {
         return [];
       }
-      const backupPath = backupDoctorSqliteRepair(pathname, "session-window");
       assertCurrent();
       const foreignKeys = database.prepare("PRAGMA foreign_key_list(session_windows);");
       foreignKeys.setReadBigInts(true);
@@ -87,7 +89,6 @@ export function repairDoctorSessionWindowOrphans(
           : undefined;
       const violations = database.prepare("PRAGMA foreign_key_check;");
       violations.setReadBigInts(true);
-      // Deletion must not conceal an unrelated FK violation on the same orphan or its children.
       for (const violation of violations.iterate()) {
         if (
           violation.table !== "session_windows" ||
@@ -99,7 +100,6 @@ export function repairDoctorSessionWindowOrphans(
       }
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
       assertCurrent();
-      // FTS is virtual and has no FK cascade; its existing owner clears derived rows.
       for (const window of iterateSqliteQuerySync(database, windows)) {
         deleteSessionTranscriptFtsRowsInTransaction(database, window.session_id);
       }
@@ -124,7 +124,6 @@ export function repairDoctorSessionWindowOrphans(
   );
 }
 
-/** Repair supported session-window shapes before the full migration backup admits their rows. */
 export async function repairDoctorSessionWindowsBeforeMigration(params: {
   env: NodeJS.ProcessEnv;
   targets: readonly AgentDatabaseMigrationTarget[];
@@ -142,7 +141,9 @@ export async function repairDoctorSessionWindowsBeforeMigration(params: {
             assertAgentDatabaseMaintenanceAuthority(maintenance);
             assertOpenClawAgentDatabaseOwner(database, { agentId: target.agentId, pathname });
           };
-          changes.push(...repairDoctorSessionWindowOrphans(database, pathname, assertCurrent));
+          changes.push(
+            ...(await repairDoctorSessionWindowOrphans(database, pathname, assertCurrent)),
+          );
         } finally {
           database.close();
         }

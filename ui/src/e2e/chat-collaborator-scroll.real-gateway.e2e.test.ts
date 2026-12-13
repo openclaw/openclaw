@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { asOptionalRecord as record } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
 import type { GatewayFrame } from "../../../packages/gateway-protocol/src/schema/frames.ts";
 import { setDisplayName } from "../../../src/state/user-profile-writes.worker.ts";
@@ -23,6 +23,7 @@ import {
 } from "./chat-collaborator-scroll.real-gateway.test-support.ts";
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { createGatewayProxy, gatewayProxyRoute } from "./gateway-proxy.test-support.ts";
 
 const sessionKey = "agent:main:collaborator-scroll";
 const people = [
@@ -97,27 +98,8 @@ const suite = createControlUiE2eSuite({
         const profile = ensureProfileForEmail(person.email, { env: instance.env });
         setDisplayName(profile.id, person.name, { env: instance.env });
         profileIds.push(profile.id);
-        const proxy = await createServer({
-          configFile: false,
-          envFile: false,
-          root: instance.state.workspaceDir,
-          appType: "custom",
-          logLevel: "error",
-          server: {
-            host: "127.0.0.1",
-            port: 0,
-            proxy: {
-              "/": {
-                target: "http://127.0.0.1:" + instance.port,
-                ws: true,
-                headers: {
-                  "x-forwarded-for": "192.0.2." + (10 + index),
-                  "x-forwarded-proto": "http",
-                  "x-forwarded-user": person.email,
-                },
-              },
-            },
-          },
+        const proxy = await createGatewayProxy(instance.state.workspaceDir, {
+          "/": gatewayProxyRoute(instance.port, person.email, "192.0.2." + (10 + index)),
         });
         proxies.push(proxy);
         await proxy.listen();
@@ -128,7 +110,6 @@ const suite = createControlUiE2eSuite({
         urls.push(url);
       }
       const config = JSON.parse(await readFile(instance.configPath, "utf8"));
-      // The instance helper defaults to token auth; this fixture uses real proxy identities.
       delete config.gateway.auth.token;
       config.gateway.controlUi.allowedOrigins = urls.map((url) => new URL(url).origin);
       await instance.state.writeConfig(config);
@@ -272,13 +253,12 @@ async function waitForDelta(observed: Observation, text: string, expectedSession
     .toBe(true);
 }
 async function waitForSettlement(page: Page) {
-  await page
-    .getByRole("button", { name: "Stop generating", exact: true })
-    .waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "detached" });
 }
 async function wheel(page: Page, delta: number) {
   await page.locator(".chat-pane-cache__pane--active .chat-thread").hover();
   await page.mouse.wheel(0, delta);
+  await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeGreaterThan(8);
   await waitForChatScrollIdle(page);
 }
 
@@ -351,7 +331,6 @@ suite.define(() => {
             expect(identities[0]!.connId).not.toBe(identities[1]!.connId);
             expect(profileIds[0]).not.toBe(profileIds[1]);
             const finishVisibility = await Promise.all(pages.map(startAssistantVisibilityProbe));
-            // Short actual turns qualify both reciprocal sender alignments before scroll assertions.
             for (const [index, prompt] of [
               "Reader's own first message",
               "Writer's own first message",
@@ -398,7 +377,10 @@ suite.define(() => {
                 await wheel(reader, delta);
               }
               const before = await startScrollProbe(reader);
-              expect(reading ? before.distance > 8 : before.distance <= 8).toBe(true);
+              expect(
+                reading ? before.distance > 8 : before.distance <= 8,
+                `${mode}: ${JSON.stringify(before)}`,
+              ).toBe(true);
               if (mode === "older-history") {
                 expect(before.anchorText).not.toContain(mode + " paragraph");
               }
@@ -411,15 +393,31 @@ suite.define(() => {
                 remotePrompt,
                 awaitTyping
                   ? async () => {
-                      // Observe real remote typing before submission instead of racing
-                      // the presence packet against its queued-custody replacement.
                       await expect
                         .poll(() =>
-                          reader
-                            .locator('.chat-virtual-row[data-virtual-row-key="presence:typing"]')
-                            .textContent(),
+                          a.received.some((frame) => {
+                            if (frame.type !== "event" || frame.event !== "session.typing") {
+                              return false;
+                            }
+                            const payload = record(frame.payload);
+                            return (
+                              payload?.sessionKey === sessionKey &&
+                              payload?.typing === true &&
+                              payload?.preview === remotePrompt &&
+                              record(payload?.actor)?.id === profileIds[1]
+                            );
+                          }),
                         )
-                        .toContain(remotePrompt);
+                        .toBe(true);
+                      if (!reading) {
+                        await expect
+                          .poll(() =>
+                            reader
+                              .locator('.chat-virtual-row[data-virtual-row-key="presence:typing"]')
+                              .textContent(),
+                          )
+                          .toContain(remotePrompt);
+                      }
                     }
                   : undefined,
               );
@@ -437,13 +435,10 @@ suite.define(() => {
                       mode + ": " + stage + " anchor",
                     )
                     .toBeLessThanOrEqual(1);
-                  // Persistence can regroup rows above the reader. The visible
-                  // anchor and follow lock must survive that offset correction.
                   expect
                     .soft(latest.policy?.locked, mode + ": " + stage + " follow lock")
                     .toBe(true);
                 } else {
-                  // A geometry pause can precede the history publication triggered by persistence.
                   await expect
                     .poll(() => chatThreadDistanceFromBottom(reader), {
                       message: mode + ": " + stage + " follows",
@@ -479,25 +474,30 @@ suite.define(() => {
                   .soft(maxDrift, mode + ": every animation frame retains the reading anchor")
                   .toBeLessThanOrEqual(1);
               }
-              // A deliberate local submission from real wheel scrollback must resume follow.
-              await wheel(reader, -420);
-              expect(await chatThreadDistanceFromBottom(reader)).toBeGreaterThan(8);
-              const local = provider.plan();
-              await send(reader, a, "Reader deliberately resumes after " + mode);
-              await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBeLessThanOrEqual(8);
-              await expect.poll(provider.requests).toBe(local.index);
-              await local.append(paragraphs("local-resume-" + mode, 3));
-              await waitForChatScrollIdle(reader);
-              expect
-                .soft(
-                  await chatThreadDistanceFromBottom(reader),
-                  "local submit follows its assistant stream",
-                )
-                .toBeLessThanOrEqual(8);
-              await local.finish();
-              for (const page of pages) {
-                await waitForSettlement(page);
-              }
+            }
+            await wheel(reader, -420);
+            expect(await chatThreadDistanceFromBottom(reader)).toBeGreaterThan(8);
+            const local = provider.plan();
+            await send(reader, a, "Reader deliberately resumes after remote scenarios");
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBeLessThanOrEqual(8);
+            await expect.poll(provider.requests).toBe(local.index);
+            await local.append(paragraphs("local-resume", 3));
+            await waitForDelta(a, "local-resume paragraph 3.", sessionKey);
+            await waitForChatScrollIdle(reader);
+            await expect
+              .poll(() => chatThreadDistanceFromBottom(reader), {
+                message: "local submit follows its assistant stream",
+              })
+              .toBeLessThanOrEqual(8);
+            await wheel(reader, -96);
+            await reader.mouse.wheel(0, (await chatThreadDistanceFromBottom(reader)) - 4);
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBe(4);
+            await local.append(paragraphs("resumed near the end", 14));
+            await waitForDelta(a, "resumed near the end paragraph 14.");
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBe(0);
+            await local.finish();
+            for (const page of pages) {
+              await waitForSettlement(page);
             }
             const visibilityFailures = await Promise.all(
               finishVisibility.map((finish) => finish()),

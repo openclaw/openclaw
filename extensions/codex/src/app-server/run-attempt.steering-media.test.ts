@@ -7,6 +7,8 @@ import {
   runAgentHarnessGatewayQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  createWorkspaceAttachmentPreparer,
+  prepareAgentWorkspaceAttachments,
   registerAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
@@ -19,17 +21,28 @@ import {
   readVisibleSessionTranscriptMessageEntries,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import type { CodexUserInput } from "./protocol.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   createParams,
   createStartedThreadHarness,
   bindProductionHarnessHostCapabilitiesForTest,
   fastWait,
   runCodexAppServerAttempt,
+  setCodexAppServerClientFactoryForTest,
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
+import { createIsolatedCodexAppServerClient } from "./shared-client.js";
+import {
+  listenForNativeResponses,
+  nativeAppServerOptions,
+  nativeProviderConfig,
+} from "./thread-native.test-support.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 type QueueOptions = NonNullable<Parameters<typeof queueAgentHarnessMessage>[2]>;
 type Recorder = NonNullable<QueueOptions["userTurnTranscriptRecorder"]>;
@@ -43,6 +56,7 @@ type SteerRequest = {
 };
 
 setupRunAttemptTestHooks();
+vi.unmock("node:child_process");
 const managedFixtures: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -167,7 +181,6 @@ async function createMediaFixture(scenario: Scenario, managed = false) {
     },
     waitForTranscriptCommit: true,
     images: mixed ? [inline] : [],
-    // Deliberately disagree with the recorder's canonical facts and layout.
     media: canonical ? [green, { kind: "image" }, blue] : media,
     imageOrder: canonical
       ? ["inline", "offloaded", "offloaded"]
@@ -199,12 +212,46 @@ async function createMediaFixture(scenario: Scenario, managed = false) {
 type MediaFixture = Awaited<ReturnType<typeof createMediaFixture>>;
 type StartedHarness = ReturnType<typeof createStartedThreadHarness>;
 
+async function relocateSteeringImage(
+  fixture: MediaFixture,
+  source: "session" | "sibling" | "shared",
+) {
+  const stateDir = path.dirname(getMediaDir());
+  const sandboxesDir = path.join(stateDir, "sandboxes");
+  const sharedWorkspaceDir = path.join(stateDir, "workspace");
+  await Promise.all([
+    fs.mkdir(sandboxesDir, { recursive: true }),
+    fs.mkdir(sharedWorkspaceDir, { recursive: true }),
+  ]);
+  const sessionWorkspace = await fs.mkdtemp(path.join(sandboxesDir, "steering-session-"));
+  const siblingWorkspace = await fs.mkdtemp(path.join(sandboxesDir, "steering-sibling-"));
+  const sharedWorkspace = await fs.mkdtemp(path.join(sharedWorkspaceDir, "steering-shared-"));
+  managedFixtures.push(sessionWorkspace, siblingWorkspace, sharedWorkspace);
+  fixture.params.workspaceDir = sessionWorkspace;
+  const sourceDir =
+    source === "session"
+      ? sessionWorkspace
+      : source === "sibling"
+        ? siblingWorkspace
+        : sharedWorkspace;
+  const imagePath = path.join(sourceDir, `${source}.png`);
+  const imageBytes = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
+  await fs.writeFile(imagePath, imageBytes);
+  const media = [{ path: imagePath, contentType: "image/png" }];
+  fixture.options.media = media;
+  fixture.options.imageOrder = ["offloaded"];
+  fixture.message["__openclaw"] = { media };
+  fixture.recorder.message = fixture.message;
+  fixture.options.userTurnTranscriptRecorder = fixture.recorder;
+  return imageBytes;
+}
+
 async function withActiveMediaTurn(
   fixture: MediaFixture,
   harness: StartedHarness,
   exercise: (controller: AbortController) => Promise<void>,
 ) {
-  // Drive media/closure ordering without charging filesystem setup to the run budget.
+  fixture.params.timeoutMs = 60_000;
   vi.useFakeTimers();
   const controller = new AbortController();
   const started = createDeferred<void>();
@@ -218,15 +265,14 @@ async function withActiveMediaTurn(
   };
   const run = runCodexAppServerAttempt(fixture.params);
   try {
-    // Polling waitFor advances fake time while cold runtime preparation is still loading.
     await started.promise;
+    await run.waitForTurnAccepted();
     expect(harness.requests.some((entry) => entry.method === "turn/start")).toBe(true);
     expect(resolveActiveEmbeddedRunSessionId(fixture.params.sessionKey!)).toBe(
       fixture.params.sessionId,
     );
     await exercise(controller);
   } finally {
-    // Assertions may fail while a steer awaits consumption; always retire its owner.
     controller.abort();
     await run;
   }
@@ -261,6 +307,195 @@ function registerSteeringWorkspace(
 }
 
 describe("Codex active-run steering media", () => {
+  it("keeps a managed document path when supplementary characters fit the steering limit", async () => {
+    const fixture = await createMediaFixture("offloaded", true);
+    const { params } = fixture;
+    const file = path.join(path.dirname(fixture.canonicalMedia[0]!.path!), "data.csv");
+    await fs.writeFile(file, "name,value\na,1\n");
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAttachments: ({ turn, maxChars, assertCurrent }) =>
+        prepareAgentWorkspaceAttachments({
+          workspaceDir: params.workspaceDir,
+          turn: { ...turn, timeoutMs: params.timeoutMs },
+          localExecution: { readAllowed: true, maxChars },
+          assertCurrent,
+        }),
+    };
+    const harness = createStartedThreadHarness();
+    const prompt = "😀".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2);
+    await withActiveMediaTurn(fixture, harness, async () => {
+      const accepted = createDeferred<boolean>();
+      expect(
+        queueAgentHarnessMessage(params.sessionId, prompt, {
+          debounceMs: 0,
+          isInboundUserMessage: true,
+          toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+          media: [{ path: file, contentType: "text/csv" }],
+          onQueueAccepted: accepted.resolve,
+        }),
+      ).toBe(true);
+      expect(await accepted.promise).toBe(true);
+      const steer = harness.requests.find((entry) => entry.method === "turn/steer")
+        ?.params as SteerRequest;
+      const input = steer.input[0];
+      const text = input?.type === "text" ? input.text : "";
+      expect(text.startsWith(prompt)).toBe(true);
+      expect(text.slice(prompt.length)).toContain(JSON.stringify(await fs.realpath(file)));
+    });
+  });
+
+  it.each([
+    { source: "session", accepted: true },
+    { source: "sibling", accepted: false },
+    { source: "shared", accepted: false },
+  ] as const)(
+    "with workspaceOnly false accepts $source workspace images: $accepted",
+    async ({ source, accepted: expectedAccepted }) => {
+      const fixture = await createMediaFixture("offloaded");
+      fixture.params.config = {
+        ...fixture.params.config,
+        tools: { ...fixture.params.config?.tools, fs: { workspaceOnly: false } },
+      };
+      const imageBytes = await relocateSteeringImage(fixture, source);
+      const harness = createStartedThreadHarness();
+      await withActiveMediaTurn(fixture, harness, async () => {
+        const accepted = vi.fn();
+        expect(
+          queueAgentHarnessMessage(fixture.params.sessionId, "inspect this", {
+            ...fixture.options,
+            onQueueAccepted: accepted,
+          }),
+        ).toBe(true);
+        await vi.waitFor(
+          () => expect(accepted).toHaveBeenCalledExactlyOnceWith(expectedAccepted),
+          fastWait,
+        );
+        const steers = harness.requests.filter((entry) => entry.method === "turn/steer");
+        if (expectedAccepted) {
+          expect(steers).toHaveLength(1);
+          expect((steers[0]!.params as SteerRequest).input).toEqual([
+            { type: "text", text: "inspect this", text_elements: [] },
+            { type: "image", url: `data:image/png;base64,${imageBytes.toString("base64")}` },
+          ]);
+        } else {
+          expect(steers).toEqual([]);
+          expect(fixture.recorder.persistApproved).not.toHaveBeenCalled();
+          expect(await fixture.readSteeredMessages()).toEqual([]);
+        }
+      });
+    },
+  );
+
+  it.each([
+    { source: "session", accepted: true },
+    { source: "sibling", accepted: false },
+    { source: "shared", accepted: false },
+  ] as const)(
+    "with a native app-server accepts $source workspace images: $accepted",
+    async ({ source, accepted: expectedAccepted }) => {
+      const fixture = await createMediaFixture("offloaded");
+      fixture.params.config = {
+        ...fixture.params.config,
+        tools: { ...fixture.params.config?.tools, fs: { workspaceOnly: false } },
+      };
+      const imageBytes = await relocateSteeringImage(fixture, source);
+      const nativeRoot = path.join(tempDir, `native-${source}`);
+      await fs.mkdir(nativeRoot, { recursive: true });
+      const native = await createCodexNativeTestState(await fs.realpath(nativeRoot));
+      const providerStarted = createDeferred<void>();
+      const openResponses = new Set<import("node:http").ServerResponse>();
+      const port = await listenForNativeResponses({ onTestFinished }, (request, response) => {
+        request.resume();
+        request.on("end", () => {
+          if (request.method !== "POST" || request.url !== "/v1/responses") {
+            response.writeHead(404).end();
+            return;
+          }
+          openResponses.add(response);
+          response.on("close", () => openResponses.delete(response));
+          response.writeHead(200, { "Content-Type": "text/event-stream" });
+          response.write(
+            `event: response.created\ndata: ${JSON.stringify({
+              type: "response.created",
+              response: { id: `steering-${source}` },
+            })}\n\n`,
+          );
+          providerStarted.resolve();
+        });
+      });
+      await fs.writeFile(
+        path.join(native.codexHome, "config.toml"),
+        nativeProviderConfig(
+          "steering-proof",
+          port,
+          ['sandbox_mode="read-only"', "allow_login_shell=false"],
+          ["code_mode=false", "shell_snapshot=false"],
+        ),
+      );
+      const appServer = { ...nativeAppServerOptions(native), sandbox: "read-only" as const };
+      const client = await createIsolatedCodexAppServerClient({
+        startOptions: appServer.start,
+        agentDir: path.join(nativeRoot, "agent"),
+        authProfileId: null,
+        config: {},
+        timeoutMs: 20_000,
+      });
+      expect(client.getServerVersion()).toBe(CODEX_APP_SERVER_VERSION);
+      const nativeSteers: SteerRequest[] = [];
+      const request = client.request.bind(client);
+      vi.spyOn(client, "request").mockImplementation(async (method, params, options) => {
+        const result = await request(method, params, options);
+        if (method === "turn/steer") {
+          nativeSteers.push(params as SteerRequest);
+        }
+        return result;
+      });
+      setCodexAppServerClientFactoryForTest(async () => client);
+      fixture.params.timeoutMs = 60_000;
+      const controller = new AbortController();
+      fixture.params.abortSignal = controller.signal;
+      const run = runCodexAppServerAttempt(fixture.params, {
+        pluginConfig: { appServer: { homeScope: "user" } },
+      });
+      try {
+        await run.waitForTurnAccepted();
+        await providerStarted.promise;
+        const accepted = vi.fn();
+        expect(
+          queueAgentHarnessMessage(fixture.params.sessionId, "inspect this", {
+            ...fixture.options,
+            onQueueAccepted: accepted,
+            waitForTranscriptCommit: false,
+          }),
+        ).toBe(true);
+        await vi.waitFor(
+          () => expect(accepted).toHaveBeenCalledExactlyOnceWith(expectedAccepted),
+          fastWait,
+        );
+        if (expectedAccepted) {
+          expect(nativeSteers).toHaveLength(1);
+          expect(nativeSteers[0]!.input).toEqual([
+            { type: "text", text: "inspect this", text_elements: [] },
+            { type: "image", url: `data:image/png;base64,${imageBytes.toString("base64")}` },
+          ]);
+        } else {
+          expect(nativeSteers).toEqual([]);
+          expect(fixture.recorder.persistApproved).not.toHaveBeenCalled();
+          expect(await fixture.readSteeredMessages()).toEqual([]);
+        }
+      } finally {
+        controller.abort();
+        for (const response of openResponses) {
+          response.end();
+        }
+        await run;
+        await client.closeAndWait();
+      }
+    },
+    60_000,
+  );
+
   it.each(["ro"] as const)(
     "prepares remote attachments with sandbox access %s without changing images or transcript",
     async (workspaceAccess) => {
@@ -308,7 +543,6 @@ describe("Codex active-run steering media", () => {
           },
         }),
       };
-      // Deferred originals must be resolved even when the initial snapshot has no file paths.
       fixture.recorder.message = { ...fixture.message, __openclaw: { media: [{ kind: "image" }] } };
       fixture.options.media = [];
       const note = "Attachments are available in /remote/workspace/.inputs/steered-turn.";
@@ -352,6 +586,70 @@ describe("Codex active-run steering media", () => {
       }
     },
   );
+
+  it("retains required remote paths when native steering exceeds the text limit", async () => {
+    const fixture = await createMediaFixture("resolved", true);
+    const prompt = "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - 16);
+    fixture.message.content = prompt;
+    fixture.recorder.message = fixture.message;
+    const staged = new Map<string, Buffer>();
+    const prepare = createWorkspaceAttachmentPreparer({
+      remoteRoot: "/remote/workspace",
+      createBridge: () => ({
+        readFile: async ({ filePath }) => {
+          const bytes = staged.get(filePath);
+          if (!bytes) {
+            throw new Error("Remote fixture file is missing");
+          }
+          return bytes;
+        },
+        stat: async ({ filePath }) => {
+          const bytes = staged.get(filePath);
+          return bytes ? { type: "file", size: bytes.length, mtimeMs: 1 } : null;
+        },
+        createFileExclusive: async ({ filePath, data }) => {
+          if (staged.has(filePath)) {
+            return "exists";
+          }
+          staged.set(filePath, Buffer.from(data));
+          return "created";
+        },
+      }),
+    });
+    const release = registerSteeringWorkspace(fixture, prepare);
+    let wireText = "";
+    const harness = createStartedThreadHarness(
+      async (method, params) => {
+        if (method === "turn/steer") {
+          const first = (params as SteerRequest).input[0];
+          wireText = first?.type === "text" ? first.text : "";
+          if (wireText.length > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
+            throw new CodexAppServerRpcError({ code: -32602, message: "input too large" }, method);
+          }
+        }
+      },
+      { persistedThreads: [] },
+    );
+    const run = runCodexAppServerAttempt(fixture.params);
+    try {
+      await run.waitForTurnAccepted();
+      const accepted = createDeferred<boolean>();
+      queueAgentHarnessMessage(fixture.params.sessionId, prompt, {
+        ...fixture.options,
+        userTurnTranscriptRecorder: fixture.recorder,
+        onQueueAccepted: accepted.resolve,
+      });
+      expect(await accepted.promise).toBe(false);
+      const files = [...staged.keys()].filter((file) => !file.endsWith("/.gitignore"));
+      expect(files).toHaveLength(4);
+      expect(files.every((file) => wireText.includes(`/remote/workspace/${file}`))).toBe(true);
+    } finally {
+      release();
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      harness.close();
+    }
+  });
 
   it.each(["replaced", "host-closed"] as const)(
     "rejects %s workspace attachment preparation before native steering",
@@ -505,8 +803,6 @@ describe("Codex active-run steering media", () => {
         expect(accepted).not.toHaveBeenCalled();
         closeHost();
         prepared.resolve(fixture.message);
-        // Host closure does not settle the queue itself: rejection here comes
-        // from the authority check after the real hydrator returns.
         await vi.waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(false), fastWait);
         expect(harness.requests.filter((entry) => entry.method === "turn/steer")).toEqual([]);
         expect(fixture.recorder.persistApproved).not.toHaveBeenCalled();
@@ -584,8 +880,6 @@ describe("Codex active-run steering media", () => {
         imageOrder: structuredClone(originalOptions.imageOrder),
         media: structuredClone(originalOptions.media),
       };
-      // The SDK exposes eligibility plus acceptance, not the Gateway fallback dispatcher.
-      // Consume the actual retained inputs after rejection; do not compare an object to itself.
       const fallback = vi.fn(async (text: string, options: QueueOptions) => ({
         payload: structuredClone({
           text,

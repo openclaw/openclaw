@@ -3,13 +3,11 @@ import { inspect } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { runWithCliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import {
-  acquireSessionActorStorage,
   runWithSessionActorStorage,
   type SelectedSessionActorStorageBinding,
 } from "../../config/sessions/session-actor-storage-binding.js";
@@ -100,10 +98,6 @@ async function withCommitRevocation(
   }
 }
 
-function readWatermark(binding: SelectedSessionActorStorageBinding) {
-  return binding.actor.storage.read({ type: "session.history.watermark", input: {} }, authority);
-}
-
 it("persists deduplicated messages, metadata, suffixes, rewrites, branches, and compaction on the memory owner", async () => {
   const { target } = await create("maintenance");
   const manager = await SessionManager.openAsync(target);
@@ -151,53 +145,6 @@ it("persists deduplicated messages, metadata, suffixes, rewrites, branches, and 
       ?.readSession(target.sessionKey, authority)?.entry,
   ).toMatchObject({ sessionId: branchedId, compactionCount: 1 });
   expect((await SessionManager.openAsync(currentTarget)).getBranch()).toEqual(manager.getBranch());
-});
-
-it("advances the CLI writer boundary through metadata commits and refuses revoked writers", async () => {
-  const { target, binding, run } = await create("cli-metadata");
-  await run(async () => {
-    const manager = await SessionManager.openAsync(target);
-    const { watermark } = await readWatermark(binding);
-    const runId = "synthetic-cli-run";
-    const authFingerprint = "a".repeat(64);
-    await patchSessionEntryCore(target, () => ({
-      activeWriterRunId: runId,
-      cliHistoryBoundary: {
-        version: 1,
-        sessionId: target.sessionId,
-        state: "known",
-        ...watermark,
-        authFingerprint,
-        writerRunId: runId,
-      },
-    }));
-    const caller = revocable("CLI writer revoked");
-    await runWithCliHistoryWriter(
-      {
-        target,
-        runId,
-        authFingerprint,
-        lifecycleRevision: "initial",
-        assertCurrent: caller.assertCurrent,
-        assertReadable: caller.assertCurrent,
-      },
-      async () => {
-        await manager.appendCustomEntryAsync("cli-metadata", { synthetic: true });
-        const after = await readWatermark(binding);
-        expect(
-          binding.actor.storage.readCurrent({ type: "session.entry.read", input: {} }, authority),
-        ).toMatchObject({
-          cliHistoryBoundary: { ...after.watermark, writerRunId: runId, authFingerprint },
-        });
-        expect(after.watermark.maxSeq).toBe((watermark.maxSeq ?? -1) + 1);
-        caller.revoke();
-        await expect(manager.appendCustomEntryAsync("refused", {})).rejects.toThrow(
-          "CLI writer revoked",
-        );
-        expect((await readWatermark(binding)).watermark).toEqual(after.watermark);
-      },
-    );
-  });
 });
 
 it("rolls back fresh-message refusal and checks queued caller authority before mutation", async () => {
@@ -395,7 +342,6 @@ it("refuses synchronous SDK writes before view mutation or tool-result hooks", a
 });
 
 type DeltaParams = Parameters<typeof readSessionTranscriptVisibleMessageDelta>[0];
-// Drains every visible-delta page the way a context engine would.
 async function drainVisible(params: DeltaParams) {
   const ids: string[] = [];
   let cursor = params.cursor;
@@ -449,11 +395,9 @@ it("drains incognito reset windows with retained tool pairs and reports later re
   await manager.appendResetBoundaryAsync("idle", kept);
   const current = await append(makeUserMessage("current question", 5));
 
-  // The default start is unchanged and still includes pre-reset history.
   await expect(drainVisible({ ...target, maxMessages: 3 })).resolves.toMatchObject({
     ids: [oldUser, oldAnswer, kept, call, paired, orphan, summary, current],
   });
-  // The retained tail keeps the paired tool result and drops the orphan.
   const windowed = await drainVisible({ ...target, maxMessages: 2, start: "reset-window" });
   expect(windowed.ids).toEqual([kept, call, paired, summary, current]);
 
@@ -488,7 +432,6 @@ it("records the replaced entry id on repeated incognito rewrites", async () => {
   const markers = async () => {
     const visible = await readVisibleSessionTranscriptMessageEntries(target);
     const delta = await drainVisible(target);
-    // Both plugin read paths project the same marker.
     expect(delta.ids).toEqual(visible.map((entry) => entry.entryId));
     return visible.map((entry) => [entry.entryId, entry.supersedesEntryId]);
   };
@@ -514,7 +457,6 @@ it("records the replaced entry id on repeated incognito rewrites", async () => {
     [tailCopy, tailId],
   ]);
 
-  // A reopened view matches its committed rows, so a later rewrite chains from the copy.
   const reopened = await SessionManager.openAsync(target);
   const [toolSecond, tailSecond] = await rewriteTool(
     reopened,

@@ -137,7 +137,6 @@ async function createFixture() {
     start: async () => {
       await run.waitForTurnAccepted();
       await notify(itemNotification("item/completed", prefix));
-      // Wait for projection, not merely a buffered wire receipt, before steering.
       await prefixCompleted.promise;
     },
     item: (item: JsonObject) => notify(itemNotification("item/completed", item)),
@@ -293,7 +292,6 @@ it("keeps one steering prefix and source through degraded tainted native complet
   await vi.advanceTimersByTimeAsync(1);
   lock.release();
   await lock.writer;
-  // Keep the deadline clock fixed while the accepted SQLite work settles.
   const result = await f.run;
   vi.useRealTimers();
 
@@ -368,7 +366,9 @@ it("persists a controller-adapted human steer before native dispatch", async () 
     const finalItem = f.item(final);
     await f.complete([prefix, userItem, final]);
     await finalItem;
-    expect(readAttemptTerminal(await f.run)).toMatchObject(successfulTerminal);
+    const result = await f.run;
+    expect(readAttemptTerminal(result)).toMatchObject(successfulTerminal);
+    expect(result.sourceReplyDeliveryState).toBe("missing");
     expect(f.recorder.persistApproved).toHaveBeenCalledOnce();
     expect(
       (await f.readMessages()).filter((message) => messageText(message) === steerText),

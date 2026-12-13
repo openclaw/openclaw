@@ -1,12 +1,12 @@
 import { receiveMessageOnPort, type MessagePort, type Transferable } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { materializeErrorStack } from "./error-graph-internal.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { observeWorkerMessage, workerMessagePayloadBytes } from "./worker-message-metrics.js";
 import { nativePortIsOpen } from "./worker-native-port.js";
 
 type TaskPortMessage = { type: "message"; value: unknown } | { type: "messageerror"; error: Error };
 
-/** The task endpoint owns delivery only; its close never proves native execution stopped. */
 export class NativeWorkerTaskPort {
   private readonly pending: TaskPortMessage[] = [];
   private readonly readMessage = () => receiveMessageOnPort(this.port);
@@ -26,7 +26,6 @@ export class NativeWorkerTaskPort {
     port.on("message", this.receive);
     port.on("messageerror", this.receiveError);
     port.on("close", this.closed);
-    // The native lifetime owner already references admitted work and unfinished cleanup.
     port.unref();
   }
 
@@ -51,6 +50,7 @@ export class NativeWorkerTaskPort {
     if (this.disposed || this.failure) {
       return;
     }
+    materializeErrorStack(error);
     this.failure = error;
     this.callbacks.unavailable();
   }
@@ -59,7 +59,6 @@ export class NativeWorkerTaskPort {
     this.started = true;
   }
 
-  /** Startup admission gates data even when the control owner has already failed. */
   drain(): void {
     if (this.disposed || !this.started) {
       return;
@@ -73,7 +72,6 @@ export class NativeWorkerTaskPort {
           this.callbacks.messageerror(buffered.error);
         }
       } else {
-        // Node has released the native endpoint before delivering its close event.
         if (this.portClosed || this.failure) {
           return;
         }
@@ -90,7 +88,6 @@ export class NativeWorkerTaskPort {
         observeWorkerMessage(next.message, "from_worker");
         this.callbacks.message(next.message);
       }
-      // A callback may synchronously join this worker while servicing its successor.
       if (this.disposed) {
         return;
       }
@@ -128,10 +125,10 @@ export class NativeWorkerTaskPort {
     }
   }
 
-  postMessage(value: unknown, transferList: readonly Transferable[]): void {
+  postMessage(value: unknown, transferList: Transferable[]): void {
     this.assertAvailable();
     const bytes = workerMessagePayloadBytes(value);
-    this.port.postMessage(value, [...transferList]);
+    this.port.postMessage(value, transferList);
     observeWorkerMessage(value, "to_worker", "other", bytes ?? null);
   }
 

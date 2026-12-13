@@ -1,4 +1,3 @@
-/** Shared mocks and issue helpers for the daemon service-audit tests. */
 import { vi } from "vitest";
 import { runtimeFixture } from "../../cli/update-cli/update-command-fixtures.test-support.js";
 import type { MockFn } from "../../test-utils/vitest-mock-fn.js";
@@ -11,7 +10,6 @@ export const execSystemctlUserMock: MockFn<typeof execSystemctlUser> = vi.fn();
 export const resolveBunRuntimeInfoMock: MockFn<typeof resolveBunRuntimeInfo> = vi.fn();
 export const resolveNodeRuntimeInfoMock: MockFn<typeof resolveNodeRuntimeInfo> = vi.fn();
 
-/** Restores the default systemd-unavailable and WAL-safe Bun probe responses. */
 export function resetServiceAuditMocks() {
   for (const mock of [execSystemctlMock, execSystemctlUserMock]) {
     mock.mockReset();
@@ -23,7 +21,7 @@ export function resetServiceAuditMocks() {
     });
   }
   resolveBunRuntimeInfoMock.mockReset();
-  resolveBunRuntimeInfoMock.mockResolvedValue(runtimeFixture("1.4.3", "3.51.3"));
+  resolveBunRuntimeInfoMock.mockResolvedValue(runtimeFixture("1.4.4", "3.51.3"));
   resolveNodeRuntimeInfoMock.mockReset();
   resolveNodeRuntimeInfoMock.mockResolvedValue(runtimeFixture("26.8.1", "3.53.4"));
 }

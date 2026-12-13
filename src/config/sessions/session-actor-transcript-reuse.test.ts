@@ -7,6 +7,7 @@ import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-tur
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
+import { resolveSessionStorePathCore } from "./paths.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import { applySessionEntryLifecycleMutation } from "./session-accessor.sqlite-projection.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
@@ -21,8 +22,8 @@ import { recordSessionParticipantInWorker } from "./session-sharing-store.async.
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
-import { buildRestartRecoveryExpectedState } from "./session-transcript-turn-state.js";
-import { historyLane, targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
+import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
@@ -106,7 +107,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
     await replaceTranscriptEvents(scope, events);
     const { actor, database } = await acquireActor(fixture, env);
     const historyReads = vi.spyOn(historyLane.pool, "run");
-    const discoveryReads = vi.spyOn(targetDiscoveryLane.pool, "run");
+    const discoveryReads = vi.spyOn(sessionStoreLane.pool, "run");
     const clearReads = () => {
       historyReads.mockClear();
       discoveryReads.mockClear();
@@ -118,9 +119,9 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
     const accountingOptions = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
     const initialAccounting = {
       byteSize: events
-        .slice(1)
+        .filter((event) => event.type === "message" || event.type === "custom_message")
         .reduce((bytes, event) => bytes + Buffer.byteLength(JSON.stringify(event)) + 1, 0),
-      eventCount: 4,
+      eventCount: 3,
       turnTainted: false,
       usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [] },
     };
@@ -251,9 +252,9 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             await readSessionTranscriptAccountingAsync(scope, {
               ...accountingOptions,
               includeByteSize: false,
-              usageEventLimit: 0,
+              includeUsage: false,
             }),
-          ).toEqual({ usage: undefined, turnTainted: false });
+          ).toEqual({ turnTainted: false });
           expect(historyReads).not.toHaveBeenCalled();
           const committed = vi.fn();
           const captured = await capturePersistedModelPromptProjection({
@@ -262,6 +263,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             text: "Next question",
             assertCurrent() {},
             assertWritable() {},
+            externalDispatch: false,
             onCommitted: committed,
           });
           expect(committed).toHaveBeenCalledWith(
@@ -333,7 +335,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             accountingOptions,
           );
           expect(completedAccounting).toMatchObject({
-            eventCount: 8,
+            eventCount: 6,
             turnTainted: true,
             usage: { promptTokens: 500, outputTokens: 11, trailingMessages: [] },
           });
@@ -369,7 +371,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           ]);
           expect(historyReads).not.toHaveBeenCalled();
 
-          const expectedState = buildRestartRecoveryExpectedState(
+          const expectedState = buildSessionTranscriptTurnExpectedState(
             actor.snapshot(authority)!.entry!,
           );
           const recordAndAdopt = async (contributionCount: number) => {
@@ -540,7 +542,6 @@ it("slides durable context within its bounds and reloads only when an admission 
             return actual.snapshot;
           };
 
-          // The cold fence excludes the input, but its total already includes that committed row.
           const first = await admit("first-input", "First input");
           historyReads.mockClear();
           const cold = await read(first);
@@ -559,6 +560,7 @@ it("slides durable context within its bounds and reloads only when an admission 
             text: "Second input",
             assertCurrent() {},
             assertWritable() {},
+            externalDispatch: false,
             onCommitted() {},
           });
           historyReads.mockClear();
@@ -598,7 +600,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           });
           expect(historyReads).not.toHaveBeenCalled();
 
-          // An input larger than the read limit must not displace its pre-input history.
           const oversized = await admit("oversized-input", "x".repeat(8192));
           historyReads.mockClear();
           expect(await read(oversized)).toMatchObject({ events: current.events, totalEvents: 9 });
@@ -606,7 +607,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           expect(historyReads).not.toHaveBeenCalled();
           await append("after-oversized", "assistant", "Visible reply after large input");
 
-          // A still larger input exceeds resident slack; its old fence needs canonical storage.
           const evicted = await admit("evicting-input", "y".repeat(600 * 1024));
           historyReads.mockClear();
           expect(await read()).toMatchObject({
@@ -621,6 +621,55 @@ it("slides durable context within its bounds and reloads only when an admission 
             activeLeafEntryId: "after-oversized",
           });
           expect(historyReads).toHaveBeenCalled();
+        },
+      );
+    } finally {
+      historyReads.mockRestore();
+      await actor.release();
+    }
+  }));
+
+it("rereads an admitted turn from resident context when the target names the session-store locator", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const fixture = createSessionCompoundWorkerFixture();
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env });
+    const scope = { ...fixture.scope, env, storePath };
+    const limits = { maxBytes: 1024 * 1024, maxEvents: 100 };
+    await replaceTranscriptEvents({ ...fixture.scope, env }, [
+      { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
+      messageEvent("question", null, { role: "user", content: "Question" }),
+    ]);
+    const { actor, database } = await acquireActor(fixture, env);
+    const historyReads = vi.spyOn(historyLane.pool, "run");
+    try {
+      await actor.read(authority);
+      await withOwnedSessionTranscriptWrites(
+        {
+          sessionTarget: scope,
+          sessionActor: { actor, database },
+          withTranscriptWrite: async (write) => write(),
+        },
+        async () => {
+          const input = await appendMessage(
+            actor,
+            scope,
+            "input",
+            { role: "user", content: "Input" },
+            10,
+          );
+          assert(input.kind === "committed", "Expected a committed user append");
+          const anchor = input.receipt.transcript.appendedMessages[0]?.anchor;
+          assert(anchor, "User append omitted its committed anchor");
+          const admission = { ...anchor, logicalTurnId: "input", role: "user" as const };
+          const read = () =>
+            runWithSessionTranscriptReadFence(admission, () =>
+              prepareSessionTranscriptHydration(scope, limits).read(),
+            );
+          const cold = await read();
+          expect(historyReads).toHaveBeenCalled();
+          historyReads.mockClear();
+          expect((await read()).snapshot).toEqual(cold.snapshot);
+          expect(historyReads).not.toHaveBeenCalled();
         },
       );
     } finally {

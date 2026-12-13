@@ -1,13 +1,17 @@
 import type { CronJob, CronStoredJob } from "./types.js";
 
-/** Remove scheduler-only state before a cron job crosses a public API boundary. */
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    requiresOperatorSource,
     pluginCommand: _pluginCommand,
-    operatorSource: _operatorSource,
+    operatorSource,
     inferenceBinding: _inferenceBinding,
+    systemEventAccount: _systemEventAccount,
+    ownerTransferPending: _ownerTransferPending,
+    useTransferredOwnerAccount: _useTransferredOwnerAccount,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
+    streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,
     createdActor: _createdActor,
     toolsAllowProvenance: _toolsAllowProvenance,
@@ -18,10 +22,18 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...publicJob
   } = job;
   const state = { ...job.state };
+  if (state.admissionDeferred) {
+    state.admissionDeferred = { ...state.admissionDeferred };
+    delete state.admissionDeferred.activeHoursEligibleAtMs;
+  }
   delete state.pluginCommandRuns;
   delete state.pluginCommandBinding;
   delete state.queuedAtMs;
   delete state.runningReceiptId;
+  delete state.conditionCheckReceiptId;
+  delete state.runSlotWaitReceiptId;
+  delete state.runSlotWaitProvider;
+  delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
@@ -34,7 +46,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }
       : {}),
-    // Names the stored kind without exposing the private envelope or the requester's arguments.
     ...(job.pluginCommand
       ? {
           payloadSource: {
@@ -43,6 +54,13 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
             command: job.pluginCommand.command,
           },
         }
-      : {}),
+      : requiresOperatorSource
+        ? {
+            payloadSource: {
+              kind: "scriptCopy" as const,
+              runAsProfileId: operatorSource?.source.snapshot.profileId,
+            },
+          }
+        : {}),
   };
 }
