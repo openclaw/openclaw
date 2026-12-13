@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readCommandMemoryCheckpointSessionEntry } from "../../command/maintenance.js";
 import {
   buildAttemptMemoryCheckpoint,
+  combineMemoryCheckpointSignal,
   runCompactionMemoryCheckpoint,
 } from "./memory-checkpoint.js";
 
@@ -24,14 +25,16 @@ describe("buildAttemptMemoryCheckpoint", () => {
     ).toBeUndefined();
   });
 
-  it("forwards the attempt's session, route, forwarded auth and budget", async () => {
+  it("forwards the attempt's session, route, forwarded auth, budget, and signal", async () => {
     const hook = vi.fn(async () => "flushed");
+    const attempt = new AbortController();
     const checkpoint = buildAttemptMemoryCheckpoint(
       {
         beforeRecoveryCompaction: hook,
         sessionId: "session-1",
         provider: "openai",
         modelId: "gpt-5.6-luna",
+        abortSignal: attempt.signal,
         runtimePlan: { auth: authPlan },
       },
       18_000,
@@ -44,7 +47,24 @@ describe("buildAttemptMemoryCheckpoint", () => {
       authProfileId: "profile-1",
       authProfileIdSource: "user",
       contextTokenBudget: 18_000,
+      signal: attempt.signal,
     });
+  });
+
+  it("combines the turn and attempt signals so either one cancels the flush", () => {
+    const turn = new AbortController();
+    const attempt = new AbortController();
+    const combined = combineMemoryCheckpointSignal(turn.signal, attempt.signal);
+    expect(combined).toBeDefined();
+    expect(combined?.aborted).toBe(false);
+    attempt.abort(new Error("attempt timed out"));
+    expect(combined?.aborted).toBe(true);
+    expect((combined?.reason as Error).message).toBe("attempt timed out");
+
+    const turnOnly = new AbortController();
+    const combinedTurnOnly = combineMemoryCheckpointSignal(turnOnly.signal, undefined);
+    expect(combinedTurnOnly).toBe(turnOnly.signal);
+    expect(combineMemoryCheckpointSignal(undefined, undefined)).toBeUndefined();
   });
 
   it("defaults an unforwarded auth source to auto and omits an absent profile", async () => {

@@ -278,6 +278,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       runtimePolicySessionKey: params.opts.runtimePolicySessionKey,
       storePath,
       abortSignal: logicalTurnOpts.abortSignal,
+      attemptSignal: recovery.signal,
       opts: { runId },
     });
     return flushed.outcome;

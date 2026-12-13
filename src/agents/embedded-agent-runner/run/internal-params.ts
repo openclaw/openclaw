@@ -61,6 +61,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    signal?: AbortSignal;
   }) => Promise<string>;
   /** A recovery checkpoint must not compact away the history it is trying to save. */
   disableCompactionRecovery?: true;

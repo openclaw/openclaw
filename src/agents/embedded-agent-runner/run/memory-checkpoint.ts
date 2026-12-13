@@ -9,7 +9,18 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
+  signal?: AbortSignal;
 };
+
+export function combineMemoryCheckpointSignal(
+  turnSignal: AbortSignal | undefined,
+  attemptSignal: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (turnSignal && attemptSignal) {
+    return AbortSignal.any([turnSignal, attemptSignal]);
+  }
+  return attemptSignal ?? turnSignal;
+}
 
 export function buildAttemptMemoryCheckpoint(
   attempt: {
@@ -17,6 +28,7 @@ export function buildAttemptMemoryCheckpoint(
     sessionId: string;
     provider: string;
     modelId: string;
+    abortSignal?: AbortSignal;
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
   },
   contextTokenBudget: number,
@@ -34,6 +46,7 @@ export function buildAttemptMemoryCheckpoint(
       ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
       authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
       contextTokenBudget,
+      ...(attempt.abortSignal ? { signal: attempt.abortSignal } : {}),
     });
 }
 
