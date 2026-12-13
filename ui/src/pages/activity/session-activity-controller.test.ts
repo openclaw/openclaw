@@ -492,6 +492,7 @@ it("keeps Recent when only the running read fails, and closes on denied access",
   await controller.load(client, filters);
   expect(controller.result?.sessions).toEqual([active]);
   expect(controller.error).toBeUndefined();
+  expect(controller.runningUnavailable).toBe(true);
   routeRunningReads(client, request, () =>
     Promise.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" })),
   );
@@ -499,6 +500,7 @@ it("keeps Recent when only the running read fails, and closes on denied access",
   await controller.load(client, filters, "retry");
   expect(controller.result).toBeUndefined();
   expect(controller.denied).toBe(true);
+  expect(controller.runningUnavailable).toBe(false);
 });
 
 it("reports a running list that the Gateway truncated", async () => {
@@ -652,4 +654,47 @@ it("rechecks running work that ages out of Recent on a passive refresh", async (
   expect(controller.runningExtras.size).toBe(0);
   await controller.load(client, filters, "refresh");
   expect(running).toHaveBeenCalledTimes(3);
+});
+
+it("keeps an unfinished running read distinct from an empty one until a retry finds the run", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const recent = { ...active, key: "agent:work:notes", sessionId: "notes", hasActiveRun: false };
+  let running: () => Promise<unknown> = () => Promise.reject(new Error("timeout"));
+  const reads = vi.fn(() => running());
+  routeRunningReads(client, request, reads);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([]);
+  expect(controller.error).toBeUndefined();
+  expect(controller.runningUnavailable).toBe(true);
+  request.mockResolvedValue(sessionActivityListing([recent], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  expect(reads).toHaveBeenCalledTimes(2);
+  expect(controller.result?.sessions).toEqual([recent]);
+  expect(controller.runningUnavailable).toBe(true);
+  running = () => Promise.resolve(sessionActivityListing([older]));
+  await controller.load(client, filters, "retry");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([recent.key, older.key]);
+  expect(controller.runningUnavailable).toBe(false);
+  request.mockResolvedValue(sessionActivityListing([older], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  await controller.load(client, filters, "refresh");
+  expect(reads).toHaveBeenCalledTimes(3);
+});
+
+it("does not keep an unavailable running read across a scope change", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  await controller.load(client, filters, "retry");
+  expect(controller.runningUnavailable).toBe(true);
+  expect(controller.result?.sessions).toEqual([]);
+  routeRunningReads(client, request, []);
+  await controller.load(client, { ...filters, query: "deploy" });
+  expect(controller.runningUnavailable).toBe(false);
+  expect(controller.result?.sessions).toEqual([]);
 });

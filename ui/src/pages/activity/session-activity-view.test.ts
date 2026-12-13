@@ -126,6 +126,27 @@ describe("session activity semantics", () => {
     expect(find('[data-activity-identity="online"]')).toBeNull();
   });
 
+  it("shows an unavailable Running list with a retry instead of an empty feed", () => {
+    const onRetry = vi.fn();
+    show({ ...props({ rows: [] }), runningUnavailable: true, onRetry });
+    expect(text(".activity-feed__day h3")).toBe("Running");
+    expect(text("[data-activity-running-unavailable] [role='alert']")).toBe(
+      "Running sessions unavailable",
+    );
+    expect(container.textContent).not.toContain("No sessions match");
+    const retry = find("[data-activity-running-unavailable] button")!;
+    expect(retry.getAttribute("aria-label")).toBe("Retry running sessions");
+    retry.click();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    const recent = row("agent:main:notes", { id: "owner" }, Date.now() - 10);
+    show({ ...props({ rows: [recent] }), runningUnavailable: true });
+    expect([...all(".activity-feed__day h3")].map((node) => node.textContent)).toEqual([
+      "Running",
+      "Recent",
+    ]);
+    expect(find('[data-activity-session="agent:main:notes"]')).not.toBeNull();
+  });
+
   it("keeps the history footer when a running row from outside the window is merged", () => {
     const recent = Array.from({ length: 100 }, (_, index) =>
       row(`agent:main:recent-${index}`, { id: "owner" }, Date.now() - index - 10),

@@ -88,6 +88,59 @@ async function openTitleSearch(page: Page) {
 }
 
 suite.define(() => {
+  it("offers a Running retry when only the running read fails and recovers the old run", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },
+      async ({ page }) => {
+        const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60_000;
+        const migration = {
+          ...historyRow("agent:main:week-long-migration", "Week-long migration"),
+          lastActivityAt: eightDaysAgo,
+          updatedAt: eightDaysAgo,
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: ["migration-run"],
+        };
+        const state = { runningFails: true };
+        const gateway = await installMockGateway(
+          page,
+          {},
+          {
+            requestHandlers: {
+              "sessions.list": (params) =>
+                requireRecord(params).activeOnly !== true
+                  ? chatSessionListResponse([])
+                  : state.runningFails
+                    ? { __mockError: { code: "UNAVAILABLE", message: "Request timed out" } }
+                    : chatSessionListResponse([migration]),
+            },
+          },
+        );
+        const runningReads = async () =>
+          (await gateway.getRequests("sessions.list", { activeOnly: true })).length;
+        await page.goto(`${suite.server.baseUrl}activity`);
+        await waitForControlUiRoute(page, { routeId: "activity", search: "" });
+        const note = page.locator("[data-activity-running-unavailable]");
+        await expectText(note.getByRole("alert")).toBe("Running sessions unavailable");
+        expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
+        expect(await page.locator(".activity-feed__feedback [role='alert']").count()).toBe(0);
+        await captureUiProof(suite, page, "running-unavailable", "failed.png");
+
+        state.runningFails = false;
+        const before = await runningReads();
+        await note.getByRole("button", { name: "Retry running sessions" }).click();
+        await expect.poll(runningReads).toBe(before + 1);
+        const row = page.locator(`[data-activity-session="${migration.key}"]`);
+        await expectCount(row).toBe(1);
+        expect(
+          await row.locator(".session-row__state").getByRole("img", { name: "Running" }).count(),
+        ).toBe(1);
+        await expectCount(note).toBe(0);
+        await captureUiProof(suite, page, "running-unavailable", "recovered.png");
+      },
+    );
+  });
+
   it("shows running and queued work from the Gateway on entry and reconnect without events", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },

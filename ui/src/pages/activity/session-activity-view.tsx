@@ -48,6 +48,7 @@ export type SessionActivityViewProps = {
   denied?: boolean;
   runningLimit?: { total: number };
   runningExtras?: ReadonlySet<string>;
+  runningUnavailable?: boolean;
   error?: string;
   onRetry: () => void;
   onAutomationDayToggle: (dayKey: string) => void;
@@ -226,6 +227,12 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ].filter((day) => day.sessions.length > 0),
     };
   });
+  // A failed Running read still owns its section, so the list never reads as empty.
+  const days = createMemo(() =>
+    props.runningUnavailable && !list().days.some((day) => day.key === "running")
+      ? [{ key: "running", sessions: [] }, ...list().days]
+      : list().days,
+  );
   const shownCount = createMemo(() =>
     list().days.reduce(
       (count, day) =>
@@ -321,14 +328,27 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   );
   const sessionList = () => (
     <>
-      {list().days.length > 0 ? (
-        <For each={list().days} keyed={(day) => day.key}>
+      {days().length > 0 ? (
+        <For each={days()} keyed={(day) => day.key}>
           {(day) => (
             <section class="activity-feed__day">
               <h3 class="settings-section__heading">
                 {t(day().key === "running" ? "activityFeed.running" : "activityFeed.recent")}
               </h3>
               <DaySessions view={props} scope={scope()} day={day()} viewing={viewing()} />
+              <Show when={day().key === "running" && props.runningUnavailable}>
+                <div class="activity-feed__note" data-activity-running-unavailable>
+                  <span role="alert">{t("activityFeed.runningUnavailable")}</span>
+                  <button
+                    class="activity-feed__note-action"
+                    aria-label={t("activityFeed.runningRetry")}
+                    disabled={props.retrying}
+                    onClick={() => props.onRetry()}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </div>
+              </Show>
               <Show when={day().key === "running" && props.runningLimit}>
                 {(limit) => (
                   <p class="activity-feed__footer" role="status">

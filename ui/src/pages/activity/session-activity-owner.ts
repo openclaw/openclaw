@@ -50,6 +50,7 @@ export function createSessionActivity(notify: () => void) {
   let forbidden = false;
   let runningLimit: { total: number } | undefined;
   let runningExtras: ReadonlySet<string> = new Set();
+  let runningUnavailable = false;
   let requestState: "idle" | "deferred" | "loading" | "retrying" = "idle";
   let currentClient: GatewayBrowserClient | null = null;
   let connected = false;
@@ -124,6 +125,7 @@ export function createSessionActivity(notify: () => void) {
     currentResult = undefined;
     runningLimit = undefined;
     runningExtras = new Set();
+    runningUnavailable = false;
     currentFilters = null;
     historyRows.reset();
     normalizedLocation = "";
@@ -432,6 +434,7 @@ export function createSessionActivity(notify: () => void) {
     currentError = undefined;
     forbidden = false;
     if (!sameQuery) {
+      runningUnavailable = false;
       historyRows.reset();
       resetSummaries();
       if (!sameFilters) {
@@ -465,7 +468,12 @@ export function createSessionActivity(notify: () => void) {
           readRevision,
         );
         void ensureSummaries();
-        if (!result.hasMore && reason === "refresh" && carried.length === 0) {
+        if (
+          !result.hasMore &&
+          reason === "refresh" &&
+          carried.length === 0 &&
+          !runningUnavailable
+        ) {
           return;
         }
         notify();
@@ -478,11 +486,17 @@ export function createSessionActivity(notify: () => void) {
           if (isAccessDenied(error)) {
             throw error;
           }
-          return undefined;
+          return null;
         });
+        if (active === null && current()) {
+          // An unfinished read is not an empty one: keep known rows and offer a retry.
+          runningUnavailable = true;
+          return;
+        }
         if (!active || !current() || !currentResult) {
           return;
         }
+        runningUnavailable = false;
         runningLimit = active.hasMore
           ? { total: active.totalCount ?? active.sessions.length }
           : undefined;
@@ -506,6 +520,7 @@ export function createSessionActivity(notify: () => void) {
         if (pendingRequest === pending && !pending.controller.signal.aborted) {
           if (isAccessDenied(error)) {
             forbidden = true;
+            runningUnavailable = false;
             eventRefresh.absorb();
             currentResult = undefined;
             historyRows.reset();
@@ -558,6 +573,9 @@ export function createSessionActivity(notify: () => void) {
     },
     get runningExtras() {
       return runningExtras;
+    },
+    get runningUnavailable() {
+      return runningUnavailable;
     },
     get retrying() {
       return requestState === "retrying";
