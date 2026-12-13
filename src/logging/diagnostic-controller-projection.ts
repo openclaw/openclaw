@@ -57,10 +57,13 @@ export function describeMailboxWait(
   minWaitMs: number,
   now: number,
 ): string | undefined {
+  if (!entry || !sessionId) {
+    return undefined;
+  }
   const owned = (input: SessionControllerInput) =>
-    !sessionId || (input.source !== undefined && inputMatchesSessionId(input, sessionId));
+    input.source !== undefined && inputMatchesSessionId(input, sessionId);
   let oldest: { input: SessionControllerInput; enqueuedAt: number } | undefined;
-  for (const input of entry?.mailbox?.entries ?? []) {
+  for (const input of entry.mailbox?.entries ?? []) {
     const enqueuedAt = input.source?.enqueuedAt;
     if (
       input.phase === "waiting" &&
@@ -73,14 +76,11 @@ export function describeMailboxWait(
     }
   }
   const waitMs = oldest ? now - oldest.enqueuedAt : 0;
-  if (!entry || !oldest || waitMs < minWaitMs) {
+  if (!oldest || waitMs < minWaitMs) {
     return undefined;
   }
   const refusal = entry.mailbox?.selectionRefusal;
-  const active =
-    entry.active && (!sessionId || entry.active.hasOwnedSessionId(sessionId))
-      ? entry.active
-      : undefined;
+  const active = entry.active?.hasOwnedSessionId(sessionId) ? entry.active : undefined;
   const seconds = (ms: number) => `${Math.round(Math.max(0, ms) / 1000)}s`;
   return [
     `mailboxWait=${seconds(waitMs)}`,

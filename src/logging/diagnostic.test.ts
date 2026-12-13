@@ -472,6 +472,38 @@ describe("stuck session diagnostics threshold", () => {
     },
   );
 
+  it("keeps the key-only warning without mailbox facts from different incarnations", () => {
+    const operation = createReplyOperation({ ...session, resetTriggered: false });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: "s2" },
+        ),
+      ).catch(() => {});
+      startHeartbeat();
+      createDiagnosticMessageLifecycle({
+        sessionKey: session.sessionKey,
+        enabled: true,
+        channel: "test",
+        source: "native-command",
+        trackSessionState: true,
+      }).markProcessing();
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) =>
+          message.startsWith("stuck session: sessionId=unknown sessionKey=main state=processing "),
+        );
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toMatch(/mailbox(?:Wait|Blocker)=|activeOperation(?:Phase|Age)=/);
+    } finally {
+      operation.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
   it("ignores another session's input waiting behind the warned session's own turn", () => {
     const operation = createReplyOperation({ ...session, resetTriggered: false });
     try {
