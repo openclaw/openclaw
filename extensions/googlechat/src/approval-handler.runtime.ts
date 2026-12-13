@@ -184,6 +184,7 @@ function buildPendingPayload(params: {
     },
   };
   const detailCards: GoogleChatCardV2[][] = [];
+  const fullReviewText = `Full review: open approve/${encodeURIComponent(view.approvalId)} in the authenticated Control UI.`;
   if (
     view.approvalKind === "exec" &&
     Buffer.byteLength(JSON.stringify([card])) > MAX_APPROVAL_CARD_BYTES
@@ -208,7 +209,10 @@ function buildPendingPayload(params: {
               title: `Exec Approval Detail ${index + 1}/${parts.length}`,
               subtitle: view.approvalId,
             },
-            sections: [{ header: label, widgets: [buildCodeWidget(part)] }],
+            sections: [
+              { header: label, widgets: [buildCodeWidget(part)] },
+              { widgets: [buildTextWidget(fullReviewText)] },
+            ],
           },
         },
       ]);
@@ -217,7 +221,7 @@ function buildPendingPayload(params: {
       {
         widgets: [
           buildTextWidget(
-            `Review all ${parts.length} preceding detail messages for approval ${view.approvalId} before deciding.`,
+            `Review all ${parts.length} preceding detail messages for approval ${view.approvalId} before deciding. ${fullReviewText}`,
           ),
         ],
       },
@@ -341,13 +345,16 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           return undefined;
         }
         if (space.sessionState === "THREAD") {
-          return { flatWithoutOrigin: false, strictThread: true };
+          return { flat: false, strictThread: true };
         }
         if (space.spaceType === "SPACE") {
-          return {
-            flatWithoutOrigin: space.spaceThreadingState === "UNTHREADED_MESSAGES",
-            strictThread: true,
-          };
+          if (space.spaceThreadingState === "UNTHREADED_MESSAGES") {
+            return { flat: true, strictThread: false };
+          }
+          return space.spaceThreadingState === "THREADED_MESSAGES" ||
+            space.spaceThreadingState === "GROUPED_MESSAGES"
+            ? { flat: false, strictThread: true }
+            : undefined;
         }
         if (
           space.spaceType === "DIRECT_MESSAGE" ||
@@ -355,14 +362,14 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         ) {
           return space.sessionState === "NOT_SUPPORTED" ||
             (authoritative && space.spaceThreadingState === "UNTHREADED_MESSAGES")
-            ? { flatWithoutOrigin: true, strictThread: false }
+            ? { flat: !hasOriginThread, strictThread: false }
             : undefined;
         }
         if (
           space.spaceType === "GROUP_CHAT" ||
           (authoritative && space.spaceThreadingState === "UNTHREADED_MESSAGES")
         ) {
-          return { flatWithoutOrigin: true, strictThread: false };
+          return { flat: true, strictThread: false };
         }
         return undefined;
       };
@@ -426,7 +433,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
               unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
               return null;
             }
-            flatOverflow = !hasOriginThread && classification.flatWithoutOrigin;
+            flatOverflow = classification.flat;
             strictContinuation = !flatOverflow && classification.strictThread;
           }
           if (
@@ -440,6 +447,13 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           }
           detailMessageNames.push(detail.messageName);
           thread = flatOverflow ? undefined : detail.threadName;
+        }
+        if (detailMessageNames.length > 0 && !flatOverflow && !strictContinuation) {
+          // Ordinary DM replies may fall back to another thread. The read-only
+          // details already identify the full review; do not publish controls
+          // whose destination cannot be guaranteed before they become visible.
+          unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
+          return null;
         }
         sent = await sendCard(pendingPayload.cardsV2);
       } catch (error) {

@@ -284,7 +284,7 @@ function buildPendingExecDelivery(view: PendingApprovalView): DiscordPendingDeli
   const actionable = createApprovalContainer(
     {
       ...view,
-      commandText: `Review all ${parts.length} preceding detail messages for this approval before deciding.`,
+      commandText: `Review all ${parts.length} preceding detail messages for this approval before deciding. Full review: open approve/${encodeURIComponent(view.approvalId)} in the authenticated Control UI.`,
       commandPreview: null,
     },
     true,

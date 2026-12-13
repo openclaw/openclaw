@@ -498,6 +498,7 @@ describe("discordApprovalNativeRuntime", () => {
     expect(JSON.stringify(pending.body)).toContain(
       `Review all ${parts.length} preceding detail messages`,
     );
+    expect(JSON.stringify(pending.body)).toContain("approve/approval-1");
     expect(JSON.stringify(pending.body)).toContain(
       "execapproval:kind=exec;id=approval-1;action=allow-once",
     );

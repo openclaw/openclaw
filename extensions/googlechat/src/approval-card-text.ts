@@ -7,9 +7,12 @@ export function escapeGoogleChatApprovalCardText(text: string): string {
 }
 
 export function buildGoogleChatApprovalCodeWidget(text: string) {
+  const jsonString = text.includes("\r");
+  const content = jsonString ? JSON.stringify(text) : text;
+  const label = jsonString ? "JSON string. Decode it to recover the exact text.<br>" : "";
   return {
     textParagraph: {
-      text: `<pre><code>${escapeGoogleChatApprovalCardText(text)}</code></pre>`,
+      text: `${label}<pre><code>${escapeGoogleChatApprovalCardText(content)}</code></pre>`,
     },
   };
 }
