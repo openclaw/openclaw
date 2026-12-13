@@ -1127,7 +1127,7 @@ it("records a declined Fast turn on the session so later turns run at standard s
 
   expect(fixture.read()).toMatchObject({
     fastMode: true,
-    fastModeDeclined: {
+    _fastModeDeclined: {
       provider: "anthropic",
       model: "claude-opus-5-5",
       runtime: "claude-cli",
