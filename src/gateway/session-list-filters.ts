@@ -87,6 +87,7 @@ export type SessionEntrySelection = Omit<SessionListFilteredEntries, "ownerEntri
 };
 
 export type SessionListFilterParams = {
+  pageOnly?: boolean;
   cfg: OpenClawConfig;
   entries: (archived: SessionsListParams["archived"]) => Iterable<SessionEntryPair>;
   entriesSorted?: boolean;
@@ -575,7 +576,10 @@ export function filterSessionEntries(
     if (profileRelation?.relationship === "involving" && !relationKeys?.has(key)) {
       continue;
     }
-    const effectiveOwner = projectOwner(entry, identities, cfg, configuredAgentIds)?.actor;
+    const effectiveOwner =
+      !params.pageOnly || ownerId || profileRelation?.relationship === "owned"
+        ? projectOwner(entry, identities, cfg, configuredAgentIds)?.actor
+        : undefined;
     if (
       profileRelation?.relationship === "owned" &&
       (effectiveOwner?.identity?.type !== "profile" ||
@@ -584,7 +588,7 @@ export function filterSessionEntries(
       continue;
     }
     // Facets and selectors describe readable sessions, not private profile activity.
-    if (effectiveOwner) {
+    if (!params.pageOnly && effectiveOwner) {
       addSessionOwnerFacetIdentity(ownerFacet, effectiveOwner);
     }
     if (creatorId && resolveSessionCreatorActor(entry.createdActor)?.id !== creatorId) {
@@ -672,6 +676,13 @@ export function filterSessionEntries(
       entries.push(pair);
     }
     totalCount++;
+    if (
+      params.pageOnly &&
+      window?.limit !== undefined &&
+      totalCount > window.offset + window.limit
+    ) {
+      break;
+    }
   }
 
   const { people: visiblePeople, overflow } = projectSessionPeopleFacet(people, selectedProfileId);
