@@ -415,6 +415,8 @@ function settleSqliteTransactionSync<T>(
     }
   };
   let commitStarted = false;
+  let nativeCommitStarted = false;
+  let rolledBackInsideWithCommit = false;
   const operationLabel = options?.operationLabel || captureSqliteReaderOwner()?.operation;
   const hydration = operationLabel?.startsWith("sessions.transcript-hydration.") === true;
   let statementTiming: ReturnType<ReturnType<typeof startSqliteStatementTiming>> | undefined;
@@ -437,21 +439,31 @@ function settleSqliteTransactionSync<T>(
     if (options?.withCommit) {
       assertSyncTransactionResult(
         options.withCommit(() => {
+          nativeCommitStarted = true;
           try {
             commit();
           } catch (commitError) {
             // Roll back while withCommit's cross-DB fence is still held.
             abortImmediateTransaction(db, commitError, true);
+            rolledBackInsideWithCommit = true;
             throw commitError;
           }
         }),
       );
     } else {
+      nativeCommitStarted = true;
       commit();
     }
     return result;
   } catch (error) {
-    abortImmediateTransaction(db, error, commitStarted);
+    if (!rolledBackInsideWithCommit) {
+      if (!nativeCommitStarted && db.isOpen && !db.isTransaction) {
+        // withCommit already rolled back the agent transaction before releasing its fence.
+        discardSqliteTransactionState(db, error, "rolled-back");
+      } else {
+        abortImmediateTransaction(db, error, commitStarted);
+      }
+    }
     assertTransactionUsable(db);
     throw error;
   } finally {
