@@ -1,6 +1,5 @@
 import fs from "node:fs";
 
-// Build-time artwork only. No session, host, or user data enters the scene.
 const mascot = fs
   .readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8")
   .replace(/<animate(?:Transform)?\b[^>]*\/>/gu, "")
@@ -11,7 +10,6 @@ export const socialPreviewFontFiles = ["Lato-Regular.ttf", "InstrumentSerif-Regu
   (name) => new URL(`../../src/gateway/assets/session-card/${name}`, import.meta.url),
 );
 
-/** A five-second seamless loop; t=0 is also the complete, readable poster. */
 export function renderSocialPreviewSvg(seconds = 0): string {
   const phase = (seconds / 5) * Math.PI * 2;
   const float = Math.sin(phase) * 7;

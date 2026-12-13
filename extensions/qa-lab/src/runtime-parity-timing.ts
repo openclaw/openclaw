@@ -14,8 +14,6 @@ export function measureRuntimeParityCellTiming(params: {
   scenarioFinishedAt: Date;
 }) {
   return {
-    // Gateway/provider startup is harness bootstrap, not an agent turn. Keep
-    // both measurements so a faster report cannot hide cold-start regressions.
     wallClockMs: Math.max(
       1,
       params.scenarioFinishedAt.getTime() - params.scenarioStartedAt.getTime(),

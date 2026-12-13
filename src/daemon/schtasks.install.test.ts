@@ -1,4 +1,3 @@
-// Windows schtasks install tests cover scheduled task installation behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,7 +23,6 @@ const taskProbe = vi.hoisted(() =>
   vi.fn(() => ({ status: 0, stdout: '{"state":4,"enabled":true}', stderr: "" })),
 );
 
-// Install tests control registration separately; runtime probes never inspect host tasks.
 vi.mock("node:child_process", async () => ({
   ...(await vi.importActual<typeof import("node:child_process")>("node:child_process")),
   spawnSync: taskProbe,
@@ -32,7 +30,6 @@ vi.mock("node:child_process", async () => ({
 
 const resolveWindowsOemEncodingMock = vi.hoisted(() => vi.fn((): string | null => null));
 
-// Pin code page detection so launcher encoding never depends on the host ACP.
 vi.mock("../infra/windows-encoding.js", async () => {
   const actual = await vi.importActual<typeof import("../infra/windows-encoding.js")>(
     "../infra/windows-encoding.js",
@@ -53,9 +50,6 @@ vi.mock("./schtasks-control.js", async (original) => ({
   ...(await original<typeof import("./schtasks-control.js")>()),
   stopRegisteredScheduledTask: async () => false,
 }));
-// Captures the XML payload at /Create /XML time before the production code's
-// `finally` block deletes the temp file. Indexed by the position in
-// `schtasksCalls` so individual tests can pin which create-call they assert on.
 const xmlPayloadCaptures: Array<{ index: number; xml: string }> = [];
 
 // mock-isolation: Registration and mutation responses belong to the synthetic Task Scheduler.
@@ -69,11 +63,8 @@ vi.mock("./schtasks-exec.js", () => {
       if (typeof xmlPath === "string") {
         try {
           const raw = await fs.readFile(xmlPath);
-          // Strip the UTF-16 LE BOM and decode for readable assertions.
           xmlPayloadCaptures.push({ index, xml: raw.slice(2).toString("utf16le") });
-        } catch {
-          // Mock cannot block production cleanup; tests assert via captured payloads.
-        }
+        } catch {}
       }
     }
     const querying = argv[0] === "/Query" && argv.includes("/XML");
@@ -277,7 +268,6 @@ describe("installScheduledTask", () => {
     });
 
     expect(schtasksCalls[0]).toEqual(["/Query", "/TN", "OpenClaw Gateway", "/XML"]);
-    // An existing task is replaced only by the full XML, which also re-applies battery flags.
     expect(schtasksCalls.map((call) => call[0])).not.toContain("/Change");
     expect(schtasksCalls[3]?.slice(0, 5)).toEqual([
       "/Create",
@@ -339,7 +329,6 @@ describe("installScheduledTask", () => {
 
     expect(scriptPath).toContain("苗振");
     expectInitialTaskQuery();
-    // wscript requires a BOM for UTF-16; XML owns the interactive principal.
     expect(rawLauncher.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xfe]));
     expect(schtasksCalls[3]?.slice(0, 5)).toEqual([
       "/Create",

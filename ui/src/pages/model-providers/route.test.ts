@@ -47,7 +47,6 @@ function createModelsRouter(selectedId: string | null = "main") {
     .spyOn(store.gateway.snapshot.client!, "request")
     .mockImplementation(responseFor);
   store.current().testOptions.onHello?.({ ...modelsHello });
-  // Match bootstrap's subscription order; the roster publishes before selection reconciles.
   const agents = createAgentCapability(store.gateway);
   const chatSelection = createAgentSelectionCapability(store.gateway, agents);
   const selection = createAgentSelectionCapability(store.gateway, agents, undefined, undefined, {
@@ -136,7 +135,6 @@ async function atBoundary(boundary: Boundary, change: (h: ModelsHarness) => void
   if (boundary === "roster") {
     await held.started.promise;
   }
-  // Invoke before awaiting: cached imports still have to observe the owner change.
   await change(h);
   held.response.resolve();
   await loading;
@@ -196,7 +194,6 @@ it.each([
   ["", "main"],
 ])("loads credentials for the agent that owns %s", async (search, agentId) => {
   const h = createModelsRouter("main");
-  // First run sets up the application's agent, not the one Settings last showed.
   h.chatSelection.set("research");
   await h.router.navigateLocation(
     { pathname: "/settings/model-providers", search, hash: "" },
@@ -291,7 +288,6 @@ it.each(["navigation", "preload"] as const)(
     if (kind === "preload") {
       expect(h.modelCalls()).toHaveLength(modelMethods.length);
     } else {
-      // The cancelled route releases its subscription; the connection-owned auth read survives.
       expect(h.modelCalls("models.authStatus")).toHaveLength(1);
       expect(h.modelCalls("models.list")).toHaveLength(2);
       expect(h.catalog()).toEqual(catalog);

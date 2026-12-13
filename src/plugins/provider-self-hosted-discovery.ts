@@ -38,8 +38,6 @@ import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js"
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
 
-// Self-hosted provider base URLs are user-supplied and untrusted. Cap discovery
-// bodies before parsing so a hostile or buggy endpoint cannot exhaust memory.
 const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS = 200;
 const SELF_HOSTED_RUNTIME_CONTEXT_CONCURRENCY = 8;
@@ -186,7 +184,6 @@ function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: strin
   return url.toString();
 }
 
-/** Guarded model-row discovery for OpenAI-compatible self-hosted servers. */
 async function discoverOpenAICompatibleModelRows(
   params: OpenAICompatibleLocalModelsParams,
 ): Promise<OpenAICompatibleModelDiscoveryResult> {
@@ -270,8 +267,6 @@ async function discoverOpenAICompatibleModelRows(
         modelList = { kind: "invalid-response", path: candidate.path, error };
       }
     }
-    // A root endpoint may serve a web app instead of a model list. Try the
-    // inference endpoint, while keeping auth and service failures terminal.
     if (
       modelList.kind === "success" ||
       (modelList.kind === "http-error" && modelList.status !== 404)
@@ -334,13 +329,11 @@ async function discoverOpenAICompatibleModelRows(
 
 type OpenAICompatibleLocalModelsParams = {
   baseUrl: string;
-  /** Resolve only this configured provider's headers and transport settings for setup discovery. */
   configuredProvider?: {
     config: OpenClawConfig;
     id: string;
     catalogDeclaration?: ModelProviderConfig;
   };
-  /** Revalidate the caller's live authority immediately before each request. */
   beforeRequest?: () => void;
   allowPrivateNetwork?: boolean;
   serverBaseUrl?: string;
@@ -350,7 +343,6 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
-  /** Only discover a loopback server whose listening process has this exact flag and value. */
   localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
@@ -360,12 +352,7 @@ type OpenAICompatibleLocalModelsParams = {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   rawResult?: boolean;
-  /**
-   * Receives the listing result before projection. A catalog hook needs it to tell a failed
-   * probe from a successful empty listing; both project to the same empty model array.
-   */
   onDiscoveryResult?: (result: OpenAICompatibleModelDiscoveryResult) => void;
-  /** Opt raw catalog results into recording the same serving evidence as normalized results. */
   captureServingLimits?: boolean;
 };
 
@@ -378,7 +365,6 @@ async function resolveDiscoveryRequestPolicy(
     configured?.catalogDeclaration ?? configured?.config.models?.providers?.[configured.id];
   let provider: ModelProviderConfig | undefined;
   if (configured && source && (source.headers || source.request)) {
-    // Resolve a private transport projection so persisted SecretRefs remain intact.
     provider = structuredClone({
       baseUrl,
       models: [],
@@ -427,7 +413,6 @@ async function resolveDiscoveryRequestPolicy(
   });
   return {
     ...resolved,
-    // A catalog declaration selects one endpoint. Its headers, TLS and network policy stay there.
     sameOriginOnly: Boolean(configured?.catalogDeclaration && request),
     capture:
       request && resolved.headers
@@ -436,7 +421,6 @@ async function resolveDiscoveryRequestPolicy(
   };
 }
 
-/** Discovers normalized model configs from a conventional OpenAI-compatible endpoint. */
 export function discoverOpenAICompatibleLocalModels(
   params: OpenAICompatibleLocalModelsParams & { rawResult: true },
 ): Promise<OpenAICompatibleModelDiscoveryResult>;
@@ -462,7 +446,6 @@ export async function discoverOpenAICompatibleLocalModels(
     for (const { model } of result.rows) {
       const id = normalizeOptionalString(model.id);
       const tokens = asPositiveSafeInteger(model.max_model_len);
-      // Only the instance's reported ceiling is evidence, never defaults or training metadata.
       if (id && tokens !== undefined) {
         recordLiveServingContextLimit({
           id,
@@ -532,7 +515,6 @@ export async function discoverOpenAICompatibleLocalModels(
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
-      // The serving window (n_ctx, max_model_len) bounds prompt plus output on these servers.
       maxTokens:
         params.maxTokens ??
         resolveDefaultModelMaxTokens(
@@ -548,11 +530,6 @@ export async function discoverOpenAICompatibleLocalModels(
   });
 }
 
-/**
- * Listing outcome for one self-hosted endpoint. A probe that answered publishes as `ready`,
- * including an empty list; one that did not must stay distinguishable so the publisher can
- * keep the provider's last good rows.
- */
 export type SelfHostedModelListingStatus = "ready" | "failed";
 
 export async function discoverOpenAICompatibleSelfHostedProvider<
@@ -565,10 +542,6 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
     baseUrl?: string;
     configuredEntry?: ReturnType<typeof resolveMergedModelProviderEntry>;
   }) => Promise<T>;
-  /**
-   * Listing outcome observed while `buildProvider` ran. Omitted leaves the provider unrated,
-   * which keeps the test-env short circuit from publishing an unprobed endpoint as failed.
-   */
   listing?: () => SelfHostedModelListingStatus | undefined;
 }): Promise<{ provider: T & { apiKey: string }; outcomes?: ProviderCatalogOutcome[] } | null> {
   const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
@@ -596,7 +569,6 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
           outcomes: [
             {
               provider: params.providerId,
-              // Self-hosted endpoints serve one credential per provider, so no profile scope.
               status: listing === "ready" ? "ready" : "unavailable",
             } satisfies ProviderCatalogOutcome,
           ],

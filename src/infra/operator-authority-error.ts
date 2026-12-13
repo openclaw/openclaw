@@ -12,7 +12,6 @@ export class GatewayOperatorAccessDeniedError extends Error {
   }
 }
 
-/** The admitting request ended before a retained plugin operation could finish. */
 export const GatewayRequestAuthorityExpiredError = resolveGlobalSingleton(
   Symbol.for("openclaw.gatewayRequestAuthorityExpiredError"),
   () =>
@@ -23,7 +22,6 @@ export const GatewayRequestAuthorityExpiredError = resolveGlobalSingleton(
     },
 );
 
-/** A failed policy evaluation refuses this operation without revoking its source. */
 export const GatewayOperatorAccessUnavailableError = resolveGlobalSingleton(
   Symbol.for("openclaw.gatewayOperatorAccessUnavailableError"),
   () =>
@@ -76,7 +74,6 @@ export function createOperatorAuthorityInactiveError(
   );
 }
 
-/** Preserve owner facts through sandbox/lease wrappers and duplicate module copies. */
 export function readOperatorAuthorityFailure(error: unknown): OperatorAuthorityFailure | undefined {
   for (const cause of collectNestedErrorCandidates(error)) {
     try {
@@ -85,9 +82,7 @@ export function readOperatorAuthorityFailure(error: unknown): OperatorAuthorityF
       if (descriptor?.value) {
         return descriptor.value;
       }
-    } catch {
-      // Opaque unrelated causes must not break lane diagnostics.
-    }
+    } catch {}
   }
   return undefined;
 }

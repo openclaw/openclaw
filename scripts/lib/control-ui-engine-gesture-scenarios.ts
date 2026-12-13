@@ -16,7 +16,6 @@ const thread = `${pane} .chat-thread`;
 const samples = 90;
 const intervalMs = 1_000 / 60;
 
-/** Pace trusted driver input rather than dispatching a burst of synthetic DOM events. */
 async function pacedInput(
   input: (index: number) => Promise<void>,
   serial = false,
@@ -39,13 +38,10 @@ async function pacedInput(
       intervals.push(sentAt - previousSend);
     }
     previousSend = sentAt;
-    // A physical device does not await the renderer's acknowledgement. Keep
-    // native commands ordered at the device rate, then drain before releasing.
     const delivery = input(index).catch((error: unknown) => {
       failure ??= error instanceof Error ? error : new Error(String(error));
     });
     if (serial) {
-      // Viewport commands reconfigure the driver and cannot overlap in Firefox.
       await delivery;
     } else {
       deliveries.push(delivery);
@@ -134,7 +130,6 @@ function chatScenario(size: "realistic" | "large"): EngineScenario {
 }
 
 async function prepareTop(page: Page, selector: string) {
-  // Positioning belongs to setup. Measured scrolling below always uses native wheel input.
   await page
     .locator(selector)
     .evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
@@ -186,8 +181,6 @@ function splitSettings(): NonNullable<EngineScenario["settings"]> {
   return {
     chatSplitLayout: {
       activePaneId: "gesture-pane-0",
-      // The active pane must initially fit both conversation and Review; the
-      // window-resize gesture then exercises its actual narrow transition.
       columnWeights: [0.7, 0.3],
       columns: sessionKeys.map((sessionKey, index) => ({
         id: `gesture-column-${index}`,
@@ -241,7 +234,6 @@ function splitFixture(base: EngineScenario): Pick<EngineScenario, "settings" | "
   };
 }
 
-/** Continuous input only; route loading and fixture positioning finish in prepare. */
 export function createEngineGestureScenarios(): readonly EngineScenario[] {
   const scenarios: EngineScenario[] = [];
   const settings = createEnginePageScenarios().find(({ id }) => id === "page-advanced-visit")!;
@@ -261,8 +253,6 @@ export function createEngineGestureScenarios(): readonly EngineScenario[] {
         scenarios.push({
           ...base,
           id: `gesture-${surface}-${action}-${size}`,
-          // Mobile WebKit has no wheel implementation; touch has different semantics.
-          // Hover sweeps likewise describe a desktop pointer, not a finger gesture.
           viewports: ["desktop"],
           route:
             surface === "sessions"

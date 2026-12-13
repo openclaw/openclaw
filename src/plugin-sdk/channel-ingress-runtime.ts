@@ -10,12 +10,6 @@ import {
   resolveChannelIngressPolicy,
   resolveStableChannelIngressPolicy,
 } from "../channels/message-access/runtime.js";
-/**
- * High-level runtime resolver for inbound channel access decisions.
- *
- * New receive paths use runtime.channel.inbound.ingress. This subpath retains
- * released resolver adapters alongside identity, policy, and monitor helpers.
- */
 import {
   createChannelIngressMonitor,
   type ChannelIngressMonitorDrainOptions,
@@ -101,12 +95,9 @@ function registeredIngress(instance: PluginInstanceHandle | undefined, channelId
     : undefined;
 }
 
-/** Retain the creating instance when adapting a released reusable resolver. */
 export function createChannelIngressResolver(
   base: CreateChannelIngressResolverParams,
 ): ChannelIngressResolver {
-  // Registration may precede channel publication. Retain the creating instance,
-  // never whichever plugin happens to invoke this resolver later.
   const instance = currentIngressInstance();
   const policy = createChannelIngressPolicyResolver(base);
   const resolve = () => registeredIngress(instance, base.channelId)?.createResolver(base) ?? policy;
@@ -117,7 +108,6 @@ export function createChannelIngressResolver(
   };
 }
 
-/** Preserve the released helper's trusted attribution within its managed callback. */
 export async function resolveChannelMessageIngress(
   params: ResolveChannelMessageIngressParams,
 ): Promise<ResolvedChannelMessageIngress> {
@@ -125,7 +115,6 @@ export async function resolveChannelMessageIngress(
   return await (ingress ? ingress.resolve(params) : resolveChannelIngressPolicy(params));
 }
 
-/** Preserve the released stable-identity helper through the same ingress owner. */
 export async function resolveStableChannelMessageIngress(
   params: ResolveStableChannelMessageIngressParams,
 ): Promise<ResolvedChannelMessageIngress> {
@@ -161,7 +150,6 @@ type StandardRawEventIngressOptions<TRaw, TMetadata, TInspection> = Omit<
   classifyAdmissionError: (error: unknown) => string | undefined;
 };
 
-/** Version-1 raw events, direct admission wakeups, eight deliveries, and standard retention. */
 export function createStandardRawEventIngressMonitor<
   TRaw,
   TMetadata,
@@ -208,7 +196,6 @@ export function createStandardRawEventIngressMonitor<
   };
 }
 
-/** Fan one logical inbound turn's ownership lifecycle across its durable claims. */
 export function fanInChannelIngressLifecycles(
   inputs: readonly (ChannelIngressLifecycle | undefined)[],
 ): {
@@ -229,10 +216,6 @@ export function fanInChannelIngressLifecycles(
   }
 
   let handedOff = false;
-  // Set once every claim has reached a terminal disposition. A consumer that
-  // wraps this lifecycle abandons through onAbandoned rather than the abandon
-  // helper below, so without this the claims a rejected adoption already
-  // released would be settled a second time and consume a second retry.
   let settledAll = false;
   const settleOnce = async (run: () => Promise<void>) => {
     if (settledAll) {
@@ -262,17 +245,11 @@ export function fanInChannelIngressLifecycles(
       targets,
     );
   const failAll = (error: unknown) => settleOnce(() => failEach(lifecycles, error));
-  // Adoption runs in claim order so each durable source settles in the order it
-  // was taken. Handoff is already marked by the time this runs, so a caller's
-  // abandon after a rejection here is a no-op; release the claim that threw and
-  // every claim after it instead of leaving them held until recovery.
   const adoptAll = async () => {
     for (const [index, lifecycle] of lifecycles.entries()) {
       try {
         await lifecycle.onAdopted();
       } catch (error) {
-        // Callers match the adoption error itself (isIngressAdoptionLostError),
-        // so a failing release must not replace it.
         await Promise.allSettled([settleOnce(() => failEach(lifecycles.slice(index), error))]);
         throw error;
       }
@@ -286,8 +263,6 @@ export function fanInChannelIngressLifecycles(
       (interval): interval is number =>
         interval !== undefined && Number.isFinite(interval) && interval > 0,
     );
-  // Omit aggregate cancellation unless every durable source supports it. Callers
-  // can then use settle/abandon without an acknowledged-but-unsettled claim.
   const cancelAll = () =>
     settleOnce(() =>
       fanOut((lifecycle) =>
@@ -350,11 +325,8 @@ export function fanInChannelIngressLifecycles(
           }
         : {}),
     },
-    // A gated or deliberately skipped turn still consumed every source claim.
     settle: async () => {
       if (!handedOff) {
-        // Mark before adopting, matching onAdopted: a rejection partway has
-        // already released the rest, so a later abandon must stay a no-op.
         handedOff = true;
         await adoptAll();
       }
@@ -365,8 +337,6 @@ export function fanInChannelIngressLifecycles(
         await (error === undefined ? abandonAll() : failAll(error));
       }
     },
-    // Source-compatible lifecycles predate onCancelled. Settle each source through
-    // its strongest release callback so mixed fan-in cannot strand a durable claim.
     cancel: async () => {
       if (!handedOff) {
         handedOff = true;

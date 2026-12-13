@@ -64,7 +64,6 @@ export type WorkerTurnAdmissionOptions = {
   withRequiredSession?: RequiredSessionPlacementAdmission;
 };
 
-/** Standalone placement callers reserve the same controller turn as Gateway ingress. */
 export async function admitWorkerTurn(
   params: {
     placements: WorkerSessionPlacementStore;
@@ -108,7 +107,6 @@ export async function admitWorkerTurn(
   );
 }
 
-/** Required policy uses current placement facts at the existing turn-admission boundary. */
 export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOptions) {
   return {
     usesWorkerInference: async (identity: Omit<LocalTurnPlacementClaim, "runId">) => {
@@ -156,8 +154,6 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
 export function assertWorkerPlacementCompactionAllowed(
   placement: WorkerSessionPlacementRecord | undefined,
 ): void {
-  // Remote-exec has a local turn claim but still owns remote workspace state.
-  // Only an absent or explicitly local placement can keep its exact cleanup on rotation.
   if (placement && placement.state !== "local") {
     throw new Error(
       "Compaction cannot change the session ID while a worker placement owns this session. " +
@@ -166,7 +162,6 @@ export function assertWorkerPlacementCompactionAllowed(
   }
 }
 
-/** Wait without a placement claim: a claim would fail the refresh's authority check. */
 export async function waitForWorkerRuntimeRefresh(params: {
   refresh: WorkerRuntimeRefreshInFlight;
   signal?: AbortSignal;
@@ -195,26 +190,20 @@ export async function hasWorkerResultToSettle(
 ): Promise<boolean> {
   const facts = await placements.readProjection([sessionId], { current: true });
   const pending = facts.pendingResults.get(sessionId);
-  // A restarted run has no live claim, even when it reuses the retained run ID.
   return Boolean(
     pending && (pending.runId !== runId || !facts.placements.get(sessionId)?.turnClaim),
   );
 }
 
-/** Wait for live reconciliation, or report a retained result that needs recovery. */
 export async function waitForPendingWorkerResult(params: {
   placements: WorkerSessionPlacementStore;
   sessionId: string;
   signal?: AbortSignal;
 }): Promise<void> {
-  // Healthy result reconciliation owns the turn until its durable claim closes; timing out would
-  // surface a false resend instruction. Caller cancellation remains abortable.
   await params.placements.waitForTurnClaimRelease(
     params.sessionId,
     params.signal ? { signal: params.signal } : {},
   );
-  // Restart clears local claims without discarding durable results. A claimless result cannot
-  // make progress through this wait; keep its fence and let recovery retain control of the files.
   const facts = await params.placements.readProjection([params.sessionId], { current: true });
   params.signal?.throwIfAborted();
   if (
@@ -227,7 +216,6 @@ export async function waitForPendingWorkerResult(params: {
     );
   }
 }
-/** Join live setup without admitting work against a stale session or destination. */
 export async function waitForInitialWorkerPlacement(params: {
   placements: WorkerSessionPlacementStore;
   placement: WorkerSessionPlacementRecord;
@@ -278,7 +266,6 @@ export async function waitForInitialWorkerPlacement(params: {
       },
     );
     const completed = await params.wait(params.placement, params.turn.abortSignal);
-    // Setup completion is a notification, not authority: read the durable owner again.
     let placement = completed;
     const assertCurrent = composeSessionSourceAssertion([assertSessionCurrent], (assertSession) => {
       assertSession();
@@ -380,8 +367,6 @@ export function resolvePlacementIdentity(
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
   const sessionKey = claim.sessionKey?.trim();
-  // A detached cron root addresses its recorded exact run, but row checks must
-  // retain the caller's key. Remote placement identities stay exact.
   const localCronAlias =
     placement?.state === "local" &&
     sessionKey &&
@@ -399,8 +384,6 @@ export async function resolveWorkerPlacementRuntimeOverride(
   placements: Pick<WorkerSessionPlacementStore, "readProjection">,
   identity: Omit<LocalTurnPlacementClaim, "runId">,
 ): Promise<string | undefined> {
-  // This is a runtime preference, not turn authority. Setup and the preceding
-  // turn may publish while it is read; execution still acquires a current claim.
   const projection = await placements.readProjection([identity.sessionId], { current: true });
   const placement = projection.placements.get(identity.sessionId);
   return placement &&
@@ -490,7 +473,6 @@ export async function executeLocalTurn<T>(params: {
       assertLocalWorkspace(entry);
     }
   } finally {
-    // The claim transaction rechecks placement predicates and publishes its own observation.
     params.preparedPlacement?.release();
   }
   const turnClaim = await params.placements.claimTurn(
@@ -503,14 +485,10 @@ export async function executeLocalTurn<T>(params: {
     },
     params.assertCurrent,
   );
-  // Forced terminalization and ordinary completion share this exact-claim closure.
-  // Replacement fencing makes a late finally harmless after recovery settles it.
   let closed = false;
   let settlement: Promise<void> | undefined;
   const settle = () => {
     closed = true;
-    // Both completion paths own the same outcome, including terminal refusal.
-    // Conditional release itself retains retryable precommit contention.
     return (settlement ??= releaseClaimIfOwned(params.placements, turnClaim));
   };
   let authority:
@@ -549,8 +527,6 @@ export async function claimWorkerTurn(params: {
 }): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim } | null> {
   const claim = async () => {
     const environment = params.environments.get(params.placement.environmentId);
-    // Recorded loss/build recovery retains its existing admission path. Only a
-    // live attached lease can be qualified by the provider before this claim.
     const leaseId = isExactAttachedEnvironment(environment, params.placement)
       ? environment?.leaseId
       : undefined;
@@ -575,7 +551,6 @@ export async function claimWorkerTurn(params: {
         signal: params.signal,
       });
     }
-    // Requalify after any earlier claim wait, and again at the claim commit.
     return await params.placements.claimTurn(
       {
         ...params.identity,

@@ -223,7 +223,6 @@ function sampleFilesystem(
   config?: Record<string, unknown> | null,
   hook?: string,
 ): string {
-  // Only the SUT opens these paths. Its replies are never read as paths on the runner.
   const launch = transportedCommand(transport, [
     "--input-type=module",
     "-e",
@@ -447,8 +446,6 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number, label = 
   return parseIntegerOption(raw, fallback, label, 0);
 }
 
-// This runner is checked out from trusted main beside frozen candidates, whose
-// root dependencies need not include current workspace packages.
 function parseIntegerOption(
   raw: string | undefined,
   fallback: number,
@@ -709,8 +706,6 @@ function readSampleMemory(directory: string, entryPid: number | undefined): Samp
     }
     let current: RssObservation = entryObservation;
     const lineage = new Set<number>();
-    // Respawns preserve CLI argv and the preload. Follow the unique invocation
-    // chain, not exit order, RSS magnitude, or platform-specific ready flags.
     while (true) {
       if (lineage.has(current.pid)) {
         throw new Error("cyclic CLI process identity");
@@ -748,7 +743,6 @@ function readSampleMemory(directory: string, entryPid: number | undefined): Samp
 function memoryInvocationEntries(entry: string): string[] {
   const resolvedEntry = realpathSync(entry);
   const entries = [resolvedEntry];
-  // The wrapper's compile-cache handoff can enter dist directly.
   if (path.basename(resolvedEntry) === "openclaw.mjs") {
     for (const name of ["entry.js", "entry.mjs"]) {
       try {

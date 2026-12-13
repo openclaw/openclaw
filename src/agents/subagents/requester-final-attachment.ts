@@ -146,7 +146,6 @@ export function transferRequesterFinalAttachment(
   if (!attachment) {
     return false;
   }
-  // Keep this batch until its successor either finishes or durably promotes the next one.
   attachment.requesterTurnRunId = params.requesterTurnRunId;
   return true;
 }
@@ -165,7 +164,6 @@ export function revokeRequesterFinalAttachment(
   return true;
 }
 
-/** A settled yield batch either attaches its visible final or releases the attachment. */
 export function finalizeRequesterFinalAttachment(params: {
   requesterAgentId?: string;
   requesterSessionKey: string;
@@ -203,7 +201,6 @@ export function finalizeRequesterFinalAttachment(params: {
   if (!attachment?.batch) {
     return;
   }
-  // Consume only this partition before provider I/O; failed siblings cannot erase its final.
   for (const runId of params.batchRunIds) {
     attachment.batch.pendingRunIds.delete(runId);
   }
@@ -215,9 +212,7 @@ export function finalizeRequesterFinalAttachment(params: {
   }
   try {
     attachment.append(text);
-  } catch {
-    // A failed append still consumes this partition.
-  }
+  } catch {}
 }
 
 registerAgentEventLifecycleRotationHandler("requester-final-attachments", () => {

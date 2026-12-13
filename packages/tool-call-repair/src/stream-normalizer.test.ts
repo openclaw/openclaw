@@ -118,7 +118,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     }
     const direct = await countTicks(source());
     const normalized = await countTicks(normalizeStream(source(), streamOptions));
-    // One async-generator hop adds two microtask turns per event, plus completion.
     expect(normalized - direct).toBeLessThanOrEqual(2 * (events.length + 1));
   });
   const falseMarker = cumulativeDeltas(aggregate + "[tool:re", " nope");
@@ -474,7 +473,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
 
   it("uses unstreamed preceding blocks from cumulative partials (#122513)", async () => {
     const first = "```json\n";
-    // The final newline prevents the unfinished-line fallback from masking the bug.
     const candidate = literalCall + backticks;
     const content = textContent(first, candidate);
     const events = await normalizeProtected([
@@ -579,7 +577,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     const resolveRanges = vi.fn(resolveTestFenceRanges);
     const events = await protectedDeltas([textEvent(text)], resolveRanges);
     expect(textDeltas(events).join("")).toBe("`visible`\n<funct");
-    // Admission and classification each own one scan; the trailing-marker search shares it.
     expect(resolveRanges.mock.calls.filter(([source]) => source === text).length).toBe(2);
   });
 

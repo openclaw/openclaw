@@ -199,7 +199,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
             });
           };
           await request();
-          // A denied tool does not enter its source wrapper; foreground appends may still land.
           revision += 1;
           await request();
           active = false;
@@ -628,7 +627,6 @@ describe("embedded provider dispatch admission", () => {
           return waitForPersistence();
         });
         streamMocks.streamSimple.mockImplementation((model) => {
-          // The unfixed path reaches the provider instead of the persistence wait.
           dispatchBoundary.resolve();
           return createAssistantResultStream(createAssistant(model, "done"));
         });
@@ -645,7 +643,6 @@ describe("embedded provider dispatch admission", () => {
           attempt: { sessionId, userTurnTranscriptRecorder: recorder },
         });
         try {
-          // The actual user append starts admission; the test never calls the waiter.
           await Promise.race([dispatchBoundary.promise, submitting]);
           expect(recorder.getAdmissionReceipt()).toMatchObject({ sessionId });
           expect(streamMocks.streamSimple).not.toHaveBeenCalled();

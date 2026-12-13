@@ -125,7 +125,6 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
         "openclaw.model_response.usage_scope": evt.usageScope,
       };
       assignModelResponseUsageAttrs(attrs, evt);
-      // A response receipt is an event on its turn, not a timed provider request.
       span.addEvent("openclaw.model.response.observed", redactOtelAttributes(attrs), evt.ts);
     },
     "model.call.started"(evt, metadata) {

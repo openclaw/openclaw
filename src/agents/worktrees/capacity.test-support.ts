@@ -24,7 +24,6 @@ export function createWorktreeCapacityStatfs(stats: StatsFs, availableBytes: num
   };
 }
 
-/** Synthetic filesystem quotas use the real admission kernel in the fixture's process. */
 export function useInProcessWorktreeCapacityTransport() {
   vi.spyOn(transport, "reserveWorktreeCapacity").mockImplementation(async (params) =>
     withOpenClawStateLeasesWorkerAdmission(

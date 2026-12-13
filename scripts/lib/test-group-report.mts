@@ -1,4 +1,3 @@
-// Builds grouped Vitest timing reports and comparisons for CI/test analysis.
 import path from "node:path";
 import {
   collectVitestAssertionDurations,
@@ -61,9 +60,6 @@ type GroupedTestReportInput = {
   totals?: Partial<NumericCounter>;
 };
 
-/**
- * Formats byte counts as megabytes, preserving missing RSS values as `n/a`.
- */
 export function formatBytesAsMb(valueBytes: number | null | undefined): string {
   return valueBytes === null || valueBytes === undefined
     ? "n/a"
@@ -250,7 +246,6 @@ function keyedPairs<Entry>(
   afterItems: Entry[],
   getKey: (item: Entry) => string,
 ) {
-  // Map overwrites retain first-key order; before keys precede after-only keys.
   const beforeByKey = new Map(beforeItems.map((item) => [getKey(item), item]));
   const afterByKey = new Map(afterItems.map((item) => [getKey(item), item]));
   const keys = new Set([...beforeByKey.keys(), ...afterByKey.keys()]);
@@ -456,7 +451,6 @@ function pushRows<Entry>(
 ): void {
   lines.push("", `${label} (${Math.min(limit, entries.length)} of ${entries.length})`);
   const selected = entries.slice(0, limit);
-  // A null placeholder preserves the bare headings used by report and run sections.
   if (selected.length === 0 && emptyRow !== null) {
     lines.push(emptyRow);
   }

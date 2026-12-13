@@ -27,7 +27,6 @@ export type CronStorePartitionInventory = {
   proactiveReceipts: number;
 };
 
-/** Capture the old selector before moving state; this value is never a path to open. */
 export function resolveLegacyCronDefaultStoreKey(env: NodeJS.ProcessEnv): string {
   return path.resolve(resolveConfigDir(env), "cron", "jobs.json");
 }
@@ -69,13 +68,11 @@ export function readCronDefaultStoreBindingInDatabase(
   }
 }
 
-/** A malformed binding stays unresolved, so unrelated Gateway functions remain available. */
 export function readCronDefaultStoreKeyInDatabase(db: EngineConnection): string | undefined {
   const binding = readCronDefaultStoreBindingInDatabase(db);
   return binding.status === "ready" ? binding.storeKey : undefined;
 }
 
-/** Only a matching original selector or an empty inventory proves a legacy default. */
 export function resolveUnboundCronDefaultStoreKey(
   inventory: readonly CronStorePartitionInventory[],
   legacyDefaultStoreKey: string,
@@ -94,7 +91,6 @@ const keyedTables = [
 const quarantinePrefix = "cron.quarantine:";
 const proactivePrefix = "automation-default:";
 
-/** Offline migration/Doctor inventory; ordinary ready selectors only read the binding. */
 export function readCronStorePartitionInventoryInDatabase(
   db: EngineConnection,
   sourceTables?: ReadonlySet<string>,
@@ -136,7 +132,6 @@ export function readCronStorePartitionInventoryInDatabase(
     }
   }
   if (sourceTables?.has("cron_run_logs") ?? tableExists(db, "cron_run_logs")) {
-    // Binding precedes the legacy history import, which retains these partition keys.
     const query = getNodeSqliteKysely<{ cron_run_logs: { store_key: string } }>(db)
       .selectFrom("cron_run_logs")
       .select("store_key")
@@ -164,9 +159,7 @@ export function readCronStorePartitionInventoryInDatabase(
         if (isRecord(detail)) {
           add(detail.storeKey, "history", 1);
         }
-      } catch {
-        // A malformed historical payload cannot establish a partition identity.
-      }
+      } catch {}
     }
   }
   if (sourceTables?.has("diagnostic_events") ?? tableExists(db, "diagnostic_events")) {
@@ -188,7 +181,6 @@ export function readCronStorePartitionInventoryInDatabase(
       .select("state_key")
       .where("state_key", "like", `${proactivePrefix}%`);
     for (const row of executeSqliteQuerySync(db, query).rows) {
-      // Agent IDs contain no colon; partition keys may include a Windows drive letter.
       add(
         row.state_key.slice(proactivePrefix.length, row.state_key.lastIndexOf(":")),
         "proactiveReceipts",
@@ -204,9 +196,7 @@ export function readCronStorePartitionInventoryInDatabase(
 export type CronIdentityMigrationOptions = {
   previousVersion: number;
   legacyDefaultStoreKey: string;
-  /** PostgreSQL schema migrations run before normal admission facts are published. */
   sourceTables?: ReadonlySet<string>;
-  /** Only the state bootstrap owner may assert an empty newly created catalog. */
   fresh?: boolean;
   nowMs?: number;
 };
@@ -234,7 +224,6 @@ export const stateCronIdentityMigration = {
   applied: "Introduced durable default cron partition selection (v34)",
 };
 
-/** Doctor owns the prompt and offline transaction; this owner validates and binds its choice. */
 export function selectCronDefaultStoreIdentityInDatabase(
   db: EngineConnection,
   storeKey: string,
@@ -273,7 +262,6 @@ export function selectCronDefaultStoreIdentityInDatabase(
   );
 }
 
-/** Runs within the state owner's existing schema transaction, on both engines. */
 export function migrateCronDefaultStoreIdentity(
   db: EngineConnection,
   options: CronIdentityMigrationOptions,
@@ -286,7 +274,6 @@ export function migrateCronDefaultStoreIdentity(
   }
   let storeKey = options.fresh ? options.legacyDefaultStoreKey : undefined;
   if (!options.fresh) {
-    // Normal upgrades with jobs use indexed existence reads instead of scanning retained history.
     const matched = keyedTables.some(
       ([table]) =>
         (options.sourceTables?.has(table) ?? tableExists(db, table)) &&
@@ -308,7 +295,6 @@ export function migrateCronDefaultStoreIdentity(
         (inventory.length === 1 ? inventory[0]?.storeKey : undefined);
     }
   }
-  // Multiple moved partitions remain untouched; startup reports the retained inventory.
   if (storeKey === undefined) {
     return false;
   }

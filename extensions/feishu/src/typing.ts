@@ -8,8 +8,6 @@ import {
   isFeishuBackoffError,
 } from "./typing-backoff.js";
 
-// See: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce
-// Full list: https://github.com/go-lark/lark/blob/main/emoji.go
 const TYPING_EMOJI = "Typing";
 
 export type TypingIndicatorState = {
@@ -26,7 +24,6 @@ async function requestTypingReaction<T, R>(
   const indicator = `typing indicator${operation === "remove" ? " removal" : ""}`;
   try {
     const response = await request();
-    // SDK errors may be returned rather than thrown; both must trip the breaker.
     const backoffCode = getBackoffCodeFromResponse(response);
     if (backoffCode !== undefined) {
       if (getFeishuRuntime().logging.shouldLogVerbose()) {
@@ -51,15 +48,6 @@ async function requestTypingReaction<T, R>(
   }
 }
 
-/**
- * Add a typing indicator (reaction) to a message.
- *
- * Rate-limit and quota errors are re-thrown so the circuit breaker in
- * `createTypingCallbacks` (typing-start-guard) can trip and stop the
- * keepalive loop.
- *
- * Also checks for backoff codes in non-throwing SDK responses.
- */
 export async function addTypingIndicator(params: {
   cfg: ClawdbotConfig;
   messageId: string;
@@ -87,11 +75,6 @@ export async function addTypingIndicator(params: {
   return { messageId, reactionId: reactionId ?? null };
 }
 
-/**
- * Remove a typing indicator (reaction) from a message.
- *
- * Rate-limit and quota errors are re-thrown for the same reason as above.
- */
 export async function removeTypingIndicator(params: {
   cfg: ClawdbotConfig;
   state: TypingIndicatorState;

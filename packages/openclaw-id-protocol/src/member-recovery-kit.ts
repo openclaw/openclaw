@@ -1,4 +1,3 @@
-// Offline member device key and its claw pin; never an owner recovery credential.
 import { ed25519SignerFromSeed, hkdfSha256, type StatementSigner } from "./crypto.js";
 import { isKeyFingerprint, isRandomId, type KeyFingerprint } from "./keys.js";
 import { decodeKit, encodeKit, generateKitSecret } from "./kit.js";
@@ -12,7 +11,6 @@ export type MemberRecoveryKit = {
   code: string;
 };
 
-/** Domain-separated member key; the same secret never yields the owner root key. */
 export async function deriveMemberRecoverySigner(secret: Uint8Array): Promise<StatementSigner> {
   if (secret.length !== 16) {
     throw new Error("member kit secret must be 16 bytes");
@@ -25,7 +23,6 @@ export async function deriveMemberRecoverySigner(secret: Uint8Array): Promise<St
   }
 }
 
-/** Creates an export plus the public-key ceremony signer. Callers discard both after saving. */
 export async function createMemberRecoveryKit(
   identity: Omit<MemberRecoveryKit, "kind" | "code">,
 ): Promise<{ kit: MemberRecoveryKit; signer: StatementSigner }> {
@@ -42,7 +39,6 @@ export async function createMemberRecoveryKit(
   }
 }
 
-/** Requires the whole export: the saved pin authenticates the claw after site-data loss. */
 export async function readMemberRecoveryKit(
   text: string,
 ): Promise<{ kit: MemberRecoveryKit; signer: StatementSigner }> {

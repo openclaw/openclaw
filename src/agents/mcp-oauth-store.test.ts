@@ -69,7 +69,6 @@ it("rolls back first-use schema after refused grants and retries on the retained
             isRecord(facts.identity) &&
             facts.identity.key === storeKey
           ) {
-            // Dispatch has passed; retire authority at the actual grant port.
             current = false;
           }
           admit(request, grant);
@@ -129,7 +128,6 @@ it("uses exact state lookup and clears one requester prefix", () =>
       `INSERT INTO ${pendingTableName} (state, store_key, create_time) VALUES (?, ?, ?)`,
     );
     insertPending.run("unrelated-state", "unrelated-store", Date.now());
-    // Exact lookup must not parse unrelated credential JSON.
     database
       .prepare(
         "INSERT INTO mcp_oauth_stores (store_key, format_version, store_json, updated_at) VALUES (?, 1, ?, ?)",
@@ -137,7 +135,6 @@ it("uses exact state lookup and clears one requester prefix", () =>
       .run("unrelated-store", 'invalid-json-with-"lastAuthorizationUrl"-marker', Date.now());
     expect(await readPending("absent-state")).toBeUndefined();
 
-    // A copied sign-in link dies after the pending-state TTL, even unclaimed.
     insertPending.run("expired-state", "expired-store", Date.now() - 11 * 60 * 1000);
     insertPending.run("fresh-foreign-state", "fresh-foreign-store", Date.now());
     expect(await readPending("expired-state")).toBeUndefined();

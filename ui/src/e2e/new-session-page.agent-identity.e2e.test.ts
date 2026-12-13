@@ -132,7 +132,7 @@ suite.define(() => {
       await pollAttribute(welcomeEmoji, "data-avatar").toBe("🎬");
       await expect
         .poll(() => welcomeEmoji.evaluate((element) => getComputedStyle(element).fontSize))
-        .toBe("51.84px"); // The arc glyph fills 54% of its 96px seat.
+        .toBe("51.84px");
       await picker.locator(".agent-select__label").waitFor();
       await page.waitForLoadState("networkidle");
       expect(await gateway.getRequests("agent.identity.get")).toMatchObject([

@@ -31,7 +31,6 @@ async function sendComment(page: Page, gateway: Awaited<ReturnType<typeof instal
     sessionKey: string;
     attachments?: unknown[];
   };
-  // Comments are user message text, never an uploaded file.
   expect(sent.attachments ?? []).toHaveLength(0);
   return sent;
 }
@@ -88,7 +87,6 @@ suite.define(() => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await page.clock.install({ time: new Date() });
       const comment = "Explain the rollback steps before changing the deployment.";
-      // Transcripts from before comments became message text still carry this file.
       const legacyFile = [
         `Selected text:\n${passage}`,
         `User comment:\n${comment}`,
@@ -114,7 +112,6 @@ suite.define(() => {
           });
           return;
         }
-        // Mounting the history window can cancel and restart the initial reader.
         const ticket = params.get("mediaTicket");
         if (ticket === "annotation-1") {
           initialReads.push(route.request());
@@ -151,7 +148,6 @@ suite.define(() => {
       await openChat(page, passage, history);
       const inlineSelector = ".chat-sent-comments-inline";
       const inline = page.locator(inlineSelector);
-      // The virtualizer can replace the row between resolving a handle and measuring it.
       const bubbleHeight = () =>
         page.evaluate(
           (selector) => document.querySelector(selector)?.getBoundingClientRect().height ?? 0,
@@ -214,7 +210,6 @@ suite.define(() => {
       await suite.withPage(
         { ...pageOptions, viewport: { width, height }, colorScheme: theme },
         async ({ page }) => {
-          // Relative-label minute refreshes are separate from quote geometry and focus.
           await page.clock.setFixedTime(new Date("2026-10-25T09:19:30Z"));
           const prose =
             "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789 (staging).";
@@ -245,7 +240,6 @@ suite.define(() => {
           await waitForChatScrollIdle(page);
           const blockquote = page.locator(".chat-bubble blockquote");
           await blockquote.waitFor();
-          // The quoted passage keeps all lines literal; the comment follows as ordinary message text.
           expect((await blockquote.locator("p").textContent())?.trim()).toBe(prose);
           expect((await blockquote.locator("pre code").textContent())?.trimEnd()).toBe(code);
           const bubble = page.locator(".chat-bubble").filter({ has: page.locator("blockquote") });
@@ -295,7 +289,6 @@ suite.define(() => {
           await expect.poll(() => chip.textContent()).toContain("1 comment");
           await expect.poll(geometry).toEqual(before);
           expect(await page.locator("openclaw-toast-host [role=status]").count()).toBe(0);
-          // Shrinking above the chip moves the first row away from a stationary pointer.
           await page.waitForTimeout(250);
           expect(await preview.isVisible()).toBe(true);
           await expectFocus(deletes.first());

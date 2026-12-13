@@ -85,7 +85,6 @@ export default defineSingleProviderPluginEntry({
             (payload) => {
               const payloadObj = asOptionalRecord(payload);
               if (payloadObj) {
-                // Caller hooks can override thinking defaults; stop normalization runs afterward.
                 normalizeOpenAICompatibleReasoningPayload(payloadObj, thinkingLevel);
               }
             },

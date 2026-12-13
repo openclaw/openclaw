@@ -1,4 +1,3 @@
-// Page function serialized into native WebKit reading tabs.
 export const browserFaviconScript = String.raw`async function openclawReadBrowserFavicon(maxBytes, timeoutMs, colorScheme) {
   let timeout;
   try {

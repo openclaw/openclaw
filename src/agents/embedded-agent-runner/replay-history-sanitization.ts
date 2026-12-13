@@ -61,7 +61,6 @@ const MANAGED_DISPLAY_BLOCK_TYPES = new Set([
   "video",
 ]);
 type AssistantReplayMessage = Extract<AgentMessage, { role: "assistant" }>;
-// Only immutable publications qualify; replacing a transcript message starts a new revision.
 const normalizedReplayMessages = new WeakMap<AgentMessage, AgentMessage | null>();
 
 function sanitizeUserReplayContent(
@@ -130,7 +129,6 @@ function normalizeAssistantReplayBlockContent(
       );
     })
   ) {
-    // Restore speech only in model history; the stored and displayed turn stays unchanged.
     sanitizedContent.push({ type: "text", text: spoken });
     touched = true;
   }
@@ -145,7 +143,6 @@ function normalizeAssistantReplayBlockContent(
 
 function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
   return (
-    // The dispatch boundary normalizes before it projects background results to user input.
     !isOpenClawAutomationResultMessage(next) &&
     next.usage != null &&
     typeof next.usage === "object" &&
@@ -159,12 +156,8 @@ function normalizeAssistantReplayMessage(
   message: AssistantReplayMessage,
 ): AssistantReplayMessage | null {
   if (isExcludedFromModelReplay(message)) {
-    // Drop from the in-memory replay copy; the persisted JSONL keeps the
-    // entry so user-facing transcript surfaces are unchanged.
     return null;
   }
-  // Empty failed or aborted attempts have no model content; discard the legacy placeholder too.
-  // Keep billed silent replies and incomplete tool/length states unchanged.
   if (
     isStreamErrorFallbackContent(message.content) &&
     (message.stopReason === "error" ||
@@ -174,7 +167,6 @@ function normalizeAssistantReplayMessage(
     return null;
   }
   const replayContent = message.content;
-  // Hidden transcript rows still belong to model context, including tool-call/result pairs.
   if (asOptionalRecord(message)?.display !== false && isSilentAssistantTranscriptMessage(message)) {
     return null;
   }
@@ -191,15 +183,12 @@ function normalizeAssistantReplayMessage(
   const assistantMessage =
     blockContent === replayContent ? message : { ...message, content: blockContent };
   const normalized = normalizeAssistantReplayBlockContent(assistantMessage, blockContent);
-  // Token-limited thinking is incomplete provider state. Replaying it can
-  // resend a partial signature, while visible text or tool calls remain useful.
   if (!normalized || isReasoningOnlyLengthAssistantTurn(normalized)) {
     return null;
   }
   return normalized;
 }
 
-/** Row-local normalization; cross-row decisions belong to normalizeReplaySequence. */
 function normalizeReplayMessage(message: AgentMessage): AgentMessage | null {
   if (message?.role !== "user" && message?.role !== "assistant") {
     return message;
@@ -235,10 +224,6 @@ type ReplayNormalizationAdapter<T, B> = {
   recoveryAnchor(message: T): T | null;
 };
 
-/**
- * The caller supplies exact equality. A yielded candidate is not an equality result:
- * payload-free readers may reject it by fingerprint or perform selected row reads.
- */
 function* normalizeReplaySequence<T, B>(
   messages: readonly T[],
   adapter: ReplayNormalizationAdapter<T, B>,
@@ -382,8 +367,6 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
     cacheWrite = 0,
     total = input + output + cacheRead + cacheWrite,
   ] = values;
-  // Keep authoritative provider billing provenance through replay repair. Dropping it
-  // turns a real zero-dollar total back into a local estimate during later accounting.
   const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
   return { input, output, cacheRead, cacheWrite, total, ...(totalOrigin ? { totalOrigin } : {}) };
 }
@@ -426,7 +409,6 @@ function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[]
     }
     out[i] = {
       ...message,
-      // Do not synthesize billing evidence for sparse legacy usage.
       usage: normalizedUsage,
     };
     touched = true;
@@ -516,11 +498,6 @@ function assertOpenAIResponsesToolUseResultInvariant(messages: AgentMessage[]): 
   });
 }
 
-/**
- * Canonical data transforms supplied locally by the execution owner, never serialized.
- * Keeping these dependencies explicit avoids loading image backends or the stream-recovery
- * runtime (and its provider registry) when importing the data-only replay owner.
- */
 export type ReplayHistorySanitizers = {
   sanitizeSessionMessagesImages: typeof sanitizeSessionMessagesImages;
   shouldPreserveLatestAssistantThinking: typeof shouldPreserveLatestAssistantThinking;
@@ -544,7 +521,6 @@ type ReplaySanitizationAdapter<T> = {
   usage(messages: T[]): T[];
 };
 
-/** One policy/ordering owner for payload replay and detached metadata replay. */
 async function sanitizeGenericReplayWithAdapter<T>(
   params: {
     messages: T[];
@@ -580,7 +556,6 @@ async function sanitizeGenericReplayWithAdapter<T>(
   return adapter.usage(messages);
 }
 
-/** Data-only cleanup before provider hooks. Policy and route facts are host-resolved. */
 export async function sanitizeGenericReplayHistory(
   params: GenericReplayHistoryParams,
   sanitizers: ReplayHistorySanitizers,
@@ -646,7 +621,6 @@ function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
   );
 }
 
-/** Provider hooks may rewrite history; the host invokes this before any snapshot append. */
 export function sanitizeReplayHistoryAfterProviderHooks(
   messages: AgentMessage[],
   params: Pick<GenericReplayHistoryParams, "isOpenAIResponsesApi" | "policy">,

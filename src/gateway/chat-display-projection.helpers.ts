@@ -68,8 +68,6 @@ export function projectReplyMediaFailureText(
   if (failures.length === 0) {
     return message;
   }
-  // Older text clients ignore new attachment codes. Rich clients prefer content;
-  // retain their card and put the warning first so text bounds keep recovery guidance.
   const caption = extractAssistantPhaseText({ content: message.content, phase: message.phase });
   return {
     ...message,
@@ -77,7 +75,6 @@ export function projectReplyMediaFailureText(
   };
 }
 
-/** Removes private yield inputs from a display copy without changing the source argument objects. */
 export function stripPrivateToolCallContextForDisplay(entry: Record<string, unknown>): boolean {
   if (entry.type !== "toolCall" || entry.name !== "sessions_yield") {
     return false;
@@ -116,7 +113,6 @@ export function takeAssistantManagedMediaUrlsForDisplay(
   return { changed: true, urls };
 }
 
-/** Keeps managed attachment commands in the raw transcript while removing them from display text. */
 export function stripAssistantMediaDirectivesForDisplay(
   text: string,
   managedMediaUrls: readonly string[],
@@ -173,8 +169,6 @@ export function markChatHistoryDisplayTruncated(
     truncated: true,
     reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
   };
-  // Retained content dominates activity, which dominates discarded top-level details.
-  // Unknown upstream clipping stays unknown through repeated projection.
   if (truncatedField === undefined) {
     delete next.truncatedField;
   } else if (previous?.truncated !== true || previous.truncatedField === "details") {
@@ -191,7 +185,6 @@ export function truncateChatHistoryText(
 ): { text: string; truncated: boolean } {
   let limit = maxChars;
   if (toolResultMaxChars !== undefined && toolResultMaxChars < Math.min(text.length, maxChars)) {
-    // Complete JSON drives source cards, Canvas, and structured output rendering.
     const preview = truncateUtf16Safe(text, maxChars);
     if (!/^\s*[[{]/u.test(preview) || safeParseJson(preview) === undefined) {
       limit = toolResultMaxChars;
@@ -285,7 +278,7 @@ export function asRoleContentMessage(message: Record<string, unknown>): RoleCont
   };
 }
 
-export function isEmptyTextOnlyContent(content: unknown): boolean {
+function isEmptyTextOnlyContent(content: unknown): boolean {
   if (typeof content === "string") {
     return content.trim().length === 0;
   }
@@ -344,7 +337,6 @@ const TOOL_MESSAGE_ENVELOPE_FIELDS = [
   "tool_name",
 ] as const;
 
-/** Tool-shaped user rows display as tool results, so they do not start a chat turn. */
 export function userMessageStartsDisplayTurn(message: Record<string, unknown>): boolean {
   if (TOOL_MESSAGE_ENVELOPE_FIELDS.some((field) => typeof message[field] === "string")) {
     return false;
@@ -361,10 +353,7 @@ export function isProjectedForwardedMessage(message: Record<string, unknown>): b
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
-/** Legacy peer delivery failure notices were persisted without `display: false`. */
-export function isLegacySessionsSendFailureNoticeMessage(
-  message: Record<string, unknown>,
-): boolean {
+function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
   if (message.role !== "user" && message.role !== "assistant") {
     return false;
   }
@@ -388,10 +377,6 @@ function hasForwardedMessageProvenance(message: Record<string, unknown>): boolea
   );
 }
 
-/**
- * Called after original user-input classification; only display facts leave private inputs.
- * The receipt replaces its wake, so it carries the wake's turn boundary.
- */
 export function projectCompletionReportInput(
   message: Record<string, unknown>,
   boundary: boolean | string,
@@ -401,8 +386,6 @@ export function projectCompletionReportInput(
   }
   const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
   const completions = readSubagentCompletions(recorded);
-  // A settle can resume the parent without a visible notice. Live consumers
-  // still need its boundary when the next parent message arrives separately.
   if (
     !completions.length &&
     !(boundary === "subagent" && Array.isArray(recorded) && recorded.length)
@@ -422,8 +405,6 @@ export function attachProjectedTurnBoundary(
     ...message,
     __openclaw: {
       ...metadata,
-      // Exec and restart rows kept `turnBoundary` for clients that read only it;
-      // the continuation fact tells the Control UI the turn goes on.
       ...(boundary === "subagent" ? {} : { turnBoundary: true }),
       ...(boundary === true ? {} : { continuation: { source: boundary } }),
     },
@@ -460,8 +441,6 @@ export function isDisplayHeartbeatAcknowledgement(
   message: RoleContentMessage,
   allowTruncated = false,
 ): boolean {
-  // Model history ignores reasoning when classifying no-op heartbeats. Chat
-  // displays reasoning-only items, so empty answer text cannot hide those rows.
   return (
     (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
     isHeartbeatOkResponse(message, undefined, allowTruncated)
@@ -502,9 +481,6 @@ export function isHiddenChatMessage(
       provenance.sourceTool === "cron_failure_repair" ||
       provenance.sourceTool === "tool_handoff")
   ) {
-    // Internal repair instructions and yielded tool results belong to the model transcript,
-    // not the chat feed.
-    // Keep the agent's authored outcome visible, including requests for user help.
     return true;
   }
   if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {

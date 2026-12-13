@@ -27,11 +27,7 @@ function safeStringify(value: unknown): string {
     if (serialized !== undefined) {
       return serialized;
     }
-  } catch {
-    // Fall back to string coercion when value is not JSON-serializable.
-  }
-  // This is the deliberate last-resort renderer; the assertion opts into
-  // String() semantics for non-JSON values without changing runtime behavior.
+  } catch {}
   return String(value as string | number | boolean | bigint | symbol | null);
 }
 
@@ -49,7 +45,6 @@ export function summarizeAllowedValues(
   const deduped: Array<{ value: string; label: string }> = [];
   const seenValues = new Set<string>();
   for (const item of values) {
-    // Preserve schema distinctions such as numeric 1 vs string "1" even when labels match.
     const dedupeKey = `${item === null ? "null" : typeof item}:${toAllowedValueValue(item)}`;
     if (seenValues.has(dedupeKey)) {
       continue;

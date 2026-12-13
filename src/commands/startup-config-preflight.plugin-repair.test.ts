@@ -45,7 +45,6 @@ it("admits a plugin config repair after core-valid selection and still refuses a
         doctorContract: { configRepair: true },
       }),
     );
-    // Exercise the actual plugin repair without scanning unrelated bundled plugins.
     const contract = `export * from ${JSON.stringify(pathToFileURL(path.resolve("extensions/memory-wiki/doctor-contract-api.ts")).href)};\n`;
     await fs.writeFile(path.join(pluginRoot, "doctor-contract-api.js"), contract);
     await withEnvAsync(

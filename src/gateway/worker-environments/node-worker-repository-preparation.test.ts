@@ -303,7 +303,6 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
       root: path.join(home, "state", "node-host"),
       env: { PATH: gitOnly, HOME: home },
     });
-    // The serving node already has a runtime. Binding must need only Git on PATH.
     bindingRepository = createNodeWorkerRepositoryPreparation((command) =>
       resident.exec({ ...identity, ...command, argv: [...command.argv] }),
     );
@@ -339,7 +338,6 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
   const offlineOrigin = `${origin}-offline`;
   await fs.rename(origin, offlineOrigin);
   try {
-    // Bind replay cannot contact the source or erase edits in the already consumed workspace.
     await expect(bind()).resolves.toEqual(bound);
     expect(await read("session-only.txt")).toBe("discard on replacement");
     await expect(bind({ ...binding, branch: "openclaw/another-session" })).rejects.toThrow(
@@ -360,7 +358,6 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
     await fs.rename(offlineOrigin, origin);
   }
 
-  // A provider can retain an exact commit after a force push removes its advertised ref.
   await git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
   await git(origin, "checkout", "--orphan", "replacement");
   await git(origin, "rm", "--cached", "tracked.txt");

@@ -1,4 +1,3 @@
-// Exec approval policy file helpers without the broad infra-runtime barrel.
 import {
   loadExecApprovals as loadExecApprovalsSync,
   readExecApprovalsSnapshot as readExecApprovalsSnapshotSync,
@@ -26,7 +25,6 @@ function readExecApprovalsSnapshotDeprecated() {
   return readExecApprovalsSnapshotSync();
 }
 
-/** SDK snapshots remain caller-owned; internal and ReadOnly readers share frozen policy. */
 async function readExecApprovalsSnapshotForPlugin(
   context?: Parameters<typeof readExecApprovalsSnapshotAsyncInternal>[0],
 ) {

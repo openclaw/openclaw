@@ -31,6 +31,7 @@ import {
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
+  readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import {
@@ -148,9 +149,6 @@ export function buildOpenAIResponsesParams(
     OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
     conversion,
   );
-  // The Responses API rejects an empty `input` array; when the only content
-  // for this turn was the system prompt (now carried by `instructions`
-  // instead), inject a placeholder input item so the request stays valid.
   if (messages.length === 0 && context.systemPrompt) {
     const text = buildOpenAIResponsesInstructionsText(context);
     if (!text) {
@@ -169,8 +167,6 @@ export function buildOpenAIResponsesParams(
   const promptCacheKey = compat.supportsPromptCacheKey
     ? resolvePromptCacheKey(options, cacheRetention)
     : undefined;
-  // Routes that support and cache instructions carry the system prompt there.
-  // Other routes embed it in input, where a changed prompt ends continuation.
   const relocatedInstructions = relocateResponsesRuntimeFacts(context, messages);
   let instructions = payloadPolicy.usesInstructionsField
     ? (relocatedInstructions ?? buildOpenAIResponsesInstructionsText(context))
@@ -197,16 +193,16 @@ export function buildOpenAIResponsesParams(
   };
   const effectiveMaxTokens = options?.maxTokens || model.maxTokens;
   if (effectiveMaxTokens) {
-    // Responses rejects output budgets below 16 tokens.
     params.max_output_tokens = clampMaxTokensToModel(model, Math.max(effectiveMaxTokens, 16));
   }
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;
   }
-  // Native GPT-6 rejects top_p; Azure deployments retain their configured sampling.
   if (
     options?.topP !== undefined &&
-    (!isOpenAIGpt6Model(model) || resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
+    (readCompatPayloadBoolean(model.compat, "supportsTopP") !== undefined ||
+      !isOpenAIGpt6Model(model) ||
+      resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
   ) {
     params.top_p = options.topP;
   }

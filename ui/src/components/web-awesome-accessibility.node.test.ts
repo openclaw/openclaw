@@ -46,7 +46,6 @@ it.runIf(canRunPlaywrightChromium(executablePath))(
         `,
       });
       await page.evaluate("window.accessibilityFixtureReady");
-      // Only the browser AX tree resolves native ARIA references across shadow roots.
       const accessibility = await page.context().newCDPSession(page);
       try {
         const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
