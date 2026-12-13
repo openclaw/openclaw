@@ -114,6 +114,24 @@ struct ChatMessageBubbleEquatableTests {
         #expect(await loads.next() == "favicon example.com")
     }
 
+    @Test func `inline link favicons follow gateway context`() async throws {
+        let gateway = GatewayStateFixture()
+        let message = Self.message(text: """
+        [First](https://example.com/one) and [second](https://example.com/two), \
+        [GitHub](https://github.com/openclaw/openclaw), [session](https://gateway.example.com/chat/main).
+        """)
+        let window = Self.host(Self.bubble(message: message).equatable()
+            .environment(\.openClawChatGateway, gateway.resources))
+        defer { window.isHidden = true }
+        await Task.yield()
+        #expect(gateway.faviconHosts.isEmpty)
+        gateway.faviconContext = try Self.faviconContext()
+        for _ in 0..<50 where gateway.faviconHosts.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gateway.faviconHosts == ["example.com"])
+    }
+
     @Test func `render gate is limited to assistant bubbles without dynamic content`() {
         let assistant = Self.message(text: "Stable answer")
         let user = OpenClawChatMessage(
@@ -203,6 +221,7 @@ struct ChatMessageBubbleEquatableTests {
 private final class GatewayStateFixture {
     var ready = false
     var faviconContext: OpenClawChatSourceContext?
+    var faviconHosts: [String] = []
     let loads = AsyncStream<String>.makeStream()
 
     var resources: ChatGatewayResources {
@@ -212,6 +231,7 @@ private final class GatewayStateFixture {
             isResolverReady: { self.ready },
             faviconContext: { self.faviconContext },
             loadFavicon: { host in
+                self.faviconHosts.append(host)
                 loads.yield("favicon \(host)")
                 return nil
             },

@@ -4,6 +4,7 @@ import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  approveTopicInput,
   createBot,
   createContext,
   describeTelegramDispatch,
@@ -389,9 +390,14 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
+        bufferedMessages: Array.from({ length: 7 }, (_, i) => ({
+          ...base.msg,
+          message_id: i + 1,
+          text: `Task ${i + 1}`,
+        })),
         ctxPayload: {
           ...base.ctxPayload,
-          RawBody: "Seven related tasks",
+          RawBody: Array.from({ length: 7 }, (_, i) => `Task ${i + 1}`).join("\n"),
           ThreadLabel: "New Chat",
           MessageSid: "7",
           MessageSids: ["1", "2", "3", "4", "5", "6", "7"],
@@ -538,9 +544,14 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     const bot = createBot();
     const context = createContext({
       accountId: "default",
+      bufferedMessages: [2, 3, 4].map((id) => ({
+        ...base.msg,
+        message_id: id,
+        text: `Task ${id}`,
+      })),
       ctxPayload: {
         ...base.ctxPayload,
-        RawBody: "More tasks",
+        RawBody: "Task 2\nTask 3\nTask 4",
         ThreadLabel: "Existing",
         MessageSid: "2",
         MessageSids: ["2", "3", "4"],
@@ -556,6 +567,47 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     await dispatchAndDrainNaming({ context, bot, streamMode: "off" });
     await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
   });
+  it.each(["Approved combined task", "Redacted one\nRedacted two\nRedacted three"])(
+    "counts a rewritten batch as one approved task (%s)",
+    async (approved) => {
+      const base = createContext();
+      const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+      mockDefaultSessionEntry({ sessionId: "rewritten-batch", systemSent: true });
+      await updateTopicName(
+        123,
+        777,
+        { name: "Existing", labelState: { sessionId: "rewritten-batch", remainingMessages: 3 } },
+        scope,
+      );
+      approveTopicInput.mockReturnValue(approved);
+      mockSuccessfulReply();
+      const bot = createBot();
+      const context = createContext({
+        accountId: "default",
+        bufferedMessages: [2, 3, 4].map((id) => ({
+          ...base.msg,
+          message_id: id,
+          text: `Private ${id}`,
+        })),
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Private 2\nPrivate 3\nPrivate 4",
+          ThreadLabel: "Existing",
+          MessageSid: "4",
+          MessageSids: ["2", "3", "4"],
+        },
+      });
+      await dispatchAndDrainNaming({ context, bot, streamMode: "off" });
+      expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
+        remainingMessages: 2,
+        lastMessageId: "4",
+      });
+      expect(generateTopicLabel).not.toHaveBeenCalled();
+      await dispatchAndDrainNaming({ context, bot, streamMode: "off" });
+      expect((await getTopicLabelMetadata(123, 777, scope))?.labelState?.remainingMessages).toBe(2);
+    },
+  );
+
   it("does not overwrite an explicit same-name edit made while inference is running", async () => {
     const base = createContext();
     const storePath = base.turn.storePath;

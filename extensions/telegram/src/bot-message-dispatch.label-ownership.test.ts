@@ -332,6 +332,88 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     },
   );
 
+  it.each(["reset", "manual", "manual-same"] as const)(
+    "settles a rejected Telegram edit after %s without overwriting later names",
+    async (change) => {
+      const base = createContext();
+      const target = {
+        agentId: "default",
+        storePath: base.turn.storePath,
+        sessionKey: base.ctxPayload.SessionKey!,
+      };
+      const scope = resolveTelegramDirectTopicNameCacheScope(target.storePath, "default");
+      const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+        "openclaw/plugin-sdk/session-store-runtime",
+      );
+      const authority = { kind: "host" as const, assertCurrent() {} };
+      await sdk.prepareSessionEntryPatch({
+        ...target,
+        fallbackEntry: { sessionId: "new", lifecycleRevision: "before", updatedAt: 1 },
+        prepare: () => ({ label: "Email", displayName: "Email", topicName: "Email" }),
+        authority,
+        requireWriteSuccess: true,
+      });
+      mockDefaultSessionEntry({
+        sessionId: "new",
+        lifecycleRevision: "before",
+        label: "Email",
+        displayName: "Email",
+        topicName: "Email",
+      });
+      await updateTopicName(
+        123,
+        777,
+        { name: "Email", labelState: { sessionId: "old", remainingMessages: 0 } },
+        scope,
+      );
+      generateTopicLabel.mockResolvedValueOnce("Lisbon trip");
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+        await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+        return { queuedFinal: true };
+      });
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+        const name = change === "manual-same" ? "Lisbon trip" : "Manual";
+        await sdk.prepareSessionEntryPatch({
+          ...target,
+          prepare: () =>
+            change === "reset"
+              ? { lifecycleRevision: "after" }
+              : { lifecycleRevision: "after", label: name, displayName: name, topicName: name },
+          authority,
+          requireWriteSuccess: true,
+        });
+        if (change !== "reset") {
+          await updateTopicName(123, 777, { name }, scope);
+        }
+        throw new Error("Telegram rejected the edit");
+      });
+      await dispatchAndDrainNaming({
+        context: createContext({
+          accountId: "default",
+          ctxPayload: {
+            ...base.ctxPayload,
+            RawBody: "Plan a trip",
+            ThreadLabel: "Email",
+            MessageSid: "12",
+          },
+        }),
+        bot,
+        streamMode: "off",
+      });
+      expect(edit).toHaveBeenCalledOnce();
+      const entry = await sdk.getSessionEntryAsync(target);
+      const expected =
+        change === "reset" ? "Email" : change === "manual-same" ? "Lisbon trip" : "Manual";
+      expect(entry).toMatchObject({
+        lifecycleRevision: "after",
+        label: expected,
+        displayName: expected,
+        topicName: expected,
+      });
+    },
+  );
+
   it("preserves unique labels when Telegram rename fails and the old label is claimed", async () => {
     const base = createContext();
     const sessionKey = base.ctxPayload.SessionKey!;

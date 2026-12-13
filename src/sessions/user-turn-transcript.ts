@@ -31,6 +31,7 @@ import {
 } from "./user-turn-transcript-admission.js";
 import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-transcript-media.js";
 import {
+  createCollectedInputCommitNotifier,
   createCollectedInputNotifier,
   createUserTurnPersistedNotifier,
 } from "./user-turn-transcript-notify.js";
@@ -265,6 +266,27 @@ export function createUserTurnTranscriptRecorder(
     ) {
       for (const source of params.pendingInputSources) {
         getUserTurnTranscriptAdmissionOwner(source)?.onOriginalInputCommitted?.(commit.anchor);
+      }
+    }
+    if (params.pendingInputSources?.length) {
+      const sources = params.pendingInputSources;
+      const unchanged =
+        params.pendingInputSourcesAreLossless === true &&
+        isDeepStrictEqual(
+          sourceMessage.content,
+          (pendingInput?.message ?? resolvedSourceMessage ?? message)?.content,
+        );
+      for (const [index, source] of sources.entries()) {
+        try {
+          const delivered = getUserTurnTranscriptAdmissionOwner(
+            source,
+          )?.onCollectedInputCommitted?.(commit, unchanged, index, sources.length);
+          if (delivered && !unchanged) {
+            break;
+          }
+        } catch (error) {
+          handlePersistenceError(error);
+        }
       }
     }
     try {
@@ -761,6 +783,12 @@ export function createUserTurnTranscriptRecorder(
       () => [pendingInput?.message ?? resolvedSourceMessage ?? message, blocked],
       notifyMessagePersisted,
     ),
+    onCollectedInputCommitted: params.onCollectedInputCommitted
+      ? createCollectedInputCommitNotifier(
+          () => [pendingInput?.message ?? resolvedSourceMessage ?? message, blocked],
+          params.onCollectedInputCommitted,
+        )
+      : undefined,
     onOriginalInputCommitted: (anchor) => {
       const sourceMessage = pendingInput?.message ?? resolvedSourceMessage ?? message;
       if (sourceMessage) {

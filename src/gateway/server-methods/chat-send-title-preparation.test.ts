@@ -11,6 +11,9 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
+import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
@@ -381,3 +384,45 @@ it.each(["", "Approved caption"])(
     );
   },
 );
+
+it("starts naming collected approved input only after the aggregate identity is committed", async () => {
+  await withTitle({ writeConfig: true }, async ({ scope, context, finish, generationStarted }) => {
+    const committed = createDeferredCore<UserTurnOriginalInputCommit>();
+    const target = createTestUserTurnTranscriptTarget(scope);
+    const source = createUserTurnTranscriptRecorder({
+      input: { text: "Approved task" },
+      target,
+      onCollectedInputCommitted: committed.resolve,
+    });
+    await source.resolveMessage();
+    const aggregate = createUserTurnTranscriptRecorder({
+      input: { text: "Approved task" },
+      pendingInputSources: [source],
+      pendingInputSourcesAreLossless: true,
+      target,
+    });
+    scheduleChatDashboardSessionTitle({
+      ...scope,
+      admittedSessionId: "temporary-run-id",
+      entry: scope,
+      cfg: { agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } } },
+      context,
+      request: { rawMessage: "Unapproved draft", normalizedAttachments: [] },
+      baseInput: {},
+      approvedInput: Promise.resolve({ role: "user", content: "Unapproved draft", timestamp: 1 }),
+      committedInput: committed.promise,
+      inputFinished: new Promise(() => {}),
+    });
+    await Promise.resolve();
+    expect(generate).not.toHaveBeenCalled();
+    const persisted = await aggregate.persistApproved();
+    expect((await committed.promise).anchor.entryId).toBe(persisted?.messageId);
+    await generationStarted;
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: "Approved task" }),
+    );
+    const pending = sessionTitleRequests.get(scope);
+    await finish();
+    await pending;
+  });
+});

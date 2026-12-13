@@ -406,15 +406,17 @@ export async function executePreparedReplyRun(
                   ) {
                     return;
                   }
-                  const text = extractTextFromChatContent(message.content, {
+                  const approvedText = extractTextFromChatContent(message.content, {
                     joinWith: "\n",
                     normalizeText: (value) => value,
-                  })?.trim();
+                  });
+                  const text = approvedText?.trim();
                   if (text) {
                     opts.onApprovedChannelInput?.({
                       sessionKey,
                       sessionId: preparedSessionState.sessionId,
                       text,
+                      sourceTextUnchanged: approvedText === userTurnTranscriptText,
                     });
                   }
                 }

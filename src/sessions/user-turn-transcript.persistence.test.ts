@@ -596,6 +596,88 @@ describe("persistUserTurnTranscript", () => {
     },
   );
 
+  it.each(["unchanged", "rewritten", "blocked"] as const)(
+    "reports collected commits with their aggregate anchor and membership (%s)",
+    async (outcome) => {
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const commits: Array<{
+        source: number;
+        commit: import("./user-turn-transcript.types.js").UserTurnCollectedInputCommit;
+      }> = [];
+      const originalCommits = vi.fn();
+      const sources = ["first task", "second task"].map((text, source) =>
+        makeRecorder({
+          input: { text },
+          onCollectedInputCommitted: (commit) => commits.push({ source, commit }),
+          onOriginalInputCommitted: originalCommits,
+        }),
+      );
+      await Promise.all(sources.map((source) => source.resolveMessage()));
+      const aggregate = makeRecorder({
+        input: { text: "first task\nsecond task" },
+        pendingInputSources: sources,
+        pendingInputSourcesAreLossless: true,
+        ...(outcome === "rewritten"
+          ? {
+              beforeMessageWrite: ({ message }: { message: PersistedUserTurnMessage }) => ({
+                ...message,
+                content: "approved summary",
+              }),
+            }
+          : {}),
+      });
+      const persisted =
+        outcome === "blocked"
+          ? await aggregate.persistBlocked(userMessage("Request blocked"))
+          : await aggregate.persistApproved();
+      if (outcome === "blocked") {
+        expect(commits).toEqual([]);
+      } else {
+        expect(
+          commits.map(({ source, commit }) => ({
+            source,
+            text: commit.message.content,
+            entryId: commit.anchor.entryId,
+            sourceIndex: commit.collection.sourceIndex,
+            sourceCount: commit.collection.sourceCount,
+            unchanged: commit.collection.sourceContentsUnchanged,
+          })),
+        ).toEqual(
+          outcome === "unchanged"
+            ? [
+                {
+                  source: 0,
+                  text: "first task",
+                  entryId: persisted?.messageId,
+                  sourceIndex: 0,
+                  sourceCount: 2,
+                  unchanged: true,
+                },
+                {
+                  source: 1,
+                  text: "second task",
+                  entryId: persisted?.messageId,
+                  sourceIndex: 1,
+                  sourceCount: 2,
+                  unchanged: true,
+                },
+              ]
+            : [
+                {
+                  source: 0,
+                  text: "approved summary",
+                  entryId: persisted?.messageId,
+                  sourceIndex: 0,
+                  sourceCount: 2,
+                  unchanged: false,
+                },
+              ],
+        );
+      }
+      expect(originalCommits).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([true, false])(
     "fans committed source mentions back to their own recorders only for an annotated collection (%s)",
     async (annotated) => {

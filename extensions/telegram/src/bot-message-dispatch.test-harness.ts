@@ -231,6 +231,8 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
                 sessionKey,
                 sessionId: stored.sessionId,
                 text,
+                sourceTextUnchanged:
+                  text === (resolved.ctxPayload.RawBody ?? resolved.ctxPayload.Body ?? "").trim(),
               });
             }
           }

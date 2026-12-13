@@ -19,6 +19,7 @@ import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
 import type { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
 import type { createFreshTelegramSessionEntryLoader } from "./bot-message-dispatch-session.js";
 import type { DispatchTelegramMessageParams } from "./bot-message-dispatch.types.js";
+import { getTelegramTextParts } from "./bot/helpers.js";
 import { getTopicLabelMetadata, updateTopicName } from "./topic-name-cache.js";
 
 const topicLabelQueue = new KeyedAsyncQueue();
@@ -38,7 +39,12 @@ type TopicLabelSchedulerParams = Pick<
   topicRevisionBeforeDispatch?: string;
 };
 
-type ApprovedTopicInput = { sessionKey: string; sessionId: string; text: string };
+type ApprovedTopicInput = {
+  sessionKey: string;
+  sessionId: string;
+  text: string;
+  sourceTextUnchanged?: boolean;
+};
 /** Queue only text approved and committed by the channel transcript recorder. */
 export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
   const {
@@ -65,8 +71,20 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     }
     const { CommandSource } = dispatchContext.ctxPayload;
     const userMessage = truncateUtf16Safe(input.text.trim(), 500);
-    const memberCount = dispatchContext.ctxPayload.MessageSids?.length ?? 1;
-    const lines = memberCount > 1 ? input.text.split("\n") : undefined;
+    const messageIds = dispatchContext.ctxPayload.MessageSids;
+    const bufferedMessages = dispatchContext.bufferedMessages;
+    const boundaries =
+      input.sourceTextUnchanged &&
+      messageIds &&
+      bufferedMessages &&
+      bufferedMessages.length === messageIds.length &&
+      bufferedMessages.every((message, index) => String(message.message_id) === messageIds[index])
+        ? bufferedMessages.map((message) => getTelegramTextParts(message).text)
+        : undefined;
+    const approvedMessages =
+      boundaries && boundaries.length > 1 && boundaries.join("\n").trim() === input.text.trim()
+        ? boundaries
+        : undefined;
     const autoTopicConfig = resolveAutoTopicLabelConfig(
       dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
         ? dispatchContext.groupConfig.autoTopicLabel
@@ -132,14 +150,13 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       sessionId,
       lifecycleRevision: snapshot.entry.lifecycleRevision,
       userMessage,
-      // Never use buffered originals. Recover boundaries only when the approved
-      // text has precisely one line per participant.
-      userMessages: lines?.length === memberCount ? lines : undefined,
+      // A committed unchanged aggregate may retain only independently verified boundaries.
+      userMessages: approvedMessages,
       isControlCommand: Boolean(CommandSource),
       messageId:
         dispatchContext.ctxPayload.MessageSids?.at(-1) ??
         String(dispatchContext.ctxPayload.MessageSid ?? dispatchContext.msg.message_id),
-      messageCount: dispatchContext.ctxPayload.MessageSids?.length,
+      messageCount: approvedMessages?.length,
     });
     if (!plan) {
       return;
@@ -395,7 +412,21 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         try {
           await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
         } catch (error) {
-          await undoProvisionalTitle(lifecycleRevision);
+          const [afterFailure, failedSession] = await Promise.all([
+            getTopicLabelMetadata(dispatchContext.chatId, topicThreadId, topicNameScope),
+            getSessionEntryByIdAsync({
+              agentId: dispatchContext.route.agentId,
+              storePath: snapshot.storePath,
+              sessionId,
+            }),
+          ]);
+          if (
+            afterFailure?.nameRevision === before?.nameRevision &&
+            failedSession?.sessionKey === sessionKey &&
+            failedSession.entry.sessionId === sessionId
+          ) {
+            await undoProvisionalTitle(failedSession.entry.lifecycleRevision);
+          }
           throw error;
         }
       }

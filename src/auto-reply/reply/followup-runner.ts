@@ -44,8 +44,7 @@ import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn, resolveFollowupTypingMode } from "./followup-turn-execution.js";
-import { readToolGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
+import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import {
@@ -268,41 +267,14 @@ export function createFollowupRunner(
             turn.session.current(),
           );
       }
-      const initialSessionEntry = turn.session.current();
-      const initialGoal = initialSessionEntry?.goal;
-      // Queued user input can explicitly start the next goal after completion.
-      const initialGoalId = initialGoal?.status === "complete" ? undefined : initialGoal?.id;
-      const runWithGoalReturn = createGoalContinuationReturn(
-        turn.session.kind === "session" && turn.session.storePath && initialSessionEntry
-          ? {
-              base: turn.queued,
-              initialGoalId:
-                initialSessionEntry.goal?.status === "active" ? initialGoalId : undefined,
-              expectedSession: initialSessionEntry,
-              sessionKey: turn.session.key,
-              storePath: turn.session.storePath,
-              queueKey: turn.queued.run.sessionKey ?? turn.session.key,
-              settings: resolveQueueSettings({
-                cfg: turn.config,
-                sessionEntry: initialSessionEntry,
-                channel: turn.queued.originatingChannel,
-              }),
-              operation: turn.operation,
-              runFollowup,
-            }
-          : undefined,
-      );
       executionEntered = true;
-      // Nested backend preparation borrows this successor, never the waking predecessor.
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
-        runWithGoalReturn(() =>
-          executeFollowupTurn({
-            turn,
-            defaults,
-            onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
-            onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
-          }),
-        ),
+        executeFollowupTurn({
+          turn,
+          defaults,
+          onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
+          onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+        }),
       );
       // A closed execution result is terminal queue work. Commit consumption
       // before accounting/delivery so their failures cannot replay model or tool effects.
@@ -340,35 +312,33 @@ export function createFollowupRunner(
         commentaryPayloadsEnabled: execution.commentaryPayloadsEnabled,
         onObservedReplyDelivery,
       };
-      const { decision, accounting: completedAccounting } = await runWithGoalReturn(() =>
-        withAgentTurnCompletion(
-          {
-            agentId: turn.queued.run.agentId,
-            storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
-            sessionKey: turn.session.kind === "session" ? turn.session.key : undefined,
-            entry: turn.session.current(),
-            writer: execution.execution.outcome.sessionWriter,
-            operation: turn.operation,
-            activitySummaryCompletion,
-            publish: (entry) => turn.session.publish(entry),
-          },
-          async (turnCompletion) => {
-            const accounting = await accountFollowupTurn({
-              turn,
-              defaults,
-              execution,
-              completion: turnCompletion,
-            });
-            const resolved = await resolveFollowupDeliveryDecision({
-              turn,
-              execution: execution.execution,
-              accounting,
-              opts: deliveryOpts,
-            });
-            await turnCompletion?.complete();
-            return { decision: resolved, accounting };
-          },
-        ),
+      const { decision, accounting: completedAccounting } = await withAgentTurnCompletion(
+        {
+          agentId: turn.queued.run.agentId,
+          storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
+          sessionKey: turn.session.kind === "session" ? turn.session.key : undefined,
+          entry: turn.session.current(),
+          writer: execution.execution.outcome.sessionWriter,
+          operation: turn.operation,
+          activitySummaryCompletion,
+          publish: (entry) => turn.session.publish(entry),
+        },
+        async (turnCompletion) => {
+          const accounting = await accountFollowupTurn({
+            turn,
+            defaults,
+            execution,
+            completion: turnCompletion,
+          });
+          const resolved = await resolveFollowupDeliveryDecision({
+            turn,
+            execution: execution.execution,
+            accounting,
+            opts: deliveryOpts,
+          });
+          await turnCompletion?.complete();
+          return { decision: resolved, accounting };
+        },
       );
       if (decision.kind === "deliver") {
         for (const payload of decision.payloads) {
@@ -411,10 +381,6 @@ export function createFollowupRunner(
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
-            initialGoalId:
-              runWithGoalReturn(() => readToolGoalContinuationId(turn.runId, turn.operation)) ??
-              turn.queued.goalContinuation?.goalId ??
-              initialGoalId,
             expectedSession: completedAccounting.expectedSession,
             sessionKey,
             storePath,

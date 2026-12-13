@@ -45,8 +45,8 @@ const mocks = vi.hoisted(() => {
     ensureAuthProfileStore: vi.fn().mockReturnValue(store),
     getRuntimeAuthProfileStoreSnapshot: vi.fn(),
     loadPersistedAuthProfileStore: vi.fn().mockReturnValue(store),
-    resolveAuthStorePathForDisplay: vi.fn(
-      (agentDir?: string) => `${agentDir ?? "/tmp/openclaw-agent"}/auth-profiles.json`,
+    resolveAuthStorePathForDisplayAsync: vi.fn(
+      async (agentDir?: string) => `${agentDir ?? "/tmp/openclaw-agent"}/auth-profiles.json`,
     ),
     resolveProfileUnusableUntilForDisplay: vi.fn(),
     resolveEnvApiKey: vi.fn((provider: string) => envAuth[provider] ?? null),
@@ -95,8 +95,9 @@ vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
 vi.mock("../../agents/workspace.js", () => ({
   resolveDefaultAgentWorkspaceDir: vi.fn().mockReturnValue("/tmp/openclaw-agent/workspace"),
 }));
-vi.mock("../../agents/auth-profiles/paths.js", () => ({
-  resolveAuthStorePathForDisplay: mocks.resolveAuthStorePathForDisplay,
+vi.mock("../../agents/auth-profiles/paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/paths.js")>()),
+  resolveAuthStorePathForDisplayAsync: mocks.resolveAuthStorePathForDisplayAsync,
 }));
 vi.mock("../../agents/auth-profiles/persisted.js", () => ({
   loadPersistedAuthProfileStore: mocks.loadPersistedAuthProfileStore,

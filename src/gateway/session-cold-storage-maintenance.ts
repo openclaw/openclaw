@@ -14,6 +14,7 @@ type MaintenanceStatus = SessionsStorageStatusResult["maintenance"];
 type MaintenanceOwner = {
   run: () => Promise<void>;
   status: () => MaintenanceStatus;
+  nextStart: () => AbortSignal;
   stop: () => Promise<void>;
 };
 const owners = new WeakMap<() => OpenClawConfig, MaintenanceOwner>();
@@ -46,9 +47,11 @@ export function startSessionColdStorageMaintenance(params: {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
   let inFlight: Promise<void> | undefined;
+  let nextStart = new AbortController();
   const status = idleStatus();
   const owner: MaintenanceOwner = {
     status: () => ({ ...status }),
+    nextStart: () => nextStart.signal,
     run: () => {
       const config = params.getRuntimeConfig();
       if (scheduler.signal.aborted || !hasTranscriptMaintenanceWork(config)) {
@@ -70,6 +73,8 @@ export function startSessionColdStorageMaintenance(params: {
         }
       };
       status.running = true;
+      nextStart.abort();
+      nextStart = new AbortController();
       status.lastStartedAt = scheduler.now();
       status.lastError = null;
       status.archivedTranscripts = 0;
@@ -95,6 +100,7 @@ export function startSessionColdStorageMaintenance(params: {
           });
           status.archivedTranscripts = result.archivedTranscripts;
           status.externalizedTranscripts = result.externalizedTranscripts;
+          status.lastError = result.detachError ?? null;
           if (result.detachedSessions !== undefined) {
             status.detachedSessions = result.detachedSessions;
           }
@@ -147,6 +153,10 @@ export function getSessionColdStorageMaintenanceStatus(
   getRuntimeConfig: () => OpenClawConfig,
 ): MaintenanceStatus {
   return owners.get(getRuntimeConfig)?.status() ?? idleStatus();
+}
+
+export function getSessionColdStorageNextStart(getRuntimeConfig: () => OpenClawConfig) {
+  return owners.get(getRuntimeConfig)?.nextStart();
 }
 
 export function requestGatewaySessionColdStorageMaintenance(

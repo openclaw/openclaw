@@ -239,6 +239,7 @@ export function createGatewayChatUserTurnController(params: {
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
     onOriginalInputCommitted: committedInput?.resolve,
+    onCollectedInputCommitted: committedInput?.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     onApprovedMessagePersisted: params.onApprovedMessagePersisted,
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),

@@ -13,6 +13,7 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import type {
   CreateUserTurnTranscriptRecorderParams,
+  UserTurnOriginalInputCommit,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
@@ -37,6 +38,12 @@ type AdmissionOwner = {
   /** An unstaged Gateway ACK already accepted the input; later persistence isn't another input. */
   markInputAccepted: () => void;
   onCollectedInputPersisted?: (approved: PersistedUserTurnMessage, unchanged: boolean) => void;
+  onCollectedInputCommitted?: (
+    commit: UserTurnOriginalInputCommit,
+    unchanged: boolean,
+    sourceIndex: number,
+    sourceCount: number,
+  ) => boolean;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,

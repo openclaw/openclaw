@@ -1,7 +1,12 @@
 import { readPersistedMediaFacts } from "../media/media-facts.js";
+import { isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { notifyCollectedInputPersisted } from "./user-turn-transcript-admission.js";
-import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
+import type {
+  UserTurnCollectedInputCommit,
+  UserTurnOriginalInputCommit,
+  UserTurnTranscriptRecorder,
+} from "./user-turn-transcript.types.js";
 
 export function createUserTurnPersistedNotifier(params: {
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
@@ -51,6 +56,25 @@ export function createUserTurnPersistedNotifier(params: {
   };
 }
 
+function projectCollectedInput(
+  source: PersistedUserTurnMessage,
+  approved: PersistedUserTurnMessage,
+  unchanged: boolean,
+): PersistedUserTurnMessage {
+  const approvedKeys = new Set(
+    (readPersistedMediaFacts(approved) ?? []).flatMap((fact) => fact.url ?? fact.path ?? []),
+  );
+  const media = (readPersistedMediaFacts(source) ?? []).filter((fact) =>
+    approvedKeys.has(fact.url ?? fact.path ?? ""),
+  );
+  const metadata = source["__openclaw"];
+  return {
+    ...source,
+    content: unchanged ? source.content : approved.content,
+    ...(metadata ? { __openclaw: { ...metadata, media } } : {}),
+  };
+}
+
 /** Preserve only source media also represented by the committed aggregate. */
 export function createCollectedInputNotifier(
   original: () => [PersistedUserTurnMessage | undefined, boolean],
@@ -61,17 +85,29 @@ export function createCollectedInputNotifier(
     if (!source || blocked) {
       return;
     }
-    const approvedKeys = new Set(
-      (readPersistedMediaFacts(approved) ?? []).flatMap((fact) => fact.url ?? fact.path ?? []),
-    );
-    const media = (readPersistedMediaFacts(source) ?? []).filter((fact) =>
-      approvedKeys.has(fact.url ?? fact.path ?? ""),
-    );
-    const metadata = source["__openclaw"];
+    notify(projectCollectedInput(source, approved, unchanged));
+  };
+}
+
+export function createCollectedInputCommitNotifier(
+  original: () => [PersistedUserTurnMessage | undefined, boolean],
+  notify: (commit: UserTurnCollectedInputCommit) => void,
+) {
+  return (
+    commit: UserTurnOriginalInputCommit,
+    unchanged: boolean,
+    sourceIndex: number,
+    sourceCount: number,
+  ): boolean => {
+    const [source, blocked] = original();
+    if (!source || blocked || !isOriginalVisibleUserInput(source)) {
+      return false;
+    }
     notify({
-      ...source,
-      content: unchanged ? source.content : approved.content,
-      ...(metadata ? { __openclaw: { ...metadata, media } } : {}),
+      message: projectCollectedInput(source, commit.message, unchanged),
+      anchor: commit.anchor,
+      collection: { sourceIndex, sourceCount, sourceContentsUnchanged: unchanged },
     });
+    return true;
   };
 }
