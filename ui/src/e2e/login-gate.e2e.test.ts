@@ -456,6 +456,32 @@ suite.define(() => {
     ).toBe("1");
   });
 
+  it("serves the still sign-in logo under reduced motion and follows live preference changes", async () => {
+    const page = await newPage({ reducedMotion: "reduce" });
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    const logoPath = () =>
+      logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname);
+
+    // Initial load: the <picture> media source must already select the still artwork.
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    // Live preference changes re-select the source without any app code.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+  });
+
+  it("keeps the animated sign-in logo when no motion preference is set", async () => {
+    const page = await newPage();
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    await expect
+      .poll(() => logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname))
+      .toMatch(/\/favicon\.svg$/);
+  });
+
   it("keeps mobile controls compact, touchable, and keyboard-friendly", async () => {
     const page = await newPage({
       hasTouch: true,
