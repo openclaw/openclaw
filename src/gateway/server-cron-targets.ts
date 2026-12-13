@@ -92,12 +92,12 @@ function conversationFor(
   ]);
 }
 
-function interruptedNotice(job: Pick<CronJob, "schedule" | "state">, notice: Notice) {
+function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
     job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
     (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs &&
-    (job.schedule.kind !== "at" || !notice.custody.pendingHandoff)
+    !notice.custody.pendingHandoff
   );
 }
 

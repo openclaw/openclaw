@@ -82,6 +82,7 @@ export async function runCronSessionTurn(
   const notices =
     params.sessionPreparation?.notices ??
     (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs));
+  const { markExposure } = notices;
   let noticesStarted = false;
   let exposure: Promise<void> | undefined;
   let noticePreflightFailure: CronRunErrorClassification | undefined;
@@ -243,21 +244,20 @@ export async function runCronSessionTurn(
       deliveryContext: route,
       abortSignal: params.abortSignal,
       scheduledAutomation: {
-        beforeNoticeExposure:
-          job.schedule.kind === "at" && notices.events.length
-            ? (assertInputCurrent) =>
-                (exposure ??= notices.markExposure(assertInputCurrent).catch((error: unknown) => {
-                  if (
-                    error instanceof PluginStateStoreError &&
-                    error.code === "PLUGIN_STATE_WRITE_FAILED" &&
-                    isSqliteLockError(error.cause) &&
-                    !hasSqliteWorkerOutcomeUnknown(error)
-                  ) {
-                    noticePreflightFailure = { kind: "transient-preflight" };
-                  }
-                  throw error;
-                }))
-            : undefined,
+        beforeNoticeExposure: markExposure
+          ? (assertInputCurrent) =>
+              (exposure ??= markExposure(assertInputCurrent).catch((error: unknown) => {
+                if (
+                  error instanceof PluginStateStoreError &&
+                  error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+                  isSqliteLockError(error.cause) &&
+                  !hasSqliteWorkerOutcomeUnknown(error)
+                ) {
+                  noticePreflightFailure = { kind: "transient-preflight" };
+                }
+                throw error;
+              }))
+          : undefined,
         job,
         occurrence: params.occurrence,
         ...admission,

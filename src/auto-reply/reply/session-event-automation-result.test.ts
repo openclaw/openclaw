@@ -40,10 +40,15 @@ import {
   TEST_SCHEDULED_OCCURRENCE,
   TEST_SCHEDULED_TURN,
 } from "../../cron/scheduled-occurrence.test-support.js";
+import { cronTestDeps, cronTestInput } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import type { DeferredCronNotifications } from "../../cron/service/state.js";
+import { markInterruptedStartupRun } from "../../cron/service/startup-run-repair.js";
+import {
+  createCronServiceState,
+  type DeferredCronNotifications,
+} from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
@@ -61,11 +66,13 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import {
   peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
+  prepareAutomationSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import { PluginStateStoreError } from "../../plugin-state/plugin-state-error.js";
 import * as pluginState from "../../plugin-state/plugin-state-operation.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -228,6 +235,79 @@ it.for(["closed window", "cancelled mailbox"] as const)(
         active?.complete();
         await active?.ownerSettlement;
       }
+    }),
+);
+
+it.for([false, true])(
+  "recovers an edited one-shot notice only if unread (hook read: %s)",
+  (read, { signal, onTestFinished }) =>
+    runEventFixture("edited-notice", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:notice" };
+      await replaceSessionEntry(scope, { sessionId: "notice", updatedAt: Date.now() });
+      const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
+      let now = Date.now();
+      const deps = cronTestDeps({
+        storePath: state.statePath("cron", "jobs.json"),
+        ...adapter,
+        nowMs: () => now,
+      });
+      const cron = new CronService(deps);
+      onTestFinished(() => cron.stop());
+      const schedule = { kind: "at", at: new Date(now + 120_000).toISOString() } as const;
+      const job = await cron.add(
+        cronTestInput({
+          agentId: scope.agentId,
+          sessionTarget: `session:${scope.sessionKey}`,
+          schedule,
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        }),
+      );
+      const text = "Import finished";
+      await adapter.deferSessionEvent(text, job, undefined, () => {}, job.state.nextRunAtMs!);
+      const edited = await cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
+      now = edited.state.nextRunAtMs!;
+      edited.state.runningAtMs = now;
+      await adapter.restoreDeferredSessionEvents(edited);
+      if (read) {
+        const block = vi.fn((_event: unknown) => ({ block: true }));
+        globalHooks.initializeGlobalHookRunner(
+          createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
+        );
+        onTestFinished(globalHooks.resetGlobalHookRunner);
+        const outcome = await runCronSessionTurn({
+          ...TEST_SCHEDULED_TURN,
+          ...scope,
+          cfg,
+          job: edited,
+          text: "Check the import",
+          deliveryAttemptFence: null,
+          abortSignal: signal,
+        });
+        expect(JSON.stringify(block.mock.calls)).toContain(text);
+        expect(outcome.executionStarted).toBe(false);
+      }
+      resetSystemEventsForTest();
+      markInterruptedStartupRun({
+        state: createCronServiceState(deps),
+        job: edited,
+        runningAtMs: now,
+        nowMs: now + 1,
+        restartRetryAtMs: now + 2,
+      });
+      const recovered = await cron.update(job.id, { state: edited.state });
+      const retry = read ? await cron.update(job.id, { schedule }) : recovered;
+      retry.state.runningAtMs = retry.state.nextRunAtMs!;
+      const restored = createGatewayCronTargetResolver(state.env, { warn() {} });
+      await restored.restoreDeferredSessionEvents(retry);
+      const notices = await prepareAutomationSystemEvents(
+        scope.sessionKey,
+        job.id,
+        retry.state.runningAtMs,
+      );
+      notices.start();
+      expect(notices.events.map((event) => event.text)).toEqual(read ? [] : [text]);
     }),
 );
 

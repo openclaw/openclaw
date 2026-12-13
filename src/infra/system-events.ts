@@ -596,26 +596,26 @@ export async function prepareAutomationSystemEvents(
     release();
     throw error;
   }
+  const pending = selected.flatMap((event) => {
+    const owner = turnOwners.get(event)?.automation;
+    return owner?.durableKey && owner.markExposure
+      ? [{ key: owner.durableKey, receiver: owner.receiverKey, write: owner.markExposure }]
+      : [];
+  });
+  const first = pending[0];
   return {
     events: selected.map(cloneSystemEvent),
-    async markExposure(assertOccurrenceCurrent: () => void) {
-      const pending = selected.flatMap((event) => {
-        const owner = turnOwners.get(event)?.automation;
-        return owner?.durableKey && owner.markExposure
-          ? [{ key: owner.durableKey, receiver: owner.receiverKey, write: owner.markExposure }]
-          : [];
-      });
-      const first = pending[0];
-      if (first) {
-        if (pending.some((notice) => notice.receiver !== first.receiver)) {
-          throw new Error("Scheduled notices belong to different inboxes");
+    markExposure: first
+      ? async (assertOccurrenceCurrent: () => void) => {
+          if (pending.some((notice) => notice.receiver !== first.receiver)) {
+            throw new Error("Scheduled notices belong to different inboxes");
+          }
+          await first.write(
+            pending.map((notice) => notice.key),
+            assertOccurrenceCurrent,
+          );
         }
-        await first.write(
-          pending.map((notice) => notice.key),
-          assertOccurrenceCurrent,
-        );
-      }
-    },
+      : undefined,
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {

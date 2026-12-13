@@ -173,12 +173,12 @@ it.each(["pending", "first main", "handed off", "batch refused"] as const)(
           WHEN OLD.plugin_id = 'core:cron-deferred-notices' AND json_extract(OLD.value_json, '$.text') = 'Report ready'
           BEGIN SELECT RAISE(ABORT, 'second notice refused'); END`);
         try {
-          await expect(notices.markExposure(notices.assertCurrent)).rejects.toThrow();
+          await expect(notices.markExposure!(notices.assertCurrent)).rejects.toThrow();
         } finally {
           db.exec("DROP TRIGGER refuse_second_notice");
         }
       } else {
-        await notices.markExposure(notices.assertCurrent);
+        await notices.markExposure!(notices.assertCurrent);
       }
       notices.release();
     }
