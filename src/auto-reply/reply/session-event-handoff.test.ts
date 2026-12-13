@@ -723,6 +723,45 @@ describe("session event target custody", () => {
     },
   );
 
+  it("forwards replace so a repeated progress key keeps one queue slot", async ({
+    state: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const previousDispatch = dispatch.getMockImplementation();
+    dispatch.mockImplementation(() => {});
+    try {
+      const contextKey = "acp-spawn:run-forward:progress:assistant:unknown";
+      const first = enqueueEvent("codex: first", {
+        ...eventScope,
+        source: "task",
+        contextKey,
+        replace: true,
+        expectedTarget: target,
+      });
+      const second = enqueueEvent("codex: second", {
+        ...eventScope,
+        source: "task",
+        contextKey,
+        replace: true,
+        expectedTarget: target,
+      });
+      // If the handoff dropped `replace`, the first occurrence would remain queued.
+      expect(peekSystemEventEntries(sessionKey).map((event) => event.text)).toEqual([
+        "codex: second",
+      ]);
+      expect(second.id).not.toBe(first.id);
+    } finally {
+      // `mockClear()` does not restore an implementation; the shared dispatch must
+      // keep its default for later cases.
+      if (previousDispatch) {
+        dispatch.mockImplementation(previousDispatch);
+      } else {
+        dispatch.mockReset();
+      }
+      dispatch.mockClear();
+    }
+  });
+
   it("cancels pending occurrences when queues close", async ({ state: { env } }) => {
     const target = await captureTarget("main", sessionKey, { env });
     const suspension = gatewayWork.tryBeginGatewaySuspendAdmission(() => {});

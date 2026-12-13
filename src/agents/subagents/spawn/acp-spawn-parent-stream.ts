@@ -120,7 +120,7 @@ export function startAcpSpawnParentStreamRelay(params: {
   const acpProjectionSettings = resolveAcpProjectionSettings(params.cfg ?? {});
   const eventSessionKey = resolveEventSessionKeyForPolicy(parentSessionKey, eventRouting);
   const deliveryContext = structuredClone(params.deliveryContext);
-  const emit = (text: string, contextKey: string) => {
+  const emit = (text: string, contextKey: string, options?: { replace?: boolean }) => {
     const cleaned = truncate(text.trim(), STREAM_BUFFER_MAX_CHARS);
     if (disposed) {
       return;
@@ -133,9 +133,13 @@ export function startAcpSpawnParentStreamRelay(params: {
         contextKey,
         deliveryContext,
         expectedTarget: params.expectedTarget,
+        ...(options?.replace ? { replace: true as const } : {}),
       });
       void receipt.settled.then((outcome) => {
-        if (outcome.status !== "completed") {
+        // A superseded replaceable progress occurrence is cancelled by design when
+        // a newer flush replaces it; that is not a relay failure. (S-87)
+        const expectedReplaceCancellation = options?.replace && outcome.status === "cancelled";
+        if (outcome.status !== "completed" && !expectedReplaceCancellation) {
           log.warn("ACP parent relay follow-up failed", { runId, contextKey, ...outcome });
         }
       });
@@ -167,24 +171,41 @@ export function startAcpSpawnParentStreamRelay(params: {
     flushTimer = undefined;
   };
 
+  // Finite progress categories: item ids are unbounded, so their progress shares
+  // one slot. (S-87)
+  const progressBucket = (kind: string) => (kind.startsWith("item:") ? "item" : kind);
+
   const flushPending = () => {
     clearFlushTimer();
     if (!pendingText) {
       return;
     }
     const snippet = truncate(pendingText.replace(/\s+/g, " ").trim(), STREAM_SNIPPET_MAX_CHARS);
+    const kind = pendingProgressKind ?? "unknown";
     pendingText = "";
     pendingProgressKind = undefined;
     if (!snippet) {
       return;
     }
-    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress`);
+    // Bound the parent queue: one replaceable slot per progress category, latest
+    // text wins, so a long-running child cannot fill the 20-slot session queue
+    // and make later deliveries (including host events) refused as full. The
+    // category must be a finite set: item progress is bucketed to a single
+    // `item` slot because item ids are unbounded. Distinct categories
+    // (commentary vs. ACP status vs. final answer) stay apart so a boundary
+    // still delivers both lines; a single shared key would retire the earlier
+    // line before its turn starts. (S-87)
+    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress:${progressBucket(kind)}`, {
+      replace: true,
+    });
   };
 
   const appendVisibleProgress = (delta: string, kind: string) => {
     if (stallNotified) {
       stallNotified = false;
-      emit(`${relayLabel} resumed output.`, `${contextPrefix}:resumed`);
+      // Latest stall/resume state replaces its own slot, so repeated stall cycles
+      // cannot append two slots each while the parent is busy. (S-87)
+      emit(`${relayLabel} resumed output.`, `${contextPrefix}:resumed`, { replace: true });
     }
 
     lastProgressAt = Date.now();
@@ -243,7 +264,7 @@ export function startAcpSpawnParentStreamRelay(params: {
       return;
     }
     stallNotified = true;
-    emit(buildNoOutputNotice(), `${contextPrefix}:stall`);
+    emit(buildNoOutputNotice(), `${contextPrefix}:stall`, { replace: true });
   }, NO_OUTPUT_POLL_MS);
   noOutputWatcherTimer.unref();
 
