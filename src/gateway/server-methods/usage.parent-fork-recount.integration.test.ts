@@ -13,7 +13,7 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
-import { readForkRecountCompleteInDatabase } from "../../infra/session-cost-usage-fork-recount.js";
+import { readForkRecountCompleteInDatabase } from "../../infra/session-cost-usage-fork-recount.worker.js";
 import { USAGE_COST_ROLLUP_SCOPE } from "../../infra/session-cost-usage-rollup-codec.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -195,17 +195,23 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     await child.appendMessageAsync(makeUserMessage("child", at + 4_000));
     await child.appendMessageAsync(usageMessage(7, at + 5_000));
     const deletedScope = await fork("deleted", at + 6_000);
+    const siblingScope = await fork("sibling", at + 6_500);
     expect(await refresh()).toEqual(sum(PARENT, CHILD_TURN));
     const parentSource = source(scope.sessionId);
     expect(parentSource).not.toEqual([]);
 
-    // The stored state an upgrade finds: both forks charged the parent's history again, one of
+    // The stored state an upgrade finds: every fork charged the parent's history again, one of
     // them is deleted with its usage retained, and no recount has completed.
-    const childHeader = headerJson(childScope.sessionId);
-    const earlier = await countAsEarlierBuild([childScope.sessionId, deletedScope.sessionId]);
-    const inflated = sum(PARENT, PARENT, CHILD_TURN, PARENT);
+    const liveForks = [childScope, siblingScope];
+    const headers = liveForks.map((forkScope) => headerJson(forkScope.sessionId));
+    const earlier = await countAsEarlierBuild([
+      childScope.sessionId,
+      siblingScope.sessionId,
+      deletedScope.sessionId,
+    ]);
+    const inflated = sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT);
     expect(earlier).toEqual(inflated);
-    writeHeader(childScope.sessionId, childHeader);
+    liveForks.forEach((forkScope, index) => writeHeader(forkScope.sessionId, headers[index]!));
     await deleteSessionEntryLifecycle({
       agentId: "main",
       storePath,
@@ -230,10 +236,35 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     expect(await report()).toEqual(inflated);
     expect(readForkRecountCompleteInDatabase(db)).toBe(false);
 
-    // One refresh recounts the live fork; the parent's rows and the deleted fork's retained
-    // usage keep their stored totals.
+    // A background batch keeps its file budget: it recounts one fork and yields with the other
+    // outstanding, and its continuation recounts that one and completes the recount. The
+    // parent's rows and the deleted fork's retained usage keep their stored totals.
+    const continuation: { files: string[]; forks?: string[] } = { files: [] };
+    await refreshCostUsageCacheForAgent({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      background: true,
+      maxFiles: 1,
+      waitForRefresh: true,
+      onRemaining: (files) => {
+        continuation.files = files.map((file) => file.sessionFile);
+      },
+      onForkRecount: (forks) => {
+        continuation.forks = forks;
+      },
+    });
+    expect(continuation.forks).toHaveLength(1);
+    expect(await report()).toEqual(sum(PARENT, PARENT, CHILD_TURN, PARENT));
+    expect(readForkRecountCompleteInDatabase(db)).toBe(false);
+    await refreshCostUsageCacheForAgent({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      sessionFiles: continuation.files,
+      forkRecount: continuation.forks,
+      waitForRefresh: true,
+    });
     const repaired = sum(PARENT, CHILD_TURN, PARENT);
-    expect(await refresh()).toEqual(repaired);
+    expect(await report()).toEqual(repaired);
     expect(source(scope.sessionId)).toEqual(parentSource);
     expect(readForkRecountCompleteInDatabase(db)).toBe(true);
     const childSource = source(childScope.sessionId);

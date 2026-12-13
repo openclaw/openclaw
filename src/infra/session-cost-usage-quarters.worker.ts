@@ -11,7 +11,7 @@ import {
   chargeUsagePayload,
   USAGE_CACHE_READ_BYTES,
 } from "./session-cost-usage-expressions.js";
-import { writeForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.js";
+import { writeForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import {
   decodeUsageCostPartition,
   USAGE_COST_PARTITION_SCOPE,

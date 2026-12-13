@@ -3109,9 +3109,11 @@ the first event of every SQLite transcript and recounts the live sessions whose
 header lists `inheritedThrough`, replacing their month partitions and usage
 rows through the normal rollup write, including rows that transcript appends
 own. Appends committed during the recount rejoin the chain in the same write.
-The row is written only after every listed fork committed; a failed or
-cancelled refresh leaves it absent, and the next full refresh recounts again
-with the same result. Targeted refreshes neither recount nor write it. Once the
+Fork recounts keep the refresh's file and time budget; forks beyond a batch
+travel with the batches that continue it. The row is written only after every
+listed fork committed; a failed or cancelled refresh leaves it absent, and the
+next full refresh lists and recounts every fork again with the same result.
+Other targeted refreshes neither recount nor write it. Once the
 row exists, refreshes read only that key. Deleted and archived sessions,
 JSONL transcripts and PostgreSQL agent databases keep their stored totals. No
 table, index or schema version changes; older builds ignore the scope.

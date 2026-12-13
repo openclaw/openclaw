@@ -111,6 +111,8 @@ export type UsageCostWorkerOperation =
       sessionFiles?: string[];
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
+      /** Forks a refresh of every source listed and has not yet recounted (`forkRecount`). */
+      forkRecount?: string[];
     };
 
 export type UsageCostWorkerInput = {
@@ -161,6 +163,7 @@ export type UsageCostWorkerResult =
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: true;
+      forkRecount?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 
