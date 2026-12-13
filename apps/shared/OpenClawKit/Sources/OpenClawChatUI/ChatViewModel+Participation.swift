@@ -122,11 +122,13 @@ extension OpenClawChatViewModel {
               self.sessionParticipation.suggestions.resolving.insert(suggestion.id).inserted
         else { return false }
         let session = self.currentSessionSnapshot()
-        func isCurrent() -> Bool {
-            self.isCurrentSession(session) && self.sessionParticipation.suggestions.target == target
+        let listing = self.sessionParticipation.suggestionsTask
+        func ownsResolution() -> Bool {
+            self.sessionParticipation.suggestions.target == target &&
+                self.sessionParticipation.suggestionsTask == listing
         }
         defer {
-            if self.sessionParticipation.suggestions.target == target {
+            if ownsResolution() {
                 self.sessionParticipation.suggestions.resolving.remove(suggestion.id)
             }
         }
@@ -144,17 +146,17 @@ extension OpenClawChatViewModel {
             guard let lease = await self.transport.acquireCollaborationRouteLease(),
                   lease.supports("session.suggestions.resolve") else { throw CancellationError() }
             let resolved = try await lease.request(request, as: OpenClawSessionSuggestionResult.self)
-            guard isCurrent() else { return false }
+            guard self.isCurrentSession(session), ownsResolution() else { return false }
             self.sessionParticipation.suggestions.apply(resolved.suggestion)
             if resolution == "edit" {
-                _ = self.cancelInputRecall()
-                if !self.input.utf8.elementsEqual(suggestion.text.utf8) {
-                    self.input = OpenClawChatComposerDraft.appending(suggestion.text, to: self.input)
+                self.editComposerDraft { current in
+                    current.utf8.elementsEqual(suggestion.text.utf8)
+                        ? current : OpenClawChatComposerDraft.appending(suggestion.text, to: current)
                 }
             }
             return true
         } catch {
-            guard isCurrent() else { return false }
+            guard self.isCurrentSession(session), ownsResolution() else { return false }
             self.errorText = String(localized: "Couldn’t update the suggestion. Try again.")
             return false
         }

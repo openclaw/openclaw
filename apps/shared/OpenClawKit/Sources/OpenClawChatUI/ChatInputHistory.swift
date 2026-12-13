@@ -268,6 +268,19 @@ extension OpenClawChatViewModel {
         self.recallInput { $0.cancel() }
     }
 
+    func editComposerDraft(_ edit: (String) -> String) {
+        let reserved = self.inputHistoriesBySession[self.visibleComposerKey]?.cancel()
+        let draft = reserved ?? self.input
+        let edited = edit(draft)
+        let changed = !edited.utf8.elementsEqual(draft.utf8)
+        if reserved != nil {
+            self.applyRecalledInput(edited, advancesRevision: true)
+            if changed { self.recordComposerEdit() }
+        } else if changed {
+            self.input = edited
+        }
+    }
+
     private func recallInput(_ navigate: (inout ChatInputHistory) -> String?) -> Bool {
         let key = self.visibleComposerKey
         var history = self.inputHistoriesBySession[key] ?? ChatInputHistory()
@@ -313,6 +326,10 @@ extension OpenClawChatViewModel {
         self.loadMentionCandidates()
         if self.input.isEmpty { self.sessionPresence.mentionPicks = [] }
         guard !self.isApplyingRecalledInput else { return }
+        self.recordComposerEdit()
+    }
+
+    private func recordComposerEdit() {
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
