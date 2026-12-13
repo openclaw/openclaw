@@ -89,13 +89,13 @@ export function createStructuredOutputTool(params: {
           // Preserve valid string results; decode only a rejected nested JSON string.
           if (!validation.ok && typeof input.value === "string") {
             try {
-              const decoded = validateJsonSchemaValue({
+              // A decoded value that still fails must report its own field errors:
+              // the raw string's "<root>: must be object" hides the field and limit
+              // that the model has to correct.
+              validation = validateJsonSchemaValue({
                 ...input,
                 value: parseJsonPreservingUnsafeIntegers(input.value),
               });
-              if (decoded.ok) {
-                validation = decoded;
-              }
             } catch {
               // Keep the original validation error when the string is not JSON.
             }
