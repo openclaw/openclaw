@@ -187,7 +187,6 @@ it.each([
     emit("", "current", { [flag]: true }, stream);
     expect(tools).toHaveLength(visibleCount);
     expect(tools.at(-1)?.get("agent:main:run")?.text).toBe("Public progress");
-    // A raw call ID cannot withdraw an item merely because their strings match.
     emit("run-2", "current", { toolCallId: "item:current", [flag]: true }, "tool");
     expect(tools).toHaveLength(visibleCount);
     emit("run-2", "current", { [flag]: true }, stream);

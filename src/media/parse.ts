@@ -2,23 +2,18 @@ import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-s
 import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
 import { splitMediaOutput } from "./parse-output.js";
 
-/** Splits tool/stdout text into visible text, media attachments, voice tags, and ordered segments. */
 export function splitMediaFromOutput(
   raw: string,
-  /** Controls which non-MEDIA syntaxes may be lifted into media attachments. */
   options: {
     extractAudioDirectives?: boolean;
     extractMarkdownImages?: boolean;
     extractMediaDirectives?: boolean;
     preserveTrailingWhitespace?: boolean;
     markdownImageAllowlist?: readonly string[];
-    /** Keeps selected file links, including any nested image, as authored text. */
     keepFileLink?: (destination: string) => boolean;
-    /** Observes accepted audio directives after media extraction. */
     onAudioDirective?: () => void;
   } = {},
 ): ReturnType<typeof splitMediaOutput> {
-  // The public parser's allowlist opts into image extraction even when the flag is false.
   const extractMarkdownImages =
     options.markdownImageAllowlist !== undefined || options.extractMarkdownImages === true;
   const extractFileLinks = options.extractMediaDirectives !== false;
@@ -40,7 +35,6 @@ export function splitMediaFromOutput(
                   }))
                 : []),
             ].toSorted((left, right) => left.start - right.start);
-            // A linked preview's outer attachment owns the nested image source.
             let end = 0;
             return spans.filter((span) => {
               if (span.start < end) {

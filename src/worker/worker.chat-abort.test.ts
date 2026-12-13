@@ -54,7 +54,6 @@ let previousSourceConfig: ReturnType<typeof getRuntimeConfigSourceSnapshot>;
 
 beforeEach(async ({ signal }) => {
   activeTestSignal = signal;
-  // Capture config before harness storage pins its locator as the runtime snapshot.
   previousConfig = getRuntimeConfigSnapshot();
   previousSourceConfig = getRuntimeConfigSourceSnapshot();
   harness = await ComposedGatewayHarness.create(tempDirs.make("oc-wa-"));
@@ -202,7 +201,6 @@ it.each([
       const worker = await workers.launch({ descriptor, signal });
       cancelWorker = () => {
         if (fence === "after durable ACK") {
-          // Let the Gateway's inference cancellation arrive before local cancellation.
           deliverCancellation = () => worker.cancel();
         } else {
           worker.cancel();
@@ -215,7 +213,6 @@ it.each([
           throw new Error(exit.stderr || `Worker exited with code ${exit.code}`);
         }
       });
-      // Register the rejection handler before waiting for worker lifecycle events.
       void command.catch(() => undefined);
       const waitFor = (gate: PromiseLike<void>, boundary: string) =>
         withinTest(

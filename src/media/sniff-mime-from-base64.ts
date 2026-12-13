@@ -8,7 +8,6 @@ type SniffHints = Pick<
   "headerMime" | "filePath" | "additionalMimeHints"
 >;
 
-/** Validates the whole payload unless facts are prepared; only MIME decoding is prefix-bounded. */
 export async function sniffMimeFromBase64(
   base64: string | (Base64Facts & { buffer?: Buffer }),
   hints: SniffHints = {},
@@ -27,7 +26,6 @@ export async function sniffMimeDetailsFromBase64(
 
   const take = Math.min(BASE64_SNIFF_PREFIX_CHARS, facts.base64.length);
   const sliceLength = take - (take % 4);
-  // Keep the existing minimum so short magic-byte prefixes are not treated as complete media.
   const decoded = typeof base64 === "string" ? undefined : base64.buffer;
   const head =
     sliceLength < 8

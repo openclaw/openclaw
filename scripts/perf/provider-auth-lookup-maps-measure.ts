@@ -1,9 +1,3 @@
-// Owner microbenchmark: 40 synthetic provider plugins and a frozen runtime config.
-// Run each revision with its own OPENCLAW_STATE_DIR on the approved benchmark host:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/provider-auth-lookup-maps-measure.ts timing 4000
-// Repeat with allocation, alternating revisions. Allocation sampling includes collected
-// objects; timing/GC are untraced. This does not measure whole-Gateway/RPC performance.
-// Paired launches may set OPENCLAW_PERF_START_AT_MS to synchronize warmed measurement windows.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
