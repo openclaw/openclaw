@@ -60,6 +60,7 @@ export type RegistrySnapshot = {
   pending: OperationRow | null;
   grants: ConversationGrants;
 };
+export type RegistryGrantResult = { applied: boolean; snapshot: RegistrySnapshot };
 class RegistryRecoveryRequired extends Error {}
 
 const registryPaths = (stateRoot: string) => ({
@@ -228,13 +229,18 @@ export class StoreRegistry {
     return raw ? JSON.parse(raw) : {};
   }
 
-  grant(sessionKey: string, access: GrantAccess | "none", expectedRevision: string) {
+  grant(
+    sessionKey: string,
+    access: GrantAccess | "none",
+    expectedRevision: string,
+  ): RegistryGrantResult {
     requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
     return runSqliteImmediateTransactionSync(
       this.db,
       () => {
         const grants = this.grants();
-        if (grantsRevision(grants) === expectedRevision) {
+        const applied = grantsRevision(grants) === expectedRevision;
+        if (applied) {
           if (access === "none") {
             delete grants[sessionKey];
           } else {
@@ -245,7 +251,7 @@ export class StoreRegistry {
             Object.keys(grants).length ? canonicalJson(grants) : null,
           );
         }
-        return this.snapshot();
+        return { applied, snapshot: this.snapshot() };
       },
       {
         withCommit(commit) {

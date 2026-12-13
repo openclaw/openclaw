@@ -230,7 +230,7 @@ it("rolls back a grant when its return snapshot cannot be materialized", async (
     damaged.close();
   }
   const result = await Promise.allSettled([
-    registry.grant([sessionKey, "none", grantsRevision(granted.grants)], () => {}),
+    registry.grant([sessionKey, "none", grantsRevision(granted.snapshot.grants)], () => {}),
   ]);
   expect(result[0]?.status).toBe("rejected");
   const failure = result[0]?.status === "rejected" ? result[0].reason : undefined;
@@ -249,6 +249,81 @@ it("rolls back a grant when its return snapshot cannot be materialized", async (
     database.close();
   }
   expect((await registry.load()).grants).toEqual({ [sessionKey]: "read-write" });
+});
+
+it("conflicts an identical concurrent revocation while the winning Stop is pending", async () => {
+  const host = await storeFixture(tempDirs.make("knowledge-registry-grant-cas-"));
+  const stopping = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<{ status: "unconfirmed" }>();
+  let holdStop = false;
+  let stopCalls = 0;
+  host.api.registerWorkAccessPolicy = <Facts extends PluginJsonValue>(
+    policy: PluginWorkAccessPolicy<Facts>,
+  ) =>
+    host.workAccess.register<Facts>({
+      ...policy,
+      bindLifetime(lifetime) {
+        policy.bindLifetime({
+          ...lifetime,
+          stopLostAccess: (...args) => {
+            const result = lifetime.stopLostAccess(...args);
+            if (!holdStop) {
+              return result;
+            }
+            stopCalls += 1;
+            stopping.resolve();
+            return result.then(() => stopped.promise);
+          },
+        });
+      },
+    });
+  const stores = new Stores(host.api, parsePolicy(undefined), () => {});
+  afterTest(() => stores.stop());
+  const operations = createStoreOperations(stores);
+  const sessionKey = "agent:main:group:revoked";
+  const admin = () => operatorContext(host.api, ["operator.admin"]);
+  const initial = await host.workAccess.run(() => operations.stores_snapshot({}, admin()));
+  await host.workAccess.run(() =>
+    operations.stores_grant(
+      { sessionKey, access: "read-write", expectedRevision: initial.grants.revision },
+      admin(),
+    ),
+  );
+  const expectedRevision = stores.grants().revision;
+  const queued = Promise.withResolvers<void>();
+  const grant = stores.registry.grant.bind(stores.registry);
+  let writers = 0;
+  const admissions = vi.spyOn(stores.registry, "grant").mockImplementation(async (...args) => {
+    writers += 1;
+    if (writers === 2) {
+      queued.resolve();
+    }
+    await queued.promise;
+    return grant(...args);
+  });
+  holdStop = true;
+  const revoke = () =>
+    host.workAccess.run(() =>
+      operations.stores_grant({ sessionKey, access: "none", expectedRevision }, admin()),
+    );
+  const pending = [revoke(), revoke()];
+  const outcomes = Promise.all(pending);
+  try {
+    await stopping.promise;
+    const loser = await Promise.race(pending);
+    expect(loser).toMatchObject({ outcome: "conflict" });
+    expect(loser.snapshot?.grants.entries).toEqual([]);
+    expect(stopCalls).toBe(1);
+  } finally {
+    admissions.mockRestore();
+    stopped.resolve({ status: "unconfirmed" });
+    await outcomes;
+  }
+  const results = await outcomes;
+  expect(results.map((result) => result.outcome).toSorted()).toEqual(["applied", "conflict"]);
+  expect(results.find((result) => result.outcome === "applied")?.message).toBe(
+    "Access removed. Stopping previously started work is unconfirmed.",
+  );
 });
 
 it("retains a failed publication baseline until lost access can be stopped", async () => {
@@ -296,8 +371,8 @@ it("retains a failed publication baseline until lost access can be stopped", asy
       [sessionKey, "none", grantsRevision(before.grants)],
       () => {},
     );
-    expect(committed.grants).toEqual({});
-    await expect(stores.grantStop(committed)).resolves.toEqual({ status: "unconfirmed" });
+    expect(committed).toMatchObject({ applied: true, snapshot: { grants: {} } });
+    await expect(stores.grantStop(committed.snapshot)).resolves.toEqual({ status: "unconfirmed" });
     expect.soft(stores.registry.current).toBe(before);
     expect.soft(stores.registry.failure).toBeDefined();
     expect.soft(() => retained.assertCurrent()).toThrow();

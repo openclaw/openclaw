@@ -14,7 +14,7 @@ import {
 import { pluginFilesLocation } from "./plugin-files.js";
 import type { RegistryMethods, RegistryOperations } from "./registry-host.js";
 import { KnowledgeRestartError } from "./restart-error.js";
-import type { RegistrySnapshot } from "./store-registry.js";
+import type { RegistryGrantResult, RegistrySnapshot } from "./store-registry.js";
 
 const stopped = () =>
   new KnowledgeRestartError(
@@ -122,7 +122,7 @@ export class RegistryClient {
     args: RegistryOperations["grant"]["input"],
     assertCurrent: () => void,
     beforeCommit?: () => void,
-  ): Promise<RegistrySnapshot> {
+  ): Promise<RegistryGrantResult> {
     try {
       return await this.run((worker) =>
         runSqliteWorkerStoreWrite(

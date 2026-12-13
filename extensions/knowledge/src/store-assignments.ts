@@ -9,7 +9,7 @@ import {
 } from "./access.js";
 import { withKnowledgeOperation } from "./feature-operation.js";
 import { RegistryUnavailable } from "./registry-client.js";
-import { bindingState, type RegistrySnapshot } from "./store-registry.js";
+import { bindingState, type RegistryGrantResult, type RegistrySnapshot } from "./store-registry.js";
 import {
   STORES_CONFIG_PATH,
   agentIdPattern,
@@ -19,7 +19,6 @@ import {
   parseMembership,
   readStoresSection,
   storesRevision,
-  type ConversationGrants,
   type StoresSection,
 } from "./stores-config.js";
 import type {
@@ -536,12 +535,6 @@ export function createStoreOperations(stores: Stores) {
         message: `At most ${MAX_GRANTS} conversations can have access; remove one first. Nothing was changed.`,
       };
     }
-    const next: ConversationGrants = { ...current.section };
-    if (input.access === "none") {
-      delete next[input.sessionKey];
-    } else {
-      next[input.sessionKey] = input.access;
-    }
     assertActive();
     if (client?.allowsAgent && !client.allowsAgent(agent)) {
       return {
@@ -558,7 +551,7 @@ export function createStoreOperations(stores: Stores) {
         throw error;
       }
     };
-    let committed: RegistrySnapshot;
+    let committed: RegistryGrantResult;
     try {
       committed = await stores.registry.grant(
         [input.sessionKey, input.access, input.expectedRevision],
@@ -574,10 +567,10 @@ export function createStoreOperations(stores: Stores) {
         message: `Your operator access to agent "${agent}" ended while saving. Nothing was changed.`,
       };
     }
-    if (grantsRevision(committed.grants) !== grantsRevision(next)) {
+    if (!committed.applied) {
       return conflict();
     }
-    const stopped = await stores.grantStop(committed);
+    const stopped = await stores.grantStop(committed.snapshot);
     return {
       outcome: "applied",
       message:

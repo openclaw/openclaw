@@ -27,8 +27,10 @@ export function createSqliteWorkerBackend(input: {
           return published(registry.settle(...command.input));
         case "label":
           return published(registry.label(...command.input));
-        case "grant":
-          return published(registry.grant(...command.input));
+        case "grant": {
+          const value = registry.grant(...command.input);
+          return { value, snapshot: value.snapshot };
+        }
         case "operation":
           return { value: registry.operation(...command.input) };
         case "maintenance":
