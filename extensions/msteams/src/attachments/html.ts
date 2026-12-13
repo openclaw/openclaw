@@ -26,12 +26,6 @@ type InlineImageReference =
 
 const IMAGE_EXT_RE = /\.(avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)$/i;
 
-/**
- * Values of `attr` on each `<tag ...>` in document order, matching the captures of
- * `/<tag[^>]+attr=["']([^"']+)["'][^>]*>/gi`: the last attribute spelling inside the
- * tag wins, and a quoted value may contain `>`. Each `<tag` start is resolved from
- * precomputed next-`>` and next-quote positions in one forward pass.
- */
 function htmlTagAttributeValues(
   html: string,
   tag: "img" | "attachment",
@@ -46,8 +40,6 @@ function htmlTagAttributeValues(
     nextGt[index] = char === ">" ? index : nextGt[index + 1]!;
     nextQuote[index] = char === '"' || char === "'" ? index : nextQuote[index + 1]!;
   }
-  // An attribute spelling is usable when a non-empty value, a closing quote and a
-  // later `>` follow it, whichever tag it ends up inside.
   const candidates: Array<{ start: number; valueStart: number; valueEnd: number; end: number }> =
     [];
   for (const match of html.matchAll(new RegExp(`${attr}=["']`, "gi"))) {
@@ -64,8 +56,6 @@ function htmlTagAttributeValues(
     if (open.index < resumeAt) {
       continue;
     }
-    // The attribute starts at least one character after the tag name (`[^>]+` is
-    // non-empty) and no later than the first `>`, so the window only moves forward.
     const nameEnd = open.index + open[0].length;
     const lastStart = nextGt[nameEnd]!;
     while (pastWindow < candidates.length && candidates[pastWindow]!.start <= lastStart) {
@@ -86,8 +76,6 @@ function htmlTagAttributeValues(
 }
 const GRAPH_HOSTED_CONTENT_SRC_RE = /\/hostedContents\/([^/?#]+)/i;
 
-// Teams emoji sprites are text; require the CDN host plus an emoji path or alt
-// marker so genuine images on the same CDN remain media.
 const TEAMS_EMOJI_CDN_HOST = "statics.teams.cdn.office.net";
 const TEAMS_EMOJI_ASSET_PATH_RE = /\/emoji([/?#]|$)/i;
 const IMG_ALT_ATTR_RE = /\balt=["']([^"']*)["']/i;
@@ -105,7 +93,6 @@ function isTeamsEmojiSpriteImage(src: string, imgTag: string): boolean {
   );
 }
 
-// Preserve sprite text before HTML stripping, including HTML-only emoji messages.
 export function replaceTeamsEmojiSpriteImagesWithAltText(html: string): string {
   const parts: string[] = [];
   let cursor = 0;
@@ -120,8 +107,6 @@ export function replaceTeamsEmojiSpriteImagesWithAltText(html: string): string {
 }
 
 function resolveInlineImageSourceId(src: string): string {
-  // Graph fallback names hosted content by item ID, while activity HTML carries its `$value` URL.
-  // Normalize both paths to one identity so a recovered image replaces its advertised slot.
   const hostedContentId = GRAPH_HOSTED_CONTENT_SRC_RE.exec(src)?.[1];
   if (!hostedContentId) {
     return src;
@@ -138,8 +123,6 @@ export function normalizeContentType(value: unknown): string | undefined {
   if (!trimmed) {
     return undefined;
   }
-  // RFC 2045 makes the media type case-insensitive, but parameter values may
-  // remain case-sensitive, so normalize only the type before the first `;`.
   const parameterIndex = trimmed.indexOf(";");
   if (parameterIndex === -1) {
     return trimmed.toLowerCase();
@@ -304,11 +287,6 @@ function collectHtmlAttachmentIds(html: string, ids: Set<string>): void {
   }
 }
 
-/**
- * Extract every `<attachment id="...">` reference from the HTML attachments in
- * the inbound activity. Returns the complete (non-sliced) list; callers that
- * need a capped diagnostic summary can truncate after calling this helper.
- */
 export function extractMSTeamsHtmlAttachmentIds(
   attachments: MSTeamsAttachmentLike[] | undefined,
 ): string[] {
@@ -403,9 +381,6 @@ export function resolveMSTeamsAdvertisedMedia(
   const inlineMedia = extractInlineImageReferences(list).map((candidate) =>
     createAdvertisedMediaFact("image", candidate.sourceId),
   );
-  // Teams HTML uses <attachment> tags as references. A matching attachment
-  // entry is the same resource (and may be a card), so count only unmatched
-  // IDs that need the Graph/Bot Framework hosted-content fallback.
   const htmlAttachmentIds = resolveUnrepresentedHtmlAttachmentIds(list);
   return [
     ...fileAttachments.map((attachment) =>

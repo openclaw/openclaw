@@ -36,7 +36,6 @@ vi.mock("./owner-approval.ts", () => ({
 }));
 
 let status: { channel: string; owner: boolean; clawId: string };
-// Admission re-reads status and people; `resume` is only reached through that check.
 const fakeClient = (gatewayUrl = "ws://127.0.0.1:18789") =>
   ({
     gatewayUrl,

@@ -126,11 +126,6 @@ function preferenceResult(user: WebPushNotificationPreferences) {
   };
 }
 
-/**
- * Settles with the preferences published by the next completed read. The lazy runtime import
- * crosses the Vitest worker's module-fetch boundary, so its latency follows runner load; await
- * the publication instead of polling against a wall-clock budget.
- */
 function nextPreferencesPublication(
   capability: ReturnType<typeof createWebPushCapability>,
   signal: AbortSignal,
@@ -523,7 +518,6 @@ describe("web push Gateway reconciliation", () => {
       connectionBootstrap: coordinator,
     });
 
-    // The read receipt publishes synchronously before the coordinator admits the task.
     const scheduled = createDeferred();
     capability.subscribe(() => {
       if (capability.snapshot.read) {

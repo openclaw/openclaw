@@ -187,8 +187,6 @@ describeLive("native Codex thread coexistence", () => {
         });
 
         await withClient(clientOptions, async (third) => {
-          // Paginated forks reference inherited history and have no list preview before their
-          // own user turn. Verify cold persistence and archive restoration by exact ID first.
           const read = await third.request(
             "thread/read",
             { threadId: forked.thread.id, includeTurns: true },

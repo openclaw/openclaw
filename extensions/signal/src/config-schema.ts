@@ -79,8 +79,6 @@ const SIGNAL_TRANSPORT_URL_PATTERN = /^[Hh][Tt][Tt][Pp][Ss]?:\/\/(?![^/?#]*@)/;
 const SignalTransportUrlSchema = z
   .string()
   .url()
-  // Keep this as a regex so the HTTP-only and credential-free contract survives JSON Schema
-  // generation. Runtime URL parsing remains the final canonicalization boundary.
   .regex(
     SIGNAL_TRANSPORT_URL_PATTERN,
     "Expected http:// or https:// URL without embedded credentials",
@@ -205,8 +203,6 @@ const SignalAccountSchemaBase = z
 
 const SignalConfigSchemaBase = SignalAccountSchemaBase.extend({
   ...rootPolicyShape,
-  // Account-level schemas skip allowFrom validation because accounts inherit
-  // allowFrom from the parent channel config at runtime.
   accounts: z.record(z.string(), SignalAccountSchemaBase.optional()).optional(),
   defaultAccount: z.string().optional(),
 });
@@ -270,8 +266,6 @@ const CanonicalSignalConfigSchema = SignalConfigSchemaBase.superRefine((value, c
   validateSignalContainerAccounts(value, ctx);
 });
 
-// During updater-owned migration, validate a projected canonical shape while doctor repairs the
-// untouched source config. Normal runtime validation remains strict and reads only current keys.
 export const SignalConfigSchema = z.preprocess(
   projectSignalConfigForUpdateValidation,
   CanonicalSignalConfigSchema,

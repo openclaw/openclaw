@@ -612,7 +612,6 @@ describe("createTelegramIngressMonitor", () => {
         botInfo: dmTopicsBotInfo,
         dispatch: async (update, lifecycle) => {
           if ((update as { update_id: number }).update_id === 501) {
-            // Hold the root message until the owner is aborted (restart before dispatch).
             dispatchEntered.resolve(lifecycle.abortSignal);
             const participant = createTelegramSpooledReplayDeferredParticipant(
               "test:dm-topic-adopt-restart",
@@ -629,7 +628,6 @@ describe("createTelegramIngressMonitor", () => {
         await beforeRestart.admit(dmTopicCreatedUpdate());
         await beforeRestart.admit(dmRootMessageUpdate());
         const ownerSignal = await dispatchEntered.promise;
-        // The decision is made once at admission and persisted with the row.
         expect(await queue.listClaims()).toMatchObject([
           { id: eventId, laneKey: "telegram:1001:topic:500", payload: { adoptedDmThreadId: 500 } },
         ]);
@@ -642,7 +640,6 @@ describe("createTelegramIngressMonitor", () => {
         dispatchGate.resolve();
         await (stopped ?? beforeRestart.stop());
       }
-      // Restart before dispatch: in-memory adoption state and message identity are gone.
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
 
@@ -712,7 +709,6 @@ describe("createTelegramIngressMonitor", () => {
         monitor.start();
         await monitor.admit(dmTopicCreatedUpdate());
         await monitor.admit(nativeTopicUpdate);
-        // Telegram redelivers the spent service message: admission inspects it again.
         await monitor.admit(dmTopicCreatedUpdate()).catch(() => undefined);
         await monitor.admit(laterRootUpdate);
         await monitor.waitForIdle();
@@ -733,7 +729,6 @@ describe("createTelegramIngressMonitor", () => {
         stateDir,
       });
       const eventId = (updateId: number) => String(updateId).padStart(16, "0");
-      // Row written before the optional field existed: same shape as any root message.
       const legacy: TelegramSpooledUpdatePayload = {
         version: 1,
         updateId: 501,
@@ -799,7 +794,6 @@ describe("createTelegramIngressMonitor", () => {
         accountId: "default",
         stateDir,
       });
-      // Durable admission appends through enqueueAndClaim on an idle drain, else enqueue.
       const appends = [
         vi.spyOn(queue, "enqueue"),
         // SAFETY: The SQLite test queue implements enqueueAndClaim; the spy only widens typing.
@@ -833,8 +827,6 @@ describe("createTelegramIngressMonitor", () => {
         monitor.start();
         await monitor.admit(dmTopicCreatedUpdate());
         await monitor.waitForIdle();
-        // Every append attempt for the root message fails: the webhook answers 500 and
-        // Telegram redelivers the update as a freshly parsed object.
         for (const append of appends) {
           append.mockRejectedValue(new Error("append failed"));
         }
@@ -894,7 +886,6 @@ describe("createTelegramIngressMonitor", () => {
         botA.start();
         botB.start();
         await botA.admit(dmTopicCreatedUpdate());
-        // The same user's root message to bot B never consumes bot A's topic.
         await botB.admit(dmRootMessageUpdate());
         await botA.admit(dmRootMessageUpdate());
         await botA.waitForIdle();

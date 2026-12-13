@@ -63,8 +63,6 @@ export function boardProviderCacheKey(session: BoardGetParams): string {
   return JSON.stringify([session.agentId ?? identity.agentId, identity.sessionKey]);
 }
 
-// Session lookups are read-only: only a lifecycle-owned lease may create and
-// subscribe a gateway transport, so hidden panes cannot orphan subscriptions.
 export function boardProviderForSession(
   session: BoardGetParams,
   available = true,
@@ -98,8 +96,6 @@ export function acquireBoardProviderForSession(
   const key = boardProviderCacheKey(session);
   let entry = gatewayProviders.get(key);
   if (entry && entry.presentationScope !== presentationScope) {
-    // Retiring views may still hold leases; they must not lend their account's
-    // loaded transport to the new presentation owner.
     entry.provider.dispose();
     entry = undefined;
   }
@@ -145,7 +141,6 @@ export function acquireBoardProviderForSession(
         transport.restoreSnapshot(snapshot, receivedAtMs);
       }
     },
-    // Transport snapshots are shared; mutation authority belongs to this live lease.
     provider: {
       loadError$: transport.loadError$,
       snapshot$: transport.snapshot$,
