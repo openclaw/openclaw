@@ -16,6 +16,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-search.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -50,7 +51,6 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
 import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
@@ -398,10 +398,12 @@ export async function openHarnessToolLoopback(params: {
       clearMcpLoopbackToolCallCapture(captureKey);
       throw new Error("Harness MCP grant is no longer valid for this Gateway runtime");
     }
-    const toolNames = [
-      ...(context.toolSurfacePresentation ? TOOL_SEARCH_CONTROL_TOOL_NAMES : []),
-      ...buildMcpToolSchema(tools).map((tool) => tool.name),
-    ];
+    const toolNames = listCallableLoopbackToolNames({
+      tools,
+      config,
+      context,
+      signal: params.signal,
+    });
     const turnCleanup = cleanup;
     const bundleMcpCleanup = loopbackBundleMcp?.takeCleanup();
     let closed: Promise<HarnessToolLoopbackFacts> | undefined;
@@ -451,6 +453,34 @@ export async function openHarnessToolLoopback(params: {
       releaseAll();
     }
     throw error;
+  }
+}
+
+/** Names the agent can call: the Gateway's served list, including Tool Search controls. */
+function listCallableLoopbackToolNames(params: {
+  tools: Parameters<typeof buildMcpToolSchema>[0];
+  config: OpenClawConfig;
+  context: ReturnType<typeof buildCliMcpGrantContext>;
+  signal: AbortSignal | undefined;
+}) {
+  const toolSchema = buildMcpToolSchema(params.tools);
+  const presentation = params.context.toolSurfacePresentation;
+  if (!presentation) {
+    return toolSchema.map((tool) => tool.name);
+  }
+  const surface = createMcpLoopbackToolSearchSurface({
+    presentation,
+    tools: params.tools,
+    toolSchema,
+    config: params.config,
+    context: params.context,
+    signal: params.signal ?? new AbortController().signal,
+    execute: () => Promise.reject(new Error("A tool inventory cannot run tools")),
+  });
+  try {
+    return surface.toolSchema.map((tool) => tool.name);
+  } finally {
+    surface.cleanup();
   }
 }
 

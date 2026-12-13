@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
+import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
 import { prepareAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
@@ -25,10 +26,12 @@ vi.mock("../config/io.js", async (importOriginal) => ({
 
 const runtime = mcp.useLoopbackServerForTest();
 const executed: string[] = [];
+const acknowledged: string[] = [];
 const closers: Array<() => void> = [];
 
 afterEach(() => {
   executed.length = 0;
+  acknowledged.length = 0;
   closers.splice(0).forEach((close) => close());
 });
 
@@ -51,6 +54,16 @@ resolveTools.mockImplementation(async () =>
       servedTool("show_widget", "Render an inline HTML or SVG widget in the chat."),
       servedTool("message", "Send a message to a channel."),
       servedTool("nodes", "Control paired nodes."),
+      {
+        ...servedTool("process", "Poll a background command."),
+        execute: async () => {
+          executed.push("process");
+          return attachInternalToolResultAcknowledgement(
+            { content: [{ type: "text" as const, text: "exited 0" }], details: {} },
+            () => acknowledged.push("process"),
+          );
+        },
+      },
       {
         ...servedTool("session_filter", "Filter sessions by a search string."),
         parameters: Type.Object({ search: Type.String({ minLength: 1 }) }),
@@ -201,6 +214,16 @@ it("refuses a dispatched call whose finalized arguments break the tool's schema"
   expect(executed).toEqual(["session_filter"]);
 });
 
+it("settles a dispatched tool's acknowledgement when the response is written", async () => {
+  const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["process"] });
+  const payload = await mcp.readOkMcpPayload(
+    await turn.call("dispatch_action", { id: "process", args: {} }),
+  );
+  expect(payload.result?.isError).not.toBe(true);
+  expect(executed).toEqual(["process"]);
+  expect(acknowledged).toEqual(["process"]);
+});
+
 it("refuses dispatch once the turn's grant is revoked", async () => {
   const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["show_widget"] });
   await turn.list();
@@ -214,13 +237,14 @@ it("keeps listing every tool for grants without a Tool Search presentation", asy
   const turn = await mintGrant(
     {
       sessionKey: "agent:main:main",
-      toolsAllow: ["show_widget", "message", "nodes", "session_filter"],
+      toolsAllow: ["show_widget", "message", "nodes", "process", "session_filter"],
     },
     { catalog: false },
   );
   expect(listedNames(await turn.list()).toSorted()).toEqual([
     "message",
     "nodes",
+    "process",
     "session_filter",
     "show_widget",
   ]);

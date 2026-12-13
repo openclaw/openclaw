@@ -83,8 +83,6 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 const UNADVERTISED_HTTP_MCP_AGENTS = new Set(["antigravity"]);
-// The loopback lists these controls alongside the catalog tools they dispatch to.
-const TOOL_SEARCH_CONTROLS = new Set(["tool_search", "tool_describe", "dispatch_action"]);
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
   const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
@@ -537,12 +535,7 @@ export async function runAcpHarnessAttempt(params: {
       : undefined;
     if (
       promptToolsAllowed &&
-      !(
-        contained &&
-        (loopback?.toolNames ?? []).every(
-          (name) => TOOL_SEARCH_CONTROLS.has(name) || promptToolsAllowed(name),
-        )
-      )
+      !(contained && (loopback?.toolNames ?? []).every((name) => promptToolsAllowed(name)))
     ) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }

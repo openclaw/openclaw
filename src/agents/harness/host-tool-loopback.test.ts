@@ -242,7 +242,7 @@ describe("openHarnessToolLoopback", () => {
     expect(bearer).toMatch(/^[0-9a-f]{64}$/u);
     expect(first.loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(first.loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(first.loopback.toolNames).toEqual([...CONTROLS, "message", "web_fetch"]);
+    expect(first.loopback.toolNames).toEqual([...CONTROLS, "message"]);
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(resolveGrant(first.loopback)).toBeDefined();
     await first.loopback.close();
@@ -291,7 +291,7 @@ describe("openHarnessToolLoopback", () => {
       excludedTools: ["sessions_yield"],
     });
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
-    expect(loopback.toolNames).toEqual([...CONTROLS, "message", "web_fetch"]);
+    expect(loopback.toolNames).toEqual([...CONTROLS, "message"]);
   });
 
   it("mints the turn's Tool Search controls unless the operator turned Tool Search off", async () => {
@@ -599,8 +599,7 @@ describe("openHarnessToolLoopback", () => {
         sandboxSessionKey: "agent:ops:telegram:direct:1001",
       },
     );
-    expect(loopback.toolNames).toContain("demo__echo_marker");
-    expect(loopback.toolNames).not.toContain("demo__denied_tool");
+    expect(loopback.toolNames).toEqual([...CONTROLS, "message"]);
     expect(state.grantToolsAllow).toContain("demo__echo_marker");
     expect(state.grantToolsAllow).not.toContain("demo__denied_tool");
     expect(state.projectionBundledTools).toEqual([mcpTool, deniedMcpTool]);

@@ -1476,30 +1476,26 @@ describe("runAcpHarnessAttempt contained turns", () => {
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["accepts", ["tool_search", "tool_describe", "dispatch_action", "read", "message"], "ok"],
-    [
-      "refuses",
-      ["tool_search", "tool_describe", "dispatch_action", "read", "show_widget"],
-      "failed",
-    ],
-  ])(
-    "%s a prompt-hook restriction by the tools behind the catalog controls",
-    async (_label, toolNames, kind) => {
-      initializeGlobalHookRunner(
-        createMockPluginRegistry([
-          { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["read", "message"] }) },
-        ]),
-      );
-      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
-      toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames });
-      const result = await runContained(
-        makeInput({ pluginHarnessToolPolicyRestricted: true }),
-        containedRuntime(["default"]),
-      );
-      expect(result.terminal.kind).toBe(kind);
-    },
-  );
+  it("refuses a prompt-hook restriction it cannot check behind the catalog controls", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["read", "message"] }) },
+      ]),
+    );
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({
+      ...loopback(),
+      toolNames: ["tool_search", "tool_describe", "dispatch_action", "read", "message"],
+    });
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
+    });
+  });
 
   it("fails before the prompt when Antigravity will not leave auto mode", async () => {
     const runtime = containedRuntime(["auto", "auto"]);
