@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -16,6 +17,29 @@ struct AgentFinishedNotificationTests {
         model.setComposerPresentationActive(false)
         #expect(model.sessionId == "release")
         #expect(model.viewedSessionID == nil)
+    }
+
+    @Test func `failed opt out stays pending until the Gateway confirms the retry`() throws {
+        func result(_ json: String) throws -> NodeEventResult {
+            try JSONDecoder().decode(NodeEventResult.self, from: Data(json.utf8))
+        }
+        let failed = try result(#"{"ok":true,"event":"push.apns.register","handled":false}"#)
+        let other = try result(#"{"ok":true,"event":"node.host.stats","handled":true}"#)
+        let applied = try result(#"{"ok":true,"event":"push.apns.register","handled":true}"#)
+        let registration = try #require(PushRegistrationReceipt(
+            result: applied, supportsPreference: true, agentFinished: true))
+        #expect(!registration.covers(agentFinished: false))
+        for reply in [nil, failed, other] {
+            let attempt = PushRegistrationReceipt(result: reply, supportsPreference: true, agentFinished: false)
+            #expect(attempt?.covers(agentFinished: false) != true)
+        }
+        let retry = try #require(PushRegistrationReceipt(
+            result: applied, supportsPreference: true, agentFinished: false))
+        #expect(retry.covers(agentFinished: false))
+        #expect(!retry.covers(agentFinished: true))
+        let legacy = try #require(PushRegistrationReceipt(
+            result: nil, supportsPreference: false, agentFinished: false))
+        #expect(legacy.agentFinished == nil)
     }
 
     @Test func `registration carries explicit preference`() async throws {

@@ -276,6 +276,26 @@ describe("node exec events", () => {
     },
   );
 
+  it("acknowledges APNs opt-out only after the write succeeds on retry", async () => {
+    const versions = new Map([["phone", 7]]);
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    const options = { resolveApnsRegistrationGeneration: () => "generation-phone" };
+    const disable = () =>
+      emit("push.apns.register", { ...directRegistration, agentFinished: false }, options);
+    registerApns.mockRejectedValueOnce(new Error("write failed"));
+    await expect(disable()).resolves.toEqual(
+      eventResult("push.apns.register", "registration_failed"),
+    );
+    expect(versions.has("phone")).toBe(false);
+    const write = createDeferred<{ updatedAtMs: number }>();
+    registerApns.mockReturnValueOnce(write.promise);
+    const retry = disable();
+    await waitForFast(() => expect(registerApns).toHaveBeenCalledTimes(2));
+    write.resolve({ updatedAtMs: 8 });
+    await expect(retry).resolves.toEqual(eventResult("push.apns.register", "registered", true));
+    expect(versions.has("phone")).toBe(false);
+  });
+
   it.each(["gateway-device-1", "gateway-device-other"])(
     "accepts relay APNs registrations only for this gateway: %s",
     async (gatewayDeviceId) => {

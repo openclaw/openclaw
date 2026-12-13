@@ -113,7 +113,11 @@ it("sends only one generic relay alert for the originating iPhone", async () => 
   finish();
   await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
   expect(state.registration).toHaveBeenCalledExactlyOnceWith(deviceId);
-  const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
+  const raw = send.mock.calls[0]?.[1]?.body;
+  if (typeof raw !== "string") {
+    throw new Error("Missing JSON relay request");
+  }
+  const body: unknown = JSON.parse(raw);
   expect(body).toEqual({
     relayHandle: "iphone-only",
     pushType: "alert",

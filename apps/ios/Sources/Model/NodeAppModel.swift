@@ -814,7 +814,7 @@ final class NodeAppModel {
     private var shareDeliveryTo: String?
     private var apnsDeviceTokenHex: String?
     private var apnsLastRegisteredTokenHex: String?
-    private var apnsLastAgentFinished = false
+    private var apnsRegistrationReceipt: PushRegistrationReceipt?
     private var pendingCompletion: AgentFinishedNotification?
     private var apnsLastRegisteredGatewayStableID: String?
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
@@ -4174,6 +4174,7 @@ extension NodeAppModel {
         self.synchronizeTalkSessionKey()
         self.apnsLastRegisteredTokenHex = nil
         self.apnsLastRegisteredGatewayStableID = nil
+        self.apnsRegistrationReceipt = nil
         self.chatSessionRoutingRestoreTask = Task { [weak self] in
             guard !Task.isCancelled,
                   GatewayStableIdentifier.matches(self?.connectedGatewayID, stableID)
@@ -5819,7 +5820,9 @@ extension NodeAppModel {
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
-        if AgentFinishedNotification.enabled { self.apnsLastRegisteredTokenHex = nil }
+        if AgentFinishedNotification.enabled || self.apnsRegistrationReceipt?.agentFinished == nil {
+            self.apnsLastRegisteredTokenHex = nil
+        }
         await self.registerAPNsTokenIfNeeded(shouldContinue: shouldContinue)
         guard shouldContinue() else { return }
         await self.syncWatchAppSnapshot(
@@ -8368,7 +8371,7 @@ extension NodeAppModel {
             ?? ""
         let agentFinished = AgentFinishedNotification.enabled
         func needsSubmission() -> Bool {
-            usesRelayTransport || self.apnsLastAgentFinished != agentFinished || Self
+            usesRelayTransport || self.apnsRegistrationReceipt?.covers(agentFinished: agentFinished) != true || Self
                 .shouldPublishDirectAPNsRegistration(
                     token: token,
                     gatewayStableID: gatewayStableID,
@@ -8420,13 +8423,23 @@ extension NodeAppModel {
                 topic: topic,
                 gatewayIdentity: gatewayIdentity,
                 agentFinished: agentFinished)
-            guard shouldContinue(), AgentFinishedNotification.enabled == agentFinished else { return }
-            let published = await nodeGateway.sendEvent(
+            guard let supportsPreference = await self.nodeGateway.supportsServerCapability(
+                .iosAgentFinished, ifCurrentRoute: nodeRoute),
+                shouldContinue(), self.gatewayRouteGeneration == generation,
+                AgentFinishedNotification.enabled == agentFinished
+            else { return }
+            self.apnsRegistrationReceipt = nil
+            let result = try await self.nodeGateway.requestEventResult(
                 event: "push.apns.register",
                 payloadJSON: payloadJSON,
                 ifCurrentRoute: nodeRoute)
-            guard published, shouldContinue() else { return }
-            self.apnsLastAgentFinished = agentFinished
+            guard await self.nodeGateway.currentRoute() == nodeRoute,
+                  shouldContinue(), self.gatewayRouteGeneration == generation,
+                  self.apnsDeviceTokenHex == token, AgentFinishedNotification.enabled == agentFinished,
+                  let receipt = PushRegistrationReceipt(
+                      result: result, supportsPreference: supportsPreference, agentFinished: agentFinished)
+            else { return }
+            self.apnsRegistrationReceipt = receipt
             self.apnsLastRegisteredTokenHex = token
             self.apnsLastRegisteredGatewayStableID = gatewayStableID
             if usesRelayTransport {

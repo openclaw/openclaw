@@ -18,7 +18,7 @@ export async function registerNodeApnsEvent(
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
-): Promise<"pairing-changed" | undefined> {
+): Promise<"pairing-changed" | "registration_failed" | "registered"> {
   const transport = normalizeLowercaseStringOrEmpty(obj.transport) || "direct";
   const topic = typeof obj.topic === "string" ? obj.topic : "";
   const environment = obj.environment;
@@ -37,10 +37,13 @@ export async function registerNodeApnsEvent(
         ctx.logGateway.warn(
           `push relay register rejected node=${nodeId}: gateway identity mismatch`,
         );
-        return undefined;
+        return "registration_failed";
       }
     }
     authority?.assertApnsRegistrationCurrent?.();
+    if (obj.agentFinished === false) {
+      ctx.agentFinishedPushVersions?.delete(nodeId);
+    }
     const registration = await registerApnsRegistration({
       nodeId,
       ...(transport === "relay"
@@ -74,6 +77,7 @@ export async function registerNodeApnsEvent(
       return "pairing-changed";
     }
     ctx.logGateway.warn(`push apns register failed node=${nodeId}: ${formatForLog(err)}`);
+    return "registration_failed";
   }
-  return undefined;
+  return "registered";
 }

@@ -1,5 +1,24 @@
 import CryptoKit
 import Foundation
+import OpenClawProtocol
+
+struct PushRegistrationReceipt {
+    let agentFinished: Bool?
+
+    func covers(agentFinished: Bool) -> Bool {
+        self.agentFinished == nil || self.agentFinished == agentFinished
+    }
+
+    init?(result: NodeEventResult?, supportsPreference: Bool, agentFinished: Bool) {
+        guard let result else {
+            guard !supportsPreference else { return nil }
+            self.agentFinished = nil
+            return
+        }
+        guard result.ok, result.handled, result.event == "push.apns.register" else { return nil }
+        self.agentFinished = supportsPreference ? agentFinished : nil
+    }
+}
 
 private struct DirectGatewayPushRegistrationPayload: Encodable {
     var transport: String = PushTransportMode.direct.rawValue

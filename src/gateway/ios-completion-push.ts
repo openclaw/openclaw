@@ -96,7 +96,7 @@ export function createIosCompletionDestination(
                   const current = facts.read(cfg).get(run.canonicalKey);
                   if (
                     !matchesRun(cfg) ||
-                    current?.target?.entry.sessionId !== sessionId ||
+                    !current?.target ||
                     current.target.agentId !== run.agentId ||
                     current.target.canonicalKey !== run.canonicalKey
                   ) {
