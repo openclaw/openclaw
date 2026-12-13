@@ -349,7 +349,7 @@ export function ChannelsPage() {
       })
       .finally(() => setSavingChannel(null));
     if (patched) {
-      await finishChannelSave(channelId, edits, onSaved);
+      finishChannelSave(channelId, edits, onSaved);
       return true;
     }
     if (conflicts.length > 0) {
@@ -380,7 +380,7 @@ export function ChannelsPage() {
     return false;
   }
 
-  async function finishChannelSave(
+  function finishChannelSave(
     channelId: string,
     edits: readonly ChannelConfigEdit[],
     onSaved?: () => void,
@@ -390,7 +390,7 @@ export function ChannelsPage() {
       setSavedChannel(channelId);
       onSaved?.();
     }
-    await channelCapability.refresh(true);
+    channelCapability.invalidateStatus();
   }
 
   /** Once reconnected, a fresh read decides how an interrupted Save ended. */
@@ -423,7 +423,7 @@ export function ChannelsPage() {
       }) === null;
     setSaveFeedback(landed ? null : { channelId, kind: "notSaved" });
     if (landed) {
-      await finishChannelSave(channelId, edits);
+      finishChannelSave(channelId, edits);
     }
   }
 

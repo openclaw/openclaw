@@ -213,7 +213,6 @@ extensions/voice-call/src/runtime.ts	1
 extensions/voice-call/src/webhook.ts	1
 extensions/voice-call/src/webhook/realtime-handler.ts	3
 extensions/whatsapp/src/login-qr.ts	2
-extensions/workboard/browser/catalog.ts	4
 extensions/workboard/browser/lib/workboard/card-alerts.ts	2
 extensions/workboard/browser/pages/workboard/sessions-board-controller.ts	7
 extensions/workboard/src/lifecycle-sync.ts	8
@@ -584,7 +583,6 @@ src/auto-reply/reply/dispatch-session-refresh-error.ts	1
 src/auto-reply/reply/get-reply-run-admission.ts	2
 src/auto-reply/reply/get-reply-run-execute.ts	1
 src/auto-reply/reply/get-reply-run-helpers.ts	3
-src/auto-reply/reply/goal-continuation-return.ts	20
 src/auto-reply/reply/goal-continuation.ts	2
 src/auto-reply/reply/model-selection.ts	2
 src/auto-reply/reply/queue/drain.ts	3
@@ -617,9 +615,7 @@ src/channels/message/ingress-queue.ts	1
 src/channels/message/live.ts	4
 src/channels/status-reactions.ts	1
 src/channels/turn/admitting-gateway-delivery.ts	1
-src/channels/turn/direct-delivery-active.ts	2
 src/channels/turn/direct-delivery-custody.ts	1
-src/channels/turn/pending-delivery-notice.ts	5
 src/cli/daemon-cli/install-restore-cli.ts	1
 src/cli/daemon-cli/lifecycle-unmanaged.ts	3
 src/cli/daemon-cli/restart-health-diagnostics.ts	3

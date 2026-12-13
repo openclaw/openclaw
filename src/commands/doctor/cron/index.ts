@@ -25,9 +25,8 @@ import {
 } from "./legacy-repair.js";
 import {
   formatLegacyIssuePreview,
-  formatLegacyGatewayExecAdvisory,
-  formatScheduledToolPolicyAdvisory,
   formatUnresolvedPromptAdvisory,
+  legacyCronAuthorityAdvisories,
 } from "./repair-plan.js";
 import { rethrowSqliteSchemaVersionError } from "./schema-safety.js";
 import { normalizeStoredCronJobs } from "./store-migration.js";
@@ -199,6 +198,7 @@ function legacyCronStoreFinding(params: {
   readonly path: string;
   readonly requirement: string;
   readonly fixHint?: string;
+  readonly details?: HealthFinding["details"];
 }): HealthFinding {
   return {
     checkId: LEGACY_CRON_STORE_CHECK_ID,
@@ -206,6 +206,7 @@ function legacyCronStoreFinding(params: {
     message: params.message,
     path: params.path,
     requirement: params.requirement,
+    ...(params.details && { details: params.details }),
     fixHint:
       params.fixHint ??
       `Run ${formatCliCommand("openclaw doctor --fix")} to normalize legacy cron storage.`,
@@ -314,34 +315,8 @@ export async function collectLegacyCronStoreHealthFindings(params: {
         "Inspect the automation and update its trigger script manually to use direct tool calls.",
     });
   }
-  for (const [names, requirement, description] of [
-    [
-      normalized.legacyScheduledToolPolicyJobs,
-      "cron-scheduled-authority-reauthorization",
-      "require explicit scheduled authority reauthorization",
-    ],
-    [
-      normalized.invalidScheduledToolPolicyJobs,
-      "cron-scheduled-authority-valid",
-      "have invalid scheduled authority provenance",
-    ],
-  ] as const) {
-    if (names.length > 0) {
-      recordFinding({
-        message: `${pluralize(names.length, "tool-bearing automation")} ${description}.`,
-        requirement,
-        fixHint: `Review with ${formatCliCommand("openclaw automations list --all")} and reauthorize with ${formatCliCommand("openclaw automations edit <id> --tools <tool,...>")}.`,
-      });
-    }
-  }
-
-  if (normalized.legacyGatewayExecJobs.length > 0) {
-    recordFinding({
-      message: `${pluralize(normalized.legacyGatewayExecJobs.length, "automation")} require recreation because they grant the retired \`gateway_exec\` alias.`,
-      requirement: "legacy-gateway-exec-recreation",
-      fixHint:
-        "Review the affected jobs with `openclaw automations list --all`, then recreate each one from a fresh authenticated creator turn or explicitly reauthorize its complete tool cap from a trusted operator shell.",
-    });
+  for (const finding of legacyCronAuthorityAdvisories(normalized)) {
+    recordFinding(finding);
   }
 
   const notifyCount = rawJobs.filter((job) => job.notify === true).length;
@@ -520,11 +495,9 @@ export async function maybeRepairLegacyCronStore(params: {
   for (const advisory of [
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnCommandPromptJobs, "command"),
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnShellToolPromptJobs, "shell"),
-    formatScheduledToolPolicyAdvisory({
-      legacyJobs: normalized.legacyScheduledToolPolicyJobs,
-      invalidJobs: normalized.invalidScheduledToolPolicyJobs,
-    }),
-    formatLegacyGatewayExecAdvisory(normalized.legacyGatewayExecJobs),
+    ...legacyCronAuthorityAdvisories(normalized).map(
+      ({ message, fixHint }) => `${message}\n- ${fixHint}`,
+    ),
   ]) {
     if (advisory) {
       note(advisory, "Cron");

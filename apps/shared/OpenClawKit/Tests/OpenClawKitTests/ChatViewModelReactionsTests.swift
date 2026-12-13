@@ -248,7 +248,7 @@ struct ChatViewModelReactionsTests {
             "features": {"methods": ["session.reactions.list", "session.reactions.set"]},
             "snapshot": {"presence": [], "health": {},
               "stateVersion": {"presence": 0, "health": 0}, "uptimeMs": 0},
-            "auth": {"role": "operator", "scopes": ["operator.write"], "sessionCap": "\(cap)"},
+            "auth": {"role": "operator", "scopes": ["operator.write"], "sessionCap": "\(cap)", "roleAllowsAdmin": false},
             "policy": {"maxPayload": 1, "maxBufferedBytes": 1, "tickIntervalMs": 30000}
           }
         }
@@ -256,6 +256,7 @@ struct ChatViewModelReactionsTests {
         let hello = try JSONDecoder().decode(Response.self, from: response).payload
         let access = GatewayReactionAccessFacts(hello: hello)
         #expect(access.sessionCap == cap)
+        #expect(access.roleAllowsAdmin == false)
         #expect(access.role == "operator")
         #expect(access.scopes == ["operator.write"])
         #expect(access.methods?.contains("session.reactions.set") == true)
@@ -311,6 +312,26 @@ struct ChatViewModelReactionsTests {
         }
         model.handleTransportEvent(.sessionReaction(self.event(messageID: "reply", reactions: [initial])))
         #expect(unchanged.withLock { $0 } == 0)
+    }
+
+    @Test func `a saved reaction ignores unrelated changes to session defaults`() async throws {
+        let reaction = self.summary("👍", identity: "someone")
+        let fixture = ReactionViewModelFixture(transport: .init(initial: [reaction]))
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let prompt = try #require(model.messages.first)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.messageReactions(for: prompt)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.sessionDefaults = .init(model: "other", contextTokens: nil)
+        #expect(!changed.withLock { $0 })
+        model.handleTransportEvent(.sessionReaction(self.event(reactions: [])))
+        #expect(changed.withLock { $0 })
     }
 
     @Test func `list snapshots preserve later events and ignore other session identities`() async throws {
