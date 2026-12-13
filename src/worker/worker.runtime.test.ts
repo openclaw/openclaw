@@ -1023,6 +1023,12 @@ it("settles steering held by a blocked turn before its terminal", async (context
     text: "cancelled",
   });
   gateway.sendTurnSteer("worker.turn.steer.withdraw", { ...target, steerIdentity: "cancelled" });
+  await waitForFast(() =>
+    expect(gateway.applicationOrder).toContain("receipt:cancelled:withdrawn"),
+  );
+  expect(gateway.applicationOrder.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+  ]);
   reply("block");
 
   expect(await running).toMatchObject({ status: "completed" });
@@ -1033,10 +1039,10 @@ it("settles steering held by a blocked turn before its terminal", async (context
   );
   expect(terminal).toBeGreaterThan(-1);
   expect(order.filter((entry) => entry.startsWith("receipt:"))).toEqual([
-    "receipt:held:refused",
     "receipt:cancelled:withdrawn",
+    "receipt:held:refused",
   ]);
-  expect(order.indexOf("receipt:cancelled:withdrawn")).toBeLessThan(terminal);
+  expect(order.indexOf("receipt:held:refused")).toBeLessThan(terminal);
 });
 
 it.for(["accepted", "failed"] as const)(

@@ -46,7 +46,8 @@ export function createWorkerTurnSteeringSource(params: {
   const { runId, runEpoch, sendReceipt } = params;
   let phase: "pending" | "open" | "closed" | "ended" = "pending";
   let listener: ((input: WorkerTurnSteeringInput) => void) | undefined;
-  const held: WorkerTurnSteeringInput[] = [];
+  const held: Extract<WorkerTurnSteeringInput, { kind: "steer" }>[] = [];
+  const withdrawnHeld = new Set<string>();
   const receipt = sendReceipt
     ? (steerIdentity: string, state: WorkerTurnSteerReceiptState) => {
         if (phase !== "ended") {
@@ -72,7 +73,21 @@ export function createWorkerTurnSteeringSource(params: {
     if (phase === "open") {
       listener?.(input);
     } else if (phase === "pending") {
-      held.push(input);
+      if (withdrawnHeld.has(input.steerIdentity)) {
+        return;
+      }
+      if (input.kind === "steer") {
+        held.push(input);
+        return;
+      }
+      const remaining = held.filter((steer) => steer.steerIdentity !== input.steerIdentity);
+      if (remaining.length === held.length) {
+        receipt?.(input.steerIdentity, "not_withdrawn");
+        return;
+      }
+      held.splice(0, held.length, ...remaining);
+      withdrawnHeld.add(input.steerIdentity);
+      receipt?.(input.steerIdentity, "withdrawn");
     } else {
       // Every input this run queued was consumed or already reported withdrawn.
       receipt?.(input.steerIdentity, input.kind === "steer" ? "refused" : "not_withdrawn");
@@ -97,22 +112,11 @@ export function createWorkerTurnSteeringSource(params: {
       };
     },
     end() {
-      const withdrawn = new Set<string>();
-      for (const input of held) {
-        if (input.kind === "withdraw") {
-          withdrawn.add(input.steerIdentity);
-        }
-      }
-      const settled = new Set<string>();
+      const refused = new Set<string>();
       for (const input of held.splice(0)) {
-        if (input.kind === "steer" && !settled.has(input.steerIdentity)) {
-          settled.add(input.steerIdentity);
-          receipt?.(
-            input.steerIdentity,
-            withdrawn.has(input.steerIdentity) ? "withdrawn" : "refused",
-          );
-        } else if (input.kind === "withdraw" && !settled.has(input.steerIdentity)) {
-          receipt?.(input.steerIdentity, "not_withdrawn");
+        if (!refused.has(input.steerIdentity)) {
+          refused.add(input.steerIdentity);
+          receipt?.(input.steerIdentity, "refused");
         }
       }
       phase = "ended";

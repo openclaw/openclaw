@@ -125,6 +125,28 @@ describe("worker turn steering", () => {
     expect(options.onQueueSettled).not.toHaveBeenCalled();
   });
 
+  it("refuses a steer the worker cannot accept without sending it, then steers the same run", async () => {
+    const { steering, frames, options, send } = setup();
+    steering.attach((frame) => frames.push(frame) > 0, true);
+    const invalid = steering.messageInjection.queueMessageAsync("", options, {
+      assertCurrent: () => {},
+      prepareCurrent: async () => {},
+      compatAssertCurrent: () => {},
+    });
+
+    await expect(invalid).rejects.toBeInstanceOf(MessageInjectionClosedError);
+    expect(frames).toEqual([]);
+    expect(options.onQueueAccepted).not.toHaveBeenCalled();
+    expect(steering.messageInjection.isAvailable()).toBe(true);
+
+    const valid = send();
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(frames[0]!.payload).toMatchObject({ steerIdentity: "input-1", text: "steer text" });
+    await steering.settleCommitted("input-1", row, async () => anchor);
+    await expect(valid).resolves.toBeUndefined();
+    expect(options.onQueueSettled).toHaveBeenCalledOnce();
+  });
+
   it("delivers a double click once and settles both from one receipt", async () => {
     const { steering, frames, options, send, sent } = setup();
     const { result: first } = await sent();

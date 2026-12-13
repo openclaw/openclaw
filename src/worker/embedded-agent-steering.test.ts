@@ -176,14 +176,42 @@ describe("worker turn steering window", () => {
     deliver("STEER-CANCELLED");
     withdraw("STEER-CANCELLED");
     withdraw("STEER-UNSEEN");
+    withdraw("STEER-CANCELLED");
+
+    expect(receipts).toEqual([
+      ["STEER-CANCELLED", "withdrawn"],
+      ["STEER-UNSEEN", "not_withdrawn"],
+    ]);
+
     source.end();
     deliver("STEER-AFTER-TERMINAL");
 
     expect(receipts).toEqual([
-      ["STEER-HELD", "refused"],
       ["STEER-CANCELLED", "withdrawn"],
       ["STEER-UNSEEN", "not_withdrawn"],
+      ["STEER-HELD", "refused"],
     ]);
+  });
+
+  it("never delivers held input withdrawn before the prompt opens", async () => {
+    const { source, deliver, withdraw, receipts } = steeringSource();
+    const requests = recordRequests((model, index) => text(model, `answer ${index}`));
+    const { session } = await createTestSession();
+
+    deliver("KEEP-FIRST");
+    deliver("CANCEL-HELD");
+    deliver("KEEP-SECOND");
+    withdraw("CANCEL-HELD");
+    deliver("CANCEL-HELD");
+    await runSteerableWorkerPrompt(session, source, () =>
+      session.agent.prompt([{ role: "user", content: "work", timestamp: Date.now() }]),
+    );
+
+    const delivered = requests.join("\n");
+    expect(delivered).not.toContain("CANCEL-HELD");
+    expect(delivered.indexOf("KEEP-FIRST")).toBeGreaterThan(-1);
+    expect(delivered.indexOf("KEEP-SECOND")).toBeGreaterThan(delivered.indexOf("KEEP-FIRST"));
+    expect(receipts.filter(([id]) => id === "CANCEL-HELD")).toEqual([["CANCEL-HELD", "withdrawn"]]);
   });
 
   it("withdraws exactly one queued input and keeps the run and the other input", async () => {

@@ -7,6 +7,7 @@ import {
   type WorkerTurnSteerFrame,
   type WorkerTurnSteerReceiptParams,
   type WorkerTurnSteerWithdrawFrame,
+  validateWorkerTurnSteerFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import {
   MessageInjectionAcceptedUnconfirmedError,
@@ -120,6 +121,27 @@ export function createWorkerTurnSteering(params: {
     ) {
       throw new MessageInjectionClosedError();
     }
+    const context = options?.currentInboundContext;
+    const frame: WorkerTurnSteerFrame = {
+      type: "event",
+      event: WORKER_TURN_STEER_EVENT,
+      payload: {
+        runEpoch,
+        runId: params.runId,
+        steerIdentity,
+        text,
+        ...(context
+          ? {
+              runtimeContext: context.fragments ?? [
+                { kind: "conversation-data" as const, text: context.text },
+              ],
+            }
+          : {}),
+      },
+    };
+    if (!validateWorkerTurnSteerFrame(frame)) {
+      throw new MessageInjectionClosedError();
+    }
     const entry: PendingSteer = {
       options,
       prepared: undefined,
@@ -132,24 +154,6 @@ export function createWorkerTurnSteering(params: {
     pending.set(steerIdentity, entry);
     try {
       entry.prepared = await options?.userTurnTranscriptRecorder?.resolveMessage();
-      const context = options?.currentInboundContext;
-      const frame: WorkerTurnSteerFrame = {
-        type: "event",
-        event: WORKER_TURN_STEER_EVENT,
-        payload: {
-          runEpoch,
-          runId: params.runId,
-          steerIdentity,
-          text,
-          ...(context
-            ? {
-                runtimeContext: context.fragments ?? [
-                  { kind: "conversation-data" as const, text: context.text },
-                ],
-              }
-            : {}),
-        },
-      };
       await withMessageInjectionAdmission(prepareCurrent, () => {
         assertCurrent?.();
         if (pending.get(steerIdentity) !== entry || !canSteer() || !send?.(frame)) {
