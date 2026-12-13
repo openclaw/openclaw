@@ -18,9 +18,13 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
+import {
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   fetchStagedOlderHistoryPage,
@@ -217,6 +221,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     this.olderCursorsSeen.clear();
   }
 
+  private hasCompactOpening(): boolean {
+    const state = this.state;
+    return Boolean(
+      state &&
+      chatHistoryRequests(state).compactOpeningSessionKey === state.sessionKey &&
+      this.transcript.hasMessageRows,
+    );
+  }
+
   protected reconcileHistoryAfterRender(): void {
     this.evaluateHistoryEdge();
     if (this.conversationPresented) {
@@ -230,7 +243,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
    * whichever writer moved the offset (native input, reader-anchor correction, virtual-core), so
    * a reader who reached the edge loads history regardless of which write landed last.
    */
-  protected evaluateHistoryEdge(): void {
+  protected evaluateHistoryEdge(beforeInitialReveal = false): boolean | void {
+    if (beforeInitialReveal) {
+      if (this.historyReaderIntent || !this.hasCompactOpening()) {
+        return false;
+      }
+      if (this.historyViewportFillAttempted) {
+        return this.history.loadingOlder;
+      }
+    }
     const catalogSession = Boolean(this.state && parseCatalogSessionKey(this.state.sessionKey));
     const historyLoading = catalogSession ? this.history.catalogLoading : this.state?.chatLoading;
     if (historyLoading) {
@@ -247,7 +268,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       document.visibilityState === "hidden" ||
       !this.state?.connected ||
       !this.hasOlderMessages() ||
-      !this.transcript.isPositionSettled ||
+      (!beforeInitialReveal && !this.transcript.isPositionSettled) ||
       this.history.loadingOlder ||
       this.historyAutoLoadBlocked
     ) {
@@ -269,9 +290,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         // The scroll owner's observed offset also covers restored/programmatic positions.
         // A native clamp back to zero re-enters the ordinary viewport-fill path.
         (this.transcript.observedScrollTop ?? 0) >= 1 ||
-        (!catalogSession &&
-          chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows) ||
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight
       ) {
@@ -280,7 +298,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.historyViewportFillAttempted = true;
     }
     this.historyReaderIntent = false;
-    void this.loadOlderMessages(readerIntent);
+    if (!readerIntent && (beforeInitialReveal || this.hasCompactOpening())) {
+      void this.loadOlderMessages(false, true);
+    } else {
+      void this.loadOlderMessages(readerIntent);
+    }
+    return true;
   }
 
   /**
@@ -386,7 +409,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     void this.loadOlderMessages();
   };
 
-  protected async loadOlderMessages(readerIntent = true): Promise<boolean> {
+  protected async loadOlderMessages(readerIntent = true, compactFill = false): Promise<boolean> {
     if (this.activeOlderLoad) {
       return this.activeOlderLoad;
     }
@@ -398,7 +421,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       const pagination = this.state?.chatHistoryPagination;
       const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
       for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent);
+        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill);
         if (loaded !== "empty") {
           return loaded;
         }
@@ -415,7 +438,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
   }
 
-  private async performOlderMessagesLoad(readerIntent: boolean): Promise<boolean | "empty"> {
+  private async performOlderMessagesLoad(
+    readerIntent: boolean,
+    compactFill: boolean,
+  ): Promise<boolean | "empty"> {
     const state = this.state;
     const catalogKey = state ? parseCatalogSessionKey(state.sessionKey) : null;
     if (!state || this.history.loadingOlder || !this.hasOlderMessages()) {
@@ -482,7 +508,8 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const requestedCursor = pagination.olderCursor;
         if (!result) {
           this.history.loadingOlder = true;
-          result = (await loadOlderChatHistoryPage(state, selector, read.signal)) ?? null;
+          result =
+            (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
         }
         if (!isCurrent()) {
           return false;
@@ -591,12 +618,26 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return isStagedOlderHistoryPageCurrent(state, staged) ? staged.result : null;
   }
 
+  protected showIncompleteEditorRestore(): void {
+    const changed = new AbortController();
+    showToast({
+      message: t("chat.outboxRecoveryAttachmentMissing"),
+      anchor: this.composerShell ?? this.element,
+      severity: "warning",
+      durationMs: null,
+      signal: AbortSignal.any([this.headerSessionDraftAbortController.signal, changed.signal]),
+      onDismiss: this.chatState.composerDraft.subscribe(() => changed.abort()),
+    });
+  }
+
   protected async rewindToMessage(entryId: string): Promise<boolean> {
     const state = this.state;
     if (!state) {
       return false;
     }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads);
+    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
+      this.showIncompleteEditorRestore(),
+    );
     return Boolean(result);
   }
 
@@ -608,33 +649,27 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const state = scope.state;
     const sourceKey = state.sessionKey;
     const agentParams = scopedAgentParamsForSession(state, sourceKey);
+    const isCurrent = () =>
+      this.ownsHeaderOutcomeScope(scope) &&
+      visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
-      const editorText = result.editorText ?? "";
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
         return;
       }
+      const draft = restoreChatEditorDraft(result);
       persistChatComposerState(state, result.sessionKey, {
         agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
-        draft: editorText,
+        draft: draft.draft,
         mentions: [],
         replyTarget: null,
       });
-      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
-        attachments: replaceChatAttachmentsFromEditor([], result.editorAttachments),
-        draft: editorText,
-      });
+      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, draft);
     } catch (error) {
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       state.lastError = formatUiError(error);

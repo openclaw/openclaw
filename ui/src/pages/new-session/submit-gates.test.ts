@@ -6,7 +6,7 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
 // Keep the intentional silent gates in sync with submit-gates.ts.
@@ -89,12 +89,7 @@ function unavailableModel(reason: "missing-auth" | "auth-failed" | "cooldown") {
   return { id: "gpt-5.6-luna", provider: "openai", available: false, unavailableReason: reason };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("DraftSubmissionFlow submit gates", () => {
   it.each(["registered", "cloned"] as const)(

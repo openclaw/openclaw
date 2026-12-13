@@ -346,6 +346,46 @@ it.each(["unbuildable", "older-schema"] as const)(
   },
 );
 
+it("replaces an unstarted first dev switch when the package switches to dev again", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
+  vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
+  const { checkout, sha } = await repository(false, ">=1", true);
+  vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+  const serving = path.join(root, "npm-package");
+  await fs.mkdir(serving);
+  await writeFixtureFiles(serving, {
+    "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
+  });
+  openOpenClawStateDatabase({ env: process.env });
+  vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
+    const releaseRoot = path.join(params.staging, "openclaw");
+    await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
+    return { ok: true, releaseRoot, version: targetVersion, buildId: params.staging };
+  });
+  const runs = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    runs.push(runId);
+    expect(
+      await prepareUpdate({
+        runId,
+        runningRoot: serving,
+        runningVersion: servingVersion,
+        channel: "dev",
+        firstDevSwitch: {},
+        node,
+      }),
+    ).toMatchObject({ status: "pending" });
+  }
+  expect(await readTrial()).toMatchObject({ runId: runs[1], phase: "pending" });
+  expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
+    status: "failed",
+    reason: "interrupted",
+  });
+});
+
 describe("preparing the selected Git release", () => {
   it.each(["committed", "rolled-back"] as const)(
     "settles a %s trial before replacing its only receipt",

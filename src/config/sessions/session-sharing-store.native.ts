@@ -29,10 +29,6 @@ import type {
 } from "./session-sharing-store.types.js";
 export type { SessionSharingExpectedEntry } from "./session-sharing-authority.types.js";
 
-// Membership is bound to a live session entry, never a transcript placeholder.
-// Authorization is rechecked before these transactions, but a reset/recreate
-// can replace the row under the same key in between; the optional expected id
-// adds a caller snapshot check after the canonical node/entry check.
 function assertAuthorizedSessionInstance(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -105,7 +101,6 @@ export function addSessionMember(
   );
 }
 
-/** Transcript invitations borrow the existing writer so a posted tag and access cannot diverge. */
 export function addSessionMemberInTransaction(
   database: OpenClawAgentDatabase,
   scope: Pick<ResolvedSqliteScope, "agentId" | "sessionKey">,
@@ -277,7 +272,6 @@ export function removeSessionMember(
         expectedEntry,
       );
       const db = getSessionMemberKysely(database);
-      // SQLite replaces lone surrogates at binding; the expected grant uses decoded row values.
       if (expected && expected.addedBy !== toUSVString(expected.addedBy)) {
         return null;
       }

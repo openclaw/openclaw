@@ -25,7 +25,6 @@ import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-mai
 import { completeDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
 import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 
-/** Backups precede both callers; agent lease acquisition must not do shared repair. */
 async function prepareSharedStateForAgentMaintenance(
   params: Parameters<typeof prepareDoctorDatabaseMigrations>[0],
   changes: string[],
@@ -72,7 +71,6 @@ async function prepareUpdateAgentAdditiveSchemas(
   );
 }
 
-/** Commit the declared version phase before ordinary Doctor maintenance begins. */
 export async function prepareDoctorDatabaseMigrations(
   params: Omit<Parameters<typeof backupDoctorMigrationDatabases>[0], "versionMigrationsOnly">,
 ) {
@@ -98,8 +96,6 @@ export async function prepareDoctorDatabaseMigrations(
     : undefined;
   const runMigration = <T>(operation: () => T): T =>
     capture ? capture.run(operation) : operation();
-  // Acquiring an agent lease opens shared state and writes lease/registry rows.
-  // Finish state-only scoped migrations before that broader maintenance begins.
   for (const migration of migrations.filter((entry) => entry.kind === "state")) {
     if (isStatePostgres()) {
       await runMigration(() =>
@@ -129,7 +125,6 @@ export async function prepareDoctorDatabaseMigrations(
   }
   const agentMigrations = migrations.filter((entry) => entry.kind === "agent");
   if (agentMigrations.length > 0) {
-    // Version publication can leave earlier additive repairs pending.
     await prepareSharedStateForAgentMaintenance(params, result.changes);
     await withAgentDatabaseMaintenanceLease(
       {
@@ -156,7 +151,6 @@ export async function prepareDoctorDatabaseMigrations(
                 }),
               );
             } else {
-              // Version-only preparation has no asynchronous integrity steps.
               await runUpdateSqliteMigrationAsync(database, target.path, () => {
                 lease.assertOwned();
                 try {
@@ -171,7 +165,6 @@ export async function prepareDoctorDatabaseMigrations(
                     }),
                   );
                 } catch (error) {
-                  // Backup kept the live full verification for a committed step only.
                   revokeSqliteDatabaseAdmissions(database);
                   throw error;
                 }
@@ -187,8 +180,6 @@ export async function prepareDoctorDatabaseMigrations(
       },
     );
   }
-  // Recovery of these images ends here. Later repairs retain their own owner
-  // transactions and preserving backups, just as on a same-version Doctor run.
   try {
     completeDoctorMigrationBackups(params.env, params.databasePaths, true);
   } catch (error) {
@@ -196,8 +187,6 @@ export async function prepareDoctorDatabaseMigrations(
       `Could not mark committed schema migration backups complete: ${formatErrorMessage(error)}`,
     );
   }
-  // Scoped version backups settle before ordinary schema repair changes siblings.
-  // Finish these writes before session readers enter; admission needs no exclusion.
   await prepareUpdateAgentAdditiveSchemas(params, result.changes);
   return result;
 }

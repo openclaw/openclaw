@@ -133,7 +133,6 @@ function limitExtensionSchemas(params: {
         providers: Object.fromEntries(
           Object.entries(plugin.providerRequest.providers ?? {}).map(([id, policy]) => [
             id,
-            // Each model schema appears under both defaults and agent entries.
             policy.modelParamsSchema && !keepSchema(policy.modelParamsSchema, 2)
               ? { ...policy, modelParamsSchema: buildOmittedExtensionConfigSchema("plugin", id) }
               : policy,
@@ -248,7 +247,6 @@ function applyMetadataHints(
     };
 
     mergeRelativeHints(`${basePath}.config`, plugin.configUiHints);
-    // Manifest paths remain authoritative when local $refs hide secret leaves.
     for (const relPath of plugin.configSecretInputPaths ?? []) {
       const key = `${basePath}.config.${relPath}`;
       next[key] = { ...next[key], sensitive: true };
@@ -276,7 +274,6 @@ function applyMetadataHints(
   return next;
 }
 
-/** Mutate a caller-owned schema; cached inputs must be cloned before merging. */
 function mergeExtensionSchemas(
   schema: ConfigSchema,
   channels: ChannelUiMetadata[],
@@ -322,7 +319,6 @@ function mergeExtensionSchemas(
       ? structuredClone(entryBase)
       : { type: "object" };
     const baseConfigSchema = asSchemaObject(entryObject.properties?.config);
-    // The merged response owns plugin fragments independently of manifest metadata.
     const pluginConfigSchema = structuredClone(plugin.configSchema);
     const pluginSchema = asSchemaObject(pluginConfigSchema);
     const nextConfigSchema =
@@ -380,17 +376,11 @@ function getBundledChannelSchemaMetadata(): ChannelUiMetadata[] {
   });
 }
 
-/**
- * Materialize the presentation hints that need the merged schema: tiers resolve
- * per path, then shared channel leaves get their help.
- */
 function resolveMergedUiHints(
   schema: ConfigSchema,
   hints: ConfigUiHints,
   changedRoots: readonly string[],
 ): ConfigUiHints {
-  // The base already resolved every core tier. Preserve schema order while
-  // revisiting only roots whose plugin metadata changed their children.
   const root = asSchemaObject(schema);
   const changedSchema = {
     ...root,
@@ -437,7 +427,6 @@ function mergeConfigUiHints(
   return applySensitiveUrlHints(applySensitiveHints(hints, keys), keys);
 }
 
-/** Redaction consumes sensitivity metadata, not JSON schema or presentation tiers. */
 export function buildConfigRedactionHints(params: {
   plugins: PluginUiMetadata[];
   channels: ChannelUiMetadata[];

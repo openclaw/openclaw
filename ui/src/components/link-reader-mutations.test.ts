@@ -9,17 +9,7 @@ afterEach(() => {
 });
 
 it("shares provider observation and preserves retained records during a removal batch", async () => {
-  const NativeMutationObserver = MutationObserver;
-  const created: MutationObserver[] = [];
-  vi.stubGlobal(
-    "MutationObserver",
-    class extends NativeMutationObserver {
-      constructor(callback: MutationCallback) {
-        super(callback);
-        created.push(this);
-      }
-    },
-  );
+  const created = vi.spyOn(globalThis, "MutationObserver").mock.instances;
   const hosts = Array.from({ length: 100 }, () =>
     document.body.appendChild(document.createElement("section")),
   );

@@ -11,7 +11,6 @@ const sourceFields = {
   }),
 };
 
-/** Durable sources require the claw/root/listing identity; a bare peer is not recovery evidence. */
 export const openClawIdRecoveryPrincipalSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("owner"), ...sourceFields }),
   z.strictObject({ kind: z.literal("node"), ...sourceFields }),

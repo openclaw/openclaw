@@ -30,8 +30,6 @@ function runProbe(home: string, args: string[]) {
   delete env.VITEST;
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
-  // Config observation starts SQLite workers; use the prepared CLI graph so
-  // source compilation does not consume the command's exit deadline.
   return runCliProcessChild({
     nodeArgs: [
       ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli)),

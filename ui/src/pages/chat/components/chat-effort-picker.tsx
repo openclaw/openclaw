@@ -84,33 +84,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
     const triggerAriaLabel = showReasoning
       ? `${t("chat.selectors.thinkingLevel")}: ${describeTrigger(reasoningValueLabel)}`
       : triggerTitle;
-    const speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[] = [
-      {
-        value: "off",
-        label: t("chat.modelControls.standard"),
-      },
-      ...(props.fastMode.fastUnavailable || props.fastMode.nextValue === ""
-        ? []
-        : [{ value: "on" as const, label: t("chat.modelControls.fast") }]),
-      ...(props.fastMode.ultrafastSupported === true || ultrafast
-        ? [
-            {
-              value: "ultrafast" as const,
-              label: t("chat.modelControls.ultrafast"),
-              disabled: !props.fastMode.ultrafastSupported,
-            },
-          ]
-        : []),
-    ];
-    const selectedSpeed = props.fastMode.selectionUnavailable
-      ? undefined
-      : props.fastMode.currentOverride === "auto"
-        ? "auto"
-        : ultrafast
-          ? "ultrafast"
-          : props.fastMode.active
-            ? "on"
-            : "off";
     return {
       sliderStops,
       showReasoning,
@@ -128,8 +101,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       triggerLabel,
       triggerTitle,
       triggerAriaLabel,
-      speedOptions,
-      selectedSpeed,
       onlyStop: sliderStops.length === 1 ? sliderStops[0] : undefined,
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
     };

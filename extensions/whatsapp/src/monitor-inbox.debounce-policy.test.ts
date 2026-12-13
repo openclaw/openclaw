@@ -31,6 +31,12 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
   }).messages[0]!;
 }
 
+function tagged(text: string): proto.IMessage {
+  return {
+    extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
+  };
+}
+
 it("uses the latest text and native mention for edits to buffered group messages", async () => {
   const cfg: OpenClawConfig = {
     channels: { whatsapp: { groupPolicy: "open" } },
@@ -54,9 +60,6 @@ it("uses the latest text and native mention for edits to buffered group messages
       turns.push([ctx.MessageSid, ctx.RawBody]);
       return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
     },
-  });
-  const tagged = (text: string): proto.IMessage => ({
-    extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
   });
   const message = (id: string, group: string, content: proto.IMessage, n: number) => ({
     ...groupMessage(id, "", n, "111", group),
@@ -131,9 +134,7 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
     shouldDebounce: (msg) => msg.event.id !== "control",
   });
   const text = "corrected @123";
-  const editedMessage = {
-    extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
-  };
+  const editedMessage = tagged(text);
   const edit = (id: string, n: number, target: string, content: proto.IMessage) => {
     const protocolMessage = { type: 14, key: { id: target }, editedMessage: content };
     return {
@@ -254,7 +255,7 @@ it("keeps linked-number and participant edits current without admitting outbound
                     protocolMessage: {
                       type: 14,
                       key: original.key,
-                      editedMessage: { conversation: day },
+                      editedMessage: day.includes("@123") ? tagged(day) : { conversation: day },
                     },
                   },
                 },
@@ -287,12 +288,7 @@ it("keeps linked-number and participant edits current without admitting outbound
         messages: [
           {
             ...groupMessage("mention-" + group, "", 2, "222", group),
-            message: {
-              extendedTextMessage: {
-                text: "@123 what is the delivery day?",
-                contextInfo: { mentionedJid: ["123@s.whatsapp.net"] },
-              },
-            },
+            message: tagged("@123 what is the delivery day?"),
           },
         ],
       });
@@ -308,10 +304,12 @@ it("keeps linked-number and participant edits current without admitting outbound
         expect(read()).toBe("The delivery is Friday.");
         await edit("Saturday");
         expect(read()).toBe("Saturday");
+        await edit("Monday @123");
+        expect(read()).toBe("Monday @123");
         until.abort();
         await edit("Sunday");
         expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body).toBe(
-          "Saturday",
+          "Monday @123",
         );
       }
     }
@@ -322,6 +320,7 @@ it("keeps linked-number and participant edits current without admitting outbound
   expect(turns).toEqual([
     ["mention-501", ["The delivery is Friday."]],
     ["mention-502", ["The delivery is Friday."]],
+    ["original", []],
   ]);
 });
 

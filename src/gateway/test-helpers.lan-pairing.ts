@@ -1,5 +1,4 @@
 import { once } from "node:events";
-// Self-connect from the LAN address, not loopback; unavailable interfaces skip the suite.
 import net from "node:net";
 import { afterAll, beforeAll, describe } from "vitest";
 import { WebSocket } from "ws";
@@ -49,7 +48,6 @@ type LanNodePairingAttempt = (params: {
   }) => Promise<void>;
 }) => Promise<void>;
 
-// Each new WebSocket observes config changes while sharing the suite Gateway.
 export function describeWithLanNodePairingServer(
   name: string,
   defineTests: (attempt: LanNodePairingAttempt) => void,
@@ -87,7 +85,6 @@ export function describeWithLanNodePairingServer(
       }
       await params.configure?.(host);
       const loaded = loadDeviceIdentity(params.identityName);
-      // A sibling's paired row would preserve stale approvedVia on re-approval.
       if (await getPairedDevice(loaded.identity.deviceId)) {
         await removePairedDevice(loaded.identity.deviceId);
       }
@@ -110,7 +107,6 @@ export function describeWithLanNodePairingServer(
             deviceIdentityPath: loaded.identityPath,
           });
         } finally {
-          // Pairing is complete; do not wait for a client close handshake during cleanup.
           openSockets.delete(ws);
           ws.terminate();
         }

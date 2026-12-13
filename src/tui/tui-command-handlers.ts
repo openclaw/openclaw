@@ -96,8 +96,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   let pickerRequest: PickerRequest | null = null;
   client.onModelsChanged = (scope) => pickerRequest?.refreshModels?.(scope);
 
-  // Hold one owner through the full identity transition so later input cannot
-  // target the session being retired while create/reset awaits the backend.
   const beginSessionTransition = (command: "new" | "reset") => {
     const epoch = sessionTransition.epoch + 1;
     sessionTransition = { active: command, boundary: command, epoch };
@@ -182,8 +180,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     if (!hasTrackedAbortTarget() && state.activityStatus !== "finishing context") {
       return false;
     }
-    // Reset interrupts admitted Gateway work, so both rollover commands must
-    // reject active, queued, and finishing runs before mutating the session.
     chatLog.addSystem(`abort the current run before /${command}`);
     tui.requestRender();
     return true;
@@ -232,7 +228,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (pickerRequest !== request) {
         return;
       }
-      // Close on first selection so a slow backend cannot leave the picker consuming draft input.
       closeOverlayAndRender(overlayHandle);
       void (async () => {
         try {
@@ -764,8 +759,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
-      // /stop is the whole-session Stop, as in channels and the Control UI; Esc and
-      // /abort stop only the current turn.
       await abortActive({ wholeSession: true });
     },
     settings: openSettings,
@@ -816,8 +809,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       await abortActive({ wholeSession: true });
       return;
     }
-    // The Gateway owns queue policy. TUI only serializes pending RPC admission;
-    // an already-active run must not suppress steer/followup/collect/interrupt.
     const runId = randomUUID();
     const {
       selection: sendSelection,
@@ -903,8 +894,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         return;
       }
-      // Adopt a durable turn that beat its ACK; otherwise preserve and re-key
-      // the optimistic viewport until the authoritative message arrives.
       const acknowledgedProjection = reduceTuiSessionProjection(state, {
         type: "sendAcknowledged",
         runId: acceptedRunId,
@@ -919,7 +908,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         state,
         provisionalRunId: runId,
         acceptedRunId,
-        // A run observed before its ACK owns its rendered row already.
         preserveDraft: !(isRunObserved?.(acceptedRunId) || terminalAck),
       });
       if (acceptedRunId !== runId) {
@@ -992,8 +980,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         return;
       }
       if (!isBtw) {
-        // Only clear the failed send's ownership. A queued run may have
-        // terminalized or handed ownership off while the RPC was pending.
         if (state.activeChatRunId === runId) {
           state.activeChatRunId = null;
         }

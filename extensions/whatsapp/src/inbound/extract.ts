@@ -125,8 +125,6 @@ function extractContextInfoFromMessage(message: proto.IMessage): proto.IContextI
         return candidateContext;
       }
     }
-    // Search the normalized inner message directly. Re-projecting here repeats
-    // the same subtree search for every overlapping projected wrapper.
     if ("message" in value) {
       const inner = normalizeMessageContent((value as { message?: proto.IMessage }).message);
       if (inner) {
@@ -153,7 +151,6 @@ export function extractContextInfo(
 }
 
 export function extractMentionedJids(message: WhatsAppInboundMessageSource): string[] | undefined {
-  // Context ownership already follows Baileys envelopes without entering quoted messages.
   const mentionedJids = extractContextInfo(message)?.mentionedJid?.filter(Boolean);
   if (!mentionedJids?.length) {
     return undefined;
@@ -270,7 +267,6 @@ export function extractMediaKind(
     return "image";
   }
   if (message.videoMessage || message.ptvMessage) {
-    // GIF playback is a video transport detail; no downstream behavior needs a new GIF kind.
     return "video";
   }
   if (message.audioMessage) {
@@ -391,7 +387,6 @@ export function describeReplyContext(
     label: senderJid ? (jidToE164(senderJid) ?? senderJid) : "unknown sender",
   });
   if (!quoted) {
-    // Baileys may preserve a real reply ID while omitting its private quoted payload.
     return {
       id: contextInfo?.stanzaId || undefined,
       body: "[quoted message unavailable]",
@@ -418,24 +413,17 @@ export function describeReplyContext(
     id: contextInfo?.stanzaId || undefined,
     body,
     media,
+    contact: extractContactContext(quotedProjection),
     sender,
   };
 }
 
-/**
- * Fast check that a Baileys message carries user-visible inbound content
- * (text, media, contact, location, button/list selection). Returns false for
- * protocol/receipt/typing notifications that arrive on the same
- * `messages.upsert` stream as real messages but should not trigger pairing
- * access-control side effects.
- */
 export function hasInboundUserContent(source: WhatsAppInboundMessageSource): boolean {
   const projection = resolveWhatsAppInboundMessageProjection(source);
   return Boolean(
     extractText(projection) ||
     extractMediaKind(projection) ||
     extractLocationData(projection) ||
-    // Interactive choices can be nested in wrappers and carry no extractable text.
     projection.some(
       (message) =>
         message.buttonsResponseMessage ||

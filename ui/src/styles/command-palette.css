@@ -121,7 +121,6 @@
   transition: background var(--duration-fast) ease;
 }
 
-.cmd-palette__item:hover,
 .cmd-palette__item--active {
   background: var(--surface-hover);
 }

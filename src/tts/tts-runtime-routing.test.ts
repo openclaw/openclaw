@@ -17,6 +17,7 @@ import {
   setRuntimeConfigSnapshot,
   synthesizeMock,
   synthesizeSpeech,
+  synthesizeTalkSpeech,
   textToSpeech,
   textToSpeechCore,
   transcodeAudioBufferMock,
@@ -67,6 +68,23 @@ describe("TTS runtime native voice-note routing", () => {
     }
   });
 
+  it("speaks the start of a Talk reply over maxTextLength and still rejects it for plain TTS", async () => {
+    const cfg = createTtsConfig("openclaw-speech-core-talk-length-test", { maxTextLength: 20 });
+    const text = "**Long** reply that keeps going well past the limit.";
+    synthesizeMock.mockClear();
+
+    const plain = await synthesizeSpeech({ text, cfg });
+    expect(plain).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Text too long"),
+    });
+    expect(synthesizeMock).not.toHaveBeenCalled();
+
+    const talk = await synthesizeTalkSpeech({ text, cfg, disableFallback: true });
+    expect(talk.success).toBe(true);
+    expect(requireFirstSynthesisRequest("Talk request").text).toBe("Long reply that k...");
+  });
+
   it("returns a normal TTS failure when audio persistence rejects", async () => {
     const result = await textToSpeechCore(
       {
@@ -86,6 +104,27 @@ describe("TTS runtime native voice-note routing", () => {
   });
 
   afterEach(resetTtsRuntime);
+
+  it("tries voice models in configured order when a fallback returns to the primary provider", async () => {
+    installSpeechProviders([
+      createMockSpeechProvider("mock", { models: ["primary", "last"] }),
+      createMockSpeechProvider("other", { models: ["next"] }),
+    ]);
+    synthesizeMock
+      .mockRejectedValueOnce(new Error("Primary failed"))
+      .mockRejectedValueOnce(new Error("Next failed"));
+    const voiceModel = { primary: "mock/primary", fallbacks: ["other/next", "mock/last"] };
+    const result = await synthesizeSpeech({
+      text: "Use the next model.",
+      cfg: { agents: { defaults: { voiceModel } } },
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      providerModel: "last",
+      attemptedProviders: ["mock", "other", "mock"],
+    });
+  });
 
   it.each(["primary", "fallback"])(
     "normalizes a saved %s through its speech provider",

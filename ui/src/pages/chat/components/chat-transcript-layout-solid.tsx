@@ -92,23 +92,25 @@ function TranscriptRows(props: {
     return props.snapshot.virtualizer.getVirtualItems();
   });
   const getContent = createMemo(() => props.snapshot.getContent);
-  const activeRows = createMemo(() =>
-    virtualRows().filter((row) => props.snapshot.activeRowKeys.has(String(row.key))),
-  );
+  const geometry = createMemo(() => {
+    const rows = virtualRows();
+    const active = props.snapshot.activeRowKeys;
+    const gaps = new Map<(typeof rows)[number]["key"], number>();
+    let first: (typeof rows)[number] | undefined;
+    let previous: (typeof rows)[number] | undefined;
+    for (const row of rows) {
+      if (previous && row.index > previous.index + 1) {
+        gaps.set(row.key, row.start - previous.end);
+      }
+      if (active.has(String(row.key))) {
+        first ??= row;
+        previous = row;
+      }
+    }
+    return { first, gaps };
+  });
   const blockStart = () =>
-    activeRows()[0]?.start ?? props.snapshot.virtualizer.options.scrollMargin;
-  const gaps = createMemo(
-    () =>
-      new Map(
-        activeRows().map((row, index, rows) => {
-          const previous = rows[index - 1];
-          return [
-            row.key,
-            previous && row.index > previous.index + 1 ? row.start - previous.end : 0,
-          ];
-        }),
-      ),
-  );
+    geometry().first?.start ?? props.snapshot.virtualizer.options.scrollMargin;
   const rowRef = (key: string) => {
     const measureRef = props.measureRowRefFor(key);
     return elementRef((element: HTMLDivElement) => {
@@ -147,12 +149,13 @@ function TranscriptRows(props: {
               const paintPreparing = createMemo(
                 () => forecast() && !props.snapshot.unsettledRowKeys?.has(row()?.key ?? ""),
               );
-              const before = () => forecast() && virtualRow().index < (activeRows()[0]?.index ?? 0);
+              const before = () =>
+                forecast() && virtualRow().index < (geometry().first?.index ?? 0);
               const streaming = createMemo(() => row()?.streaming === true);
-              const gap = () => gaps().get(virtualRow().key) ?? 0;
+              const gap = () => geometry().gaps.get(virtualRow().key) ?? 0;
               return (
                 <>
-                  <Show when={gap() > 0}>
+                  <Show when={active() && gap() > 0}>
                     <div aria-hidden="true" style={{ height: `${gap()}px` }} />
                   </Show>
                   <div
@@ -175,17 +178,20 @@ function TranscriptRows(props: {
                       position: active() ? undefined : "absolute",
                       // A forecast row before the flow hangs above the rows between, painted
                       // or not; one after it sits at its slot once painted.
-                      top: active()
-                        ? undefined
-                        : before()
-                          ? "auto"
-                          : paintPreparing()
-                            ? `${virtualRow().start - blockStart()}px`
-                            : "0",
+                      top:
+                        active() || (paintPreparing() && geometry().first)
+                          ? undefined
+                          : before()
+                            ? "auto"
+                            : paintPreparing()
+                              ? `${virtualRow().start - blockStart()}px`
+                              : "0",
                       bottom:
                         !active() && before()
                           ? `calc(100% + ${blockStart() - virtualRow().end}px)`
                           : undefined,
+                      "margin-top":
+                        !active() && paintPreparing() && gap() > 0 ? `${gap()}px` : undefined,
                       opacity: active() || paintPreparing() ? undefined : "0",
                       // Incoming forecast rows paint at their slots while native measurement
                       // runs; only admitted rows affect normal flow.

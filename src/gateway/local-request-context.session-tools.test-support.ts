@@ -134,7 +134,6 @@ export function withSessionToolsFixture(
         withLocalGatewayRequestScope(
           { deps: {} as CliDeps, getRuntimeConfig: () => cfg },
           async () => {
-            // Fixture startup must finish before a tool's request deadline begins.
             await getPluginRuntimeGatewayRequestScope()?.context?.ensureSessionRowProjection?.();
             return run(cfg);
           },
@@ -209,7 +208,6 @@ export function withParticipantSessionToolsFixture(
 }
 
 export async function drainSessionToolsFixture() {
-  // Failed test callbacks can still hold isolated state; join cleanup before the next fixture.
   await fixtureRun?.catch(() => {});
   fixtureRun = undefined;
 }

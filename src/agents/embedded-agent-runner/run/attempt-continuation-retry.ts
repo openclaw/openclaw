@@ -3,7 +3,6 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 type RetrySettingsInput = Parameters<typeof prepareAgentProviderRetryCount>[0];
 
-/** Capture one native owner's admitted local settings before execution, then project once. */
 export function createAttemptContinuationRetryCount(
   params: { config?: RetrySettingsInput["cfg"] },
   runtime: Pick<RetrySettingsInput, "pluginMetadataSnapshot"> & {
@@ -22,7 +21,6 @@ export function createAttemptContinuationRetryCount(
       }
       return;
     }
-    // Freeze absence too: in-turn settings edits cannot change this attempt's budget.
     providerRetryMaxRetries = prepareAgentProviderRetryCount({
       ...scope,
       cwd,
@@ -34,7 +32,6 @@ export function createAttemptContinuationRetryCount(
   return {
     capability: runtime.pluginHarnessOwnsTransport ? { prepareContinuationRetryCount } : {},
     applyTo: (attempt: EmbeddedRunAttemptResult) => {
-      // Explicit host count wins; omitted count and native delay/timeout remain harness-owned.
       if (providerRetryMaxRetries !== undefined) {
         attempt.providerRetryMaxRetries = providerRetryMaxRetries;
       }

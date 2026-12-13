@@ -1,6 +1,5 @@
 import type { ProviderRefusalReview } from "@openclaw/llm-core/diagnostics";
 
-/** Runtime-authored precaution for one failed turn in this session generation. */
 export type SessionProviderReview = {
   id: string;
   sessionId: string;
@@ -14,7 +13,6 @@ export type SessionProviderReview = {
   nativeTurnId?: string;
 };
 
-/** Serialized compare-and-set input shared by the store and its SQLite worker. */
 export type SessionProviderReviewComparison = {
   sessionKey: string;
   sessionId: string;

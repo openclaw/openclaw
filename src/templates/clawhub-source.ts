@@ -317,12 +317,16 @@ export async function readClawHubTemplatePreview(
 ): Promise<ClawHubTemplateCatalogPreview> {
   requireTemplateName(params.packageName);
   requireExactVersion(params.version);
-  const detail = await fetchClawHubPackageDetail({ ...params, name: params.packageName });
-  // `@publisher/slug` may name an unscoped package; the artifact binds to the stored name.
+  const request = { ...params, name: params.packageName };
+  const [detail, artifact] = await Promise.all([
+    fetchClawHubPackageDetail(request),
+    fetchClawHubPackageArtifact(request),
+  ]);
   const pkg = requirePublicTemplatePackage(detail, params.packageName);
   const { preview } = await readClawHubTemplateContents(
     { ...params, packageName: pkg.name },
     { kind: params.kind, name: params.name },
+    { artifact },
   );
   if (!preview) {
     throw new ClawHubSourceError(
@@ -335,24 +339,18 @@ export async function readClawHubTemplatePreview(
 
 async function readClawHubTemplateContents(
   params: ClawHubFetchOptions & ClawHubCoordinate,
-  requestedPreview?: Pick<ClawHubTemplateCatalogPreview, "kind" | "name">,
-  prepared?: {
-    download: ClawHubDownloadResult;
+  requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
+  prepared: {
+    download?: ClawHubDownloadResult;
     artifact: TemplateArtifactResponse;
   },
 ): Promise<{
   contents: ClawHubTemplateCatalogDetail["contents"];
   preview?: ClawHubTemplateCatalogPreview;
 }> {
-  const artifactResponse =
-    prepared?.artifact ??
-    (await fetchClawHubPackageArtifact({
-      ...params,
-      name: params.packageName,
-    }));
-  const expected = readExactTemplateArtifact(artifactResponse, params);
+  const expected = readExactTemplateArtifact(prepared.artifact, params);
   const download =
-    prepared?.download ??
+    prepared.download ??
     (await downloadClawHubPackageArchive({
       name: params.packageName,
       version: params.version,
@@ -474,7 +472,7 @@ async function readClawHubTemplateContents(
     }
     return extracted.value;
   } finally {
-    if (!prepared) {
+    if (!prepared.download) {
       await download.cleanup();
     }
   }

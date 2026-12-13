@@ -94,6 +94,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/github-publication-draft.test.ts",
   "src/gateway/github-publication-evidence.test.ts",
   "src/gateway/github-publication-existing-pr.test.ts",
+  "src/gateway/github-publication-first-branch.test.ts",
   "src/gateway/github-publication-history.test.ts",
   "src/gateway/github-publication-imported-actions.test.ts",
   "src/gateway/github-publication-inspect.test.ts",

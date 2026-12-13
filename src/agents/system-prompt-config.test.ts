@@ -234,7 +234,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     );
     const previous = captureActivePluginRegistrySnapshot();
     onTestFinished(() => restoreActivePluginRegistrySnapshot(previous));
-    // Command routing consumes process-level channel metadata.
     setActivePluginRegistry(registry);
     const prompt = await buildPrompt({
       config,

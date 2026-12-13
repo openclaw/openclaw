@@ -1,4 +1,3 @@
-// Raw source descriptors belong only to an isolated child or a drained source owner.
 import { createHash } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
 import { hasErrnoCode } from "./errno.js";
@@ -26,11 +25,6 @@ function identity(value: BigIntStats | undefined): string {
     : "missing";
 }
 
-/** A new full byte observation, not a timestamp cache or an admission decision.
- * SHM is derived coordination data; committed rows depend on DB/WAL/journal bytes.
- * Never call in a writer process: closing even a raw descriptor can release that
- * process's SQLite POSIX locks. The snapshot owner selects child/drained execution.
- */
 export function readSqliteSourceContentVersionInProcess(pathname: string): string | undefined {
   const canonical = fs.realpathSync.native(pathname);
   const before = suffixes.map((suffix) => stat(canonical + suffix));

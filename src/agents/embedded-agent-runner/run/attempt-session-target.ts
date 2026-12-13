@@ -6,7 +6,6 @@ import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.j
 
 type SessionPromptState = PreparedEmbeddedAttemptDispatchInput["sessionPromptState"];
 
-/** Captures the attempt's target fence and its first refusal independently of terminal cleanup. */
 export function createPreparedSessionTargetAssertion(input: {
   runId: string;
   sessionId: string;
@@ -32,8 +31,6 @@ export function createPreparedSessionTargetAssertion(input: {
     | "scope_authority_refused";
   let refusalRecorded = false;
   const recordTargetRefusal = (reason: RefusalReason, field?: (typeof targetFields)[number]) => {
-    // Retained callbacks can refuse after terminal publication. Keep the first
-    // boundary fact here, without serializing target values or source errors.
     if (!refusalRecorded) {
       refusalRecorded = true;
       log.warn("session target preparation refused", {
@@ -67,8 +64,6 @@ export function createPreparedSessionTargetAssertion(input: {
       throw new SessionWorkStartChangedError("Session target preparation outlived its attempt");
     }
   };
-  // Admission checked the run's source once; here only Stop, the run lifetime and the
-  // selected target are current. Session row predicates still reach the writer.
   const assertCurrent = composeSessionSourceAssertion([assertActiveRun], () => {
     assertTargetCurrent();
     try {
@@ -83,8 +78,6 @@ export function createPreparedSessionTargetAssertion(input: {
   return {
     assertCurrent,
     [Symbol.dispose]() {
-      // Retained transcript guards must keep refusing without retaining the
-      // completed prompt owner and its snapshot-bearing run parameters.
       target.current = undefined;
     },
   };

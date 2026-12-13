@@ -74,7 +74,6 @@ function parseTerminalJson(value: string): WorkerInferenceTerminalOutcome {
   return parsed;
 }
 
-/** The shared-state worker supplies the already-admitted transaction connection. */
 export function createWorkerInferenceStoreKernel(options: {
   db: EngineConnection;
   now: () => number;
@@ -128,7 +127,6 @@ export function createWorkerInferenceStoreKernel(options: {
       .orderBy("run_epoch", "desc")
       .orderBy("run_id", "asc")
       .orderBy("turn_id", "asc");
-    // UTF-8 lengths need no payload reads; UTF-16 stores retain the UTF-8 budget.
     const rows = utf8
       ? executeSqliteQuerySync(
           db,
@@ -161,7 +159,6 @@ export function createWorkerInferenceStoreKernel(options: {
       const exceedsRows = retainedRows >= retention.maxRows;
       const exceedsBytes = retainedRows > 0 && retainedBytes + terminalBytes > retention.maxBytes;
       if (!preserved && (expired || exceedsRows || exceedsBytes)) {
-        // Expired identities leave the bounded replay window.
         executeSqliteQuerySync(
           db,
           query

@@ -215,7 +215,6 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (state.generation !== generation || !refreshed) {
         continue;
       }
-      // A live roster may have advanced while this query was in flight.
       const current = memberships.get(channelId);
       if (current && isNewerBuzzRevision(current, refreshed)) {
         refreshed = current;
@@ -430,7 +429,6 @@ export async function createBuzzRoomMembershipTracker(params: {
         reportSystemEventError(error);
       }, MEMBERSHIP_READY_TIMEOUT_MS);
       params.signal.addEventListener("abort", onAbort, { once: true });
-      // System changes precede message history so revoked senders cannot enter the queue.
       const filters: Filter[] = [
         {
           kinds: [BUZZ_ROOM_SYSTEM_KIND, BUZZ_ROOM_METADATA_EDIT_KIND],
@@ -491,7 +489,6 @@ export async function createBuzzRoomMembershipTracker(params: {
               }
             },
           },
-          // Buzz routes on #h while signed rosters retain #d for client validation.
           filters.map((filter) => Object.assign({}, filter, { "#h": [channelId] })),
         );
         room.close = () => {
@@ -624,8 +621,6 @@ export async function createBuzzRoomMembershipTracker(params: {
                       return historyPage.overLimit ? "timestamp-over-limit" : "complete";
                     }
 
-                    // NIP-01 has only a second-resolution time cursor. Split an overfull range
-                    // until every query fits; only a single overfull second is irreducible.
                     const midpoint = Math.floor((range.since + range.until) / 2);
                     const newer = await drainBuzzRoomHistoryRange({
                       ...range,
@@ -714,7 +709,6 @@ export async function createBuzzRoomMembershipTracker(params: {
                 if (!(error instanceof BuzzRelayRateLimitError) || attempt >= 3 || signal.aborted) {
                   throw error;
                 }
-                // Reservation and query permits have settled before this room waits.
                 await sleepWithAbort(error.retryAfterMs, signal);
               }
             }

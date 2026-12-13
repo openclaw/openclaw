@@ -678,6 +678,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     if (measureSkippedRows) {
       this.#presentation.measureRowsWithoutScrollAdjustment();
     }
+    if (preserveEnd && this.layout.rowShift !== 0) {
+      this.#position.syncVirtual(true);
+    }
     const element = this.scrollElement;
     // The end anchor owns later measurements. A completed dynamic destination
     // would also follow new, unmeasured rows before end preparation admits them.
@@ -779,6 +782,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.offsetState.syncNativeOffset?.();
     }
     if (isTranscriptRangeCommitted(this.#threadInnerElement, this.virtualizer)) {
+      if (
+        this.canFollowEnd &&
+        !this.offsetState.touchActive &&
+        this.callbacks.deferInitialReveal?.()
+      ) {
+        return;
+      }
       applyRail?.();
       this.initialRange.complete();
       this.renderer.syncInitialPosition();

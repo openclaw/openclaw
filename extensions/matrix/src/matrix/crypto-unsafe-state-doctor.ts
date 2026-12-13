@@ -42,8 +42,6 @@ export async function listMatrixCryptoUnsafeState(
   for (const root of roots) {
     const snapshotPath = path.join(root, MATRIX_IDB_SNAPSHOT_FILENAME);
     try {
-      // Retained guards can be clean; missing guards can be unsafe. Inspect the
-      // guard and canonical snapshot together under the exclusive recovery lock.
       const unsafe = await withMatrixCryptoStoreRecoveryLock(snapshotPath, () =>
         isMatrixCryptoStoreUnsafe(snapshotPath, stateRuntime),
       );
@@ -51,7 +49,6 @@ export async function listMatrixCryptoUnsafeState(
         abandoned.push(root);
       }
     } catch (error) {
-      // Lock contention means an owner is live, not that its armed marker is abandoned.
       if (extractErrorCode(error) === FILE_LOCK_TIMEOUT_ERROR_CODE) {
         continue;
       }
@@ -61,7 +58,6 @@ export async function listMatrixCryptoUnsafeState(
   return abandoned.toSorted();
 }
 
-/** A valid snapshot is a rollback point, not proof that the failed owner's last keys were saved. */
 export async function recoverMatrixCryptoUnsafeState(params: {
   storageRootDir: string;
   acceptSnapshotRollback: boolean;
@@ -99,8 +95,6 @@ export async function recoverMatrixCryptoUnsafeState(params: {
         },
       );
     }
-    // Publish recovery under the owner lock after validation and explicit operator acceptance.
-    // No crypto keys are read into a Matrix client during this operation.
     await sealMatrixCryptoStoreRecovery(snapshotPath, params.stateRuntime);
   });
 }

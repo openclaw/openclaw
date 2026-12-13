@@ -13,7 +13,6 @@ export type SpawnBrokerHostOptions = {
   nativeResources?: true;
 };
 
-/** Host operations available without importing its runtime diagnosis or startup. */
 export interface AttachmentBrokerHost {
   readonly entryPath: string;
   readonly pid: number | undefined;

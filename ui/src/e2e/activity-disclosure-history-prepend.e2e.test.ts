@@ -31,7 +31,7 @@ suite.define(() => {
       timestamp: 1_800_000_000_000 + seq,
     });
     const recent = [
-      ...Array.from({ length: 20 }, (_, index) => activity(1001 + index)),
+      ...Array.from({ length: 19 }, (_, index) => activity(1002 + index)),
       {
         __openclaw: { id: "recent-prompt", seq: 1021 },
         role: "user",
@@ -57,28 +57,46 @@ suite.define(() => {
         ];
     const gateway = await installMockGateway(page, {
       sessions: [{ key: "agent:main:main", sessionId: "activity-history" }],
-      heldMethods: ["chat.history"],
+      deferredRequests: [{ method: "chat.history", match: { cursor: "older-activity" } }],
       methodResponses: {
         "config.get": { config: { ui: { prefs: { chatShowToolCalls: true } } } },
         "chat.startup": {
           messages: recent,
           hasMore: true,
           nextOffset: recent.length,
-          olderCursor: "older-activity",
+          olderCursor: "opening-fill",
           totalMessages: 1022,
           sessionId: "activity-history",
           verboseLevel: "off",
         },
         "chat.history": {
-          messages,
-          hasMore: false,
-          totalMessages: 1022,
-          sessionId: "activity-history",
+          cases: [
+            {
+              match: { cursor: "opening-fill" },
+              response: {
+                messages: [activity(1001)],
+                hasMore: true,
+                olderCursor: "older-activity",
+                totalMessages: 1022,
+                sessionId: "activity-history",
+              },
+            },
+            {
+              match: { cursor: "older-activity" },
+              response: {
+                messages,
+                hasMore: false,
+                totalMessages: 1022,
+                sessionId: "activity-history",
+              },
+            },
+          ],
         },
       },
     });
     await page.goto(`${suite.server.baseUrl}chat`);
     const pane = page.locator(".chat-pane-cache__pane--active");
+    await expect.poll(() => historyMessageCount(pane)).toBe(22);
     const summaries = pane.locator(".chat-activity-group__summary");
     await summaries.waitFor();
     expect(await summaries.getAttribute("aria-expanded")).toBe("false");

@@ -99,8 +99,6 @@ function snapshotEntriesForNode(
       facts?.assertCurrent();
       const placement = facts?.placement;
       const pending = facts?.pendingResult;
-      // The base is not a complete reachability set until reconciliation settles. Pending
-      // results preserve this protection across restarts, when node-local transfer pins are lost.
       const unsettled =
         !facts ||
         placement?.turnClaim ||
@@ -176,8 +174,6 @@ export function createNodeWorkspaceRetainCoordinator(
     preparedPlacements: Map<string, PreparedPlacement>,
     dispatch: { started: boolean },
   ): Promise<void> => {
-    // Environment-owned cloud nodes prepare under their enrollment/mode owner.
-    // Persistent hosts pin the current build before best-effort archive staging.
     const bundleRetention = options.bundleRetention;
     const bundleRetentionSupported =
       node.workerHost.bundleRetention === NODE_WORKER_BUNDLE_RETENTION_VERSION;
@@ -232,8 +228,6 @@ export function createNodeWorkspaceRetainCoordinator(
         }
       })();
       const environments = options.environments.listForNode(node.nodeId);
-      // Provisioning and refresh install before recording receipts. Keep the current build until
-      // every live environment records it, so an acknowledged generation cannot prune it.
       const retainCurrentBuild =
         currentBuild &&
         (hostBuild ||
@@ -284,8 +278,6 @@ export function createNodeWorkspaceRetainCoordinator(
           ? (hostBuild ?? bundleStatusTargetForNode(options, node.nodeId))
           : undefined;
       const previousBundleStatus = currentTransport.getBundleStatus?.(node.nodeId);
-      // Bundles are content-addressed. Tampering while the node runs is detected by
-      // the next node launch/install or explicit inspection, not every retention pass.
       const statusInput =
         bundleStatusTarget &&
         retainedBundleHashes.includes(bundleStatusTarget.bundleHash) &&
@@ -345,7 +337,6 @@ export function createNodeWorkspaceRetainCoordinator(
           timeoutMs: RETAIN_COMMAND_TIMEOUT_MS,
           signal: abortController.signal,
           isDispatchAuthorized,
-          // Placement changes cannot undo pruning already dispatched to this node.
           isCompletionAuthorized: isCurrent,
         });
         if (!isCurrent()) {
@@ -465,7 +456,6 @@ export function createNodeWorkspaceRetainCoordinator(
         await publishPreparedSnapshot(currentTransport, node, prepared, dispatch);
         return;
       } catch (error) {
-        // Retry one stale preparation, never an invoked or partially applied pruning pass.
         if (
           attempt > 0 ||
           dispatch.started ||
@@ -520,8 +510,6 @@ export function createNodeWorkspaceRetainCoordinator(
               await publishSnapshot(currentTransport, node);
             }
           } else {
-            // The all-node join reports completion; each reconnect has its own
-            // coalesced operation and never queues behind another node's maintenance.
             await Promise.all(nodes.map((node) => schedule(node.nodeId)));
           }
         } catch (error) {

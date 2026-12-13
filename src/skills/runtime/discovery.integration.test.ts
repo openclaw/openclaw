@@ -617,6 +617,18 @@ it("refreshes supporting resources without publishing an unchanged catalog", asy
   expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resources);
 });
 
+it("keeps the resource revision when an equivalent registration follows a watched edit", async () => {
+  await write("Original");
+  expect(await descriptions()).toEqual(["Original"]);
+  await write("Edited");
+  await completePassiveScan();
+  expect(await descriptions()).toEqual(["Edited"]);
+  const revision = getSkillsResourceVersion(workspace);
+  const executionWorkspaceDir = temporary.make("empty-execution-");
+  await descriptions({ ...request(), executionWorkspaceDir });
+  expect(getSkillsResourceVersion(workspace)).toBe(revision);
+});
+
 it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {
   const target = temporary.make("skills-sandbox-");
   const skill = path.join(workspace, "skills", "guide");
