@@ -808,7 +808,7 @@ describe("msteams message authorization and supplemental context", () => {
           { correction: "Thursday", debounceMs: 0 },
           { correction: "", debounceMs: 0 },
           { correction: "Thursday", debounceMs: 1000 },
-        ].map((scenario) => ({ ...scenario, conversationType })),
+        ].map(({ correction, debounceMs }) => ({ correction, debounceMs, conversationType })),
       ),
     )(
       "uses the latest $conversationType edit ($correction, $debounceMs) without waking the bot",
