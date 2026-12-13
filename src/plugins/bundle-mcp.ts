@@ -69,7 +69,6 @@ function normalizeImportedMcpServers(servers: Record<string, BundleMcpServerConf
       const type = normalizeLowercaseStringOrEmpty(server.type);
       const importedTransport = type === "stdio" ? "stdio" : resolveOpenClawMcpTransportAlias(type);
       if (!importedTransport) {
-        // Keep unknown types for CLI validation without admitting them as implicit SSE.
         return [
           name,
           type ? { ...server, transport: resolveConfiguredMcpTransport(server) ?? type } : server,
@@ -93,7 +92,6 @@ function expandBundleRootPlaceholders(params: {
   rootDir: string;
   pluginDataDir?: string;
 }): string {
-  // One replacement pass prevents placeholders introduced by substituted paths from expanding.
   return params.value.replace(BUNDLE_PLACEHOLDER_PATTERN, (placeholder) => {
     if (
       placeholder === CLAUDE_PLUGIN_ROOT_PLACEHOLDER ||
@@ -132,7 +130,6 @@ function absolutizeBundleMcpServer(params: {
       : normalizeExpandedAbsolutePath(expanded);
   };
 
-  // Remote transports have no process cwd; native runners reject that stdio-only field.
   if (
     typeof next.command === "string" &&
     typeof next.cwd !== "string" &&
@@ -321,8 +318,6 @@ function extractAgentMcpServerMap(params: {
   if (!hasStdioServer) {
     return { servers, diagnostics };
   }
-  // The encoded install id makes this path stable before it exists. Creation belongs to
-  // stdio launch so read-only inspection never mutates plugin state.
   return { servers, diagnostics, pluginDataDir };
 }
 
@@ -571,7 +566,6 @@ export function loadEnabledBundleMcpConfig(params: {
   };
 }
 
-/** MCP servers one plugin declares, whether or not it is enabled. */
 export function loadPluginDeclaredMcpServers(
   record: Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir" | "mcpServers">,
 ): Record<string, BundleMcpServerConfig> {
@@ -594,13 +588,9 @@ function withMcpPluginOwnership(
   pluginId: string,
   loaded: { config: BundleMcpRuntimeConfig; diagnostics: string[] },
 ) {
-  // A declared capability is not consent to activate it. Omit optional defaults
-  // before merging plugins so they cannot shadow another plugin's active server.
   const mcpServers = Object.fromEntries(
     Object.entries(loaded.config.mcpServers).filter(([, server]) => server.enabled !== false),
   );
-  // Merge provenance alongside the server map so a later declaration owns both.
-  // Reconstructing ownership from inspection names would attribute shadowed servers twice.
   return {
     ...loaded,
     config: {
