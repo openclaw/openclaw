@@ -1,6 +1,6 @@
 import { defaultRangeExtractor, Virtualizer } from "@tanstack/virtual-core";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { commitTranscriptRows } from "./chat-transcript-header.ts";
+import { commitTranscriptRows, reconcileTranscriptHeaderMargin } from "./chat-transcript-header.ts";
 
 function fixture() {
   const viewport = document.body.appendChild(document.createElement("div"));
@@ -48,4 +48,14 @@ it("records successive measurements without rebuilding the unmeasured transcript
   expect(estimateSize).not.toHaveBeenCalled();
   expect(virtualizer.itemSizeCache.get("2")).toBe(90);
   expect(virtualizer.getTotalSize()).toBe(9980);
+});
+
+it("defers reader-ownership checks until header margin reconciliation actually scrolls", () => {
+  const { virtualizer } = fixture();
+  const isReaderOwned = vi.fn(() => false);
+  expect(reconcileTranscriptHeaderMargin(virtualizer, 40, 40, isReaderOwned)).toBe(40);
+  expect(isReaderOwned).not.toHaveBeenCalled();
+
+  expect(reconcileTranscriptHeaderMargin(virtualizer, 60, 40, isReaderOwned)).toBe(60);
+  expect(isReaderOwned).toHaveBeenCalledOnce();
 });

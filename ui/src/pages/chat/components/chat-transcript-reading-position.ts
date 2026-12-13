@@ -25,6 +25,8 @@ type ReadingPositionHost = {
   readonly scrollElement: HTMLDivElement | null;
   readonly contentElement: HTMLDivElement | null;
   readonly followsEnd: boolean;
+  readonly followsObservedEnd?: boolean;
+  readonly observedScrollTop?: number | null;
 };
 
 type Anchor = {
@@ -148,8 +150,8 @@ export class TranscriptReadingPosition {
       !anchor.pinned &&
       index !== undefined &&
       element &&
-      this.ownsReader &&
-      Math.abs(this.logicalOffset(element) - anchor.logical) < 2 * element.clientHeight
+      this.readerOwned(this.host.followsObservedEnd ?? this.host.followsEnd) &&
+      this.nearAnchor(element, anchor.logical)
     ) {
       const startIndex = Math.min(range.startIndex, index + range.overscan);
       const endIndex = Math.max(range.endIndex, index - range.overscan);
@@ -163,14 +165,26 @@ export class TranscriptReadingPosition {
     return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
   }
 
-  get ownsReader(): boolean {
+  private readerOwned(followsEnd: boolean): boolean {
     const { offsetState, initialRange } = this.host;
     return (
       this.host.scrollElement !== null &&
       !initialRange.pending &&
       !offsetState.hasPendingCommand &&
-      !this.host.followsEnd
+      !followsEnd
     );
+  }
+
+  get ownsReader(): boolean {
+    return this.readerOwned(this.host.followsEnd);
+  }
+
+  private nearAnchor(element: HTMLDivElement, anchorLogical: number): boolean {
+    const offset = this.host.observedScrollTop ?? this.host.virtualizer.scrollOffset;
+    const height = this.host.virtualizer.scrollRect?.height;
+    const logical = offset !== null ? offset + this.columnShift : this.logicalOffset(element);
+    const viewport = height && height > 0 ? height : element.clientHeight;
+    return Math.abs(logical - anchorLogical) < 2 * viewport;
   }
 
   observe(row: HTMLElement): void {

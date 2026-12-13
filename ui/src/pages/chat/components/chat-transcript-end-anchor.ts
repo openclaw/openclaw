@@ -205,13 +205,21 @@ export class TranscriptEndAnchor {
     return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset, tolerance);
   }
 
-  holdsEnd(element: HTMLDivElement | null): boolean {
+  private hasCapturedEnd(): boolean {
     return (
-      element !== null &&
       this.offset !== null &&
       this.capturedMax !== null &&
-      Math.abs(element.scrollTop - this.offset) <= 1 &&
       Math.abs(this.capturedMax - this.offset) <= 1
+    );
+  }
+
+  holdsObservedEnd(offset: number | null): boolean {
+    return this.hasCapturedEnd() && offset !== null && Math.abs(offset - this.offset!) <= 1;
+  }
+
+  holdsEnd(element: HTMLDivElement | null): boolean {
+    return (
+      element !== null && this.hasCapturedEnd() && Math.abs(element.scrollTop - this.offset!) <= 1
     );
   }
 

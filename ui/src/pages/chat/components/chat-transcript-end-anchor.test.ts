@@ -121,3 +121,14 @@ it("holds the end it captured until reconciliation follows the grown range", () 
   anchor.reconcile(element, true, false, follow);
   expect(follow).toHaveBeenCalledOnce();
 });
+
+it("checks observed end state and uncaptured holdsEnd without reading scrollTop", () => {
+  const { element, anchor } = fixture();
+  anchor.capture(element);
+  const readScrollTop = vi.spyOn(element, "scrollTop", "get");
+  expect(anchor.holdsObservedEnd(600)).toBe(true);
+  expect(anchor.holdsObservedEnd(590)).toBe(false);
+  anchor.clear();
+  expect(anchor.holdsEnd(element)).toBe(false);
+  expect(readScrollTop).not.toHaveBeenCalled();
+});

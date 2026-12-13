@@ -25,7 +25,7 @@ export function reconcileTranscriptHeaderMargin(
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   headerHeight: number,
   appliedHeaderHeight: number,
-  readerOwned: boolean,
+  isReaderOwned: () => boolean,
 ): number {
   if (headerHeight === appliedHeaderHeight) {
     return appliedHeaderHeight;
@@ -39,7 +39,7 @@ export function reconcileTranscriptHeaderMargin(
   const next = offset === null ? null : Math.max(0, offset + delta);
   if (next !== null && next !== offset) {
     virtualizer.scrollOffset = next;
-    if (!readerOwned) {
+    if (!isReaderOwned()) {
       virtualizer.scrollToOffset(next);
     }
   }

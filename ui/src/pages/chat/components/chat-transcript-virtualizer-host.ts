@@ -558,12 +558,12 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           // Virtualizer retains this callback; a closure here also retains this render's rows.
           const extractRange = this.initialRange.extract.bind(this.initialRange);
           commitTranscriptRows(this.virtualizer, nextKeys, headerDelta, extractRange);
-        } else {
+        } else if (this.headerHeight !== this.#appliedHeaderHeight) {
           this.#appliedHeaderHeight = reconcileTranscriptHeaderMargin(
             this.virtualizer,
             this.headerHeight,
             this.#appliedHeaderHeight,
-            this.#position.ownsReader,
+            () => this.#position.ownsReader,
           );
         }
         this.#announcement.sync(snapshot.announcement, snapshot.announce);
@@ -625,6 +625,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
 
   get followsEnd(): boolean {
     return this.canFollowEnd && this.#endAnchor.holdsEnd(this.scrollElement);
+  }
+
+  get followsObservedEnd(): boolean {
+    return (
+      this.canFollowEnd &&
+      this.#endAnchor.holdsObservedEnd(this.observedScrollTop ?? this.virtualizer.scrollOffset)
+    );
   }
 
   get canFollowEnd(): boolean {

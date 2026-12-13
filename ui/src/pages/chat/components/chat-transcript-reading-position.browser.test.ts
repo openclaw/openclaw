@@ -401,3 +401,28 @@ it("grows the scroll range before compensating growth above a reader at the end"
   expect(viewport.scrollTop).toBe(840);
   expect(reader.getBoundingClientRect().top).toBe(top);
 });
+
+it.each([
+  [true, [0, 1, 2, 3, 4, 5]],
+  [false, [0, 1, 2, 3, 4, 5, 6, 7]],
+] as const)(
+  "extractRange uses observed state without live DOM reads (followsObservedEnd=%s)",
+  (followsObservedEnd, expected) => {
+    const { viewport, position, virtualizer, rowIndexes } = readingPosition(800);
+    Object.defineProperties(position["host"], {
+      followsObservedEnd: { value: followsObservedEnd, configurable: true },
+      observedScrollTop: { value: 650, configurable: true },
+    });
+    virtualizer.scrollOffset = 5000;
+    virtualizer.scrollRect = { width: 400, height: 400 };
+    const readScrollTop = vi.spyOn(viewport, "scrollTop", "get");
+    const readClientHeight = vi.spyOn(viewport, "clientHeight", "get");
+    const indexes = position.extractRange(
+      { startIndex: 1, endIndex: 4, overscan: 1, count: 10, lanes: 1 },
+      rowIndexes,
+    );
+    expect(indexes).toEqual(expected);
+    expect(readScrollTop).not.toHaveBeenCalled();
+    expect(readClientHeight).not.toHaveBeenCalled();
+  },
+);
