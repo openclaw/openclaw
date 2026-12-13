@@ -59,7 +59,6 @@ it("reports a damaged credential store without exposing raw SQLite text on every
   expect(error.message).toContain(storePath);
   expect(error.message).toContain("openclaw doctor --fix");
   expect(error.message).not.toContain("database disk image is malformed");
-  // The refusal is cached: a second request must not run the full integrity check again.
   expect(second).toBe(first);
   expect(fs.existsSync(storePath)).toBe(true);
   expect(path.dirname(storePath)).toBe(path.dirname(resolveClientCredentialStorePath(env)));

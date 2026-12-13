@@ -37,6 +37,7 @@ import {
   isSqliteLockError,
   sqliteExtendedResultCode,
 } from "./sqlite-error-diagnostics.js";
+import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import {
   assertSqliteIntegrity,
   isTerminalSqliteIntegrityError,
@@ -71,14 +72,12 @@ const admittedFiles = resolveGlobalSingleton(
   () => new Map<string, { identity: string; version: number }>(),
   (files) => files.clear(),
 );
-// A failed full integrity check must not run again on every credential request.
 const damagedFiles = resolveGlobalSingleton(
   Symbol.for("openclaw.clientCredentialDamagedFiles"),
   () => new Map<string, { identity: string; error: ClientCredentialStoreDamagedError }>(),
   (files) => files.clear(),
 );
 
-/** The damaged-store refusal omits raw SQLite diagnostic text from client-visible errors. */
 export class ClientCredentialStoreDamagedError extends SqliteIntegrityError {
   readonly path: string;
 
@@ -509,8 +508,24 @@ function* openClientCredentialCustodySteps(
       fs.closeSync(opened.fd);
       retainedPaths.delete(custodyKey);
     }
+    if (created) {
+      try {
+        for (const candidate of resolveSqliteDatabaseFilePaths(pathname)) {
+          fs.rmSync(candidate, { force: true });
+        }
+      } catch (cleanupError) {
+        throw new Error(
+          `Client credential store initialization failed (${formatErrorText(error)}) and its new files could not be removed (${formatErrorText(cleanupError)})`,
+          { cause: cleanupError },
+        );
+      }
+    }
     throw error;
   }
+}
+
+function formatErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function clientCredentialOperationCreatesStore(operation: ClientCredentialOperation): boolean {

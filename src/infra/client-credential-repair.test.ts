@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { hashClientCredentialRows } from "./client-credential-migration-data.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import * as clientCredentialReadiness from "./client-credential-readiness.js";
@@ -14,6 +15,7 @@ import {
   inspectClientCredentialStoreHealth,
   repairDamagedClientCredentialStore,
 } from "./client-credential-repair.js";
+import { CLIENT_CREDENTIAL_SCHEMA_SQL } from "./client-credential-schema.js";
 import {
   openClientCredentialCustody,
   runClientCredentialOperation,
@@ -60,6 +62,23 @@ function createSharedState(root: string, version = 42): string {
     database.close();
   }
   return sharedPath;
+}
+
+function insertSharedPairing(sharedPath: string): void {
+  const database = new DatabaseSync(sharedPath);
+  try {
+    database.exec(`
+      CREATE TABLE device_pairing_paired (
+        device_id TEXT NOT NULL PRIMARY KEY,
+        public_key TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        approved_at_ms INTEGER NOT NULL
+      ) STRICT;
+      INSERT INTO device_pairing_paired VALUES ('paired-device', 'paired-public-key', 1, 2);
+    `);
+  } finally {
+    database.close();
+  }
 }
 
 function legacyImportsClaim(): ClientCredentialReceipt["legacyImports"] {
@@ -236,6 +255,83 @@ describe("client credential store repair", () => {
     expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "ready" });
   });
 
+  it("loads pre-upgrade identity rows and keeps shared pairing rows after replacement", async () => {
+    const { env, sharedPath, storePath } = fixture();
+    insertSharedPairing(sharedPath);
+    const identity = insertIdentity(env);
+    expect(
+      runClientCredentialOperation(env, {
+        kind: "identity.read",
+        identity_key: identity.identity_key,
+      }),
+    ).toMatchObject({
+      kind: "identity",
+      identity: { identity_key: identity.identity_key, device_id: identity.device_id },
+    });
+
+    damageCredentialStore(storePath);
+    const result = await repairDamagedClientCredentialStore({ env });
+    expect(result.status).toBe("replaced");
+
+    const retainedPairing = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+      ({ db }) => db.prepare("SELECT device_id FROM device_pairing_paired").get(),
+      { env },
+    );
+    expect(retainedPairing).toEqual({ device_id: "paired-device" });
+
+    const owner = openClientCredentialCustody(env, { migration: true });
+    try {
+      expect(owner?.created).toBe(false);
+      const state = owner && clientCredentialReadiness.readClientCredentialReceipt(owner.database);
+      expect(state?.phase).toBe("complete");
+      expect(state?.receipt.sharedFile.path).toBe(fs.realpathSync.native(sharedPath));
+      expect(state?.receipt.legacyImports).toEqual(legacyImportsClaim());
+    } finally {
+      owner?.close();
+    }
+  });
+
+  it("restores the damaged store when replacement initialization fails", async () => {
+    const { env, storePath } = fixture();
+    const damagedBytes = damageCredentialStore(storePath);
+    const full = Object.assign(new Error("SQLITE_FULL: database or disk is full"), {
+      code: "SQLITE_FULL",
+    });
+    const originalExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")?.value as
+      | ((this: DatabaseSync, sql: string) => void)
+      | undefined;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === CLIENT_CREDENTIAL_SCHEMA_SQL) {
+        throw full;
+      }
+      return originalExec!.call(this, sql);
+    });
+    try {
+      const result = await repairDamagedClientCredentialStore({ env });
+      expect(result).toMatchObject({ status: "refused", path: storePath });
+      if (result.status !== "refused") {
+        return;
+      }
+      expect(result.reason).toContain("could not be published");
+      expect(result.reason).toContain("repair can be retried");
+      expect(fs.readFileSync(storePath)).toEqual(damagedBytes);
+      expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "damaged" });
+      const entries = fs.readdirSync(path.dirname(storePath));
+      expect(entries).toContain("credentials.sqlite");
+      expect(entries).not.toContain("credentials.sqlite-wal");
+      expect(entries).not.toContain("credentials.sqlite-shm");
+    } finally {
+      execSpy.mockRestore();
+    }
+
+    const retry = await repairDamagedClientCredentialStore({ env });
+    expect(retry.status).toBe("replaced");
+    expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "ready" });
+  });
+
   it("restores the damaged store when the diagnostic cannot be written", async () => {
     const { env, storePath } = fixture();
     const damagedBytes = damageCredentialStore(storePath);
@@ -266,7 +362,6 @@ describe("client credential store repair", () => {
     } finally {
       writeSpy.mockRestore();
     }
-    // The restored store stays retryable through the advertised command.
     const retry = await repairDamagedClientCredentialStore({ env });
     expect(retry.status).toBe("replaced");
     expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "ready" });

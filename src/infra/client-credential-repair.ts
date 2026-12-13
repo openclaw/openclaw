@@ -108,7 +108,6 @@ function readFindings(error: unknown): readonly unknown[] {
     );
 }
 
-/** Index-only damage is repairable without replacing identity rows; page damage is not. */
 function isIndexOnlyIntegrityFindings(findings: readonly unknown[]): boolean {
   return (
     findings.length > 0 &&
@@ -122,7 +121,6 @@ function isIndexOnlyIntegrityFindings(findings: readonly unknown[]): boolean {
   );
 }
 
-/** Read-only admission probe: never creates, locks for writing, repairs or replaces the file. */
 export function inspectClientCredentialStoreHealth(
   env: NodeJS.ProcessEnv,
 ): ClientCredentialStoreHealth {
@@ -150,7 +148,6 @@ export function inspectClientCredentialStoreHealth(
   try {
     database = openNodeSqliteDatabase(resolveReadOnlyShmSqliteFileUri(pathname), {
       readOnly: true,
-      // Doctor must not stall on a live Gateway's exclusive owner custody.
       timeout: 1_000,
     });
     const version = readSqliteUserVersion(database);
@@ -164,7 +161,6 @@ export function inspectClientCredentialStoreHealth(
           reason: "has schema objects but no credential schema version",
         };
       }
-      // An empty catalog is only trustworthy when native integrity still passes.
       assertSqliteIntegrity(database, "Client credentials", { allFindings: true });
       return { status: "empty", path: pathname };
     }
@@ -188,7 +184,6 @@ export function inspectClientCredentialStoreHealth(
         detail: formatDamageReason(error).slice(0, 2_000),
       };
     }
-    // A crashed writer's hot journal is recoverable by the next writable owner.
     if (isSqliteLockError(error) || sqliteExtendedResultCode(error) === 776) {
       return { status: "busy", path: pathname, reason: formatDamageReason(error) };
     }
@@ -340,15 +335,15 @@ export async function repairDamagedClientCredentialStore(options: {
     return { status: "replaced", path: health.path, quarantinedFiles, diagnosticPath };
   } catch (error) {
     let rollbackError: unknown;
-    if (replacement?.created) {
-      try {
+    try {
+      if (replacement?.created) {
         replacement.close();
         replacement = undefined;
         removeCreatedCredentialStore(health.path, assertCurrent);
-        restoreSqliteFilesAside(health.path, quarantinedFiles, assertCurrent);
-      } catch (rollbackFailure) {
-        rollbackError = rollbackFailure;
       }
+      restoreSqliteFilesAside(health.path, quarantinedFiles, assertCurrent);
+    } catch (rollbackFailure) {
+      rollbackError = rollbackFailure;
     }
     const rollbackDetail = rollbackError
       ? `; replacement rollback failed (${formatDamageReason(rollbackError)})`
