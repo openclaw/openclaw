@@ -6084,7 +6084,7 @@ describe("fold payment across the state and agent databases", () => {
           log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
         } as Parameters<typeof prepareRestartCompletionCustody>[0],
         {
-          target: { agentId: "main", storePath: r20StorePath },
+          target: { agentId: "main", physicalAgentId: "main", storePath: r20StorePath },
           entries: restartEntries as Parameters<
             typeof prepareRestartCompletionCustody
           >[1]["entries"],
