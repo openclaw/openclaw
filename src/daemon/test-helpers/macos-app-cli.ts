@@ -27,14 +27,19 @@ export function createMacosAppCliFixture(state: string, profile = "default") {
   fs.mkdirSync(bin);
   const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
   const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
+  const serviceBun = quote(path.join(state, "runtime/service/bun"));
+  const resident = quote(path.join(state, "git-install/openclaw-launcher.mjs"));
   const shim = [
     "#!/bin/sh",
     "# OpenClaw.app managed CLI (bundled runtime)",
     `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"`,
-    'if [ "$OPENCLAW_LAUNCHER_IPC" = 1 ]; then',
+    `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${serviceBun} ] && [ -f ${resident} ]; then`,
+    '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
+    `    export OPENCLAW_SQLITE_LIBRARY=${quote(path.join(current, "lib/libsqlite3.dylib"))}`,
+    "  fi",
     `  for entry in ${quote(selected)} ${quote(legacy)}; do`,
     '    if [ -f "$entry" ]; then',
-    `      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(path.join(state, "runtime/service/bun"))} "$entry" "$@"`,
+    `      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${serviceBun} "$entry" "$@"`,
     "    fi",
     "  done",
     "fi",

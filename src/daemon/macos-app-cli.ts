@@ -1,23 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
-import { splitShellArgs } from "../utils/shell-argv.js";
+import { shellEscapeBackslash as quote } from "../shared/shell-quote.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 import type { GatewayServiceCommandSnapshot } from "./service-types.js";
-
-function matchesShimLine(line: string | undefined, suffix: string, ...expected: string[]) {
-  if (!line?.endsWith(suffix)) {
-    return false;
-  }
-  const args = splitShellArgs(line.slice(0, -suffix.length), { rejectShellSyntax: true });
-  return args?.length === expected.length && args.every((arg, index) => arg === expected[index]);
-}
 
 export async function resolveMacosAppCliBinDir(params: {
   root: string | null;
@@ -60,54 +53,56 @@ export async function resolveMacosAppCliBinDir(params: {
     const text = (await readRegularFile({ filePath: launcher, maxBytes: 16_384 })).buffer.toString(
       "utf8",
     );
-    const lines = text
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const profile = normalizeProfileName(params.env.OPENCLAW_PROFILE) ?? "default";
+    const serviceBun = path.join(state, "runtime/service/bun");
+    const library = quote(path.join(current, "lib/libsqlite3.dylib"));
+    const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
+    const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
     const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+    const signature = "#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n";
+    const profileLine = `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"\n`;
+    const terminal = `export OPENCLAW_SQLITE_LIBRARY=${library}
+exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(packageRoot, "openclaw.mjs"))} "$@"
+`;
+    const service = `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${quote(serviceBun)} ] && [ -f ${quote(releaseLauncher)} ]; then
+  if [ -z "\${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
+    export OPENCLAW_SQLITE_LIBRARY=${library}
+  fi
+  for entry in ${quote(selected)} ${quote(legacy)}; do
+    if [ -f "$entry" ]; then
+      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(serviceBun)} "$entry" "$@"
+    fi
+  done
+fi
+`;
+    const releaseAware = text === signature + profileLine + service + terminal;
     if (fs.existsSync(releaseLauncher)) {
+      if (!releaseAware || !isExecutableFile(serviceBun)) {
+        return undefined;
+      }
       const { isManagedReleaseLauncher } = await import("../update/launcher.js");
       const selectedRoot = fs.realpathSync.native(slot);
-      const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
-      const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
-      const serviceBun = path.join(state, "runtime/service/bun");
-      const gate = lines.findIndex((line) =>
-        /^if .*"\$(?:OPENCLAW_LAUNCHER_IPC|\{OPENCLAW_LAUNCHER_IPC:-\})" = 1 \]/u.test(line),
-      );
-      const run = lines.findIndex((line) => /^(?:\S+\s+)?exec\s/u.test(line));
       if (
         !(await isManagedReleaseLauncher(releaseLauncher, params.env)) ||
         (await readInstallOwner(selectedRoot))?.owner !== "macos-app" ||
         fs.realpathSync.native(fs.existsSync(selected) ? selected : legacy) !==
-          fs.realpathSync.native(path.join(selectedRoot, "openclaw.mjs")) ||
-        !isExecutableFile(serviceBun) ||
-        gate < 0 ||
-        run < gate + 3 ||
-        !matchesShimLine(lines[run - 2], "; do", "for", "entry", "in", selected, legacy) ||
-        lines[run - 1] !== 'if [ -f "$entry" ]; then' ||
-        !matchesShimLine(
-          lines[run],
-          ' "$entry" "$@"',
-          "OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1",
-          "exec",
-          serviceBun,
-        )
+          fs.realpathSync.native(path.join(selectedRoot, "openclaw.mjs"))
       ) {
         return undefined;
       }
-    } else if (fs.realpathSync.native(packageRoot) !== root) {
-      return undefined;
+    } else {
+      const legacyProfile =
+        profile === "default" ? "" : `export OPENCLAW_PROFILE=${quote(profile)}\n`;
+      if (
+        fs.realpathSync.native(packageRoot) !== root ||
+        (!releaseAware &&
+          text !== signature + profileLine + terminal &&
+          text !== signature + legacyProfile + terminal)
+      ) {
+        return undefined;
+      }
     }
-    return text.startsWith("#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n") &&
-      matchesShimLine(
-        lines.at(-1),
-        ' "$@"',
-        "exec",
-        path.join(current, "bin/bun"),
-        path.join(packageRoot, "openclaw.mjs"),
-      )
-      ? path.dirname(launcher)
-      : undefined;
+    return path.dirname(launcher);
   } catch {
     return undefined;
   }
@@ -123,16 +118,13 @@ export async function resolveMacosAppServicePath(
   if (!bin || servicePath?.split(":").includes(bin)) {
     return servicePath;
   }
-  const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
   if (!servicePath?.trim()) {
+    const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
     return [bin, ...defaults].join(":");
   }
   const existing = resolveExecutableFromPathEnv("openclaw", servicePath, params.env, {
     cwd: params.command.workingDirectory ?? "/",
     useCache: false,
   });
-  if (existing && !defaults.includes(path.dirname(existing))) {
-    return servicePath;
-  }
-  return `${bin}:${servicePath}`;
+  return existing ? servicePath : `${bin}:${servicePath}`;
 }

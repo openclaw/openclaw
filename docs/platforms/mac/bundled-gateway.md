@@ -159,8 +159,8 @@ If the pin is invalid, enabling fails with the CLI error; reinstall explicitly w
 Disabling it uninstalls the LaunchAgent, which removes the pin.
 When the app owns its profile's CLI launcher, new services put that launcher first
 on `PATH` so plugins can run `openclaw`. Restarting or refreshing the saved service
-keeps the launcher's existing position. If the launcher is missing from `PATH`,
-the app adds it unless a custom directory already supplies `openclaw`.
+keeps any working `openclaw` command already on its `PATH`. The app adds its
+launcher only if the service cannot find the command.
 
 To refresh an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
 For a named profile, use its own launcher and matching profile, for example
