@@ -25,6 +25,19 @@ vi.mock("../../node-version.mjs", async (importOriginal) => {
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   readdir: procfs.readdir,
+  open: async (file: string) => {
+    const text = await procfs.readFile(file);
+    const content = Buffer.from(file.endsWith("/status") ? `Name:\tfixture\n${text}` : text);
+    let position = 0;
+    return {
+      async read(buffer: Buffer, offset: number, length: number) {
+        const bytesRead = content.copy(buffer, offset, position, position + length);
+        position += bytesRead;
+        return { bytesRead, buffer };
+      },
+      async close() {},
+    };
+  },
 }));
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
