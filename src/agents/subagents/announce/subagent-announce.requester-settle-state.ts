@@ -66,12 +66,13 @@ export function createRequesterSettleBatchCompletion(params: {
         await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
         return;
       }
-      for (const entry of batch) {
-        const receipt = entry.delivery?.requesterDelivery;
-        if (receipt?.state === "consumed" && receipt.runId) {
-          await resumeParkedGoal(params.requesterSessionKey, receipt.runId);
-        }
-      }
+      await resumeParkedGoal(
+        params.requesterSessionKey,
+        batch.flatMap((entry) => {
+          const receipt = entry.delivery?.requesterDelivery;
+          return receipt?.state === "consumed" && receipt.runId ? [receipt.runId] : [];
+        }),
+      );
     });
   };
 }
