@@ -143,12 +143,12 @@ it.each([false, true])(
   },
 );
 
-it("awaits modal deletion and withholds delivery when persistence rejects", async () => {
+it("awaits modal consumption and withholds delivery when persistence rejects", async () => {
   const modals = store<DiscordModalEntry>();
   persistence().persistentModalStore = modals;
   await register([], [modal("modal")]);
-  const deletion = gate<boolean>();
-  vi.spyOn(modals, "delete").mockImplementation(deletion.wait);
+  const deletion = gate<{ version: 1; entry: DiscordModalEntry } | undefined>();
+  vi.spyOn(modals, "consume").mockImplementation(deletion.wait);
   const consumed = track(resolveModal({ id: "modal" }));
   try {
     await deletion.started;
@@ -159,7 +159,7 @@ it("awaits modal deletion and withholds delivery when persistence rejects", asyn
     expect(persistence().persistentRegistryDisabled).toBe(true);
     expect(await resolveModal({ id: "modal" })).toBeNull();
   } finally {
-    deletion.resolve(false);
+    deletion.resolve(undefined);
     await consumed.promise;
   }
 });

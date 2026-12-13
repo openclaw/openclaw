@@ -9,6 +9,11 @@ export type PersistedDiscordRegistryEntry<T extends { id: string }> = {
   entry: T;
 };
 
+export type DiscordRegistryProjection<T> = {
+  entry: T;
+  mayBePersisted: boolean;
+};
+
 export type DiscordRegistryStore<T extends { id: string }> = Pick<
   PluginStateKeyedStore<PersistedDiscordRegistryEntry<T>>,
   "register" | "lookup" | "consume" | "delete"
@@ -43,8 +48,8 @@ export const discordComponentRegistryState = resolveGlobalSingleton(
   Symbol.for("openclaw.discord.componentRegistryState"),
   () => ({
     withRegistryLock: createAsyncLock(),
-    componentEntries: new Map<string, DiscordComponentEntry>(),
-    modalEntries: new Map<string, DiscordModalEntry>(),
+    componentEntries: new Map<string, DiscordRegistryProjection<DiscordComponentEntry>>(),
+    modalEntries: new Map<string, DiscordRegistryProjection<DiscordModalEntry>>(),
   }),
   (state) =>
     state.withRegistryLock(async () => {

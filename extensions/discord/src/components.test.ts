@@ -560,8 +560,8 @@ describe("discord component registry", () => {
       resolveDiscordComponentEntryWithPersistence({ id: "btn_confirm" }),
     ).resolves.toStrictEqual(entry);
 
-    await vi.waitFor(() => expect(componentStore.delete).toHaveBeenCalledWith("btn_cancel"));
-    expect(componentStore.delete).toHaveBeenCalledWith("btn_confirm");
+    expect(componentStore.consume).toHaveBeenCalledWith("btn_confirm");
+    expect(componentStore.delete).toHaveBeenCalledWith("btn_cancel");
   });
 
   it("falls back to the in-memory registry when persistent state cannot open", async () => {

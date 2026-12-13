@@ -232,3 +232,85 @@ it("delivers a persisted modal only once across a failed delete and replacement"
   expect(await b.run(() => resolveModal({ id: "once" }))).toBeNull();
   expect(await b.run(() => resolveModal({ id: "other" }))).toMatchObject({ id: "other" });
 });
+
+it.each([false, true])(
+  "delivers a component group once after failed cleanup and replacement (memory=%s)",
+  async (inMemory) => {
+    const f = await fixture();
+    const a = f.instance();
+    const entries = [
+      button("single"),
+      ...["confirm", "cancel"].map((id) => ({
+        ...button(id),
+        consumptionGroupId: "choice",
+        consumptionGroupEntryIds: ["confirm", "cancel"],
+      })),
+    ];
+    await a.run(() => registerDiscordComponentEntries({ entries, modals: [] }));
+    if (!inMemory) {
+      clearProjection();
+    }
+    const { db } = openOpenClawStateDatabase({ env: f.state.env });
+    db.exec(`CREATE TRIGGER reject_discord_component_delete
+      BEFORE DELETE ON plugin_state_entries
+      WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.components'
+        AND OLD.entry_key IN ('single', 'cancel')
+      BEGIN SELECT RAISE(ABORT, 'component delete unavailable'); END`);
+    let first: DiscordComponentEntry | null;
+    let single: DiscordComponentEntry | null;
+    try {
+      first = await a.run(() => resolveComponent({ id: "confirm" }));
+      single = await a.run(() => resolveComponent({ id: "single" }));
+    } finally {
+      db.exec("DROP TRIGGER reject_discord_component_delete");
+    }
+    await a.dispose();
+    const b = f.instance();
+    const second = await b.run(() => resolveComponent({ id: "cancel" }));
+    const nextSingle = await b.run(() => resolveComponent({ id: "single" }));
+    expect([first, second].filter(Boolean)).toHaveLength(1);
+    expect([single, nextSingle].filter(Boolean)).toHaveLength(1);
+    expect(first).toBeNull();
+    expect(single).toBeNull();
+    expect(second).toMatchObject({ id: "cancel" });
+    expect(nextSingle).toMatchObject({ id: "single" });
+    expect(await b.run(() => resolveComponent({ id: "confirm" }))).toBeNull();
+  },
+);
+
+it("keeps later memory-only registrations usable after a durable write fails", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  await a.run(() => register("seed"));
+  const { db } = openOpenClawStateDatabase({ env: f.state.env });
+  db.exec(`CREATE TRIGGER reject_discord_registry_insert
+    BEFORE INSERT ON plugin_state_entries
+    WHEN NEW.plugin_id = 'discord' AND NEW.namespace = 'discord.modals'
+    BEGIN SELECT RAISE(ABORT, 'modal registration unavailable'); END`);
+  try {
+    await a.run(() => registerDiscordComponentEntries({ entries: [], modals: [modal("failed")] }));
+  } finally {
+    db.exec("DROP TRIGGER reject_discord_registry_insert");
+  }
+  const ids = ["memory-only", "memory-sibling"];
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: ids.map((id) => ({
+        ...button(id),
+        consumptionGroupId: "memory-choice",
+        consumptionGroupEntryIds: ids,
+      })),
+      modals: [modal("memory-only")],
+    }),
+  );
+  expect(await a.run(() => resolveModal({ id: "memory-only" }))).toMatchObject({
+    id: "memory-only",
+  });
+  expect(await a.run(() => resolveComponent({ id: "memory-only" }))).toMatchObject({
+    id: "memory-only",
+  });
+  expect(await a.run(() => resolveComponent({ id: "memory-sibling" }))).toBeNull();
+  await a.dispose();
+  const b = f.instance();
+  expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
+});
