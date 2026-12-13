@@ -162,6 +162,7 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
 
 export function resolveServiceEntrypoint(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  checkDeadline?: () => void,
 ): string | undefined {
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
   if (entrypointIndex === undefined) {
@@ -172,9 +173,10 @@ export function resolveServiceEntrypoint(
     return undefined;
   }
   if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
+    checkDeadline?.();
     return (
       resolveGitReleaseEntrypointForLauncher(entrypoint) ??
-      resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??
+      resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
       entrypoint
     );
   }
@@ -287,7 +289,8 @@ export async function summarizeGatewayServiceLayout(
     return undefined;
   }
   const sourcePath = command.sourcePath?.trim() || undefined;
-  const entrypoint = resolveServiceEntrypoint(command);
+  const entrypoint = resolveServiceEntrypoint(command, checkDeadline);
+  checkDeadline?.();
   const [sourcePathReal, entrypointReal] = await Promise.all([
     tryRealpath(sourcePath),
     tryRealpath(entrypoint),

@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +33,21 @@ it.runIf(process.platform === "linux")(
 );
 
 describe("summarizeGatewayServiceLayout", () => {
+  it("stops before reading forwarding markers when launcher resolution spends the budget", async () => {
+    const root = dirs.make("service-forwarding-");
+    const resolved = vi.spyOn(fsSync, "realpathSync");
+    const exists = vi.spyOn(fsSync, "existsSync");
+    const command = { programArguments: ["node", path.join(root, "openclaw.mjs"), "gateway"] };
+    await expect(
+      summarizeGatewayServiceLayout(command, () => {
+        if (resolved.mock.calls.some(([file]) => file === root)) {
+          throw new Error("expired");
+        }
+      }),
+    ).rejects.toThrow("expired");
+    expect(exists).not.toHaveBeenCalledWith(path.join(root, "release-launcher-forward.mjs"));
+  });
+
   it("identifies the standalone executable as the entrypoint even when it is named bun", async () => {
     const root = dirs.make("standalone-service-layout-");
     const executable = path.join(root, "bun");

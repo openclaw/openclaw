@@ -96,7 +96,10 @@ export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): stri
     : null;
 }
 
-export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string): string | null {
+export function resolveGitReleaseEntrypointForForwardingTree(
+  entrypoint: string,
+  checkDeadline?: () => void,
+): string | null {
   const resolved = path.resolve(entrypoint);
   const tree =
     path.basename(resolved) === "openclaw.mjs"
@@ -113,6 +116,7 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
   } catch {
     return null;
   }
+  checkDeadline?.();
   if (!fs.existsSync(path.join(root, "release-launcher-forward.mjs"))) {
     return null;
   }
@@ -120,19 +124,23 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
     path.join(root, ".openclaw-launcher"),
     path.join(root, ".git", "openclaw-launcher"),
   ]) {
+    checkDeadline?.();
     let launcher: string;
     try {
       launcher = fs.readFileSync(marker, "utf8").trim();
     } catch {
       continue;
     }
+    checkDeadline?.();
     if (!launcher || !fs.existsSync(launcher)) {
       continue;
     }
     if (root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
       return null;
     }
+    checkDeadline?.();
     const release = resolveGitReleaseEntrypointForLauncher(launcher);
+    checkDeadline?.();
     return release && fs.existsSync(release) ? release : null;
   }
   return null;
