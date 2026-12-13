@@ -18,12 +18,6 @@ export function stripDispatcher(init: RequestInit | undefined): RequestInit | un
   return rest;
 }
 
-/**
- * Streams JSON one chunk past `capBytes`, then holds the response open without
- * ending it. Resolves once the client closes the unfinished response, so a test
- * awaiting it observes the reader's cancellation; eager runtime buffering (Bun
- * fetch) cannot race a finite body to EOF first.
- */
 export function writeOversizedJson(
   res: ServerResponse,
   capBytes: number,

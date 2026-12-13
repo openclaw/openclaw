@@ -1,4 +1,3 @@
-// WhatsApp monitor inbox behavior split by ownership.
 import fsSync from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";

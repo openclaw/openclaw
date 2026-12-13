@@ -68,7 +68,6 @@ it("prewarms the release graph, respecting the disabled cache policy", async () 
   delete env.NODE_DISABLE_COMPILE_CACHE;
   await run(process.execPath, [launcher], { env: { ...env, NODE_DISABLE_COMPILE_CACHE: "1" } });
   await expect(fs.stat(path.join(root, "loaded"))).rejects.toMatchObject({ code: "ENOENT" });
-  // Start without an inherited native cache so the release owner chooses its namespace.
   await run(process.execPath, [launcher], {
     env: { ...env, NODE_COMPILE_CACHE: undefined, TMPDIR: root, TMP: root, TEMP: root },
   });
