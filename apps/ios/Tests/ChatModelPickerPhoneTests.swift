@@ -88,6 +88,24 @@ struct ChatModelPickerPhoneTests {
         }
     }
 
+    @Test func `effort preview follows reordered levels until removed`() {
+        let low = OpenClawChatThinkingLevelOption(id: "low", label: "Low")
+        let medium = OpenClawChatThinkingLevelOption(id: "medium", label: "Medium")
+        let high = OpenClawChatThinkingLevelOption(id: "high", label: "High")
+        var preview = ChatEffortPreview(levelID: high.id)
+        #expect(preview.index(in: [low, medium, high]) == 2)
+
+        let reordered = [low, high, medium]
+        preview.reconcile(with: reordered)
+        #expect(preview.index(in: reordered) == 1)
+        preview.reconcile(with: [low, high])
+        #expect(preview.index(in: [low, high]) == 1)
+
+        #expect(preview.index(in: [low, medium]) == nil)
+        preview.reconcile(with: [low, medium])
+        #expect(preview.index(in: reordered) == nil)
+    }
+
     @Test func `effort levels read as the Control UI writes them`() {
         let labels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "adaptive", "turbo"]
             .map { OpenClawChatThinkingLevelOption(id: $0, label: $0).displayLabel }

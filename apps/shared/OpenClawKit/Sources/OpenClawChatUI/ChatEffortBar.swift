@@ -7,14 +7,13 @@ struct ChatEffortBar: View {
     let viewModel: OpenClawChatViewModel
     /// In the model sheet's Effort page the bar sits in a list row, which draws its own card.
     var isSheetPage = false
-    @State private var previewLevelID: String?
+    @State private var preview = ChatEffortPreview()
 
     var body: some View {
         let options = self.viewModel.showsThinkingPicker ? self.viewModel.thinkingLevelOptions : []
         let current = OpenClawChatViewModel.normalizedThinkingLevel(self.viewModel.thinkingLevel)
         let selectedIndex = options.firstIndex { OpenClawChatViewModel.normalizedThinkingLevel($0.id) == current }
-        let previewIndex = self.previewLevelID.flatMap { id in options.firstIndex { $0.id == id } }
-        let shownIndex = previewIndex ?? selectedIndex
+        let shownIndex = self.preview.index(in: options) ?? selectedIndex
         let level = shownIndex.map { options[$0].displayLabel }
             ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.viewModel.thinkingLevel)
         let lockReason = self.viewModel.composerPhoneEffortLockReason
@@ -41,9 +40,9 @@ struct ChatEffortBar: View {
                         count: options.count,
                         index: shownIndex,
                         valueLabel: level,
-                        onPreview: { self.previewLevelID = options[$0].id },
+                        onPreview: { self.preview.levelID = options[$0].id },
                         onCommit: { index in
-                            self.previewLevelID = nil
+                            self.preview.levelID = nil
                             guard index != selectedIndex || self.viewModel.thinkingOverrideIsInherited else { return }
                             self.viewModel.selectThinkingLevel(options[index].id)
                         })
@@ -83,7 +82,7 @@ struct ChatEffortBar: View {
         .padding(.bottom, showsInlineSpeed && lockReason == nil ? 8 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ChatEffortBarSurface(isSheetPage: self.isSheetPage))
-        .onChange(of: options) { _, _ in self.previewLevelID = nil }
+        .onChange(of: options) { _, levels in self.preview.reconcile(with: levels) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-effort-bar")
     }
@@ -94,6 +93,19 @@ struct ChatEffortBar: View {
         case "ultrafast": String(localized: "Ultrafast")
         default: String(localized: "Standard")
         }
+    }
+}
+
+struct ChatEffortPreview {
+    var levelID: String?
+
+    func index(in levels: [OpenClawChatThinkingLevelOption]) -> Int? {
+        guard let levelID else { return nil }
+        return levels.firstIndex { $0.id == levelID }
+    }
+
+    mutating func reconcile(with levels: [OpenClawChatThinkingLevelOption]) {
+        if self.index(in: levels) == nil { self.levelID = nil }
     }
 }
 
