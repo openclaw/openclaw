@@ -80,6 +80,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
   let lostAttempts = 0;
   const lostText = "Lose this acknowledgment.";
   let verified = true;
+  let unavailable = false;
   const writes: Array<{ to: string; text: string }> = [];
   const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
     nextcloudTalkPlugin: ChannelPlugin;
@@ -94,8 +95,12 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     }),
     messaging: {
       ...nextcloudTalkPlugin.messaging,
-      verifyRoomHandoffGroup: async ({ target: address }: { target: string }) =>
-        address === origin || (address === target && verified),
+      verifyRoomHandoffGroup: async ({ target: address }: { target: string }) => {
+        if (unavailable) {
+          throw new Error("Room lookup unavailable");
+        }
+        return address === origin || (address === target && verified);
+      },
     },
     outbound: {
       deliveryMode: "direct" as const,
@@ -287,6 +292,14 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       status: "sent",
       platformMessageId: "ordinary",
     });
+    unavailable = true;
+    expect(await invoke(question, "unavailable")).toMatchObject({
+      post: "not_attempted",
+      turn: "not_started",
+      reason: "room_lookup_unavailable",
+      nextStep: expect.stringContaining("Retry later with the same request ID"),
+    });
+    unavailable = false;
     verified = false;
     expect(await invoke(question, "unverified")).toMatchObject({
       post: "not_attempted",

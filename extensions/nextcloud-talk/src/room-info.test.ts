@@ -238,3 +238,17 @@ it("requires a fresh response for the exact group, independent of the ingress fa
   ).toBeUndefined();
   expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(10);
 });
+
+it.each([429, 503])(
+  "distinguishes transient HTTP %i from a negative group lookup",
+  async (status) => {
+    mockResponse(new Response(null, { status }));
+    await expect(
+      resolveNextcloudTalkRoomKind({
+        account: lookupAccount("busy"),
+        roomToken: "group",
+        verifyGroup: true,
+      }),
+    ).rejects.toThrow(String(status));
+  },
+);

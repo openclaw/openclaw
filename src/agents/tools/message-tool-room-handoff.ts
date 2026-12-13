@@ -62,6 +62,12 @@ export async function executeRoomHandoff(params: {
     ...receipt,
     reason,
     ...(reason === "post_unconfirmed" ? { nextStep: uncertainPostNextStep } : {}),
+    ...(reason === "room_lookup_unavailable"
+      ? {
+          nextStep:
+            "Room lookup is temporarily unavailable. Retry later with the same request ID, target and text.",
+        }
+      : {}),
     ...(reason === "room_group_unverified"
       ? {
           nextStep:
@@ -307,11 +313,12 @@ export async function executeRoomHandoff(params: {
         ) {
           throw new Error("Room no longer has one exact owner.");
         }
-        phase = "room_group_unverified";
+        phase = "room_lookup_unavailable";
         if (
           !(await verifyGroup({ cfg: config, accountId, target: origin })) ||
           !(await verifyGroup({ cfg: config, accountId, target }))
         ) {
+          phase = "room_group_unverified";
           throw new Error("Room handoff requires two verified group conversations.");
         }
         phase = "post_permission_denied";
