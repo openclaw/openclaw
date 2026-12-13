@@ -337,10 +337,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       // Run rollover replaces state; inFlight keeps its note retirement monotonic.
       state.lastDigestNoteSequence = Math.max(state.lastDigestNoteSequence, lastSelectedSequence);
     };
-    const digestIsStale = () =>
-      !modelStateIsCurrent(state) || (!final && state.terminalHealth !== undefined);
     const acceptDigestPublication = (session: ReturnType<typeof readSession>) => {
-      if (digestIsStale()) {
+      if (!modelStateIsCurrent(state) || (!final && state.terminalHealth !== undefined)) {
         retireSelectedNotes();
         if (final && lifecycle.isTracked(state)) {
           retireTerminalState(state);
