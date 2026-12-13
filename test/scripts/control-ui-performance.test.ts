@@ -319,13 +319,14 @@ describe("Control UI performance budgets", () => {
       expect(revised.brotliBytes).toBe(original.brotliBytes);
       expect(revised.servedGzipBytes).not.toBe(original.servedGzipBytes);
     }
-    for (const text of [
-      digest,
-      `plugins/manual/${digest}/data.json`,
-      `plugins/example/${digest}/index.mjs`,
+    for (const extra of [
+      `const text="${digest}";`,
+      `const text="plugins/manual/${digest}/data.json";`,
+      `const text="plugins/example/${digest}/index.mjs";`,
+      `const doc={pluginId:"manual",entry:"x",help:"plugins/manual/${digest}/help.js",styles:[],settingsViews:[]};`,
     ]) {
-      const ordinary = (value: string) => plugin("", digest, `const text="${value}";`).gzipBytes;
-      expect(ordinary(text)).toBeGreaterThan(ordinary(text.replace(digest, "0".repeat(64))));
+      const ordinary = (value: string) => plugin("", digest, value).gzipBytes;
+      expect(ordinary(extra)).toBeGreaterThan(ordinary(extra.replace(digest, "0".repeat(64))));
     }
     const identity = buildFixture("87654321", "", false);
     expect(identity.startup.js.gzipBytes).toBe(base.startup.js.gzipBytes);

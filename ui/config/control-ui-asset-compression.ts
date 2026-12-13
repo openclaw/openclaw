@@ -19,7 +19,7 @@ export function shouldPrecompressControlUiAsset(file: string, bytes: number, boo
 }
 
 const pluginDistribution =
-  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)([^{}]*?,styles:\[[^\]]*\])(?=,(?:imports|settingsViews):)/gu;
+  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)([^{}:]+,styles:\[[^{}:\]]*\])(?=,(?:imports|settingsViews):)/gu;
 const pluginAsset =
   /(["'`](?:\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
 const normalizedRevision = "0".repeat(64);
