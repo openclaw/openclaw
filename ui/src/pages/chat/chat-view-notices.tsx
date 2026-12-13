@@ -30,10 +30,11 @@ const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx")
 const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
   export: "ChatProviderReviewNotice",
 });
-const ChatTopbarNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
+const loadChatNotices = () => import("./chat-view-notices-content.tsx");
+const ChatTopbarNoticesContent = lazy(loadChatNotices, {
   export: "ChatTopbarNoticesContent",
 });
-const ChatComposerNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
+const ChatComposerNoticesContent = lazy(loadChatNotices, {
   export: "ChatComposerNoticesContent",
 });
 

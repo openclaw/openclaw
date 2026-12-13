@@ -493,7 +493,11 @@ openclaw-pending-session-create {
 .sidebar-region
   > .sidebar-region__header:has(.chat-pane__connection)
   ~ :where(.sidebar-region__primary)
-  :is(.chat-gutter-stack, .chat-topbar-notices),
+  .chat-gutter-stack,
+.sidebar-region
+  > .sidebar-region__header:has(.chat-pane__connection)
+  ~ :where(.sidebar-region__primary)
+  .chat-topbar-notices,
 .sidebar-region__header:has(.chat-pane__connection) > .chat-topbar-notices:has(.callout--action) {
   padding-top: 38px;
 }
