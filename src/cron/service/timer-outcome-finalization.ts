@@ -220,15 +220,20 @@ export async function finalizeCompletedCronRunOutcomes(
     );
     for (const plan of committed.eventPlans) {
       const outcome = outcomes[plan.outcomeIndex]!;
-      const fromMs = outcome.job.state.nextRunAtMs;
       const toMs = plan.job.state.nextRunAtMs;
-      if (
+      const previous = outcome.job.state.nextRunAtMs;
+      const provisional = outcome.activeJobMarker?.deferredNoticeCutoffMs;
+      if (toMs === undefined) {
+        continue;
+      }
+      const fromMs =
         outcome.request?.preserveCadence &&
         outcome.status === "ok" &&
-        fromMs !== undefined &&
-        toMs !== undefined &&
-        toMs < fromMs
-      ) {
+        previous !== undefined &&
+        toMs < previous
+          ? previous
+          : provisional;
+      if (fromMs !== undefined && fromMs !== toMs) {
         try {
           await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, fromMs, toMs);
         } catch (error) {

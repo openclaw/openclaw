@@ -6,7 +6,7 @@ import {
   firstCronActiveTimeInRange,
   isCronWithinActiveHours,
 } from "../active-hours.js";
-import { isCronJobActive } from "../active-jobs.js";
+import { isCronJobActive, noteActiveCronJobDeferredNotice } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronServiceContract } from "../service-contract.js";
@@ -47,7 +47,7 @@ export function resolveDeferredReceiver(
   job: CronJob,
   nowMs: number,
   userTimezone?: string,
-): { runAtMs: number; notBeforeRunAtMs: number } | undefined {
+): { runAtMs: number; notBeforeRunAtMs: number; awaitingNextCheck?: true } | undefined {
   const next = job.state.nextRunAtMs;
   if (
     !isJobEnabled(job) ||
@@ -106,15 +106,21 @@ export function resolveDeferredReceiver(
         : 0,
       userTimezone,
     );
-  return canReach(Math.max(nowMs, runAt)) ||
-    (!preservesOccurrence &&
-      job.state.runningScheduleChangeId === undefined &&
-      runningAtMs !== undefined &&
-      ((schedule.kind === "every" && !preserveEveryAnchor && canReach(runningAtMs)) ||
-        (isRecurringTimeSchedule(schedule) &&
-          job.pacing !== undefined &&
-          activeHours.start !== activeHours.end)))
-    ? occurrence
+  if (canReach(Math.max(nowMs, runAt))) {
+    return occurrence;
+  }
+  if (
+    preservesOccurrence ||
+    job.state.runningScheduleChangeId !== undefined ||
+    runningAtMs === undefined
+  ) {
+    return undefined;
+  }
+  if (schedule.kind === "every" && !preserveEveryAnchor && canReach(runningAtMs)) {
+    return occurrence;
+  }
+  return isRecurringTimeSchedule(schedule) && job.pacing && activeHours.start !== activeHours.end
+    ? { ...occurrence, awaitingNextCheck: true }
     : undefined;
 }
 
@@ -248,6 +254,7 @@ export async function wake(
   type Receiver = { job: CronJob; runAtMs: number; notBeforeRunAtMs: number };
   const earlierThan = (a: Receiver, b: Receiver | undefined) =>
     !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
+  let awaitingNextCheck = false;
   let receiver: Receiver | undefined;
   let inWindow: Receiver | undefined;
   const waiting = new Map<string, Receiver>();
@@ -273,6 +280,10 @@ export async function wake(
         : undefined,
     });
     if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
+      continue;
+    }
+    if (opts.hookAction === "wake" && occurrence.awaitingNextCheck) {
+      awaitingNextCheck = true;
       continue;
     }
     const { runAtMs } = occurrence;
@@ -342,7 +353,9 @@ export async function wake(
     return {
       ok: false,
       reason:
-        "No enabled ordinary scheduled session job can receive this wake. Choose mode now or create an automation with a scheduled session turn.",
+        awaitingNextCheck && !receiver
+          ? "The reminder hasn't scheduled its next check yet. Try again when it finishes."
+          : "No enabled ordinary scheduled session job can receive this wake. Choose mode now or create an automation with a scheduled session turn.",
     } as const;
   }
   const { job, notBeforeRunAtMs } = receiver;
@@ -360,6 +373,7 @@ export async function wake(
       !currentJob ||
       isRunningOnceReceiver(currentJob) ||
       currentReceiver === undefined ||
+      (opts.hookAction === "wake" && currentReceiver.awaitingNextCheck) ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
@@ -388,6 +402,9 @@ export async function wake(
     }
   };
   assertCurrent();
+  if (job.state.runningAtMs !== undefined && notBeforeRunAtMs === job.state.runningAtMs + 1) {
+    noteActiveCronJobDeferredNotice(job.id, notBeforeRunAtMs);
+  }
   const pending = state.deps.deferSessionEvent(
     text,
     job,

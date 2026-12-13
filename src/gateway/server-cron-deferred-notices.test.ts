@@ -177,6 +177,103 @@ it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) =
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
 });
 
+it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
+  "keeps a deferred webhook with its next scheduled occurrence: %s",
+  async (scenario) => {
+    const adapter = gateway();
+    const paced = scenario === "no follow-up" || scenario === "paced follow-up";
+    const first = Date.parse("2030-01-02T08:00:00Z");
+    const slot = first + (paced ? 25 : 1) * 3_600_000;
+    let now = first - 1;
+    const target = await captureSessionEventTargetForHost("main", SESSION);
+    const send = () =>
+      cron.deferHookWake({
+        agentId: "main",
+        hookAction: "wake",
+        expectedTarget: target,
+        commitGuard: () => {},
+        text: "Bring the umbrella",
+      });
+    const deliveries: string[][] = [];
+    let admission: Awaited<ReturnType<typeof send>> | undefined;
+    const cron: CronService = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        ...adapter,
+        resolveSessionEventTarget: adapter.resolveCronTarget,
+        nowMs: () => now,
+        runSessionEvent: async ({ sessionPreparation }) => {
+          const notices = sessionPreparation!.notices;
+          deliveries.push(notices.events.map((event) => event.text));
+          notices.start();
+          if (now === slot) {
+            now += 60_000;
+            admission = await send();
+          }
+          return {
+            status: "ok",
+            executionStarted: true,
+            ...(paced && now === first && { nextCheck: { delayMs: slot - first } }),
+            ...(scenario === "paced follow-up" &&
+              now === slot + 60_000 && {
+                nextCheck: { delayMs: 240_000 },
+              }),
+          };
+        },
+      }),
+    );
+    try {
+      const job = await cron.add(
+        cronTestInput({
+          ...receiver,
+          schedule: {
+            kind: "cron",
+            expr: paced ? "0 8 * * *" : "0 * * * *",
+            tz: "UTC",
+            staggerMs: 0,
+          },
+          ...(paced && { pacing: { min: "1m", max: "26h" } }),
+        }),
+      );
+      if (paced) {
+        now = first;
+        await cron.run(job.id, "due");
+        expect(cron.getJob(job.id)?.state.pacedNextRunAtMs).toBe(slot);
+        await cron.update(job.id, {
+          activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+        });
+      }
+      now = slot;
+      expect(await cron.run(job.id, "due")).toMatchObject({ ran: true });
+      if (paced) {
+        expect(admission).toMatchObject({ ok: false, reason: expect.stringMatching(/try again/i) });
+        if (scenario === "no follow-up") {
+          expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(slot + 23 * 3_600_000);
+          expect(await send()).toMatchObject({ ok: false });
+          return;
+        }
+        expect(await send()).toEqual({ ok: true, eventOutcome: "queued" });
+      } else {
+        expect(admission).toEqual({ ok: true, eventOutcome: "queued" });
+      }
+      now += 60_000;
+      if (scenario === "force") {
+        await cron.run(job.id, "force");
+        expect(deliveries.at(-1)).toEqual([]);
+      } else {
+        expect(await send()).toEqual({ ok: true, eventOutcome: "coalesced" });
+      }
+      now = slot + (paced ? 300_000 : 3_600_000);
+      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(now);
+      await cron.run(job.id, "due");
+      expect(deliveries.at(-1)).toEqual(["Bring the umbrella"]);
+    } finally {
+      cron.stop();
+      await cron.waitForIdle();
+    }
+  },
+);
+
 it("delivers a notice queued during an hourly run to its rescheduled one-shot", async () => {
   const adapter = gateway();
   const slot = Date.parse("2030-01-02T12:00:00Z");
