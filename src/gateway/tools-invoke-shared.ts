@@ -1,6 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-// Gateway tool invocation engine.
-// Shared implementation behind HTTP and RPC tool invocation adapters.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -16,12 +14,14 @@ import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 import {
   AUTOMATIONS_TOOL_NAME,
   isAutomationsToolName,
 } from "../agents/tools/automations-tool-name.js";
 import { ToolInputError, type AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
@@ -45,11 +45,11 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
-import { ADMIN_SCOPE } from "./method-scopes.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
   resolveOperatorRolePolicy,
+  resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
@@ -85,7 +85,6 @@ import {
 
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
-/** Protocol input shape accepted by gateway tool invocation surfaces. */
 export type ToolsInvokeInput = {
   tool?: unknown;
   name?: unknown;
@@ -208,9 +207,7 @@ type InvokeGatewayToolParams = {
   agentTo?: string;
   agentThreadId?: string;
   authenticatedUserProfile?: GatewayClient["authenticatedUserProfile"];
-  /** Host-minted authority from the calling connection; never derived from wire params. */
   operatorRoleActor?: NonNullable<GatewayClient["internal"]>["operatorRoleActor"];
-  /** Original authenticated HTTP principal or the enclosing RPC scope's principal. */
   openclawIdPrincipal?: NonNullable<GatewayClient["internal"]>["openclawIdPrincipal"];
   operatorScopes?: readonly string[];
   approvalReviewerDeviceId?: string;
@@ -253,9 +250,6 @@ async function invokeGatewayToolWithSignal(
     params.conversationReadOrigin,
   );
   const requestedToolName = normalizeOptionalString(params.input.name ?? params.input.tool) ?? "";
-  // "cron" is a permanently accepted inbound alias for the scheduler tool
-  // (owner decision, RFC 0026; same contract as bash -> exec). Canonicalize
-  // before core-id checks and exact-name dispatch below.
   const toolName = isAutomationsToolName(requestedToolName)
     ? AUTOMATIONS_TOOL_NAME
     : requestedToolName;
@@ -283,7 +277,6 @@ async function invokeGatewayToolWithSignal(
   }
 
   const knownCoreTool = isKnownCoreToolId(toolName);
-  const gatewayRequestedTools = knownCoreTool ? [] : [toolName];
 
   const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
@@ -291,14 +284,11 @@ async function invokeGatewayToolWithSignal(
     argsRaw && typeof argsRaw === "object" && !Array.isArray(argsRaw)
       ? (argsRaw as Record<string, unknown>)
       : {};
-  // HTTP wraps operators in synthetic clients too. Only an RPC's host-owned
-  // runtime identity exempts it; requested conversation origin is wire data.
   const sourceClient = getPluginRuntimeGatewayRequestScope()?.client;
   const internalRpc =
     params.toolCallIdPrefix === "rpc" &&
     (sourceClient?.internal?.syntheticClient === true ||
       sourceClient?.internal?.agentRuntimeIdentity !== undefined);
-  // Plugins opt in at their byte writer, including names the wire classifier cannot know.
   const assertInputCommitAllowed = () => {
     params.signal.throwIfAborted();
     if (!internalRpc) {
@@ -314,15 +304,17 @@ async function invokeGatewayToolWithSignal(
     return failure(400, "invalid_request", sessionTarget.error.message);
   }
   const { agentId: selectedAgentId, sessionKey } = sessionTarget;
-  const authenticatedUserProfile = isNamedOperatorRoleEnforcementEnabled(params.cfg)
-    ? params.authenticatedUserProfile
-    : undefined;
-  // HTTP and RPC auth boundaries supply authority independently of profile attribution.
+  const profile = params.authenticatedUserProfile;
+  const authenticatedUserProfile =
+    isNamedOperatorRoleEnforcementEnabled(params.cfg) ||
+    (profile && resolveOperatorRolePolicyForProfile(profile.profileId, params.cfg))
+      ? profile
+      : undefined;
   const client = createSyntheticPluginRuntimeClient({
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     operatorRoleActor: params.operatorRoleActor,
     openclawIdPrincipal: params.openclawIdPrincipal ?? sourceClient?.internal?.openclawIdPrincipal,
-    scopes: params.senderIsOwner ? [ADMIN_SCOPE] : [...(params.operatorScopes ?? [])],
+    scopes: [...(params.operatorScopes ?? [])],
   });
   const sessionEntry = params.preparedSession
     ? params.preparedSession.entry
@@ -337,7 +329,7 @@ async function invokeGatewayToolWithSignal(
   const profiles =
     isGatewayAdmin(client) &&
     !isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
-    resolveOperatorRolePolicy(client, params.cfg)?.sandbox !== "required"
+    resolveOperatorRolePolicy(client, params.cfg) === undefined
       ? undefined
       : await prepareSessionSharingProfiles(client);
   const prepareAuthorization = async (
@@ -352,7 +344,7 @@ async function invokeGatewayToolWithSignal(
       sessionChecks.push(() => {
         if (
           isNamedOperatorRoleEnforcementEnabled(getRuntimeConfig()) ||
-          resolveOperatorRolePolicy(client, getRuntimeConfig())?.sandbox === "required"
+          resolveOperatorRolePolicy(client, getRuntimeConfig()) !== undefined
         ) {
           throw sessionMutationForbiddenError("Session role policy changed; retry the request");
         }
@@ -398,7 +390,6 @@ async function invokeGatewayToolWithSignal(
     sessionKey,
     selectedAgentId,
     (cfg, prepared) =>
-      // Standalone calls cannot create the sandbox provenance a normal session run records.
       authorizeSessionAgentRun(
         {
           cfg,
@@ -493,6 +484,8 @@ async function invokeGatewayToolWithSignal(
     sessionEntry,
     sessionWorkspace,
   );
+  const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
+  const authProfileId = sessionEntry?.authProfileOverride;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -504,10 +497,7 @@ async function invokeGatewayToolWithSignal(
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,
         agentId: selectedAgentId,
-        webSearchModelSelection: {
-          ...resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId),
-          authProfileId: sessionEntry?.authProfileOverride,
-        },
+        webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         messageProvider: params.messageChannel,
         accountId: params.accountId,
         agentTo: params.agentTo,
@@ -522,7 +512,6 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent,
         assertInputCommitAllowed,
         disablePluginTools,
-        gatewayRequestedTools,
         ...overrides,
       }),
     mcp: {
@@ -569,11 +558,18 @@ async function invokeGatewayToolWithSignal(
         ? { ...args, action }
         : args;
     assertInvocationCurrent();
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      return failure(
+        403,
+        "tool_call_blocked",
+        readToolExecutionRefusal(result)?.reason ?? formatErrorMessage(result),
+      );
+    }
     const hookResult = await runBeforeToolCallHook({
       toolName,
       params: toolArgs,
       toolCallId,
-      // Operator calls share a session key but are outside its agent run.
       ctx: {
         agentId,
         config: params.cfg,
@@ -589,7 +585,6 @@ async function invokeGatewayToolWithSignal(
         requiresApproval: hookResult.deniedReason === "plugin-approval",
       });
     }
-    // Keep byte custody even when hooks or hydration replace buffers with stored paths.
     hasClientUploads ||= !internalRpc && isToolUploadRequest(toolName, hookResult.params);
     const result = await withOperatorToolGatewayAuthority(
       {
@@ -603,13 +598,26 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent();
         assertCapturedInputCommitAllowed();
         createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
-        // MCP requests recheck caller authority at server I/O, after reconnection or catalog waits.
-        return await runWithSessionMcpToolCallAuthority(
-          getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
-          () => tool.execute?.(toolCallId, hookResult.params, params.signal),
+        const scope = getPluginRuntimeGatewayRequestScope();
+        const context = scope?.context;
+        return await withGatewayToolCallerIdentity(
+          {
+            agentId: agentId ?? selectedAgentId,
+            sessionKey,
+            gatewayContextResolver: scope?.resolveGatewayContext ?? (context && (() => context)),
+          },
+          () =>
+            runWithSessionMcpToolCallAuthority(
+              getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
+              () => tool.execute?.(toolCallId, hookResult.params, params.signal),
+            ),
         );
       },
     );
+    const refusal = readToolExecutionRefusal(result);
+    if (refusal) {
+      return failure(403, "tool_call_blocked", refusal.reason);
+    }
     const executedAction = asOptionalRecord(hookResult.params)?.action;
     const delivery =
       toolName === "message" &&
@@ -621,7 +629,6 @@ async function invokeGatewayToolWithSignal(
             asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,
           )
         : undefined;
-    // The send may create its session row. Returning its receipt still requires live caller authority.
     if (delivery?.status === "settled" || delivery?.partialDelivery === true) {
       assertCallerCurrent();
     } else {
@@ -650,7 +657,6 @@ async function invokeGatewayToolWithSignal(
   }
 }
 
-/** Resolves, authorizes, and invokes one gateway-visible core/plugin/MCP/channel tool. */
 export async function invokeGatewayTool(
   params: InvokeGatewayToolParams,
 ): Promise<ToolsInvokeOutcome> {

@@ -532,8 +532,6 @@ export async function installPluginFromManagedNpmRoot(
             expectedReplacementPluginId: params.expectedReplacementPluginId,
           }))
       ) {
-        // Only managed npm updates may replace an expected id, after the downloaded
-        // official manifest corroborates the catalog-declared migration.
         installedExpectedPluginId = params.expectedReplacementPluginId;
       }
     }
@@ -561,7 +559,6 @@ export async function installPluginFromManagedNpmRoot(
     }
     const expectedVersion = params.npmResolution.version;
     if (expectedVersion && result.version !== expectedVersion) {
-      // npm normalizes registry versions without rewriting the packed manifest.
       const installedVersion = result.version ? cleanSemver(result.version, { loose: true }) : null;
       if (!installedVersion || installedVersion !== cleanSemver(expectedVersion, { loose: true })) {
         return {
@@ -625,7 +622,6 @@ export async function installPluginFromManagedNpmRoot(
             }
             return staged.result;
           } catch (error) {
-            // The directory owner cleans its stage before the original consent/policy error escapes.
             staged.failure = { cause: error };
             return { ok: false, error: String(error) };
           }

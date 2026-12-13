@@ -118,8 +118,6 @@ async function runMattermostReaction(
         throw new Error("Mattermost reactions failed: could not resolve bot user id.");
       }
       const channel = await fetchMattermostChannel(client, postChannelId);
-      // Keep both slots: Mattermost permits self-DMs, so a Set would collapse the
-      // duplicate IDs and could authorize a different peer's conversation.
       const participants =
         channel.name
           ?.split("__")
@@ -157,7 +155,6 @@ async function runMattermostReaction(
       });
     } else {
       const emoji = encodeURIComponent(params.emojiName);
-      // Mattermost answers with 200 {"status":"OK"}, not 204.
       await client.request<void>(`/users/${userId}/posts/${params.postId}/reactions/${emoji}`, {
         method: "DELETE",
         discardResponse: true,

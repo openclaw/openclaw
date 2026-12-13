@@ -1,4 +1,3 @@
-// Owns delegated system-agent authorization and exact-proposal completion.
 import { randomUUID } from "node:crypto";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -16,6 +15,7 @@ import {
 } from "../../infra/system-agent-approvals.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
 import {
   DelegatedChangeApprovalRequiredError,
   describeDelegatedChangePolicyApproval,
@@ -31,6 +31,7 @@ import type { AgentRuntimeDelegatedAuthority } from "../agent-runtime-identity-t
 import { ApprovalObserverClosedError } from "../exec-approval-lifecycle.js";
 import { sameWorkerSessionTurnClaim } from "../worker-environments/placement-record.js";
 import {
+  bindApprovalRequesterMetadata,
   broadcastApprovalResolvedEvent,
   buildRequestedApprovalEvent,
   handlePendingApprovalRequest,
@@ -66,9 +67,13 @@ async function retireSystemAgentProposal(
   try {
     const pending = session.pendingApproval;
     if (pending?.proposalHash === proposalHash) {
-      // Retire the exact local owner before closing its record; storage failure cannot retain it.
       session.pendingApproval = undefined;
-      await manager?.forceDenyIfRuntimeAuthorityClosed(pending.id);
+      await manager?.forceDenyDetailed(
+        pending.id,
+        "run-aborted",
+        { kind: "system", id: null },
+        "cancelled",
+      );
     }
   } finally {
     await session.engine.resolveOperatorApproval(null, proposalHash, undefined, "cancelled");
@@ -84,10 +89,8 @@ async function reconcileSystemAgentApproval(
   if (!pending) {
     return undefined;
   }
-  const closed = await manager?.forceDenyIfRuntimeAuthorityClosed(pending.id);
   const snapshot = await manager?.getSnapshot(pending.id);
   if (
-    !closed &&
     snapshot &&
     (snapshot.resolvedAtMs === undefined || snapshot.decision === "allow-once") &&
     snapshot.agentRuntimeDelegatedAuthority &&
@@ -96,9 +99,7 @@ async function reconcileSystemAgentApproval(
   ) {
     return pending;
   }
-  // A new run cannot inherit even a still-live run's proposal. Retire it before input;
-  // skip a second store transition when the registry already closed the record above.
-  await retireSystemAgentProposal(session, closed ? undefined : manager, pending.proposalHash);
+  await retireSystemAgentProposal(session, manager, pending.proposalHash);
   return undefined;
 }
 
@@ -144,10 +145,13 @@ export async function prepareDelegatedSystemAgentApproval(params: {
     ? { kind: "worker", ...approvalAuthority, turnClaim: callerIdentity.workerTurnClaim }
     : { kind: "local", ...approvalAuthority };
   const isAuthorityActive = () => {
+    try {
+      callerIdentity?.receiptAuthority?.();
+    } catch {
+      return false;
+    }
     if (
       !validateAgentRunDelegatedAuthority(approvalAuthority) ||
-      callerIdentity?.approvalAuthorityCheck?.() === false ||
-      callerIdentity?.receiptAuthority?.() === false ||
       callerIdentity?.approvalSignals?.some((signal) => signal.aborted) ||
       (callerIdentity?.gatewayContextResolver && !callerIdentity.gatewayContextResolver())
     ) {
@@ -165,17 +169,17 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         }) === true)
     );
   };
-  const assertLiveApprovalAuthority = () => {
-    if (!isAuthorityActive() || params.sessions.get(params.sessionId) !== params.session) {
+  const assertApprovalCurrent = (cancelled = false) => {
+    if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
       throw new Error(
-        `${SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled} The system-agent approval authority is no longer active.`,
+        `${SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled} The system-agent approval ended. Start a new turn to request approval again.`,
       );
     }
   };
   const manager = params.context.systemAgentApprovalManager;
-  assertLiveApprovalAuthority();
+  assertApprovalCurrent(!isAuthorityActive());
   await reconcileSystemAgentApproval(params.session, manager, runtimeApprovalAuthority);
-  assertLiveApprovalAuthority();
+  assertApprovalCurrent();
 
   return async function resolveProposal(
     proposal: Parameters<DelegatedProposalResolver>[0],
@@ -185,8 +189,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       try {
         return await resolve();
       } catch (error) {
-        // Entry, registration, and apply failures all retire this exact proposal.
-        // Otherwise a later run can inherit it without the failed run's authority.
         if (params.sessions.get(params.sessionId) === params.session) {
           await retireSystemAgentProposal(params.session, manager, proposal.hash);
         }
@@ -194,7 +196,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       }
     };
     return await withProposalFailureCleanup(async (): ReturnType<DelegatedProposalResolver> => {
-      assertLiveApprovalAuthority();
+      assertApprovalCurrent(callerIdentity?.approvalSignals?.some((signal) => signal.aborted));
       if (params.session.pendingApproval) {
         const pending = await reconcileSystemAgentApproval(
           params.session,
@@ -209,21 +211,15 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       const applyDecision = async (
         decision: ExecApprovalDecision | null,
         terminalStatus?: "expired" | "cancelled",
-        automatic = false,
       ) => {
-        if (decision && decision !== "deny") {
-          assertLiveApprovalAuthority();
-        }
         return await withSystemAgentTemplateGateway(templateGateway, () =>
           params.session.engine.resolveOperatorApproval(
             decision,
             proposal.hash,
-            () => {
-              assertLiveApprovalAuthority();
-              if (automatic) {
-                callerIdentity!.assertAutoApproveChangesCurrent!();
-              }
-            },
+            () =>
+              assertApprovalCurrent(
+                callerIdentity?.approvalSignals?.some((signal) => signal.aborted),
+              ),
             terminalStatus,
           ),
         );
@@ -248,47 +244,65 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         if (reply.applied === true || !correction) {
           return undefined;
         }
-        const active =
-          isAuthorityActive() && params.sessions.get(params.sessionId) === params.session;
+        const active = params.sessions.get(params.sessionId) === params.session;
         if (corrective || !active) {
           await retireSystemAgentProposal(params.session, manager, correction.hash);
-          const notice = active
-            ? pluginCapabilityContinuation
-              ? "The plugin changed during capability review. No plugin change was committed; ask again here to review the current plugin."
-              : "OpenClaw repair stopped after one corrective attempt. Check the current settings before making a new request."
-            : "OpenClaw correction cancelled because its approval authority ended. Check the current settings before making a new request.";
+          const notice = pluginCapabilityContinuation
+            ? "The plugin changed during capability review. No plugin change was committed; ask again here to review the current plugin."
+            : "OpenClaw repair stopped after one corrective attempt. Check the current settings before making a new request.";
           params.session.engine.noteAssistantMessage(notice);
           return { kind: "completed", reply: { ...reply, text: `${reply.text}\n\n${notice}` } };
         }
         const resolution = await resolveProposal(correction, true);
         const retainWriteReport = (result: typeof reply) => ({
           ...result,
-          text: `${reply.text}\n\n${result.text}`,
+          text:
+            pluginCapabilityContinuation && callerIdentity?.sessionFullAccessConsent
+              ? result.text
+              : `${reply.text}\n\n${result.text}`,
         });
         return resolution.kind === "completed"
           ? { kind: "completed", reply: retainWriteReport(resolution.reply) }
           : { ...resolution, completion: resolution.completion.then(retainWriteReport) };
       };
-      // Only a fresh proposal belongs to this input. An existing operator request
-      // stays bound to its original decision, even if this caller has Full Access.
       let automatic = false;
-      let approvalReason = describeDelegatedChangePolicyApproval(
-        proposal.operation,
-        selectLiveRuntimeConfig(),
-      );
-      if (!approvalReason && callerIdentity?.assertAutoApproveChangesCurrent) {
+      let approvalReason: string | undefined;
+      if (callerIdentity?.assertAutoApproveChangesCurrent) {
         try {
-          callerIdentity.assertAutoApproveChangesCurrent();
+          await callerIdentity.assertAutoApproveChangesCurrent();
           automatic = callerIdentity.fullPermission !== false;
         } catch (error) {
           if (error instanceof DelegatedChangeApprovalRequiredError) {
             approvalReason = error.message;
           }
-          // A retired automatic grant may still request an exact human decision.
         }
       }
+      const policyReason = describeDelegatedChangePolicyApproval(
+        proposal.operation,
+        selectLiveRuntimeConfig(),
+        automatic && callerIdentity?.sessionFullAccessConsent === true,
+      );
+      if (policyReason) {
+        automatic = false;
+        approvalReason = policyReason;
+      }
       if (automatic) {
-        const reply = await applyDecision("allow-once", undefined, true);
+        await appendSystemAgentAuditEntry({
+          operation: "approval.automatic",
+          summary: "Automatically approved an OpenClaw change",
+          details: {
+            decision: "allow-once",
+            source: callerIdentity?.sessionFullAccessConsent ? "session-full" : "delegation",
+            proposalHash: proposal.hash,
+            agentId: params.delegation.agentId,
+            sessionKey: params.delegation.sessionKey,
+          },
+        }).catch((error: unknown) => {
+          params.context.logGateway?.warn?.(
+            `Automatic OpenClaw approval audit failed: ${String(error)}`,
+          );
+        });
+        const reply = await applyDecision("allow-once");
         if (!reply) {
           throw new Error("OpenClaw change is no longer pending. Retry the request.");
         }
@@ -322,6 +336,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         SYSTEM_AGENT_APPROVAL_TIMEOUT_MS,
         `system-agent:${randomUUID()}`,
       );
+      bindApprovalRequesterMetadata({ record, caller: callerIdentity });
       const completion =
         createDeferredCore<NonNullable<Awaited<ReturnType<typeof applyDecision>>>>();
       const pendingApproval = {
@@ -341,11 +356,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       };
       params.session.pendingApproval = pendingApproval;
       record.agentRuntimeDelegatedAuthority = runtimeApprovalAuthority;
-      // The request loses authority when replaced, even while its source run lives.
-      record.approvalAuthority = () =>
-        isAuthorityActive() &&
-        params.sessions.get(params.sessionId) === params.session &&
-        params.session.pendingApproval === pendingApproval;
       if (callerIdentity?.approvalSignals?.length) {
         record.approvalSignals = callerIdentity.approvalSignals;
       }
@@ -387,8 +397,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         requestEvent,
         twoPhase: true,
         approvalKind: "system-agent",
-        // Native cards own their channels; the forwarder answers every other
-        // requesting chat with a `/approve` fallback, so the user can decide in chat.
         deliverRequest: async () => {
           try {
             return (
@@ -427,12 +435,11 @@ export async function prepareDelegatedSystemAgentApproval(params: {
                   const terminalStatus =
                     record.status === "expired"
                       ? "expired"
-                      : !isAuthorityActive() || record.status === "cancelled"
+                      : record.status === "cancelled"
                         ? "cancelled"
                         : undefined;
                   params.session.pendingApproval = undefined;
                   try {
-                    // Retire failures before releasing this task; a later run may propose the same hash.
                     const appliedReply =
                       (await withProposalFailureCleanup(() =>
                         applyDecision(terminalStatus ? null : decision, terminalStatus),
@@ -442,7 +449,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
                       correction: await resolveCorrection(appliedReply),
                     };
                   } catch {
-                    // Inference loss clears engine history; persist the failure from its new cursor.
                     historyStart = params.session.engine.historyLength();
                     params.session.engine.noteAssistantMessage(failedReply.text);
                     return { reply: failedReply, correction: undefined };
@@ -462,8 +468,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
                 : (correction?.reply ?? reply),
             );
             if (decision) {
-              // A capability review continues this same installation. Settle the
-              // source card with its final result, not a false interim failure.
               const finalReply =
                 proposal.operation.kind === "plugin-install" && correction?.kind === "approval"
                   ? await correction.completion
@@ -483,7 +487,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         },
         afterDecisionErrorLabel: "OpenClaw approval apply failed",
       }).catch((error: unknown) => {
-        // Gateway closure retires observation; a genuine decision still owns completion.
         if (!(error instanceof ApprovalObserverClosedError)) {
           completion.resolve(failedReply);
         }

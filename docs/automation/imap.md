@@ -83,7 +83,7 @@ openclaw sandbox explain --agent mail_reader
 
 ## Sender authentication
 
-The plugin checks the parsed `From` address against `allowedSenders` before any message reaches a model. Entries can be complete email addresses or `@domain` entries. Display names and `Reply-To` do not grant access, messages with multiple `From` addresses are rejected, and an empty allowlist disables that account.
+The plugin checks the parsed `From` address against `allowedSenders` before any message reaches a model. Matching is case-insensitive for both complete email addresses (including the part before `@`) and `@domain` entries. Display names and `Reply-To` do not grant access, messages with multiple `From` addresses are rejected, and an empty allowlist disables that account.
 
 | Evidence                                                                 | Recorded strength | Accepted by default                                                |
 | ------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------ |
@@ -109,7 +109,9 @@ authenticator errors: at an `asserted` floor, a matching header can admit mail e
 when local DMARC verification returns `none` or `fail`. The receiving boundary MTA
 must strip or overwrite untrusted inbound `Authentication-Results` values that claim
 a configured authserv id. OpenClaw cannot establish header-hop provenance from the
-message alone.
+message alone. RFC-style comments around the authserv id, including nested or
+escaped comments, are treated as whitespace; their contents never supply an id or
+an authentication result. Malformed comments do not provide trusted evidence.
 
 ### Sender-bound tokens and freshness
 

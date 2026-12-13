@@ -1,4 +1,3 @@
-// Register fixture mocks before loading maintenance owners.
 import "./doctor-health.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,6 +47,10 @@ import {
 import { ensureSessionTranscriptArchiveSchema } from "../state/openclaw-agent-session-transcript-archive-schema.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  createDoctorHealthContribution,
+  renderStructuredHealthFindings,
+} from "./doctor-health-contribution.js";
 import { useDoctorHealthFixture } from "./doctor-health.fixture.test-support.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 const { mocks, createDoctorRuntime, withDoctorState } =
@@ -228,7 +231,6 @@ async function runManagedRepair(
           expect(() => assertNoOpenClawAgentDatabaseLeases(agentId, { env })).not.toThrow();
         }
       }
-      // Pre-convergence refusals restore the prior runtime; otherwise all schemas must reopen.
       if (!is("repair-failed", "repair-cancelled", "config-refused")) {
         for (const agentId of ["main", "research"]) {
           const reopened = openOpenClawAgentDatabase({ agentId, env });
@@ -237,7 +239,6 @@ async function runManagedRepair(
           );
         }
       }
-      // Running-but-unverified readiness has separate coverage; this case remains stopped.
       running = outcome !== "restart-unhealthy";
       return { outcome: "completed" as const };
     });
@@ -265,7 +266,6 @@ async function runManagedRepair(
       }),
       readLoadState: async () => ({ status: running ? "loaded" : "not-loaded" }),
       isLoaded: async () => running,
-      // Stopping the process leaves the native autostart policy unchanged.
       isEnabled: async () => true,
       stop,
       start,
@@ -273,6 +273,25 @@ async function runManagedRepair(
     });
     mocks.runContributions.mockImplementation(async (ctx) => {
       events.push("repair");
+      expect(ctx.afterRestartContributions !== undefined).toBe(
+        ctx.gatewayMaintenanceActive === true && !outcome.startsWith("update-"),
+      );
+      ctx.afterRestartContributions?.push(
+        createDoctorHealthContribution("doctor:fixture-diagnostic", "Fixture diagnostic", {
+          pending: "diagnostic-only",
+          placement: "after-restart",
+          async run(diagnosisCtx) {
+            events.push("diagnose");
+            renderStructuredHealthFindings(diagnosisCtx, [
+              {
+                checkId: "core/doctor/fixture-diagnostic",
+                severity: "warning",
+                message: `fixture diagnostic finding (Gateway ${running ? "running" : "stopped"})`,
+              },
+            ]);
+          },
+        }),
+      );
       expect(ctx.gatewayMaintenanceActive).toBe(!inspectionOnly && !declined);
       if (interactive) {
         expect(ctx.prompter.shouldRepair).toBe(false);
@@ -320,7 +339,6 @@ async function runManagedRepair(
         await collectSecurityWarnings(ctx.cfg, state.env);
       }
       if (is("ready", "interactive-ready", "store-close-failed")) {
-        // Later diagnostics reopen runtime handles after the migration closes its own.
         const reopened = openOpenClawAgentDatabase({ agentId: "main", env });
         openOpenClawAgentDatabase({ agentId: "research", env });
         if (outcome === "store-close-failed") {
@@ -404,7 +422,6 @@ async function runManagedRepair(
         expect(events).toEqual(parentRestarts ? ["stop"] : []);
         events.length = 0;
         stop.mockClear();
-        // Published parents grant repair; the candidate still owns maintenance inspection.
         for (const [key, value] of Object.entries(
           buildUpdateDoctorEnv({
             allowGatewayServiceRepair: true,
@@ -432,7 +449,7 @@ async function runManagedRepair(
       }
       if (inconclusiveActivation) {
         await run;
-        expect(events).toEqual(["repair"]);
+        expect(events).toEqual(["repair", "diagnose"]);
         expect(running).toBe(false);
         expect(mocks.waitForGatewayHealthyRestart).not.toHaveBeenCalled();
         expect(runtime.log).toHaveBeenCalledWith(
@@ -490,10 +507,23 @@ async function runManagedRepair(
           expect.stringContaining("Gateway maintenance drain deadline reached"),
         );
       }
-      // Declined, update-owned and inconclusive activation cases returned above.
       expect(events).toEqual(
-        inspectionOnly ? ["repair"] : [...(initiallyStopped ? [] : ["stop"]), "repair", "restart"],
+        inspectionOnly
+          ? ["repair"]
+          : [
+              ...(initiallyStopped ? [] : ["stop"]),
+              "repair",
+              ...(outcome === "config-refused"
+                ? ["diagnose", "restart"]
+                : ["restart", ...(outcome === "update-legacy" ? [] : ["diagnose"])]),
+            ],
       );
+      if (!inspectionOnly && outcome !== "update-legacy") {
+        const gateway = is("config-refused", "restart-unhealthy") ? "stopped" : "running";
+        expect(runtime.log).toHaveBeenCalledWith(
+          `- fixture diagnostic finding (Gateway ${gateway})`,
+        );
+      }
       if (!inspectionOnly) {
         expect(restart).toHaveBeenCalledWith(expect.objectContaining({ preserveDefinition: true }));
         expect(mocks.waitForGatewayHealthyRestart).toHaveBeenCalledWith(

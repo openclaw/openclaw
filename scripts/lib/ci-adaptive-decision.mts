@@ -10,6 +10,7 @@ import {
   isObservationPath,
   observationContext,
 } from "./ci-test-observations.mjs";
+import { isRecord } from "./record-shared.mjs";
 
 type Observations = ReturnType<typeof collectTestObservations>;
 type Prior = {
@@ -126,15 +127,22 @@ export function captureAdaptiveGraphDecision(options: {
         ) {
           throw new Error("Invalid prior identity");
         }
-        const baseline = decodeTestObservations(prior.observations.observations);
-        const context = observationContext(baseline.context);
+        const raw = prior.observations.observations;
+        const context = observationContext(isRecord(raw) ? raw.context : null);
+        // An incompatible context cannot use the graph, including its compact expansion.
+        if (
+          !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
+            (key) => context[key] === current.context[key],
+          )
+        ) {
+          fallbackReasons.push("incompatible-prior");
+          continue;
+        }
+        const baseline = decodeTestObservations(raw);
         if (
           baseline.version !== 1 ||
           !Array.isArray(baseline.invocations) ||
           baseline.invocations.length !== current.invocations.length ||
-          !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
-            (key) => context[key] === current.context[key],
-          ) ||
           !baseline.invocations.every((invocation, index) =>
             sameRuntime(invocation, current.invocations[index]!),
           )

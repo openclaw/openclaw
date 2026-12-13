@@ -5,8 +5,9 @@ import {
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
 } from "../../skills/library/bundle.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
-import { formatSkillsForPromptBounded } from "../../skills/loading/skill-prompt-limits.js";
+import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
+import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
@@ -31,8 +32,6 @@ type ResourceOperation =
   | ({ op: "cleanup" } & ResourceLocation)
   | ({ op: "write"; files: ResourceChunk[] } & ResourceLocation);
 
-// Only the canonical workspace crosses argv validation; resource-relative names stay in stdin.
-// The next admitted turn reclaims uncertain copies; generation retention owns unused workspaces.
 const RESOURCE_SCRIPT = String.raw`
 const fs=require('node:fs'), crypto=require('node:crypto');
 const workspace=process.argv[1];
@@ -104,13 +103,11 @@ try {
 }catch(e){process.stderr.write(String(e.message));process.exitCode=1;}
 `;
 
-/** Stages private turn inputs in the workspace generation, excluded from Git and reconciliation. */
 export async function transferSkillResources(params: {
   snapshot?: SkillSnapshot;
   workspaceDir?: string;
   tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand">;
   remoteWorkspaceDir: string;
-  // Placement ownership authorizes cleanup even after the run closes.
   assertCurrent: () => void;
   assertRunCurrent?: () => void;
   signal?: AbortSignal;
@@ -139,8 +136,6 @@ export async function transferSkillResources(params: {
       signal: cleanup ? undefined : params.signal,
       timeoutMs: cleanup ? 5000 : 60000,
     });
-    // Accept the returned identity before observing cancellation; cleanup still requires
-    // exact placement authority. The next turn or generation retirement reclaims lost replies.
     if (operation.op !== "init") {
       assertDispatchCurrent();
     }
@@ -151,8 +146,6 @@ export async function transferSkillResources(params: {
     }
     return result.stdout;
   };
-  // Recheck the claim after read-only discovery, then delete only that captured identity.
-  // A delayed old request cannot enumerate and delete a newer turn's private inputs.
   const locationPattern = new RegExp(`^(${WORKER_ATTACHMENT_DIRECTORY_PATTERN}) (\\d+:\\d+)$`);
   for (;;) {
     const candidate = await execute({ op: "discover" });
@@ -247,7 +240,6 @@ export async function transferSkillResources(params: {
           const bytes = file.bytes.subarray(offset, offset + chunkBytes);
           chunk.data = bytes.toString("base64");
           offset += bytes.length;
-          // Fill the transport budget across files; only a continuing large file needs an early flush.
           if (offset < file.bytes.length) {
             await flush();
           }
@@ -293,20 +285,23 @@ export async function transferSkillResources(params: {
     }
     await flush();
     check();
+    const prompt = projectSkillsPromptCatalog(params.snapshot.prompt, resolvedSkills);
+    const snapshot = {
+      ...params.snapshot,
+      skills,
+      resolvedSkills,
+      discoverySkills: [
+        ...deliveredSkills.filter((skill) => !skill.disableModelInvocation),
+        ...(params.snapshot.discoverySkills ?? resolvedSkills).filter(
+          (skill) => skill.filePath.startsWith("node://") && !skill.disableModelInvocation,
+        ),
+      ],
+      prompt,
+    };
+    prepareSkillReadIndex(snapshot);
     return {
       source: params.snapshot,
-      snapshot: {
-        ...params.snapshot,
-        skills,
-        resolvedSkills,
-        discoverySkills: [
-          ...deliveredSkills.filter((skill) => !skill.disableModelInvocation),
-          ...(params.snapshot.discoverySkills ?? resolvedSkills).filter(
-            (skill) => skill.filePath.startsWith("node://") && !skill.disableModelInvocation,
-          ),
-        ],
-        prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
-      },
+      snapshot,
       mounts,
       assertCurrent: check,
       cleanup,

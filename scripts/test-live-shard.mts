@@ -18,6 +18,8 @@ import {
 const LIVE_TEST_SUFFIX = ".live.test.ts";
 const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
+  ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
+  ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
   ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
   [
     "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
@@ -30,6 +32,10 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   [
     "extensions/codex/src/app-server/thread-lifecycle.restricted-mcp.real-binary.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_RESTRICTED_MCP"],
+  ],
+  [
+    "extensions/codex/src/app-server/thread-lifecycle.multi-agent-version.real-binary.live.test.ts",
+    ["OPENCLAW_LIVE_CODEX_MULTI_AGENT_VERSION"],
   ],
   ["extensions/ollama/ollama.live.test.ts", ["OPENCLAW_LIVE_OLLAMA"]],
   ["extensions/twitch/src/plugin.live.test.ts", ["TWITCH_LIVE_TEST"]],
@@ -95,12 +101,13 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/gateway/gateway-cli-backend.live.test.ts", ["OPENCLAW_LIVE_CLI_BACKEND"]],
   ["src/gateway/gateway-codex-bind.live.test.ts", ["OPENCLAW_LIVE_CODEX_BIND"]],
   ["src/gateway/gateway-codex-harness.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  ["src/gateway/gateway-codex-subagent-shell.live.test.ts", ["OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"]],
   [
     "src/gateway/gateway-personal-native-child-abort.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
   ],
-  ["src/gateway/gateway-openai-long-context.live.test.ts", ["OPENCLAW_LIVE_OPENAI_LONG_CONTEXT"]],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", ["OPENCLAW_LIVE_NODE_INVENTORY"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
@@ -188,7 +195,7 @@ export function collectAllLiveTestFiles(repoRoot = process.cwd()) {
       .filter((file) => file.endsWith(LIVE_TEST_SUFFIX));
   return (
     files
-      // This operator-selected catalog probe explicitly refuses CI (#187509).
+      // This operator-selected catalog probe explicitly refuses CI.
       .filter((file) => file !== "src/gateway/gateway-thinking-probe.live.test.ts")
       .toSorted((a, b) => a.localeCompare(b))
   );
@@ -291,10 +298,7 @@ function isGatewayBackendLiveTest(file: string) {
 }
 
 function isGatewayProfilesLiveTest(file: string) {
-  return (
-    file === "src/gateway/gateway-models.profiles.live.test.ts" ||
-    file === "src/gateway/gateway-openai-long-context.live.test.ts"
-  );
+  return file === "src/gateway/gateway-models.profiles.live.test.ts";
 }
 
 function isExtensionMediaLiveTest(file: string) {

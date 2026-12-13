@@ -1,8 +1,6 @@
 import type {
   SessionGoalManagementCommit,
   SessionGoalManagementInput,
-  SessionGoalOperationLookup,
-  SessionGoalOperationResult,
 } from "./goals-operations.types.js";
 import type {
   PendingInputHistoryQuery,
@@ -29,10 +27,6 @@ export type SessionActorMemoryPendingReads = {
   "session.pendingInput.receipts": {
     input: { sessionKey: string; sessionId: string; runIds: readonly string[] };
     output: ReturnType<typeof projectPendingInputReceipts>;
-  };
-  "session.goal.receipt": {
-    input: SessionGoalOperationLookup;
-    output: SessionGoalOperationResult | undefined;
   };
 };
 

@@ -44,11 +44,17 @@ export type LimitViolation = {
   line?: number;
 };
 
-export function limitsAreAdvisory(env: NodeJS.ProcessEnv = process.env) {
+export function limitsAreAdvisory(
+  env: NodeJS.ProcessEnv = process.env,
+  enforceInGitHubActions = false,
+) {
   // Local check runners also set CI=1. Only GitHub Actions and update candidate builds
   // change limit severity: installed updaters (old ones too) send OPENCLAW_UPDATE_IN_PROGRESS,
   // and a maintainer size budget must never fail a user's update.
-  return env.GITHUB_ACTIONS === "true" || env.OPENCLAW_UPDATE_IN_PROGRESS === "1";
+  return (
+    env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ||
+    (env.GITHUB_ACTIONS === "true" && !enforceInGitHubActions)
+  );
 }
 
 function escapeCommand(value: string, property = false) {
@@ -69,8 +75,9 @@ function summaryText(value: string) {
 export function reportLimitViolations(
   violations: readonly LimitViolation[],
   env: NodeJS.ProcessEnv = process.env,
+  options: { enforceInGitHubActions?: boolean } = {},
 ) {
-  const advisory = limitsAreAdvisory(env);
+  const advisory = limitsAreAdvisory(env, options.enforceInGitHubActions);
   for (const { file, title, message, line = 1 } of violations) {
     if (advisory && env.GITHUB_ACTIONS === "true") {
       console.error(

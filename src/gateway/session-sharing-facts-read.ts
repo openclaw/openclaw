@@ -9,6 +9,7 @@ import type {
   SessionEntryReadSourcePreparation,
   SessionStoreWorkerReadScope,
 } from "../config/sessions/session-entry-read-runtime.types.js";
+import { sessionMemberAccessFacts } from "../config/sessions/session-member-access-facts.js";
 import type { SessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
 import { createSessionStoreRegistryMutationFilter } from "../config/sessions/session-store-target-inventory.js";
 import type { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
@@ -28,7 +29,6 @@ import type {
   PreparedSessionSharingSource,
 } from "./session-sharing-target.types.js";
 
-/** Reuse committed metadata/member facts; only missing rows need creation placeholders. */
 async function readSessionSharingFactsInWorker(
   input: Pick<SessionStoreWorkerReadScope, "agentId" | "storePath" | "env"> & {
     sessionKeys: readonly string[];
@@ -48,10 +48,8 @@ async function readSessionSharingFactsInWorker(
     includeAuthorization: true,
     pointRead: true as const,
   };
-  // Match ordinary metadata reads so committed actor facts serve warmed admission.
   let loaded = await readSessionEntriesFromStoreInWorker(request, captureSource);
   if (loaded.entries.length === 0) {
-    // A cold absence also needs the durable placeholder used by creation receipts.
     loaded = await readSessionEntriesFromStoreInWorker(
       { ...request, projection: "sharing" },
       captureSource,
@@ -69,6 +67,7 @@ async function readSessionSharingFactsInWorker(
               loaded.sharing?.members ??
               loaded.entries.map(({ sessionKey }) => ({
                 sessionKey,
+                memberAccess: sessionMemberAccessFacts(loaded.members?.[sessionKey] ?? []),
                 identityIds: (loaded.members?.[sessionKey] ?? []).map(
                   (member) => member.identityId,
                 ),
@@ -82,6 +81,7 @@ async function readSessionSharingFactsInWorker(
             placeholders: [],
             members: loaded.entries.map(({ sessionKey }) => ({
               sessionKey,
+              memberAccess: sessionMemberAccessFacts(loaded.members?.[sessionKey] ?? []),
               identityIds: (loaded.members?.[sessionKey] ?? []).map((member) => member.identityId),
             })),
           }
@@ -89,7 +89,6 @@ async function readSessionSharingFactsInWorker(
   };
 }
 
-/** Keep the acquired publication facts with the read that initializes and reconciles them. */
 export function createSessionSharingFactAcquisition(
   params: Pick<SessionFactsRequest, "followLifecycle" | "followTranscript" | "storageReady"> & {
     scope: "sharing" | "session-access";
@@ -154,7 +153,6 @@ export function createSessionSharingFactAcquisition(
       const unchangedRegistry = createSessionStoreRegistryMutationFilter(registryScope);
       const registryFilter: typeof unchangedRegistry = (mutation, entries) =>
         unchangedRegistry(mutation, entries) ||
-        // Empty-store creation changes no session facts; row publications still invalidate them.
         (mutation.kind === "upsert" &&
           mutation.sources.every(
             (source) =>
@@ -177,7 +175,6 @@ export function createSessionSharingFactAcquisition(
       return { registryScope, registryFilter, registry };
     },
     pendingFirstUsePreparation(this: void, candidate: SessionStoreReadCandidate) {
-      // Join an existing creator; never open storage or hold its preparation here.
       if (
         storageReady !== undefined ||
         getSqliteDatabaseAdmissionSourceForPath(candidate.path) ||
@@ -272,6 +269,8 @@ export function createSessionSharingFactAcquisition(
           retained.initialize({
             entry: entry ? projectSessionSharingEntry(entry) : undefined,
             placeholder: loaded.sharing.placeholders.find((row) => row.sessionKey === sessionKey),
+            memberAccess: loaded.sharing.members.find((row) => row.sessionKey === sessionKey)
+              ?.memberAccess,
             membership: new Set(
               loaded.sharing.members.find((row) => row.sessionKey === sessionKey)?.identityIds,
             ),

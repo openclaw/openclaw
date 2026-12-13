@@ -351,7 +351,7 @@ def totals(counts):
 
 
 def initial_bounce(audit):
-    """Same-node residual after the native wheel and before interpolation (#195097)."""
+    """Same-node residual after the native wheel and before interpolation."""
     wheels = [item for item in audit["input"] if item.get("type") == "wheel"
               and item.get("trusted") and item.get("deltaY")]
     if not wheels or "scrollWrites" not in audit:

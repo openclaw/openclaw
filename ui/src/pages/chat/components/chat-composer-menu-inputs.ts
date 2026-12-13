@@ -10,10 +10,18 @@ import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu
 
 export { mcpDiscoveryNotice, toolsForServer };
 
-export function labelsForMcpTools(tools: readonly McpToolEntry[]): ReadonlyMap<string, string> {
+export function labelsForMcpTools(
+  tools: readonly McpToolEntry[],
+  savedNames: readonly string[] = [],
+): ReadonlyMap<string, string> {
   const labels = new Map<string, string>(
     tools.map((tool) => [tool.mcpToolName, tool.label?.trim() || tool.mcpToolName]),
   );
+  for (const name of savedNames) {
+    if (!labels.has(name)) {
+      labels.set(name, name);
+    }
+  }
   let changed: boolean;
   do {
     changed = false;
@@ -21,7 +29,6 @@ export function labelsForMcpTools(tools: readonly McpToolEntry[]): ReadonlyMap<s
     for (const label of labels.values()) {
       counts.set(label, (counts.get(label) ?? 0) + 1);
     }
-    // A raw fallback can collide with another friendly label, so resolve that chain too.
     for (const [name, label] of labels) {
       if (label !== name && (counts.get(label) ?? 0) > 1) {
         labels.set(name, name);
@@ -41,7 +48,6 @@ export const isToolDenied = (
       false)
     : tool.deniedBySession === true;
 
-/** Snapshot rendered values, not mutable DTO identities or action callbacks. */
 export function menuRenderInputs(
   menu: ChatComposerPlusMenuContentProps,
   view: ChatComposerPlusMenuView,

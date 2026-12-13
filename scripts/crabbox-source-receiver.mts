@@ -160,6 +160,9 @@ try {
     return result.stdout.toString("utf8");
   }
   git(["init", "-q"]);
+  // Keep transport bookkeeping out of the payload's source-status checks.
+  fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+  fs.appendFileSync(path.join(gitDir, "info", "exclude"), "\n/" + path.basename(temporary) + "/\n");
   git(["remote", "add", "origin", "https://github.com/openclaw/openclaw.git"]);
   const preparedGit = path.join(cwd, ".git");
   const preparedEnv = { ...env, GIT_DIR: preparedGit,

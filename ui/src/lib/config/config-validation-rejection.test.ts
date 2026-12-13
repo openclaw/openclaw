@@ -55,6 +55,16 @@ async function validationEditor(
   return { ...(await loadedConfig(request, true)), server, writes };
 }
 
+it("keeps a field flush's validation rejection in Settings feedback", async () => {
+  const { runtimeConfig, state } = await validationEditor();
+  const report = vi.fn(() => true);
+  runtimeConfig.patchForm(["count"], "invalid");
+  await expect(runtimeConfig.flushFormChanges(report)).resolves.toBe(false);
+  expect(report).toHaveBeenCalledExactlyOnceWith("rejected");
+  expectFeedback(state, "rejected", expect.stringContaining("count: Expected number"));
+  expect(state.configForm).toEqual({ count: "invalid" });
+});
+
 it.each(["save", "apply", "patch"] as const)(
   "%s retains rejected settings and accepts a correction on the unchanged revision",
   async (operation) => {
@@ -67,15 +77,18 @@ it.each(["save", "apply", "patch"] as const)(
     if (operation !== "patch") {
       runtimeConfig.patchForm(["count"], "invalid");
     }
+    const onValidationRejected = vi.fn();
     const submit = () =>
       operation === "patch"
         ? runtimeConfig.patch({
             raw: { count: writes.rejected ? "invalid" : 2 },
             note: "change count",
+            onValidationRejected,
           })
         : runtimeConfig[operation]();
 
     await expect(submit()).resolves.toBe(false);
+    expect(onValidationRejected).toHaveBeenCalledTimes(operation === "patch" ? 1 : 0);
     expectFeedback(state, "rejected", expect.stringContaining("count: Expected number"));
     expect(state.configSnapshot).toEqual(original);
     expect(state.configForm).toEqual({
@@ -89,6 +102,7 @@ it.each(["save", "apply", "patch"] as const)(
       expect(state.lastError).toBeNull();
     }
     await expect(submit()).resolves.toBe(true);
+    expect(onValidationRejected).toHaveBeenCalledTimes(operation === "patch" ? 1 : 0);
     expect(server.submissions).toEqual([
       {
         method: operation === "apply" ? "config.apply" : "config.set",
@@ -100,6 +114,22 @@ it.each(["save", "apply", "patch"] as const)(
     expect(state).toMatchObject({ configFormDirty: false, lastError: null });
   },
 );
+
+it.each([
+  new Error("connection closed after dispatch"),
+  new GatewayRequestError({
+    code: "INVALID_REQUEST",
+    message: rejectionMessage,
+    details: { issues },
+  }),
+])("does not report an unconfirmed patch failure as a validation rejection", async (error) => {
+  const { runtimeConfig } = await validationEditor(async () => error, undefined, ["config.patch"]);
+  const onValidationRejected = vi.fn();
+  await expect(
+    runtimeConfig.patch({ raw: { count: 2 }, note: "change count", onValidationRejected }),
+  ).resolves.toBe(false);
+  expect(onValidationRejected).not.toHaveBeenCalled();
+});
 
 it.each(["unchanged", "saved"] as const)(
   "preserves current %s draft feedback when opening the saved file succeeds",
@@ -171,7 +201,7 @@ it.each([
       await expect(runtimeConfig.retry()).resolves.toBe(false);
       await runtimeConfig.waitForPendingWrites();
       expect(state).toMatchObject({
-        lastError: expect.stringContaining("could not be confirmed"),
+        lastError: expect.stringContaining("couldn’t confirm the last settings change"),
         configFormDirty: true,
       });
     }

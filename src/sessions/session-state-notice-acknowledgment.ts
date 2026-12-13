@@ -10,7 +10,6 @@ import type { SessionStateWatchAddress } from "./session-state-events.worker-con
 
 const log = createSubsystemLogger("sessions/state-events");
 
-/** Publish committed followups while their original worker and watcher authority remains current. */
 export async function acknowledgeSessionStateNoticesInWorker(
   watcherSessionKey: string,
   notices: readonly SessionStateWatchAddress[],

@@ -1,10 +1,13 @@
 import { expect, it, vi } from "vitest";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "../../agents/model-profile.types.js";
 import { getPreparedModelRuntimePluginGeneration } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../../plugins/installed-plugin-index-policy.js";
 import { getPluginExecutionFrame } from "../../plugins/plugin-instance-invocation.js";
-import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-scope.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import { baseParams } from "./get-reply-run.test-support.js";
 import { bindPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
@@ -14,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   prepareAdmission: vi.fn(),
   prepareContext: vi.fn(),
+  resolveProfilePolicy: vi.fn(),
+}));
+
+vi.mock("../../plugins/provider-model-profiles.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-model-profiles.js")>()),
+  resolveProviderModelProfilePolicy: mocks.resolveProfilePolicy,
 }));
 
 vi.mock("../../agents/prepared-model-runtime.js", () => ({
@@ -46,8 +55,26 @@ it("keeps the admitted Gateway generation active through a different reply works
     pluginMetadataSnapshot: metadataSnapshot,
   };
   const release = vi.fn(async () => {});
-  const selectedGeneration = { ...pluginGeneration, pluginRegistry: { selected: true } };
-  mocks.prepareContext.mockResolvedValue({ kind: "ready", workspaceDir });
+  const selectedGeneration = { ...pluginGeneration, pluginRegistry: createEmptyPluginRegistry() };
+  const previousProfile = prepareCandidateModelProfile({
+    provider: "anthropic",
+    modelId: "claude-opus-4-1",
+    runtime: "openclaw",
+    policy: { resolveModelProfileClasses: () => [] },
+  });
+  const resolveModelProfileClasses = vi.fn<
+    NonNullable<ProviderModelProfilePolicy["resolveModelProfileClasses"]>
+  >(({ classes }) => {
+    expect(getPluginRuntimeGenerationRegistry()).toBe(selectedGeneration.pluginRegistry);
+    return classes;
+  });
+  mocks.resolveProfilePolicy.mockReturnValue({ resolveModelProfileClasses });
+  mocks.prepareContext.mockImplementation(async (params) => ({
+    kind: "ready",
+    params,
+    thinkingRuntime: "openclaw",
+    workspaceDir,
+  }));
   mocks.acquireRuntime.mockImplementation(async (_input, options) => ({
     snapshot: {
       config,
@@ -69,7 +96,12 @@ it("keeps the admitted Gateway generation active through a different reply works
     expect(getPreparedModelRuntimePluginGeneration()).toBe(selectedGeneration);
     return result;
   };
-  mocks.prepareAdmission.mockImplementation(() => inSelectedScope({ kind: "ready" }));
+  mocks.prepareAdmission.mockImplementation((context) => {
+    const selected = context.params.preparedModelProfile;
+    expect(selected).not.toBe(previousProfile);
+    expect(selected.policy.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+    return inSelectedScope({ kind: "ready" });
+  });
   mocks.execute.mockImplementation(() => inSelectedScope({ text: "ok" }));
   const run = bindPreparedReplyDispatchRuntime(
     {
@@ -87,6 +119,7 @@ it("keeps the admitted Gateway generation active through a different reply works
           agentId: agent.agentId,
           sessionKey: "fixture-session",
           workspaceDir,
+          preparedModelProfile: previousProfile,
         }),
       ),
   );
@@ -94,6 +127,7 @@ it("keeps the admitted Gateway generation active through a different reply works
   await expect(run()).resolves.toEqual({ text: "ok" });
   expect(mocks.acquireRuntime.mock.calls[0]?.[0].allowGatewaySubagentBinding).toBe(true);
   expect(mocks.prepareAdmission).toHaveBeenCalled();
+  expect(resolveModelProfileClasses).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
   expect(getCurrentPluginMetadataSnapshot({ config, workspaceDir })).toBeUndefined();
   expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();

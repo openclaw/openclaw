@@ -16,7 +16,6 @@ export type NativeControlUiPluginFixture = {
 
 const builds = new Map<string, Promise<PluginManifestControlUi>>();
 
-/** Browser proofs load the same self-contained assets the plugin authoring command produces. */
 export async function prepareNativeControlUiPluginFixtures(
   fixtures: readonly NativeControlUiPluginFixture[],
 ) {
@@ -44,6 +43,9 @@ export async function prepareNativeControlUiPluginFixtures(
     const generation = await readPluginControlUiAssets(fixture.rootDir, declaration);
     for (const [name, asset] of generation.assets) {
       assets.set(`${prefix}${name}`, asset);
+    }
+    if (declaration.activation === "settings-only") {
+      continue;
     }
     plugins.push({
       pluginId: fixture.pluginId,

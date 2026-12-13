@@ -88,7 +88,6 @@ describe("agents_list tool", () => {
   ])(
     "reports canonical model and runtime for $selection",
     async ({ primary, model, agentRuntime }) => {
-      // Alias expansion must not redirect an explicitly named registered provider.
       configureAgents({
         model: { primary },
         models: {
@@ -103,6 +102,22 @@ describe("agents_list tool", () => {
       await expectAgents([expectedAgent(model, agentRuntime)]);
     },
   );
+
+  it("returns all configured agents and advertises a wildcard allowlist", async () => {
+    configureAgents(
+      { subagents: { allowAgents: ["*"] } },
+      { main: {}, research: { name: "Research" }, coder: { name: "Coder" } },
+    );
+    const result = await createAgentsListTool({ agentSessionKey: "agent:main:main" }).execute(
+      "call",
+      {},
+    );
+    expect(result.details).toMatchObject({
+      requester: "main",
+      allowAny: true,
+      agents: [{ id: "main" }, { id: "coder" }, { id: "research" }],
+    });
+  });
 
   it("does not advertise stale allowlist-only targets as spawnable agents", async () => {
     loadConfigMock.mockReturnValue({

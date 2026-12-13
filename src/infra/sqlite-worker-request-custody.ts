@@ -14,7 +14,6 @@ function active(state: number): boolean {
   return (state & ACTIVE) !== 0 && (state & (CANCELED | RETIRED)) === 0;
 }
 
-/** Exact buffers retain generations; request IDs never identify authority. */
 export function readSqliteWorkerRequestCustody(
   descriptor: SqliteWorkerRequestCustodyDescriptor,
 ): boolean {
@@ -30,6 +29,10 @@ export class SqliteWorkerSlotCustody {
 
   createRequest(): SqliteWorkerRequestCustody {
     return new SqliteWorkerRequestCustody(this.state);
+  }
+
+  get retired(): boolean {
+    return Atomics.load(this.state, 0) === 0;
   }
 
   retire(): void {
@@ -77,14 +80,12 @@ export class SqliteWorkerRequestCustody {
   }
 
   cancel(): void {
-    // Accepted writes retain their custody until native outcome and receipts settle.
     if (!this.dispatched) {
       Atomics.or(this.descriptor.request, 0, CANCELED);
     }
   }
 
   retire(): void {
-    // Dispatch history remains available to classify settlement after revocation.
     Atomics.or(this.descriptor.request, 0, RETIRED);
   }
 }

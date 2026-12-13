@@ -60,6 +60,7 @@ import {
   translatePostgresTriggers,
 } from "./lib/postgres-schema-triggers.mts";
 import { checkStateTaskIndexMigration } from "./lib/postgres-state-index-conformance.mts";
+import sqliteSchemaCatalogHistory from "./lib/sqlite-schema-catalog-history.json" with { type: "json" };
 import { generateSqliteSchemaCatalogs } from "./lib/sqlite-schema-generation.mts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -478,7 +479,14 @@ export async function generatePostgresSchemas(
             store,
             sql: fs.readFileSync(path.join(root, `src/state/openclaw-${store}-schema.sql`), "utf8"),
           }));
-    Object.assign(files, await generateSqliteSchemaCatalogs(inputs, ROOT));
+    Object.assign(
+      files,
+      await generateSqliteSchemaCatalogs(
+        inputs,
+        ROOT,
+        root === ROOT ? sqliteSchemaCatalogHistory : {},
+      ),
+    );
   }
   const pendingCapabilities = Object.entries(catalogs).flatMap(([database, data]) =>
     data.objects

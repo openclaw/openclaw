@@ -61,7 +61,6 @@ export function applyCronRunUsage(
   return projectCronRunUsage(usage);
 }
 
-/** Preserve each completed prompt's prices and diagnostics across a continuation. */
 export async function recordCronRunUsage(params: {
   prepared: PreparedCronRunContext;
   runs: readonly CronCompletedPromptRun[];
@@ -75,8 +74,8 @@ export async function recordCronRunUsage(params: {
   if (billableRuns.length === 0) {
     return;
   }
-  const { estimateAggregateUsageCostAsync, captureModelCostPricing } =
-    await import("../../utils/usage-format.js");
+  const { estimateAggregateUsageCostAsync } = await import("../../utils/usage-format.js");
+  const { captureModelCostPricing } = await import("../../model-catalog/usage-pricing.js");
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   let estimatedCostUsd: number | undefined = 0;
   let hasSessionUsage = false;
@@ -162,7 +161,6 @@ export async function recordCronRunUsage(params: {
     });
   }
   if (hasSessionUsage) {
-    // Missing prices stay unknown; repricing the sum with the final model would misbill earlier prompts.
     prepared.cronSession.sessionEntry.estimatedCostUsd = estimatedCostUsd;
   }
 }

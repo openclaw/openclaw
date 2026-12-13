@@ -6,11 +6,9 @@ import { createLifecycleTypingManager } from "../lifecycle-typing.js";
 
 let f: ReturnType<typeof fixture>;
 beforeAll(async () => {
-  // Resolve the real lazy dependency before fake timers can stall its initialization.
   await import("../../agents/agent-scope-config.js");
 });
 beforeEach(() => {
-  // Keep module-loader and transport immediates real while advancing typing deadlines.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
@@ -106,6 +104,31 @@ it("shares one loop for duplicate starts of the same recovered run", async () =>
   await vi.advanceTimersByTimeAsync(0);
   expect(f.sendTyping).toHaveBeenCalledOnce();
 });
+it.each(["owner", "independent"] as const)(
+  "reports only an independent abort when an in-flight typing send stops (%s)",
+  async (source) => {
+    const resume = createDeferredCore();
+    const independent = new AbortController();
+    f.options.resolveAdapter = async () => ({
+      sendTypingGuarded: async ({ signal }) => {
+        f.started.resolve();
+        await resume.promise;
+        (source === "owner" ? signal : independent.signal).throwIfAborted();
+      },
+      clearTyping: f.clearTyping,
+    });
+
+    const stop = f.manager.start(f.params);
+    await f.started.promise;
+    stop();
+    independent.abort();
+    resume.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f.clearTyping).toHaveBeenCalledOnce();
+    expect(f.onError.mock.calls).toEqual(source === "owner" ? [] : [[independent.signal.reason]]);
+  },
+);
 it("stops a failed typing request without throwing into final delivery", async () => {
   f.sendTyping.mockRejectedValueOnce(new Error("Typing unavailable"));
   expect(() => f.manager.start(f.params)).not.toThrow();

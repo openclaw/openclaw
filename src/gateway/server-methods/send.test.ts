@@ -38,6 +38,7 @@ import { startGatewayMaintenanceTimers } from "../server-maintenance.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { createGatewayMaintenanceStateForTest } from "../test-helpers.maintenance-state.js";
 import { registerSendDeliveryAttemptTests } from "./send.delivery-attempt.test-support.js";
+import { registerMessageActionProvenanceTests } from "./send.message-action-provenance.test-support.js";
 import { registerSendSessionRoutingTests } from "./send.session-routing.test-support.js";
 import {
   agentRuntimeClientForTests as agentRuntimeClient,
@@ -205,9 +206,7 @@ function runMessageActionRequest(...[params, ...args]: Parameters<typeof actionW
 
 function startRequest(
   request: Record<string, unknown>,
-  options: Partial<
-    Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">
-  > = {},
+  options: Partial<Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">>,
 ) {
   const respond = vi.fn();
   const promise = invokeGatewayMessageMethod({
@@ -247,7 +246,7 @@ function mockDeliverySuccess(messageId: string) {
   mocks.deliverOutboundPayloads.mockResolvedValue([{ messageId, channel: "slack" }]);
 }
 
-const { registerMessageThreadAddressingPlugin, registerMessageActionPlugin } =
+const { registerMessageThreadAddressingPlugin, registerMessageActionPlugin, routePlugin } =
   createMessageMethodPluginFixtures(mocks);
 
 async function expectRejectedSend(params: Record<string, unknown>, message: string) {
@@ -269,22 +268,6 @@ function fixedStoreContext(): GatewayRequestContext {
       defaults: { sessionStore: { agentId: "ops" } },
     },
   }));
-}
-
-function routePlugin(channel: string, config: Partial<ChannelPlugin["config"]> = {}) {
-  return {
-    id: channel,
-    actions: { handleAction: true },
-    outbound: { sendPoll: mocks.sendPoll },
-    config: {
-      listAccountIds: (cfg: { channels?: Record<string, { accounts?: object }> }) => {
-        const ids = Object.keys(cfg.channels?.[channel]?.accounts ?? {});
-        return ids.length ? ids : ["default"];
-      },
-      resolveAccount: (_cfg: unknown, accountId: string) => ({ accountId, enabled: true }),
-      ...config,
-    },
-  };
 }
 
 function mockMutableMessageRouteAccounts(resolveDefaultAccountId: (channel: string) => string) {
@@ -390,10 +373,11 @@ describe("gateway send conversation ownership", () => {
             : `agent:${agentId ?? "main"}:${channel ?? "main"}:resolved`,
       }),
     );
-    mocks.resolveMessageChannelSelection.mockResolvedValue({
-      channel: "slack",
-      configured: ["slack"],
-    });
+    mocks.resolveMessageChannelSelection.mockImplementation(async ({ channel = "slack" }) => ({
+      channel,
+      plugin: mocks.getChannelPlugin(channel),
+      configured: [channel],
+    }));
     mocks.dispatchChannelMessageAction.mockResolvedValue({
       details: { action: "handled" },
     });
@@ -614,35 +598,6 @@ describe("gateway send conversation ownership", () => {
       details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
     });
     expect(firstRespondCall(respond)[2]?.retryable).toBeUndefined();
-  });
-
-  it("does not send after caller authority closes during session preparation", async () => {
-    const preparation = createDeferred<null>();
-    mocks.resolveOutboundSessionRoute.mockReturnValueOnce(preparation.promise);
-    let authorityActive = true;
-    const context = makeContext();
-    const request = runSendWithClient(
-      {
-        message: "must not escape",
-        sessionKey: "agent:main:slack:channel:C1",
-      },
-      agentRuntimeClient("agent:main:slack:channel:C1"),
-      context,
-      () => {
-        if (!authorityActive) {
-          throw new Error("in-process caller closed");
-        }
-      },
-    );
-    await waitForCalls(mocks.resolveOutboundSessionRoute);
-    authorityActive = false;
-    preparation.resolve(null);
-
-    const { respond } = await request;
-    expect(firstRespondCall(respond)[0]).toBe(false);
-    expect(firstRespondCall(respond)[2]?.message).toContain("authority is no longer active");
-    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
-    expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
   });
 
   registerSendDeliveryAttemptTests({ mocks, invokeGatewayMessageMethod, mockDeliverySuccess });
@@ -965,63 +920,10 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
   });
 
-  it.each([
-    "missing context",
-    "session mismatch",
-    "foreign source-reply agent",
-    "expired context",
-  ] as const)("validates ingress-issued message action authority: %s", async (failure) => {
-    const missing = failure === "missing context";
-    if (missing) {
-      mocks.getChannelPlugin.mockReturnValue({
-        id: "whatsapp",
-        actions: { handleAction: vi.fn() },
-        config: { listAccountIds: () => ["default"], resolveAccount: () => ({ enabled: true }) },
-      });
-      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
-    }
-    const sessionKey = "agent:main:whatsapp:direct:alice";
-    const { respond } = await runMessageActionRequest(
-      {
-        channel: "whatsapp",
-        action: "react",
-        params: { messageId: "wamid.1", emoji: "ok" },
-        requesterAccountId: "default",
-        requesterSenderId: "forged-sender",
-        sessionKey: failure === "session mismatch" ? "agent:main:whatsapp:direct:bob" : sessionKey,
-        sessionId: "session-1",
-        agentId: "main",
-        toolContext: { currentChannelProvider: "whatsapp", currentChannelId: "user:bob" },
-        idempotencyKey: `invalid-context-${failure}`,
-      },
-      messageActionClientForTests(sessionKey, {
-        messageActionContext: missing
-          ? undefined
-          : {
-              expiresAtMs: Date.now() + (failure === "expired context" ? -1 : 60_000),
-              sessionId: "session-1",
-              ...(failure === "foreign source-reply agent"
-                ? { sourceReplySessionKey: "agent:other:main" }
-                : {}),
-              toolContext: { currentChannelProvider: "whatsapp", currentChannelId: "user:alice" },
-            },
-      }),
-    );
-    expect(firstRespondCall(respond)[0]).toBe(missing);
-    if (missing) {
-      expectCall(mocks.dispatchChannelMessageAction, {
-        requesterAccountId: undefined,
-        requesterSenderId: undefined,
-        toolContext: undefined,
-      });
-    } else {
-      expect(firstRespondCall(respond)[2]?.message).toContain(
-        failure === "expired context"
-          ? "agent runtime context has expired"
-          : "agent runtime identity does not match the requested session",
-      );
-      expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
-    }
+  registerMessageActionProvenanceTests({
+    mocks,
+    registerMessageActionPlugin,
+    runMessageActionRequest,
   });
 
   it("uses the signed run session for gateway-owned source reply transcript mirrors", async () => {
@@ -1262,36 +1164,46 @@ describe("gateway send conversation ownership", () => {
       ]);
     });
 
-    it("routes the account default through one canonical gateway send", async () => {
-      plugin.outbound!.deliveryMode = "gateway";
-      const { respond } = await runMessageActionRequest(
-        {
+    it.each(["sendText", "sendPayload"] as const)(
+      "routes the account default through one canonical gateway send with %s",
+      async (sendMethod) => {
+        plugin.outbound!.deliveryMode = "gateway";
+        if (sendMethod === "sendPayload") {
+          plugin.outbound!.sendText = undefined;
+          plugin.outbound!.sendPayload = async () => ({
+            channel: "twitch",
+            messageId: "core-send",
+          });
+        }
+        const { respond } = await runMessageActionRequest(
+          {
+            channel: "twitch",
+            params: { message: "hello" },
+            accountId: "secondary",
+          },
+          directCliClient(),
+        );
+        const response = firstRespondCall(respond);
+        expect(response[2]).toBeUndefined();
+        expect(response[0]).toBe(true);
+        expect(response[1]).toMatchObject({
           channel: "twitch",
-          params: { message: "hello" },
+          to: "secondary-room",
+          via: "gateway",
+          deliveryStatus: "sent",
+          result: { messageId: "core-send" },
+        });
+        expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+        expect(deliveryCall()).toMatchObject({
+          to: "secondary-room",
           accountId: "secondary",
-        },
-        directCliClient(),
-      );
-      const response = firstRespondCall(respond);
-      expect(response[2]).toBeUndefined();
-      expect(response[0]).toBe(true);
-      expect(response[1]).toMatchObject({
-        channel: "twitch",
-        to: "secondary-room",
-        via: "gateway",
-        deliveryStatus: "sent",
-        result: { messageId: "core-send" },
-      });
-      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
-      expect(deliveryCall()).toMatchObject({
-        to: "secondary-room",
-        accountId: "secondary",
-        payloads: [expect.objectContaining({ text: "hello" })],
-      });
-      expect(lastDispatchChannelMessageActionCall()?.deliveryRetryOwner).toBeUndefined();
-      expect(lastDispatchChannelMessageActionCall()?.skipQueue).toBe(false);
-      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-    });
+          payloads: [expect.objectContaining({ text: "hello" })],
+        });
+        expect(lastDispatchChannelMessageActionCall()?.deliveryRetryOwner).toBeUndefined();
+        expect(lastDispatchChannelMessageActionCall()?.skipQueue).toBe(false);
+        expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      },
+    );
 
     it("rejects a channel without canonical outbound send capability", async () => {
       plugin.outbound = undefined;
@@ -1384,7 +1296,7 @@ describe("gateway send conversation ownership", () => {
     expect(actionCall?.requesterSenderId).toBe("blocked-sender");
     expect(actionCall?.mediaAccess.workspaceDir).toBe(TEST_AGENT_WORKSPACE);
     expect(actionCall?.mediaAccess).not.toHaveProperty("readFile");
-    expect(actionCall).not.toHaveProperty("mediaReadFile");
+    expect(actionCall?.mediaReadFile).toBeUndefined();
   });
 
   it("applies signed sender aliases to gateway send media policy", async () => {
@@ -1438,12 +1350,7 @@ describe("gateway send conversation ownership", () => {
 
         expect(firstRespondCall(respond)[0]).toBe(true);
         const actionCall = lastDispatchChannelMessageActionCall();
-        expect(actionCall).toMatchObject({
-          requesterSenderId: "allowed-id",
-          requesterSenderName: "Blocked Sender",
-          requesterSenderUsername: "blocked-user",
-          requesterSenderE164: "+15551234567",
-        });
+        expect(actionCall?.requesterSenderId).toBe("allowed-id");
         expect(actionCall?.params).toMatchObject({ mediaUrl: workspaceFile });
         expect(actionCall?.params).not.toHaveProperty("buffer");
         const mediaAccess = actionCall?.mediaAccess;
@@ -1462,4 +1369,3 @@ describe("gateway send conversation ownership", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

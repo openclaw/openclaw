@@ -73,7 +73,7 @@ it("releases the loopback alias when the selected bind fails", async () => {
       host: "192.0.2.1",
       auth: { mode: "token", token: "test-token" },
     }),
-  ).rejects.toThrow("failed to bind gateway socket");
+  ).rejects.toThrow(`ws://192.0.2.1:${portClaim.port}`);
 
   await expect(
     tryListenOnPort({ host: "127.0.0.1", port: portClaim.port, exclusive: true }),

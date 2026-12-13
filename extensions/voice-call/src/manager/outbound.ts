@@ -151,6 +151,7 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds
         ? { maxDurationSeconds: Math.min(brief.maxDurationSeconds, ctx.config.maxDurationSeconds) }
@@ -212,7 +213,6 @@ export async function initiateCall(
         : {}),
     });
 
-    // A callback may establish the canonical ID or finalize the call while dialing awaits.
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
         return;
@@ -279,7 +279,6 @@ export async function speak(
       options?.isCurrent,
     );
     if (options?.isCurrent) {
-      // Speech admitted during the write must finish its replay/turn checks before playback.
       await ctx.mutationQueue.enqueue("state", async () => undefined);
       if (!options.isCurrent()) {
         throw new Error("Automatic reply superseded");
@@ -300,14 +299,13 @@ export async function speak(
     }
 
     const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
-    const voice = resolvePreferredTtsVoice(
-      resolveVoiceCallEffectiveConfig(ctx.config, numberRouteKey).config,
-    );
+    const callConfig = resolveVoiceCallEffectiveConfig(ctx.config, numberRouteKey).config;
     await provider.playTts({
       callId,
       providerCallId: call.providerCallId ?? providerCallId,
       text,
-      voice,
+      voice: resolvePreferredTtsVoice(callConfig),
+      tts: callConfig.tts,
       ...(options?.listenAfterPlayback ? { listenAfterPlayback: true } : {}),
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
@@ -416,7 +414,6 @@ export async function speakInitialMessage(
       return;
     }
 
-    // Clear only after successful playback so transient provider failures can retry.
     if (
       !(await updateCall(ctx, call, (next) => {
         if (next.metadata?.initialMessage === initialMessage) {
@@ -478,7 +475,6 @@ export async function speakInitialMessage(
       if (ctx.isStopping()) {
         throw new Error("Voice Call manager is stopping");
       }
-      // Twilio's Say already owns the following Gather; replacing it cuts playback short.
       if (ctx.provider.name !== "twilio") {
         await ctx.provider.startListening({
           callId: call.callId,

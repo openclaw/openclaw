@@ -109,6 +109,8 @@ let envSnapshot: ReturnType<typeof captureEnv>;
 let tempRoot: string;
 
 beforeEach(() => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   envSnapshot = captureEnv([
     "HOME",
     "USERPROFILE",
@@ -357,7 +359,7 @@ it.each(process.platform === "win32" ? [true] : [false, true])(
       approvalReviews: [
         { id: "guardian:tool-guardian-script", label: "Guardian", status: "approved" },
       ],
-      aggregated: mutate ? expect.stringContaining(output) : "approved\nscript.sh",
+      aggregated: mutate ? expect.stringContaining(output) : "approved\nscript.sh\n",
     });
   },
 );

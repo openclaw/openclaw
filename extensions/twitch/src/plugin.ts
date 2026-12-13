@@ -134,7 +134,6 @@ export const twitchPlugin: ChannelPlugin<ResolvedTwitchAccount> =
           const message = readSendValue(args.message);
           return to && message ? { to, message } : null;
         },
-        // Core owns send execution so receipts, queue settlement, and mirrors agree.
       },
       resolver: {
         resolveTargets: async ({ cfg, accountId, inputs, kind, runtime }) => {
@@ -240,9 +239,7 @@ export const twitchPlugin: ChannelPlugin<ResolvedTwitchAccount> =
             if (client) {
               try {
                 client.quit();
-              } catch {
-                // Ignore cleanup errors
-              }
+              } catch {}
             }
           }
         },
@@ -345,14 +342,10 @@ export const twitchPlugin: ChannelPlugin<ResolvedTwitchAccount> =
 
           ctx.log?.info(`Starting Twitch connection for ${account.username}`);
 
-          // Keep startAccount pending until abort fires; otherwise the channel
-          // supervisor reads the settled task as `channel exited without an
-          // error` and triggers a restart loop. See #60071.
           try {
             await runPassiveAccountLifecycle({
               abortSignal: ctx.abortSignal,
               start: async () => {
-                // Lazy import: the monitor pulls the reply pipeline; avoid ESM init cycles.
                 const { monitorTwitchProvider } = await import("./monitor.js");
                 return monitorTwitchProvider({
                   account,

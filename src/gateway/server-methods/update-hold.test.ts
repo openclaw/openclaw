@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { updateHandlers } from "./update.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 type UpdateScheduleState =
   import("../../../packages/gateway-protocol/src/index.js").UpdateScheduleState;
@@ -47,7 +47,7 @@ beforeEach(() => {
 async function invokeUpdateHold() {
   const respond = vi.fn();
   const logInfo = vi.fn();
-  await updateHandlers["update.hold"]!({
+  await updateStatusHandlers["update.hold"]!({
     params: {},
     respond,
     client: {

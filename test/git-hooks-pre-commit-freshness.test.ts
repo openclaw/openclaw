@@ -12,7 +12,6 @@ import {
   stageContent as stage,
 } from "./git-hooks-pre-commit.test-support.js";
 import { cleanupTempDirs } from "./helpers/temp-dir.js";
-import { installLineCapToolingFixture } from "./scripts/tooling-dependencies.test-support.mts";
 
 const tempDirs: string[] = [];
 const { environment } = pnpmLockfileDocuments(fs.readFileSync("pnpm-lock.yaml", "utf8"));
@@ -35,7 +34,6 @@ beforeEach(() => {
   writeScripts({
     "lint:docs": "node lint-docs.cjs",
     "protocol:check": "node protocol-check.cjs",
-    "check:line-cap-ratchet": "node line-cap.cjs",
   });
   write(
     "lint-docs.cjs",
@@ -48,39 +46,14 @@ process.exit(1);
   );
   // The protocol stand-in fails on any working-tree bytes it would import.
   write("protocol-check.cjs", 'console.error("protocol models drift"); process.exit(1);\n');
-  write("line-cap.cjs", 'console.log("line-cap ran");\n');
   stage(dir, "docs/page.md", "# Page\n");
   stage(dir, "packages/gateway-protocol/src/schema/logs-chat.ts", "export const a = 1;\n");
   stage(dir, "src/gateway/methods/core-method-policy.ts", "export const b = 1;\n");
-  run(dir, "git", ["add", "package.json", "lint-docs.cjs", "protocol-check.cjs", "line-cap.cjs"]);
+  run(dir, "git", ["add", "package.json", "lint-docs.cjs", "protocol-check.cjs"]);
   run(dir, "git", ["commit", "-qm", "fixture", "--no-verify"]);
 });
 
 describe("pre-commit freshness checks", () => {
-  it("runs the real code-only ratchet and rejects staged growth despite an under-cap worktree", () => {
-    fs.rmSync(path.join(dir, "node_modules"), { recursive: true });
-    const { env } = installLineCapToolingFixture(dir);
-    stage(dir, "package.json", fs.readFileSync(path.join(dir, "package.json")));
-    stage(
-      dir,
-      ".oxlintrc.json",
-      '{"overrides":[{"files":["src/**/*.ts"],"rules":{"max-lines":["error",{"max":3,"skipBlankLines":true,"skipComments":true}]}}]}',
-    );
-    const underCap = "export const a = 1;\nexport const b = 2;\n";
-    stage(dir, "src/line-cap.ts", underCap);
-    run(dir, "/bin/bash", ["git-hooks/pre-commit"], env);
-    expect(fs.existsSync(path.join(dir, "node_modules"))).toBe(false);
-
-    stage(dir, "src/line-cap.ts", underCap + "export const c = 3;\nexport const d = 4;\n");
-    write("src/line-cap.ts", underCap);
-    const result = runFailure(dir, "/bin/bash", ["git-hooks/pre-commit"], env);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("src/line-cap.ts: 3 -> 4 counted lines (cap 3)");
-    expect(result.stderr).toContain("line-cap growth ratchet failed");
-    expect(fs.readFileSync(path.join(dir, "src/line-cap.ts"), "utf8")).toBe(underCap);
-    expect(fs.existsSync(path.join(dir, "node_modules"))).toBe(false);
-  });
-
   it("runs compound package scripts through the pinned pnpm CLI", () => {
     writeScripts({ "lint:docs": "node lint-docs.cjs && node lint-docs.cjs" });
     write("lint-docs.cjs", "process.exit(0);\n");
@@ -147,8 +120,6 @@ process.exit(${exitCode});`,
     expect(output).toContain(
       "protocol generated models skipped: its inputs have unstaged changes.",
     );
-    // The line-cap ratchet reads the index, so it still runs.
-    expect(output).not.toContain("line-cap growth ratchet skipped");
   });
 
   it("redacts private literals that a failing check prints from the working tree", () => {

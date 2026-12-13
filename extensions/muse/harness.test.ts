@@ -303,17 +303,52 @@ describe("Muse native MSP harness", () => {
     },
   );
 
-  it("includes workspace bootstrap files only on the first turn of a native session", async () => {
-    const { run, log } = setup(true);
+  it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
+    const { bindings, params, run, log } = setup(true);
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    await run({ workspaceDir: bootstrapWorkspace });
-    await run({ workspaceDir: bootstrapWorkspace, prompt: "next" });
-    const turns = (await readRequests(log)).filter((request) => request.method === "turn/start");
+    const first = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "First overlay.",
+      thinkLevel: "off",
+    });
+    expect(terminal(first).kind).toBe("ok");
+    const sessionId = bindings.get(params.sessionId)?.sessionId;
+    expect(sessionId).toEqual(expect.any(String));
+
+    const next = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "Second overlay.",
+      prompt: "next",
+      thinkLevel: "high",
+    });
+    expect(terminal(next).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)?.sessionId).toBe(sessionId);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].params).toMatchObject({
+      modelId: "muse-spark-1.3",
+      providerId: "meta",
+    });
+    const turns = requests.filter((request) => request.method === "turn/start");
     expect(turns).toHaveLength(2);
-    expect(turns[0].params.input[0].text).toContain("Speak like a patient astronomer.");
-    expect(turns[1].params.input[0].text).toBe("next");
+    expect(turns[0].params).toMatchObject({
+      sessionId,
+      reasoningEffort: "minimal",
+      input: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /Speak like a patient astronomer\..*\n\nFirst overlay\.\n\nhello$/su,
+          ),
+        },
+      ],
+    });
+    expect(turns[1].params).toMatchObject({ sessionId, reasoningEffort: "high" });
+    expect(turns[1].params.input).toEqual([{ type: "text", text: "Second overlay.\n\nnext" }]);
   });
 
   it("reseeds context on the next turn when the first turn never reached Muse", async () => {
@@ -321,7 +356,6 @@ describe("Muse native MSP harness", () => {
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-retry-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    // Abort during transcript admission: after the session opened, before Muse got the turn.
     const controller = new AbortController();
     const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
     const recorder = createRecorder({
@@ -504,7 +538,6 @@ describe("Muse native MSP harness", () => {
     try {
       await firstStarted;
       readHistory.mockImplementationOnce(async () => {
-        // Abort after the shared host and session open, before the turn is dispatched.
         secondController.abort();
         return SessionManager.inMemory();
       });
@@ -526,8 +559,6 @@ describe("Muse native MSP harness", () => {
 
   it("reports SDK-rejected approval feedback and settles without granting the command", async () => {
     const { harness, run, log } = setup(true);
-    // Inject an invalid decision at the SDK boundary to exercise its real rejection;
-    // the harness itself never attaches feedback to an approval choice.
     const registration = vi.spyOn(Session.prototype, "onApproval").mockImplementation(function (
       this: Session,
       handler,
@@ -710,7 +741,6 @@ describe("Muse native MSP harness", () => {
       await expect(harness.verifySetup({ ...verification, modelId: full })).rejects.toThrow(
         `cannot access meta/${full}`,
       );
-      // Keep meaningful provider labels and unknown future IDs without guessing an offering.
       const rows = Object.entries({
         [full]: "Official Full Subscriber Label",
         "muse-wonder-2.0-contributor": "muse-wonder-2.0-contributor",

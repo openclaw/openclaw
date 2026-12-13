@@ -78,7 +78,6 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
         api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
         setActivePluginRegistry(registry.registry);
         initializeGlobalHookRunner(registry.registry);
-        // Exercise dispatch with the synthetic backend, not the installed ACPX plugin.
         const pluginRegistry = vi
           .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle")
           .mockReturnValue(registry.registry);

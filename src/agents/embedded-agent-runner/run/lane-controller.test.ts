@@ -63,6 +63,7 @@ import { claimAgentSessionWriter } from "./session-bootstrap.js";
 // mock-isolation: Deadline and custody tests exercise raw work without durable writer admission.
 vi.mock("./session-bootstrap.js", () => ({
   claimAgentSessionWriter: vi.fn(async () => undefined),
+  claimRunProviderState: vi.fn(() => undefined),
 }));
 
 beforeEach(() => {
@@ -328,7 +329,6 @@ describe("controller-owned execution guard", () => {
       const order: string[] = [];
       const firstHandle = createEmbeddedRunHandle({ runId: "native-sessionless-first" });
       const predecessor = first.controller.enqueueSession(async () => {
-        // Native registration keeps its keyless public identity while borrowing host admission.
         attachActiveEmbeddedRun(
           sessionId,
           firstHandle,
@@ -579,7 +579,6 @@ describe("controller-owned execution guard", () => {
       await tickAt(1_025, first, second);
       expect(first.controller.abortSignal.aborted).toBe(true);
       expect(second.controller.abortSignal.aborted).toBe(false);
-      // A deadline requests cancellation; raw settlement still owns global capacity.
       expect(getCommandLaneSnapshot(globalLane)).toMatchObject({ activeCount: 1, queuedCount: 1 });
       await tickAt(3_600_000, second);
       expect(second.controller.abortSignal.aborted).toBe(false);
@@ -829,6 +828,10 @@ describe("exact attempt deadline transfer", () => {
         abort.abort();
         break;
     }
+    expect(old.isCurrent()).toBe(false);
+    expect(old.isAttemptCurrent()).toBe(
+      invalidation === "revoked" || invalidation === "replaced admission",
+    );
     const deadline = operation.watchdog.snapshot().executionDeadlineAtMs;
     old.onAttemptDeadlineChanged({ kind: "bounded", deadlineAtMs: Date.now() });
     old.onAttemptTimeout(new Error("late timeout"));

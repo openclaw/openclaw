@@ -12,7 +12,6 @@ import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type * as CronHelpers from "./helpers.js";
-// Isolated run test harness builds cron run inputs, mocks, and assertions.
 import { resetCronAutomationMocks } from "./run-automation.test-support.js";
 import {
   createCronModelCatalogOwnerFixture,
@@ -23,7 +22,6 @@ import {
   usesRealAccessorStore,
 } from "./run-session-store.test-support.js";
 
-// Central mock harness for isolated cron agent run orchestration tests.
 type CronSessionEntry = {
   sessionId: string;
   updatedAt: number;
@@ -82,7 +80,6 @@ export const runEmbeddedAgentMock = vi.fn();
 export const runCliAgentMock = vi.fn();
 export const lookupModelContextTokensMock =
   vi.fn<(params: ContextTokenResolutionParams) => number | undefined>();
-export const getCliSessionBindingMock = vi.fn();
 export const loadSessionEntryMock = vi.fn();
 const replaceSessionEntryMock = vi.fn();
 export const patchSessionEntryMock = vi.fn();
@@ -118,8 +115,6 @@ export const resolveSupportedThinkingLevelMock = vi.fn();
 const supportsXHighThinkingMock = vi.fn();
 const setSessionRuntimeModelMock = vi.fn();
 export const registerAgentRunContextMock = vi.fn();
-export const buildSafeExternalPromptMock = vi.fn();
-const detectSuspiciousPatternsMock = vi.fn();
 const resolveHookExternalContentSourceMock = vi.fn();
 const getSkillsSnapshotVersionMock = vi.fn();
 export const loadModelCatalogMock = vi.fn();
@@ -133,6 +128,14 @@ vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/prepared-model-runtime.js")>()),
   acquireAgentRunPreparedModelRuntime: acquirePreparedModelRuntimeMock,
   loadPublishedGatewayReplyDispatchRuntime: loadPublishedReplyDispatchRuntimeMock,
+}));
+
+vi.mock("../../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/thinking-runtime.js")>()),
+  resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
+    params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
+      ? params.agentRuntime
+      : resolveEffectiveAgentRuntimeMock(params),
 }));
 
 vi.mock("./run.runtime.js", async (importOriginal) => ({
@@ -168,11 +171,6 @@ vi.mock("./run.runtime.js", async (importOriginal) => ({
   normalizeAgentId: vi.fn((id: string) => id),
   resolveHookExternalContentSource: resolveHookExternalContentSourceMock,
   getRemoteSkillEligibility: getRemoteSkillEligibilityMock,
-}));
-
-vi.mock("./run-external-content.runtime.js", () => ({
-  buildSafeExternalPrompt: buildSafeExternalPromptMock,
-  detectSuspiciousPatterns: detectSuspiciousPatternsMock,
 }));
 
 vi.mock("./run-context.runtime.js", () => ({
@@ -272,16 +270,41 @@ vi.mock("./run-execution.runtime.js", async (importOriginal) => ({
   resolveEffectiveModelFallbacks: resolveEffectiveModelFallbacksMock,
   resolveSubagentModelFallbacksOverride: resolveSubagentModelFallbacksOverrideMock,
   resolveBootstrapWarningSignaturesSeen: resolveBootstrapWarningSignaturesSeenMock,
-  getCliSessionBinding: getCliSessionBindingMock,
   runCliAgent: runCliAgentMock,
   resolveFastModeState: resolveFastModeStateMock,
   resolveCronAgentLane: resolveCronAgentLaneMock,
   LiveSessionModelSwitchError,
-  isCliProvider: isCliProviderMock,
   normalizeVerboseLevel: normalizeVerboseLevelMock,
   registerAgentRunContext: registerAgentRunContextMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),
 }));
+
+vi.mock("../../agents/embedded-agent-runner/run-entry-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../agents/embedded-agent-runner/run-entry-runtime.js")
+    >();
+  const { resolveCliRuntimeExecutionProvider } =
+    await import("../../agents/model-runtime-aliases.js");
+  return {
+    ...actual,
+    resolveRunEntryCandidateRoute: (
+      params: Parameters<typeof actual.resolveRunEntryCandidateRoute>[0],
+    ) => {
+      const override = params.sessionRuntimeOverride;
+      const backend = override
+        ? override !== params.pinnedHarnessId && isCliProviderMock(override, params.config)
+          ? override
+          : undefined
+        : resolveCliRuntimeExecutionProvider({
+            provider: params.provider,
+            cfg: params.config,
+            modelId: params.model,
+          });
+      return backend ? { kind: "cli" as const, backend } : { kind: "embedded" as const };
+    },
+  };
+});
 
 vi.mock("../../agents/model-runtime-aliases.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/model-runtime-aliases.js")>()),
@@ -374,7 +397,6 @@ vi.mock("../../config/sessions/session-accessor.sqlite-entry.js", async (importO
             replaceEntry: options?.replaceEntry,
             preserveActivity: options?.preserveActivity,
           }) ?? null,
-        // The operation already produced a complete row, including intentional field removals.
         { ...options, replaceEntry: true },
       ),
   };
@@ -438,9 +460,6 @@ export function makeCronSession(overrides?: Record<string, unknown>): CronSessio
     isNewSession: true,
     ...overrides,
   } as CronSession;
-  // Real resolveCronSession stamps the run's lifecycleRevision onto the live
-  // sessionEntry so the accessor-backed persist path can prove ownership on
-  // later writes. Mirror that here unless a test seeds its own revision.
   if (session.sessionEntry.lifecycleRevision === undefined) {
     session.sessionEntry.lifecycleRevision = session.lifecycleRevision;
   }
@@ -555,10 +574,6 @@ function resetRunConfigMocks(): void {
   isThinkingLevelSupportedMock.mockReturnValue(true);
   resolveSupportedThinkingLevelMock.mockImplementation(({ level }: { level?: unknown }) => level);
   supportsXHighThinkingMock.mockReturnValue(false);
-  buildSafeExternalPromptMock.mockImplementation(
-    ({ message }: { message?: string }) => message ?? "",
-  );
-  detectSuspiciousPatternsMock.mockReturnValue([]);
   resolveHookExternalContentSourceMock.mockReturnValue(undefined);
   getSkillsSnapshotVersionMock.mockReturnValue(42);
   loadModelCatalogMock.mockResolvedValue([]);
@@ -590,7 +605,6 @@ function resetRunExecutionMocks(): void {
   runEmbeddedAgentMock.mockReset();
   runEmbeddedAgentMock.mockResolvedValue(makeDefaultEmbeddedResult());
   runCliAgentMock.mockReset();
-  getCliSessionBindingMock.mockReturnValue(undefined);
   listDescendantRunsForRequesterMock.mockReset().mockResolvedValue([]);
 }
 
@@ -799,4 +813,3 @@ export async function loadRunCronIsolatedAgentTurn() {
   const { runCronIsolatedAgentTurn } = await import("./run.js");
   return runCronIsolatedAgentTurn;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

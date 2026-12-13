@@ -1,4 +1,3 @@
-// Runtime boundary for resolving provider plugins from metadata and config.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { preparePluginAutoEnableSetup } from "../config/plugin-auto-enable.shared.js";
@@ -13,10 +12,13 @@ import {
   getLoadedRuntimePluginRegistry,
   registryContainsRuntimePluginIds,
 } from "./active-runtime-registry.js";
-import { normalizePluginsConfig, type NormalizedPluginsConfig } from "./config-state.js";
+import {
+  normalizePluginsConfig,
+  resolvePreparedPluginRegistrationConfigKey,
+  type NormalizedPluginsConfig,
+} from "./config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
-import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginLoadOptions } from "./loader-types.js";
 import { resolvePluginControlPlaneFingerprint } from "./plugin-control-plane-context.js";
 import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
@@ -95,7 +97,6 @@ export function createProviderRegistryResolver(dependencies: {
                 provider: ownerRef,
                 manifestRegistry,
               }) ?? []);
-          // Retained owners need no activation lookup; unowned refs still need its projection.
           const runtimePluginIds =
             retained && ownerIds.length > 0
               ? []
@@ -179,8 +180,6 @@ export function createProviderRegistryResolver(dependencies: {
           pluginMetadataSnapshot: getCurrentPluginMetadataSnapshot({ config: params.config, env }),
         }
       : params;
-    // Retained metadata owns even an undefined shared-root workspace; only an
-    // explicit caller workspace overrides it, never the process-active registry.
     const workspaceDir = resolveProviderRuntimeWorkspaceDir(
       sourceParams,
       retained ? undefined : getActivePluginRegistryWorkspaceDir(),
@@ -295,7 +294,6 @@ export function createProviderRegistryResolver(dependencies: {
       );
     }
     if (params.config !== undefined && sourceConfig !== params.config) {
-      // Activation copies runtime config; source validation still owns the original paired inputs.
       activation.activationSourceConfig = withActivatedPluginIds({
         config: sourceConfig,
         pluginIds: setup ? selection.pluginIds : explicitOwnerPluginIds,
@@ -423,8 +421,6 @@ export function createProviderRegistryResolver(dependencies: {
       return undefined;
     }
     if (lookup) {
-      // Retained generations own their registrations. Ordinary candidates share
-      // completeness preparation across request-to-active fallback on the selection.
       selection.providerRegistrationPluginIds ??= new Set(
         (selection.manifestRegistry?.plugins ?? [])
           .filter(
@@ -436,8 +432,6 @@ export function createProviderRegistryResolver(dependencies: {
         selection.providerOwners.flatMap((owner) => owner.runtimePluginIds),
       );
       const providerOwners = new Set(registry.providers.map((entry) => entry.pluginId));
-      // Manifest-preseeded record.providerIds cannot prove registration. Rows do;
-      // activation-only helpers instead need a successful capability-enabled pass.
       for (const id of onlyPluginIds ?? []) {
         const record = lookup(id);
         if (
@@ -454,8 +448,6 @@ export function createProviderRegistryResolver(dependencies: {
         registry.providers.map((entry) => entry.pluginId).filter(lookup),
       );
     }
-    // Query refs are alternative names or API-owner hints. Owner completeness
-    // above remains mandatory; reuse also needs a provider matching the query.
     return registry.providers.some(
       ({ pluginId, provider }) =>
         (!onlyPluginIds || onlyPluginIds.includes(pluginId)) &&
@@ -469,7 +461,6 @@ export function createProviderRegistryResolver(dependencies: {
   function resolvePluginProviderRegistryCore(params: {
     config?: PluginLoadOptions["config"];
     workspaceDir?: string;
-    /** Use an explicit env when plugin roots should resolve independently from process.env. */
     env?: PluginLoadOptions["env"];
     onlyPluginIds?: readonly string[];
     providerRefs?: readonly string[];
@@ -482,7 +473,6 @@ export function createProviderRegistryResolver(dependencies: {
     includeUntrustedWorkspacePlugins?: boolean;
     pluginMetadataSnapshot?: PluginMetadataRegistryView;
     skipIfLoadInFlight?: boolean;
-    /** Exact preparation or loaded-only inspection without discovery/activation. */
     registryScope?: "exact" | "loaded";
   }): ReturnType<typeof captureProviderRegistrySelection> | undefined {
     if (params.mode === "setup" && params.registryScope === "loaded") {
@@ -500,10 +490,9 @@ export function createProviderRegistryResolver(dependencies: {
         config: params.config,
         activationSourceConfig: resolvePluginActivationSourceConfig(params),
       };
-      registrationConfigKey = resolvePluginRegistrationConfigKey({
-        runtimeEntries: normalizePluginsConfig(registrationConfig.config?.plugins).entries,
-        sourceEntries: normalizePluginsConfig(registrationConfig.activationSourceConfig?.plugins)
-          .entries,
+      registrationConfigKey = resolvePreparedPluginRegistrationConfigKey({
+        runtimeConfig: registrationConfig.config?.plugins,
+        sourceConfig: registrationConfig.activationSourceConfig?.plugins,
       });
     }
     if (params.skipIfLoadInFlight && loadOptions && isPluginRegistryLoadInFlight(loadOptions)) {
@@ -523,8 +512,6 @@ export function createProviderRegistryResolver(dependencies: {
           continue;
         }
         const context = getPluginRuntimeLoadContext(registry);
-        // Without requested metadata, a loaded-only lookup may use the captured
-        // owner only after its discovery/policy scope agrees with the caller.
         if (
           !snapshot &&
           !generationRegistry &&
@@ -556,8 +543,6 @@ export function createProviderRegistryResolver(dependencies: {
           snapshot &&
           aliasOwners.some((id) => !selection.explicitOwnerPluginIds.includes(id))
         ) {
-          // Old eligible aliases supply reload hints. Keep the static receiver projection
-          // unchanged: refreshed registrations decide which aliases still exist.
           selection.explicitOwnerPluginIds = sortUniqueStrings([
             ...selection.explicitOwnerPluginIds,
             ...aliasOwners,
@@ -571,7 +556,6 @@ export function createProviderRegistryResolver(dependencies: {
             return undefined;
           }
         }
-        // Exact preparation may learn aliases here, but its owner load must still run.
         if (
           (!generationRegistry && params.registryScope === "exact") ||
           (context &&
@@ -632,7 +616,6 @@ export function createProviderRegistryResolver(dependencies: {
       .map((entry) => project(entry.provider, entry.pluginId));
   }
 
-  /** Keep callbacks inside the independently acquired inspection's lifetime. */
   async function withPluginProviderRegistry<T>(
     params: Parameters<typeof resolvePluginProviderRegistryCore>[0] & {
       mode: "setup" | "runtime";
@@ -658,8 +641,6 @@ export function createProviderRegistryResolver(dependencies: {
           getLoadedRuntimePluginRegistry({ env: inputs.env, workspaceDir: inputs.workspaceDir }),
         ]) {
           if (registry) {
-            // Loaded callbacks only identify eligible owners; the inspection below
-            // still acquires independent instances under the current metadata.
             const { aliasOwners } = prepareRegistry(registry, selection, prepared, false);
             selection.explicitOwnerPluginIds = sortUniqueStrings([
               ...selection.explicitOwnerPluginIds,

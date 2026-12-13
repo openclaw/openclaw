@@ -169,7 +169,6 @@ it("skips unchanged entry and snapshot writes while retaining current transcript
           ).entry,
         scope,
       );
-    // Settle the initial transcript observation before measuring unchanged rows.
     await patch({});
     const writeTables = new Map<string, "nodes" | "windows" | "snapshots">([
       ["session_nodes", "nodes"],
@@ -249,7 +248,9 @@ it.each(["entry", "target"] as const)(
       recordSessionParticipant(scope, { identity: { type: "agent", id: "first" }, promptedAt: 10 });
       const addSideTables = (member: string) => {
         database.db
-          .prepare("INSERT INTO session_members VALUES (?, ?, 'fixture', 10)")
+          .prepare(
+            "INSERT INTO session_members (session_key, identity_id, added_by, added_at) VALUES (?, ?, 'fixture', 10)",
+          )
           .run(scope.sessionKey, member);
         database.db
           .prepare(
@@ -387,7 +388,6 @@ it.each(["entry", "target"] as const)(
           expect(sql.counts.windows).toBe(windowsBeforePatch);
           const { window: appendedWindow, transcriptWatermark: appendedWatermark } =
             appendedMutation.postimages?.get(key) ?? {};
-          // The session header precedes the first appended message.
           expect(appendedWatermark).toEqual({ generation: expect.any(String), maxSeq: 1 });
           const appendedPublication = publish(appendedMutation);
           expect(appendedPublication.projection?.get(key)?.activitySummaryWatermark).toEqual(

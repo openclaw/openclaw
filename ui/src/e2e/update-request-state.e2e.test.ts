@@ -45,7 +45,10 @@ suite.define(() => {
           );
           if (entry === "settings") {
             await gateway.waitForRequest("config.get");
-            await page.getByRole("button", { name: "Update Gateway…", exact: true }).click();
+            await page
+              .locator(".updates-timeline")
+              .getByRole("button", { name: "Update and restart", exact: true })
+              .click();
           } else {
             await gateway.waitForRequest("sessions.messages.subscribe");
             await page.locator(".sidebar-issues-button:visible").click();

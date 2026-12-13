@@ -41,6 +41,7 @@ suite.define(() => {
       const input = form.getByRole("textbox");
       const submit = form.getByRole("button");
       await input.waitFor();
+      expect(await submit.isDisabled()).toBe(true);
       const idleBorder = await input.evaluate((element) => getComputedStyle(element).borderColor);
       const question = "What did I work on today?";
       await input.pressSequentially(question);
@@ -96,7 +97,8 @@ suite.define(() => {
       await page.getByText("You reviewed the example project.", { exact: true }).waitFor();
       await expect.poll(() => submit.isDisabled()).toBe(false);
       await input.fill("   ");
-      await submit.click();
+      expect(await submit.isDisabled()).toBe(true);
+      await input.press("Enter");
       expect(await gateway.getRequests("logbook.ask")).toHaveLength(1);
       await input.fill("What was the main activity?");
       await gateway.setMethodResponse("logbook.ask", { answer: "Project review." });

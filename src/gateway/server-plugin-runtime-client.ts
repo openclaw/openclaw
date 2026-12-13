@@ -1,4 +1,3 @@
-// Internal client metadata for trusted in-process plugin runtime calls.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -10,6 +9,10 @@ import { isPluginBuiltCoreToolId } from "../agents/core-tool-facts.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import {
@@ -17,6 +20,10 @@ import {
   readInProcessSubagentResume,
 } from "./in-process-subagent-resume.js";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "./method-scopes.js";
+import {
+  readOperatorToolGatewayAuthority,
+  runOutsideOperatorToolGatewayAuthority,
+} from "./operator-tool-gateway-authority.js";
 import type { GatewayNodeInvokeStream, GatewayRequestOptions } from "./server-methods/types.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
@@ -33,6 +40,7 @@ export function createSyntheticPluginRuntimeClient(
       | "operatorRoleActor"
       | "openclawIdPrincipal"
       | "operatorRunAuthority"
+      | "scheduledRequesterCeiling"
       | "operatorAccessAuthority"
       | "runtimeContextFragments"
       | "internalDeliverySuppressErrors"
@@ -69,6 +77,9 @@ export function createSyntheticPluginRuntimeClient(
       ...(params?.openclawIdPrincipal ? { openclawIdPrincipal: params.openclawIdPrincipal } : {}),
       ...(params?.operatorRunAuthority
         ? { operatorRunAuthority: params.operatorRunAuthority }
+        : {}),
+      ...(params?.scheduledRequesterCeiling
+        ? { scheduledRequesterCeiling: params.scheduledRequesterCeiling }
         : {}),
       ...(params?.operatorAccessAuthority !== undefined
         ? { operatorAccessAuthority: params.operatorAccessAuthority }
@@ -159,7 +170,6 @@ export function mergePluginRuntimeClientInternal(
   return {
     ...client,
     ...(scopes ? { connect: { ...client.connect, scopes } } : {}),
-    // Profile publication replaces this prepared projection on the transport owner.
     get preparedSessionProfile() {
       return client.preparedSessionProfile;
     },
@@ -196,9 +206,6 @@ export function resolvePluginSubagentToolsAlsoAllow(params: {
     throw new Error("toolsAlsoAllow requires plugin identity for subagent runs.");
   }
   const registry = getActivePluginRegistry();
-  // A catalog id is the plugin's own only when the catalog marks it plugin-built (as `browser` and
-  // `skill_workshop`) and its manifest declares it. Every other catalog id is a core tool a plugin
-  // may not hand a subagent run, since the grant widens the session's tool profile.
   const declaredTools = new Set(
     (registry?.plugins.find((plugin) => plugin.id === pluginId)?.contracts?.tools ?? []).map(
       (name) => normalizeToolPolicyName(name),
@@ -223,4 +230,31 @@ export function resolvePluginSubagentToolsAlsoAllow(params: {
     }
   }
   return { pluginId, toolNames: requested };
+}
+export function runWithOperatorToolGatewayCleanupContext<T>(run: () => T): T {
+  const authority = readOperatorToolGatewayAuthority();
+  if (!authority) {
+    return run();
+  }
+  authority.signal.throwIfAborted();
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const client = createSyntheticPluginRuntimeClient({
+    authenticatedUserProfile: authority.authenticatedUserProfile,
+    scopes: [...authority.scopes],
+    operatorRoleActor:
+      authority.operatorRoleActor ??
+      scope?.client?.internal?.operatorRoleActor ??
+      (authority.authenticatedUserProfile
+        ? {
+            kind: "operator",
+            profileId: authority.authenticatedUserProfile.profileId,
+          }
+        : undefined),
+  });
+  return runOutsideOperatorToolGatewayAuthority(() =>
+    withPluginRuntimeGatewayRequestScope(
+      { ...scope, client, isWebchatConnect: scope?.isWebchatConnect ?? (() => false) },
+      run,
+    ),
+  );
 }

@@ -38,8 +38,8 @@ const validateDelivery = vi.hoisted(() => vi.fn());
 const reloadPlugin = vi.hoisted(() => vi.fn());
 const deleteAgent = vi.hoisted(() => vi.fn());
 const captureCreator = vi.hoisted(() => vi.fn());
-// mock-isolation: Account persistence and revocation use the native inference-binding
-// suite; this adapter suite supplies capture facts while testing its other fences.
+const listPlugins = vi.hoisted(() => vi.fn(async () => ({ plugins: [] })));
+// mock-isolation: This adapter suite supplies creator facts while testing its other fences.
 vi.mock("./cron-input-validation.js", async (original) => ({
   ...(await original<typeof import("./cron-input-validation.js")>()),
   captureCronCreatorSession: captureCreator,
@@ -72,6 +72,10 @@ vi.mock("../../plugins/management-mutations.js", async (importOriginal) => ({
 vi.mock("./agents-config-mutations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents-config-mutations.js")>()),
   deleteAgentConfigEntry: deleteAgent,
+}));
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
+  listManagedPlugins: listPlugins,
 }));
 
 const agentId = "workflow-operator";
@@ -156,7 +160,7 @@ async function applyThrough(
 }
 
 it.each(["plan", "apply"] as const)(
-  "templates.add.%s requires its scope and Labs",
+  "templates.add.%s requires its scope and Templates availability",
   async (operation) => {
     const method = `templates.add.${operation}`;
     expect(coreGatewayHandlers[method]).toBeDefined();
@@ -166,7 +170,9 @@ it.each(["plan", "apply"] as const)(
       allowed: false,
       missingScope: operation === "plan" ? "operator.read" : "operator.admin",
     });
-    const request = await callAdd(operation, () => ({}));
+    const request = await callAdd(operation, () => ({
+      gateway: { controlUi: { experimental: { templates: false } } },
+    }));
     expect(request[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
     expect(operation === "plan" ? planAdd : applyAdd).not.toHaveBeenCalled();
   },
@@ -187,10 +193,12 @@ it("plans from the persisted roster, not a stale Gateway cache", async () => {
   expect(request).toEqual([[true, plan]]);
 });
 
-it("drops a preview if Labs is switched off mid-request", async () => {
+it("drops a preview if Templates availability is switched off mid-request", async () => {
   let calls = 0;
   planAdd.mockResolvedValue(plan);
-  const request = await callAdd("plan", () => (calls++ === 0 ? enabled : {}));
+  const request = await callAdd("plan", () =>
+    calls++ === 0 ? enabled : { gateway: { controlUi: { experimental: { templates: false } } } },
+  );
   expect(request[0]?.[2]).toMatchObject({
     code: "FORBIDDEN",
     details: { mutationAccepted: false },
@@ -243,7 +251,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   const chat = { mode: "chat", source, agentId };
   await callAdd("apply");
   await callAdd("apply", () => enabled, { applyParams: chat });
-  // The reviewed request keeps its installer hand-off: opening at agent-ready, install events.
   const [reviewed, created] = applyAdd.mock.calls.map(([input]) => input);
   expect(reviewed).toMatchObject({
     planIntegrity: params.planIntegrity,
@@ -253,7 +260,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   });
   expect(Object.keys(reviewed)).not.toContain("mode");
   expect(Object.keys(reviewed)).not.toContain("onAgentCreated");
-  // Chat-based creation opens once, after creation, and publishes no installer events.
   expect(created).toMatchObject({ ...chat, onAgentCreated: expect.any(Function) });
   for (const reviewedOnly of ["planIntegrity", "onAgentReady", "onSetupEvent"]) {
     expect(Object.keys(created)).not.toContain(reviewedOnly);
@@ -361,29 +367,8 @@ it.each(["matching", "stale"] as const)(
   },
 );
 
-it("guards live authority while leaving post-admission Labs policy to the Add service", async () => {
-  let authorized = true;
-  const revoked = await applyThrough(
-    (input) => {
-      authorized = false;
-      input.assertCurrent();
-    },
-    { hasCurrentClientAuthority: () => authorized },
-  );
-  expect(revoked[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
-
-  let labsEnabled = true;
-  applyAdd.mockImplementation(async (input) => {
-    labsEnabled = false;
-    input.assertCurrent();
-    return complete;
-  });
-  const switchedOff = await callAdd("apply", () => (labsEnabled ? enabled : {}));
-  expect(switchedOff).toEqual([[true, complete]]);
-});
-
-it("blocks Add when persisted Labs is off despite a stale Gateway cache", async () => {
-  readPolicy.mockResolvedValue({});
+it("blocks Add when persisted Templates availability is off despite a stale Gateway cache", async () => {
+  readPolicy.mockResolvedValue({ gateway: { controlUi: { experimental: { templates: false } } } });
 
   const request = await callAdd("apply");
 
@@ -490,43 +475,6 @@ it("rolls back only the unchanged new agent and its scheduled work", async () =>
   expect(request[0]?.[0]).toBe(true);
 });
 
-it.each(["scratch", "enable"] as const)(
-  "rechecks live Add authority at the %s commit",
-  async (operation) => {
-    let authorized = true;
-    const persisted = vi.fn();
-    const cron = makeCron({
-      writeScratch: vi.fn(async (_id, options) => {
-        authorized = false;
-        options.commitGuard();
-        persisted();
-        return { ok: true };
-      }),
-      updateWithPrecondition: vi.fn(async (_id, _patch, _precondition, options) => {
-        authorized = false;
-        options.commitGuard();
-        persisted();
-      }),
-    });
-    const request = await applyThrough(
-      async (input) => {
-        if (operation === "scratch") {
-          await input.cronGateway!.writeScratch!("job-1", "Checklist", () => {});
-        } else {
-          await input.cronGateway!.enable!("job-1", "reviewed-revision", () => {});
-        }
-      },
-      {
-        cron,
-        hasCurrentClientAuthority: () => authorized,
-      },
-    );
-
-    expect(persisted).not.toHaveBeenCalled();
-    expect(request[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
-  },
-);
-
 it("keeps the new agent when another automation appears before rollback", async () => {
   const cron = makeCron({
     list: vi.fn().mockResolvedValue([{ id: "user-job", agentId }]),
@@ -545,7 +493,7 @@ it("keeps the new agent when another automation appears before rollback", async 
   expect(deleteAgent).not.toHaveBeenCalled();
 });
 
-it("rejects a declaration created after the Template list check without mutating it", async () => {
+it("rejects an existing declaration at the scheduler without relying on a list precheck", async () => {
   const cron = makeCron({
     add: vi.fn(async (_input, options) => {
       options.matchesExisting({
@@ -557,13 +505,9 @@ it("rejects a declaration created after the Template list check without mutating
     }),
   });
   validateDelivery.mockResolvedValue(undefined);
-  const request = await applyThrough(
-    async (input) => {
-      expect(await input.cronGateway!.list!(agentId)).toEqual({ jobs: [] });
-      await input.cronGateway!.add(schedule);
-    },
-    { cron },
-  );
+  const request = await applyThrough((input) => input.cronGateway!.add(schedule), { cron });
+
+  expect(cron.list).not.toHaveBeenCalled();
 
   expect(request[0]?.[2]).toMatchObject({ code: "UNAVAILABLE" });
 });

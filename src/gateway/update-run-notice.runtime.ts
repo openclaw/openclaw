@@ -19,6 +19,7 @@ import {
 } from "../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import {
+  recordUpdateRunPhaseAsync as recordUpdateRunPhase,
   recordUpdateRunStepAsync as recordUpdateRunStep,
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
@@ -32,7 +33,6 @@ import {
 
 const log = createSubsystemLogger("gateway/update-run");
 
-/** Replay the admitted completion bytes, including after an interrupted run changes outcome. */
 export async function appendUpdateRunFinishedNotice(
   params: Parameters<typeof appendAssistantMessageToSessionTranscript>[0] & {
     expectedSessionId: string;
@@ -53,14 +53,12 @@ export async function appendUpdateRunFinishedNotice(
       );
     },
   );
-  // Re-enter the normal append owner so a replaced session still rejects the write.
   return appendAssistantMessageToSessionTranscript({
     ...params,
     text: previous && isUpdateRunTerminalNoticeText(previous.text) ? previous.text : params.text,
   });
 }
 
-/** Prepare routing before an update can replace lazily loaded channel modules. */
 export async function createUpdateRunNotifier(
   initial: UpdateRunRecord,
   getConfig: () => OpenClawConfig = getRuntimeConfig,
@@ -79,10 +77,11 @@ export async function createUpdateRunNotifier(
       env,
     }));
   const { sessionKey } = initial.origin;
-  // Update delivery belongs to the host and can outlive the requesting attempt.
   return (run: UpdateRunRecord, kind: UpdateRunNoticeKind) =>
     runWithoutOwnedSessionTranscriptWrites(async () => {
-      // Pre-park and later activation share one durable notice, never a fifth milestone.
+      if (run.origin.noticeSurface === "app") {
+        return { delivered: false, owned: false };
+      }
       const milestone = kind === "parking" ? "activating" : kind;
       const noticeStep =
         kind === "finished"
@@ -95,12 +94,6 @@ export async function createUpdateRunNotifier(
       if (recorded || noticeStep?.status === "skipped") {
         return { delivered: false, owned: recorded };
       }
-      const message = renderUpdateRunNotice(run, kind);
-      if (!message) {
-        return { delivered: false, owned: false };
-      }
-      const cfg = getConfig();
-      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
       const recordNoticeStep = (status: "completed" | "skipped", detail?: string) =>
         recordUpdateRunStep(
           run.runId,
@@ -112,16 +105,42 @@ export async function createUpdateRunNotifier(
           },
           { env },
         );
+      const message = renderUpdateRunNotice(run, kind);
+      if (!message) {
+        return { delivered: false, owned: false };
+      }
+      const cfg = getConfig();
+      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
+      if (kind === "finished") {
+        const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);
+        if (custody) {
+          return { delivered: false, owned: true };
+        }
+      }
+      if (kind === "ack" && currentTarget.kind === "route") {
+        await recordUpdateRunPhase(
+          run.runId,
+          run.phase,
+          {
+            origin: { deliveryContext: currentTarget.deliveryContext },
+          },
+          { env },
+        );
+      }
       if (currentTarget.kind === "none") {
-        await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
+        if (kind === "finished") {
+          await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
+        }
         if (kind !== "finished") {
           await recordNoticeStep("skipped", currentTarget.reason);
         }
-        return { delivered: false, owned: false };
+        return {
+          delivered: false,
+          owned: kind === "finished",
+          ...(kind === "ack" ? { skipped: true } : {}),
+        };
       }
-      // Admission, the watcher, and successor startup share permanent delivery
-      // ownership. A repeated phase or sentinel revision cannot send a fifth message.
-      const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
       let delivered: boolean;
       if (currentTarget.kind === "route") {
         delivered = await sendGatewayLifecycleNotice(
@@ -155,14 +174,18 @@ export async function createUpdateRunNotifier(
           log.warn(`update run notice append failed: ${notice.reason}`);
         }
       }
-      if (delivered && kind === "finished") {
-        await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
-      }
       const custody =
         currentTarget.kind === "route"
           ? await findDeliveryIntentOwner(deliveryIntentId, undefined, context)
           : null;
-      const owned = delivered || custody?.status === "pending" || custody?.status === "completed";
+      const owned =
+        delivered ||
+        custody?.status === "pending" ||
+        custody?.status === "completed" ||
+        (kind === "finished" && custody?.status === "failed");
+      if (delivered && kind === "finished") {
+        await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
+      }
       if (owned && kind !== "finished") {
         await recordNoticeStep("completed");
       }

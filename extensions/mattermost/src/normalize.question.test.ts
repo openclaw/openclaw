@@ -1,4 +1,3 @@
-// Mattermost tests cover ask_user question encoding in presentations.
 import { describe, expect, it } from "vitest";
 import { parseMattermostQuestionContext, resolveMattermostPresentation } from "./normalize.js";
 
@@ -48,7 +47,6 @@ describe("resolveMattermostPresentation question actions", () => {
     const payload = questionPayload();
     payload.presentation.blocks[1]!.buttons!.push({
       label: "Other…",
-      // The Gateway has no option index for free-form input.
       action: { type: "question", questionId: QUESTION_ID, intent: "custom-input" },
     } as never);
 
@@ -88,5 +86,28 @@ describe("parseMattermostQuestionContext", () => {
     expect(
       parseMattermostQuestionContext({ oc_question: true, question_id: QUESTION_ID }),
     ).toBeNull();
+  });
+});
+
+describe("resolveMattermostPresentation agent controls", () => {
+  it("renders a typed callback button a message action authored, and only that one", () => {
+    const { buttons } = resolveMattermostPresentation({
+      text: "Pick one",
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [
+              { label: "Agent", action: { type: "callback", value: "::pick:a" } },
+              { label: "Plugin", action: { type: "callback", value: "pick:b" } },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(buttons).toEqual([
+      [expect.objectContaining({ text: "Agent", callback_data: "::pick:a" })],
+    ]);
   });
 });

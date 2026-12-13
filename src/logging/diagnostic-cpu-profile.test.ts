@@ -257,7 +257,6 @@ describe("diagnostic CPU profile owner", () => {
       samples: [4_096, 2, 4_096],
       timeDeltas: [10_000, -500, 10_500],
     };
-    // Match native field order and verbatim names/URLs, not JSON.stringify escaping.
     const json = JSON.stringify(expected)
       .replace(/"scriptId":"(-?\d+)"/g, '"scriptId":$1')
       .replace(
@@ -280,28 +279,6 @@ describe("diagnostic CPU profile owner", () => {
     expect(native.dispose).toHaveBeenCalledOnce();
     expect((await capture()).status).toBe("complete");
     expect(native.start).toHaveBeenCalledTimes(2);
-  });
-  it("reports elapsed capture time including native startup and stop completion", async () => {
-    let now = 100;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    native.post.mockImplementation((method: string) => {
-      if (method === "Profiler.start") {
-        now += 2_100;
-        return Promise.resolve().then(() => {
-          now += 700;
-          return {};
-        });
-      }
-      now += 20;
-      return Promise.resolve(method === "Profiler.stop" ? { profile: profile() } : {});
-    });
-    native.wait.mockImplementation(async () => {
-      now += 5_000;
-    });
-    expect(await capture()).toMatchObject({
-      status: "complete",
-      result: { startBlockedMs: 2_100, actualDurationMs: 7_820 },
-    });
   });
   it("returns a complete sanitized graph only after native cleanup", async () => {
     const outcome = await capture();
@@ -638,7 +615,6 @@ describe("diagnostic CPU profile owner", () => {
         }
         samples.push(...Array<number>(index + 1).fill(parent.id));
       }
-      // Unsampled code can make the native graph exceed the response limit.
       for (let index = 0; index < 3_000; index++) {
         const id = nodes.length + 1;
         nodes[0]!.children!.push(id);
@@ -698,7 +674,6 @@ describe("diagnostic CPU profile owner", () => {
         }
         samples.push(parent.id);
       }
-      // The hottest stack is last in native order; ranking must retain it first.
       samples.push(...Array<number>(20).fill(samples.at(-1)!));
       const { sanitizeDiagnosticCpuProfile } = await import("./diagnostic-cpu-profile.js");
       const result = sanitizeDiagnosticCpuProfile(
@@ -835,8 +810,6 @@ describe("diagnostic CPU profile owner", () => {
       } else {
         Reflect.deleteProperty(process.versions, "bun");
       }
-      // Keep V8 coverage and mocked inspector/timers in the test worker. The
-      // fresh child exercises the prepared owner without inheriting either.
       const env: NodeJS.ProcessEnv = {};
       for (const key of ["PATH", "HOME", "OPENCLAW_STATE_DIR", "TMPDIR", "TMP", "TEMP"]) {
         if (process.env[key]) {

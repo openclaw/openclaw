@@ -7,6 +7,7 @@ import { resolveCodexAppServerHomeScope } from "./config.js";
 import { createAttributedCodexAssistantMessage } from "./event-projector-assistant-message.js";
 import { assertCodexPassiveTurnItems } from "./protocol-validators.js";
 import { isJsonObject } from "./protocol.js";
+import { readCodexSupportedReasoningEfforts } from "./reasoning-effort.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 
 type CodexIsolatedCompletionParams = Parameters<
@@ -16,7 +17,6 @@ type AgentHarnessIsolatedCompletionResult = Awaited<
   ReturnType<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>
 >;
 
-/** Runs prompt-only Codex inference on an ephemeral, ring-zero native thread. */
 export async function runCodexIsolatedCompletion(
   params: CodexIsolatedCompletionParams,
   options: CodexBoundedTurnOptions,
@@ -30,10 +30,9 @@ export async function runCodexIsolatedCompletion(
   let baseUrl: string | undefined;
   let authRequirement: "api-key" | "subscription" | undefined;
   let modelId = params.modelId;
+  let supportedReasoningEfforts: readonly string[] | undefined;
   if (authorization.owner === "host") {
     const { model, auth } = authorization;
-    // The host resolved this exact endpoint and credential. Never reinterpret
-    // an OAuth token as an API key or fall back to ambient native authentication.
     if (model.api !== "openai-responses" || auth.mode !== "api-key" || !auth.apiKey) {
       throw new Error(
         "Codex native isolated completion requires prepared Responses API-key auth or a harness-owned OAuth profile.",
@@ -49,6 +48,7 @@ export async function runCodexIsolatedCompletion(
     modelId = model.id;
     authRequirement = "api-key";
     preparedAuth = { kind: "api-key", apiKey: auth.apiKey };
+    supportedReasoningEfforts = readCodexSupportedReasoningEfforts(model.compat);
   } else {
     authRequirement = authorization.plan.modelRoute?.authRequirement;
     const handoff = await resolveCodexAppServerPreparedAuthHandoff({
@@ -103,6 +103,7 @@ export async function runCodexIsolatedCompletion(
     requireInferenceRoute: authRequirement === "api-key" || hasStreamParams,
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
+    supportedReasoningEfforts,
     streamParams: params.streamParams,
     signal: params.abortSignal,
     assertCurrent: params.assertCurrent,

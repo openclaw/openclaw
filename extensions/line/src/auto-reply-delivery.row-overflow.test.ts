@@ -1,4 +1,3 @@
-// Line tests cover auto reply row-overflow table delivery.
 import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
 import { describe, expect, it } from "vitest";
 import { deliverLineAutoReply } from "./auto-reply-delivery.js";

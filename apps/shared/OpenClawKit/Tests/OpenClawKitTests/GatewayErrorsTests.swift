@@ -42,6 +42,8 @@ struct GatewayErrorsTests {
         for detail in [
             GatewayConnectAuthDetailCode.authBootstrapTokenInvalid,
             .authVerifiedUserRequired,
+            .authDeviceTokenStale,
+            .authDeviceTokenLegacy,
         ] {
             let error = GatewayConnectAuthError(
                 message: "authentication failed",
@@ -62,6 +64,14 @@ struct GatewayErrorsTests {
             GatewayConnectAuthDetailCode.authDeviceTokenMismatch,
             GatewayConnectionProblem.Kind.deviceTokenMismatch,
             "This device's saved device token is no longer valid", "Repair pairing"),
+        (
+            GatewayConnectAuthDetailCode.authDeviceTokenStale,
+            GatewayConnectionProblem.Kind.deviceTokenMismatch,
+            "Pair this device again", "Pair again"),
+        (
+            GatewayConnectAuthDetailCode.authDeviceTokenLegacy,
+            GatewayConnectionProblem.Kind.deviceTokenMismatch,
+            "Pair this device again", "Pair again"),
     ])
     func `invalid device credentials keep distinct actionable problems`(
         detail: GatewayConnectAuthDetailCode,

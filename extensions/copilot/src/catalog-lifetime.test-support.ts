@@ -6,7 +6,6 @@ import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js"
 
 type Request = { id: number; method: string; params: Record<string, unknown> };
 
-/** A loopback CLI protocol peer; the client, session, and tool dispatch are the real SDK. */
 export async function createCopilotFaultPeer() {
   const sent = createDeferred<void>();
   const detaching = createDeferred<void>();
@@ -77,7 +76,7 @@ export async function createCopilotFaultPeer() {
             send({
               id: request.id,
               error: {
-                code: -32603,
+                code: request.method === "session.sendAndWait" ? -32601 : -32603,
                 message: error instanceof Error ? error.message : String(error),
               },
             }),

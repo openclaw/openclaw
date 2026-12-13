@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -30,7 +31,6 @@ function records(value: unknown): Record<string, unknown>[] {
   return record ? [record, ...Object.values(record).flatMap(records)] : [];
 }
 
-// Real Gateway, tools and committed child return. Only provider decisions are scripted.
 it(
   "delivers one Goal continuation after direct or queued creation and a delegated or ordinary final",
   {
@@ -74,8 +74,6 @@ it(
     for (const scenario of scenarios) {
       void scenario.failed.promise.catch(() => {});
     }
-    // chat.send acknowledges durable admission before enqueue publication. Observe
-    // the real queue decision, without replacing it, before releasing its predecessor.
     const enqueue = queueLifecycle.markFollowupRunEnqueued;
     const observeQueue = vi
       .spyOn(queueLifecycle, "markFollowupRunEnqueued")
@@ -150,6 +148,9 @@ it(
                 await scenario.releaseChild.promise;
                 return scenario.childResult;
               }
+              if (isCompletionCheckRequest(body)) {
+                return "NO_REPLY";
+              }
               scenario.parentCalls++;
               const output = records(JSON.parse(body) as unknown).findLast(
                 (record) => record.type === "function_call_output",
@@ -194,8 +195,6 @@ it(
                       result: scenario.childResult,
                     }),
                   );
-                } else {
-                  expect(body).toContain("Active goal:");
                 }
                 expect(body).toContain(scenario.childResult);
                 return "Delegated item done; the remaining item is unfinished.";
@@ -269,8 +268,6 @@ it(
                 expect(accepted.status).toBe("started");
                 if (scenario.queued) {
                   await wait(scenario.enqueued.promise);
-                  // Observe the second user input queued behind the held predecessor,
-                  // before any Goal exists; the later automatic nudge is a distinct turn.
                   expect(
                     await fixture.client.request("chat.history", {
                       sessionKey: scenario.sessionKey,

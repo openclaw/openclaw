@@ -1,4 +1,4 @@
-import { sql, type Kysely, type RawBuilder } from "kysely";
+import { sql, type Expression, type Kysely, type RawBuilder, type SqlBool } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import {
   executeSqliteQuerySync,
@@ -38,7 +38,6 @@ export type SessionTranscriptFtsSourceRow = {
   timestamp: number | string | null;
 };
 
-/** Shared PG allocation: content consumes returned identities, never sibling-table reads. */
 export function withPostgresSessionTranscriptFtsRows(
   db: EngineConnection,
   sessionId: string,
@@ -51,10 +50,6 @@ export function withPostgresSessionTranscriptFtsRows(
   );
 }
 
-/**
- * One statement writes a bounded batch for callers that run on an asynchronous PostgreSQL
- * connection (the offline port). Identities and content share the transcript owner's allocation.
- */
 export function compilePostgresSessionTranscriptFtsBatch(
   sessionId: string,
   entries: readonly TranscriptFtsEntry[],
@@ -86,7 +81,6 @@ function buildPostgresSessionTranscriptFtsRows(
       (query) =>
         query
           .selectFrom("entries")
-          // Allocate exactly once per entry, independent of evaluation order.
           .select((eb) =>
             eb
               .fn<number>("nextval", [
@@ -128,7 +122,6 @@ function buildPostgresSessionTranscriptFtsRows(
             "ordered_ids.rn",
             "ordered_entries.rn",
           )
-          // Recent-search ties and cold export use IDs as chronology.
           .selectAll("ordered_entries")
           .select("ordered_ids.id"),
     )
@@ -166,8 +159,11 @@ function buildPostgresSessionTranscriptFtsRows(
     );
 }
 
-/** Insert both projection records in the caller's synchronous write transaction. */
-export function createSessionTranscriptFtsInserter(db: EngineConnection, sessionId: string) {
+export function createSessionTranscriptFtsInserter(
+  db: EngineConnection,
+  sessionId: string,
+  condition?: Expression<SqlBool>,
+) {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   const postgres = isPostgresSqlConnection(db);
   const search = postgres ? undefined : admitStoreSearch(db, agentTranscriptSearchSchema);
@@ -181,7 +177,10 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
         /* kysely-allow-raw: A bounded VALUES relation carries entry order with the content. */
         sql<SessionTranscriptFtsSourceRow>`(values ${sql.join(indexes.map((index) => sql`(${sql.lit(index)}, ${parameter((rows) => rows[index]!.messageId)}, ${parameter((rows) => rows[index]!.text)}, ${parameter((rows) => rows[index]!.role)}, ${parameter((rows) => rows[index]!.timestamp)})`))})`;
       if (postgres) {
-        return withPostgresSessionTranscriptFtsRows(db, sessionId, source).selectNoFrom(
+        const admitted = condition
+          ? /* kysely-allow-raw: filter the bound VALUES input before allocating either identity or content. */ sql<SessionTranscriptFtsSourceRow>`(select * from ${source} as input where ${condition})`
+          : source;
+        return withPostgresSessionTranscriptFtsRows(db, sessionId, admitted).selectNoFrom(
           sql.lit(1).as("written"),
         );
       }
@@ -204,8 +203,6 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
             .selectFrom("entries")
             .crossJoin("allocated")
             .select((eb) => [
-              // Below INT64_MAX, SQLite allocates consecutive IDs. Capture before FTS5
-              // changes last_insert_rowid; all 64-bit arithmetic stays in SQLite.
               eb(
                 eb("allocated.last_id", "-", sql.lit(count - 1)),
                 "+",
@@ -225,17 +222,40 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
     }
     const insertIdentities = prepareSqliteQuerySync<readonly TranscriptFtsEntry[]>(
       db,
-      (parameter) =>
-        kysely.insertInto("session_transcript_fts_rows").values(
+      (parameter) => {
+        if (condition) {
+          return kysely
+            .with(
+              "input(position, message_id)",
+              () =>
+                /* kysely-allow-raw: bounded FTS identities are the VALUES input to the conditional insert. */
+                sql<{
+                  position: number;
+                  message_id: string | null;
+                }>`(values ${sql.join(indexes.map((i) => sql`(${sql.lit(i)}, ${parameter((entries) => entries[i]!.messageId)})`))})`,
+            )
+            .insertInto("session_transcript_fts_rows")
+            .columns(["session_id", "message_id"])
+            .expression((q) =>
+              q
+                .selectFrom("input")
+                .select((eb) => [eb.val(sessionId).as("session_id"), "message_id"])
+                .where(condition)
+                .orderBy("position"),
+            );
+        }
+        return kysely.insertInto("session_transcript_fts_rows").values(
           indexes.map((index) => ({
             session_id: sessionId,
             message_id: parameter((entries) => entries[index]!.messageId),
           })),
-        ),
+        );
+      },
     );
     return (entries: readonly TranscriptFtsEntry[]) => {
-      insertIdentities(entries);
-      insertContent(entries);
+      if (insertIdentities(entries).numAffectedRows !== 0n) {
+        insertContent(entries);
+      }
     };
   };
   const inserts = new Map<number, ReturnType<typeof prepare>>();
@@ -251,11 +271,14 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
   };
 }
 
-/** Indexed identities select the work; their delete trigger removes the matching FTS rows. */
 export function deleteSessionTranscriptFtsRowsInTransaction(
   db: EngineConnection,
   sessionIds: string | readonly string[],
-  options: { messageIds?: readonly string[]; maxRows?: number } = {},
+  options: {
+    messageIds?: readonly string[];
+    maxRows?: number;
+    condition?: Expression<SqlBool>;
+  } = {},
 ): number {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   let selected = kysely.selectFrom("session_transcript_fts_rows").select("id");
@@ -273,6 +296,9 @@ export function deleteSessionTranscriptFtsRowsInTransaction(
   if (options.maxRows !== undefined) {
     selected = selected.limit(options.maxRows);
   }
+  if (options.condition) {
+    selected = selected.where(options.condition);
+  }
   return Number(
     withSqliteDatabaseWriteScope(
       db,
@@ -286,7 +312,6 @@ export function deleteSessionTranscriptFtsRowsInTransaction(
   );
 }
 
-/** Stream only one session's FTS content without scanning other sessions' payloads. */
 export function selectSessionTranscriptFtsRows(db: EngineConnection, sessionId: string) {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   return kysely

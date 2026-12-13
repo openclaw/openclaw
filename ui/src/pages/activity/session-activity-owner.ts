@@ -57,7 +57,6 @@ function summaryRevision(row: GatewaySessionRow): string {
   ]);
 }
 
-/** The Activity query owns its page; selecting a person must not replace the sidebar roster. */
 export function createSessionActivity(notify: () => void) {
   let currentResult: SessionsListResult | undefined;
   let currentError: string | undefined;
@@ -301,7 +300,6 @@ export function createSessionActivity(notify: () => void) {
     if (normalizedLocation === source) {
       return null;
     }
-    // The resolved ID owns the link; replace each stale name once without adding history.
     normalizedLocation = source;
     return canonical;
   }
@@ -321,7 +319,6 @@ export function createSessionActivity(notify: () => void) {
       currentResult?.involvingProfileId ??
       (currentFilters === "current" ? undefined : currentFilters?.personId);
     if (filters.personId && filters.personId === currentId) {
-      // Filter changes must not broaden an exact legacy bookmark into a shared prefix.
       location.pathname = activityPersonFromPath(current.pathname, basePath)
         ? current.pathname
         : activityPersonLocation(
@@ -348,7 +345,6 @@ export function createSessionActivity(notify: () => void) {
     if (connected && currentClient && currentFilters) {
       const reason = asNullableRecord(payload)?.reason;
       if (reason === "sharing" || reason === "profile-identity") {
-        // Authority changes supersede reads admitted before the change.
         void load(currentClient, currentFilters, "authority");
         return;
       }
@@ -364,15 +360,22 @@ export function createSessionActivity(notify: () => void) {
         if (currentResult) {
           const next =
             currentFilters === "current"
-              ? reconcileCurrentWork(currentResult, changes)
+              ? reconcileCurrentWork(currentResult, changes, "event")
               : !currentFilters.personId && !currentFilters.query
                 ? reconcileSessionActivity(currentResult, changes, historyRows, ++historyRevision)
                 : undefined;
           if (next) {
-            currentResult = next.result;
             requiresRefresh = next.requiresRefresh;
-            incomplete ||= currentFilters === "current" && requiresRefresh;
-            notify();
+            const nextIncomplete = incomplete || (currentFilters === "current" && requiresRefresh);
+            if (
+              currentFilters !== "current" ||
+              next.result !== currentResult ||
+              nextIncomplete !== incomplete
+            ) {
+              currentResult = next.result;
+              incomplete = nextIncomplete;
+              notify();
+            }
           }
         }
         if (pendingRequest && currentFilters === "current") {
@@ -388,7 +391,6 @@ export function createSessionActivity(notify: () => void) {
               ) {
                 continue;
               }
-              // Preserve the first receipt and all ordering barriers; only replace a run's tail.
               if (
                 sameActiveSnapshot(change, identity) &&
                 sameActiveSnapshot(pendingChanges.at(-1), identity) &&
@@ -398,7 +400,6 @@ export function createSessionActivity(notify: () => void) {
                 continue;
               }
             }
-            // Overlapping completions and replacement starts must retain their arrival order.
             if (pendingChanges.length < CURRENT_WORK_CHANGE_LIMIT) {
               pendingChanges.push(change);
             } else {
@@ -453,6 +454,7 @@ export function createSessionActivity(notify: () => void) {
             includePeople: true,
             activityPulseBoundaries: boundaries,
             excludeSubagents: true,
+            excludeSystem: true,
             includeActivitySummary: true,
             sortBy: "activity" as const,
             ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
@@ -469,7 +471,6 @@ export function createSessionActivity(notify: () => void) {
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
     const sameFilters =
       currentClient === client && JSON.stringify(currentFilters) === JSON.stringify(filters);
-    // Keep a hidden authority catch-up through ordinary Gateway snapshots.
     const deferRead =
       available &&
       !pageActive &&
@@ -495,7 +496,6 @@ export function createSessionActivity(notify: () => void) {
     }
     const wasConnected = connected;
     connected = true;
-    // Moving pulse buckets do not change the selection to which a denial belongs.
     if (sameFilters && forbidden && wasConnected && reason !== "retry" && reason !== "authority") {
       return Promise.resolve();
     }
@@ -524,7 +524,6 @@ export function createSessionActivity(notify: () => void) {
     };
     pendingRequest = pending;
     read = pending.presentation;
-    // The owner can finish while no view is mounted; a later reader still sees the rejection.
     void read.promise.catch(() => undefined);
     currentClient = client;
     currentQueryKey = queryKey;
@@ -550,12 +549,11 @@ export function createSessionActivity(notify: () => void) {
       .then((result) => {
         if (result && pendingRequest === pending) {
           if (filters === "current") {
-            const next = reconcileCurrentWork(result, pendingChanges);
+            const next = reconcileCurrentWork(result, pendingChanges, "list");
             incomplete = changesOverflowed || next.requiresRefresh;
             if (incomplete) {
               eventRefresh.schedule();
             }
-            // Missing membership needs catch-up, but does not invalidate known rows.
             if (!changesOverflowed && next.canPublish) {
               currentResult = next.result;
             }

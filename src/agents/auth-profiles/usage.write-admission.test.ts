@@ -29,6 +29,7 @@ import { withMockedPlatform, withRestoredMocks } from "../../test-utils/vitest-s
 import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnership,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
 import { authProfileRuntimeMode } from "./runtime-scope.js";
@@ -37,7 +38,6 @@ import {
   getRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import * as sqliteRead from "./sqlite-read.js";
 import {
   closeAuthProfileReadPool,
@@ -299,7 +299,6 @@ it.each(["warm", "cold"] as const)(
           "shared owner changed before write admission",
         );
         try {
-          // Publish the synthetic relocation through the same durable row and cache used by Doctor.
           writeConfigMachineState(
             SHARED_AUTH_STORE_STATE_KEY,
             { location: "state-db" },
@@ -522,7 +521,6 @@ it.each(["raw", "precloned"] as const)(
         const replacementAgentDir = path.join(replacementRoot, "agents", "main", "agent");
         const hostPlatform = process.platform;
         const cloneEnvironment = configEnvVars.cloneEnvWithPlatformSemantics;
-        // Only the synchronous clone sees Windows; all native work keeps the host platform.
         const windowsCapture = vi
           .spyOn(configEnvVars, "cloneEnvWithPlatformSemantics")
           .mockImplementation((env) => {
@@ -632,7 +630,6 @@ it.each(["raw", "precloned"] as const)(
             await reservation;
           });
         } finally {
-          // Counterfactual broken captures can open one of these fixture-owned roots.
           for (const stateDir of [fallbackRoot, replacementRoot]) {
             closeAuthProfileReadPool({ kind: "root", rootPath: stateDir });
             await cleanupSessionStateForTest({ stateDir });

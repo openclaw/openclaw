@@ -1,17 +1,11 @@
-/**
- * OAuth credential manager.
- * Resolves usable access tokens, refreshes expired credentials under global
- * locks, adopts safer main-store credentials, and mirrors refreshed tokens.
- */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS, authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import { hasRefreshableOAuthGrant, hasUsableOAuthCredential } from "./credential-state.js";
 import { resolveEffectiveOAuthCredentialCore } from "./effective-oauth.js";
 import {
   isPersistedExternalCliAuthProfile,
@@ -89,7 +83,6 @@ import { runAuthProfileUsage } from "./usage-lifecycle.js";
 
 const oauthRefreshRecoveryBuildFailures = new WeakSet<Error>();
 
-/** Create an independent OAuth refresh queue using the native provider operations. */
 export function createOAuthManager() {
   const refreshQueue = createOAuthRefreshQueue();
 
@@ -186,8 +179,6 @@ export function createOAuthManager() {
                   right: mainCred,
                 })
               ) {
-                // The main store owns copied refresh generations. A stale owner
-                // resolution must fail closed instead of claiming the local copy.
                 return { kind: "unavailable" };
               }
               if (
@@ -275,14 +266,13 @@ export function createOAuthManager() {
             await failTerminalPeers(cred);
             return { kind: "unavailable" };
           }
-          if (normalizeSecretInputString(credentialToRefresh.refresh) === undefined) {
+          if (!hasRefreshableOAuthGrant(credentialToRefresh)) {
             return { kind: "unavailable" };
           }
           if (!(await canRefreshOAuthCredential(credentialToRefresh.provider, params.cfg))) {
             return { kind: "unavailable" };
           }
 
-          // Use/observe/bootstrap adoption need no new refresh authority or cohort admission.
           const assertPersonalRefreshCurrent =
             await params.personalStore?.captureRefreshAuthority();
           params.signal?.throwIfAborted();
@@ -764,8 +754,6 @@ export function createOAuthManager() {
         return await buildValidatedOAuthAccess(settled.credential, params);
       } catch (error) {
         if (error instanceof OAuthRefreshPeerFenceError && hasSqliteWorkerOutcomeUnknown(error)) {
-          // The owner commit has not started. Settle exact captured fences without
-          // replaying the uncertain peer pass or the consumed provider refresh.
           return await settleFailure({ error, rediscoverPeers: false });
         }
         if (
@@ -777,7 +765,6 @@ export function createOAuthManager() {
         return await settleFailure({ error });
       }
     });
-    // The caller deadline observes the owner; it never cancels durable settlement.
     void settlement.then(claim.observation.finish, claim.observation.finish);
     return await observeOAuthRefreshSettlement(
       `refreshOAuthCredential(${claim.credential.provider})`,
@@ -804,7 +791,6 @@ export function createOAuthManager() {
       return resolveOwnedOAuthAccess(params);
     }
     const validateCredential = params.validateCredential;
-    // Validators can retain their arguments while the owner awaits provider or worker results.
     const prepared = {
       ...params,
       validateCredential: validateCredential
@@ -888,8 +874,6 @@ export function createOAuthManager() {
           }),
         ),
       );
-      // The queue retains admission and claim cleanup after this caller stops observing.
-      // Claimed refreshes transfer to durable settlement before their queue task exits.
       const resolved = await racePromiseWithAbortSignal(queued, params.signal);
       params.signal?.throwIfAborted();
       return resolved;
@@ -985,4 +969,3 @@ export function createOAuthManager() {
     resolveOAuthAccess,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

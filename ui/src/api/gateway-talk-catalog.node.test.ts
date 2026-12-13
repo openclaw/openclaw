@@ -8,7 +8,6 @@ let nextRequestId = 0;
 const createClient = useHandshakeHarness({ randomUUID: () => `talk-request-${++nextRequestId}` });
 
 async function connect() {
-  // The socket harness fakes wall time; the retry deadline also needs performance.
   vi.useFakeTimers({
     toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });

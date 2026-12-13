@@ -787,6 +787,24 @@ function mcpAppConformanceEvents(body, bodyText) {
     : responseEvents("MCP_APP_CONFORMANCE_FAIL");
 }
 
+// Session stdio MCP servers start on their first call, so the cleanup lane must call the probe.
+function cronMcpCleanupProbeEvents(body, bodyText) {
+  const allText = collectText(body).join("\n");
+  if (!/cron mcp cleanup probe check/i.test(allText)) {
+    return null;
+  }
+  const toolOutput = collectFunctionCallOutputText(body);
+  if (!toolOutput) {
+    if (!hasDeclaredTool(bodyText, "cronCleanupProbe__cleanup_probe")) {
+      return null;
+    }
+    return toolCallEvents("cronCleanupProbe__cleanup_probe", {});
+  }
+  return /cron-mcp-cleanup-ok/.test(toolOutput)
+    ? responseEvents("CRON_MCP_CLEANUP_PROBE_OK")
+    : responseEvents("CRON_MCP_CLEANUP_PROBE_FAIL");
+}
+
 function agentPluginBundleEvents(body, inferenceFacts) {
   if (inferenceFacts?.purpose === "activity-recap") {
     return null;
@@ -911,6 +929,7 @@ const server = http.createServer((req, res) => {
         const events =
           agentPluginBundleEvents(body, inferenceFacts) ??
           mcpAppConformanceEvents(body, bodyText) ??
+          cronMcpCleanupProbeEvents(body, bodyText) ??
           mcpCodeModeApiFileEvents(body, bodyText) ??
           progressDraftEvents(body, bodyText) ??
           telegramBindingEvents(body);

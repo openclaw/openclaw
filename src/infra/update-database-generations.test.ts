@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { hashFileDescriptorSync } from "./file-descriptor.js";
 import * as nodeSqlite from "./node-sqlite.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
 import {
@@ -78,7 +79,6 @@ function generationFixture(layout = "delete") {
   vi.spyOn(readOnlyLocation, "prepareSqliteReadOnlyLocationSyncInProcess").mockImplementation(
     (pathname, _staging, ...rest) => prepare(pathname, staging, ...rest),
   );
-  // These fixtures pin the private copy, which owns every refusal.
   const immutableRead = vi
     .spyOn(nodeSqlite, "resolveImmutableSqliteFileUri")
     .mockImplementation(() => {
@@ -103,7 +103,6 @@ function expectedClosedGeneration(file: string): string {
     .digest("hex");
 }
 
-// Hook the final stable read so a real native connection changes the family mid-read.
 function duringGenerationRead(event: () => void) {
   const read = fileGeneration.readStableSqliteFileGeneration;
   vi.spyOn(fileGeneration, "readStableSqliteFileGeneration").mockImplementationOnce((...args) => {
@@ -135,7 +134,7 @@ it.for([
     process.platform === "win32" &&
     (change === "symlink to original" || change.startsWith("linked "))
   ) {
-    skip(); // File symlinks require privileges on Windows.
+    skip();
   }
   const { file, staging } = generationFixture();
   if (change === "coarse-clock write") {
@@ -178,7 +177,6 @@ it.for([
     fs.symlinkSync(`${file}.sidecar`, `${file}-${change === "linked journal" ? "journal" : "wal"}`);
   } else {
     const header = Buffer.alloc(96);
-    // Torn: copy 1 disagrees. Changing: both copies change. Appearing: iChange is nonzero.
     const appearing = change === "appearing committed SHM header";
     if (change === "torn SHM header") {
       header[0] = 1;
@@ -266,7 +264,6 @@ it.each([
       connection.prepare("SELECT count(*) FROM receipt").get();
     } else {
       connection.exec("INSERT INTO receipt VALUES ('committed'); PRAGMA wal_checkpoint(TRUNCATE);");
-      // The index this close removes carries commit evidence, but the WAL holds no frames.
       expect(fs.readFileSync(`${file}-shm`).readUInt32LE(8)).not.toBe(0);
       expect(fs.statSync(`${file}-wal`).size).toBe(0);
     }
@@ -284,7 +281,6 @@ it.each([
   try {
     const pair = readUpdateDatabaseGenerationPair([file]);
     expect(fs.existsSync(`${file}-shm`)).toBe(opens);
-    // The opener's zero-commit index stays bound; its closed equivalent is the alternate.
     expect(opens ? pair.emptyReaderAlternates[file] : pair.committed[file]).toBe(expected);
     expect(readUpdateDatabaseGenerationPair([file]).committed).toEqual(pair.committed);
   } finally {
@@ -294,18 +290,39 @@ it.each([
   expect(fs.readdirSync(staging)).toEqual([]);
 });
 
-// Readers that outlive the last writer keep its frames and live index, as a status reader can.
-function retainedWalFixture() {
+function retainedWalFixture(checkpointed = false) {
   const fixture = generationFixture("wal");
   const writer = new DatabaseSync(fixture.file);
   writer.exec("INSERT INTO receipt VALUES ('retained');");
   const reader = openReader(fixture.file);
+  if (checkpointed) {
+    writer.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  }
   writer.close();
   reader.close();
-  expect(fs.statSync(`${fixture.file}-wal`).size).toBeGreaterThan(32);
+  if (checkpointed) {
+    expect(fs.statSync(`${fixture.file}-wal`).size).toBe(0);
+  } else {
+    expect(fs.statSync(`${fixture.file}-wal`).size).toBeGreaterThan(32);
+  }
   expect(fs.readFileSync(`${fixture.file}-shm`).readUInt32LE(8)).not.toBe(0);
   return fixture;
 }
+
+it("hashes SQLite's lock bytes as the zeros SQLite leaves", () => {
+  const lockBytes = 0x4000_0000;
+  const file = path.join(dirs.make("update-generation-lock-bytes-"), "state.sqlite");
+  fs.writeFileSync(file, "SQLite format 3\0");
+  fs.truncateSync(file, lockBytes + 4096);
+  const fd = fs.openSync(file, "r+");
+  try {
+    const fullRead = hashFileDescriptorSync(fd).sha256;
+    fs.writeSync(fd, Buffer.alloc(512, 0xff), 0, 512, lockBytes);
+    expect(createSqliteFileGenerationReader()(file).database.sha256).toBe(fullRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+});
 
 it("binds a WAL index an outside reader rebuilds over retained frames during the read", () => {
   const { file, staging } = retainedWalFixture();
@@ -326,19 +343,40 @@ it("binds a WAL index an outside reader rebuilds over retained frames during the
   expect(fs.readdirSync(staging)).toEqual([]);
 });
 
-it("refuses a generation when a writer commits during the read", () => {
-  const { file, staging } = generationFixture("wal-absent");
-  const writer = new DatabaseSync(file);
-  try {
-    duringGenerationRead(() => writer.exec("INSERT INTO receipt VALUES ('during')"));
-    expect(() => readUpdateDatabaseGenerationPair([file])).toThrow(
-      /SQLite file generation changed while reading/,
-    );
-  } finally {
-    writer.close();
-  }
-  expect(fs.readdirSync(staging)).toEqual([]);
-});
+it.each([false, true])(
+  "refuses a writer committing during the read (checkpointed=%s)",
+  (checkpointed) => {
+    const { file, staging } = checkpointed
+      ? retainedWalFixture(true)
+      : generationFixture("wal-absent");
+    const writer = new DatabaseSync(file);
+    let reader: DatabaseSync | undefined;
+    if (checkpointed) {
+      expect(fs.readFileSync(`${file}-shm`).readUInt32LE(8)).not.toBe(0);
+    }
+    try {
+      duringGenerationRead(() => {
+        writer.exec("INSERT INTO receipt VALUES ('during')");
+        if (checkpointed) {
+          writer.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+          writer.close();
+          reader = openReader(file);
+        }
+      });
+      expect(() => readUpdateDatabaseGenerationPair([file])).toThrow(
+        checkpointed
+          ? /SQLite (?:file generation changed while reading|WAL commit publication could not be verified)/
+          : /SQLite file generation changed while reading/,
+      );
+    } finally {
+      reader?.close();
+      if (writer.isOpen) {
+        writer.close();
+      }
+    }
+    expect(fs.readdirSync(staging)).toEqual([]);
+  },
+);
 
 it("reuses a receipt when a reader opens without committing during verification", () => {
   const { file, staging } = generationFixture("wal-absent");
@@ -520,8 +558,6 @@ it.each([
   );
   expect(appeared).toBe(true);
   expect(acquired).toBe(false);
-  // Staging leases own a separate SQLite token; neither source nor private
-  // payload may reach native recovery/admission after eligibility changes.
   for (const [location] of open.mock.calls) {
     const opened = location.startsWith("file:") ? fileURLToPath(location) : location;
     expect(path.basename(opened)).toBe("owner.sqlite");
@@ -544,7 +580,6 @@ it.each([
   const timestamp = BigInt(Math.floor(now / 2_000) * 2_000) * 1_000_000n;
   const sourceStat = (stat: fs.BigIntStats) => {
     if (coarse && stat.dev === source.dev && stat.ino === source.ino) {
-      // A real write may collide in a filesystem clock quantum.
       Object.defineProperties(stat, {
         mtimeNs: { value: timestamp },
         ctimeNs: { value: timestamp },
@@ -574,8 +609,6 @@ it.each([
       ? sourceStat(statSync(args[0], { bigint: true }))
       : statSync(...args);
     if (!mutated && String(args[0]) === file && acquired === (timing !== "before acquisition")) {
-      // The digest is already computed; the outer identity check sees the
-      // same inode and size. Subsequent content verification must catch it.
       fs.writeFileSync(file, changed);
       mutated = true;
     }
@@ -680,7 +713,6 @@ it.each([
     const size = Number(source.size);
     expect(generationBytes).toBe(passes * size);
     expect(sourceBytes).toBeGreaterThanOrEqual(passes * size);
-    // A byte-copy fallback can add one source pass. Headers are bounded overhead.
     expect(sourceBytes).toBeLessThanOrEqual((passes + 1) * size + 256);
     expect(privateBytes).toBe(size);
     expect(fs.readdirSync(staging)).toEqual([]);
@@ -702,7 +734,6 @@ it("preserves update custody when database timestamps drift during hashing", asy
     }
     const stat = fstat(args[0], { bigint: true });
     if (stat.dev === identity.dev && stat.ino === identity.ino) {
-      // Model delayed filesystem metadata publication on the pinned source.
       stat.ctimeNs += BigInt(++observations) * 1_000_000_000n;
       stat.birthtimeNs = stat.ctimeNs;
     }
@@ -712,6 +743,68 @@ it("preserves update custody when database timestamps drift during hashing", asy
   fs.utimesSync(file, timestamp.atime, new Date(timestamp.mtimeMs + 1_000));
   expect(await readUpdatePhysicalDatabaseGenerations([file])).toEqual(before);
   expect(observations).toBeGreaterThan(1);
+});
+
+it("reuses only a bare, unchanged database from an earlier Doctor observation", () => {
+  const { file, immutableRead } = generationFixture();
+  immutableRead.mockRestore();
+  const digests: Record<string, string> = {};
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3000);
+  const read = fs.readSync.bind(fs);
+  let bytes = 0;
+  const original = fs.statSync(file);
+  let source = original;
+  vi.spyOn(fs, "readSync").mockImplementation(
+    (
+      fd,
+      buffer,
+      offsetOrOptions: number | fs.ReadOptions = {},
+      length?: number,
+      position?: fs.ReadPosition | null,
+    ) => {
+      const count = read(
+        fd,
+        buffer,
+        typeof offsetOrOptions === "number"
+          ? { offset: offsetOrOptions, length, position }
+          : offsetOrOptions,
+      );
+      const stat = fs.fstatSync(fd);
+      if (stat.dev === source.dev && stat.ino === source.ino) {
+        bytes += count;
+      }
+      return count;
+    },
+  );
+  const observe = () => {
+    source = fs.statSync(file);
+    const expected = expectedClosedGeneration(file);
+    bytes = 0;
+    expect(readUpdateDatabaseGenerationPair([file], undefined, digests).committed[file]).toBe(
+      expected,
+    );
+    return bytes;
+  };
+  expect(observe()).toBe(original.size * 2);
+  expect(observe()).toBe(0);
+  fs.writeFileSync(file + "-wal", "");
+  expect(observe()).toBe(original.size * 2);
+  fs.unlinkSync(file + "-wal");
+  expect(observe()).toBe(original.size * 2);
+  duringGenerationRead(() => fs.writeFileSync(file + "-wal", ""));
+  expect(observe()).toBe(original.size);
+  fs.unlinkSync(file + "-wal");
+  expect(observe()).toBe(original.size * 2);
+  expect(observe()).toBe(0);
+  fs.utimesSync(file, 1, 1);
+  expect(observe()).toBe(original.size * 2);
+  fs.copyFileSync(file, file + ".new");
+  fs.renameSync(file + ".new", file);
+  expect(observe()).toBe(original.size * 2);
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE receipt SET value='after!'");
+  db.close();
+  expect(observe()).toBe(original.size * 2);
 });
 
 it("invalidates ctime-only source changes across interleaved files", () => {

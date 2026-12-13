@@ -14,7 +14,6 @@ import type {
 } from "./agent-delete-session-store-safety.worker-contract.js";
 import { listAgentIds } from "./agent-scope-config.js";
 
-/** The caller owns the current shared-state read or write transaction. */
 export function findAgentSessionStoreDeletionBlocker(
   database: { db: EngineConnection; path: string } | undefined,
   cfg: OpenClawConfig,

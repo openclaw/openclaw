@@ -63,6 +63,11 @@ it.each([
 );
 beforeEach(() => {
   usesProxy.mockReturnValue(false);
+  guardedFetch.mockImplementation(async (params) => ({
+    response: await params.fetchImpl!(params.url, params.init),
+    finalUrl: params.url,
+    release: async () => {},
+  }));
 });
 
 afterEach(() => {
@@ -304,7 +309,6 @@ describe("provider operation deadlines", () => {
 
     const response = await fetchProviderDownloadResponse({
       ...downloadOptions(fetchFn),
-      // Keep the shipped timeoutMs call shape working for external plugins.
       timeoutMs: 5_000,
       retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0, sleep },
     });
@@ -312,6 +316,25 @@ describe("provider operation deadlines", () => {
     expect(await response.text()).toBe("video-bytes");
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(0, undefined);
+  });
+
+  it("downloads response-named URLs under strict admission and releases after the body", async () => {
+    vi.useRealTimers();
+    const release = queueGuardedResponse(new Response("video-bytes"));
+
+    const response = await fetchProviderDownloadResponse({
+      ...downloadOptions(fetch),
+      deadline: makeDeadline(5_000, "video download"),
+    });
+
+    expect(getFirstGuardedFetchCall()).toMatchObject({
+      url: "https://cdn.example.com/video.mp4",
+      mode: "strict",
+      dispatcherPolicy: { mode: "env-proxy" },
+    });
+    expect(release).not.toHaveBeenCalled();
+    expect(await response.text()).toBe("video-bytes");
+    expect(release).toHaveBeenCalledOnce();
   });
 });
 
@@ -344,7 +367,7 @@ describe("resolveProviderHttpRequestConfig", () => {
       "x-default": "1",
       "user-agent": `openclaw/${VERSION}`,
       originator: "openclaw",
-      version: VERSION,
+      version: VERSION.split(/[-+]/u, 1)[0],
     });
   });
 
@@ -461,7 +484,6 @@ describe("fetchWithTimeoutGuarded", () => {
   });
 
   it("does not auto-upgrade when caller passes explicit dispatcherPolicy", async () => {
-    // Auto-upgrade would discard the caller's explicit dispatcher overrides.
     usesProxy.mockReturnValue(true);
 
     const explicitPolicy = {

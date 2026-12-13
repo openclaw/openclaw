@@ -370,8 +370,6 @@ describe("createMSTeamsApp", () => {
       api?: { serviceUrl?: string };
       cloud?: { botScope?: string; graphScope?: string };
     };
-    // @microsoft/teams.apps still gives app-level sends its public serviceUrl
-    // default. OpenClaw proactive sends use stored reference serviceUrls instead.
     expect(internals.api?.serviceUrl).toBe("https://smba.trafficmanager.net/teams");
     expect(internals.cloud?.botScope).toBe("https://api.botframework.azure.cn/.default");
     expect(internals.cloud?.graphScope).toBe("https://microsoftgraph.chinacloudapi.cn/.default");

@@ -16,7 +16,6 @@ export const STATE_CURSOR_TABLES_V22 = [
   "skill_workshop_changes",
 ] as const;
 
-/** The schema owner holds the migration transaction with foreign keys disabled. */
 export function migratePortableIdentityColumnsV22(
   db: DatabaseSync,
   previousVersion: number,
@@ -30,8 +29,6 @@ export function migratePortableIdentityColumnsV22(
     if (!tableExists(db, table) || tableHasColumn(db, table, "cursor_id")) {
       continue;
     }
-    // Preserve historical constraints and local indexes/triggers, including older
-    // shapes whose additive/STRICT repairs still belong to the existing owners.
     const create = schema.tableSql.get(table);
     if (typeof create !== "string") {
       throw new Error(`Missing v22 cursor migration schema: ${table}`);
@@ -39,8 +36,6 @@ export function migratePortableIdentityColumnsV22(
     const temporary = quoteSqliteIdentifier(`${table}_migration_v22`);
     const name = quoteSqliteIdentifier(table);
     const columns = [...readTableColumns(db, table)].map(quoteSqliteIdentifier).join(", ");
-    // Keep gaps and native 64-bit identities: issued cursors must still find the
-    // same row. New writes subsequently allocate max(cursor_id) + 1.
     // sqlite-allow-raw -- One-time v22 rowid preservation, inside schema maintenance.
     db.exec(`CREATE TABLE ${temporary} (cursor_id INTEGER NOT NULL, ${create.slice(create.indexOf("(") + 1)};
       INSERT INTO ${temporary} (rowid, ${columns}, cursor_id) SELECT rowid, ${columns}, rowid FROM ${name} ORDER BY rowid;

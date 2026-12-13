@@ -104,7 +104,6 @@ it.skipIf(process.platform === "win32").each([
 ] as const)(
   "keeps a failed background exec owned by %s (child=%s, borrowed policy=%s, visible spawn=%s)",
   async (sessionKey, child, borrowedPolicy, visibleSpawn) => {
-    // Visible spawns are interactive sessions and receive exit notifications directly.
     const notified = !child || visibleSpawn;
     const tmpDir = state.root;
     const storePath = path.join(state.sessionsDir(), "sessions.json");
@@ -161,11 +160,9 @@ it.skipIf(process.platform === "win32").each([
       command,
       background: true,
     });
-    // Completion retains its producer's policy after the original turn closes.
     clearAgentRunContext(RUN_ID);
     const { sessionId } = runningSession(started.details);
     expect(typeof sessionId).toBe("string");
-    // Register and retire the child while its process is waiting, before exit.
     if (child) {
       subagentRuns.set(
         RUN_ID,
@@ -173,11 +170,13 @@ it.skipIf(process.platform === "win32").each([
       );
     }
     subagentRuns.delete(RUN_ID);
-    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const processTool = createProcessTool({ scopeKey: sessionKey, sessionKey, agentId: "main" });
     await fs.writeFile(releaseFile, "go");
     await waitForExecScope(sessionKey);
     expect(getFinishedSession(sessionId)?.exitCode).toBe(7);
-    expect(enqueueSessionEvent).toHaveBeenCalledTimes(notified ? 1 : 0);
+    await vi.waitFor(() => expect(enqueueSessionEvent).toHaveBeenCalledTimes(notified ? 1 : 0), {
+      timeout: 5_000,
+    });
     if (notified) {
       const receipt = vi.mocked(enqueueSessionEvent).mock.results[0]!.value;
       await expect(receipt.settled).resolves.toMatchObject({
