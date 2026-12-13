@@ -1,0 +1,52 @@
+import XCTest
+
+@MainActor
+final class ChatPluginRecommendationUITests: XCTestCase {
+    func testAdminConfirmsInstallWithoutMovingTheNextTile() {
+        let app = self.launch(readOnly: false)
+        let install = app.buttons["chat-plugin-install-ch_github"]
+        let next = app.buttons["chat-plugin-detail-ch_notes"]
+        XCTAssertTrue(install.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["chat-plugin-install-ch_notes"].exists)
+        XCTAssertFalse(app.buttons["chat-plugin-install-ch_slack"].exists)
+        let baseline = next.frame.minY
+        install.tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(install.exists)
+        install.tap()
+        app.buttons.matching(NSPredicate(format: "label == 'Install' AND identifier != %@", install.identifier))
+            .firstMatch.tap()
+        XCTAssertTrue(app.activityIndicators.firstMatch.waitForExistence(timeout: 2))
+        XCTAssertEqual(next.frame.minY, baseline, accuracy: 1)
+        let result = app.buttons["chat-plugin-detail-ch_github"]
+        let installed = NSPredicate(format: "label CONTAINS 'Installed'")
+        expectation(for: installed, evaluatedWith: result)
+        waitForExpectations(timeout: 8)
+        XCTAssertFalse(install.exists)
+        XCTAssertEqual(next.frame.minY, baseline, accuracy: 1)
+    }
+
+    func testReaderCanOpenDetailsWithoutAnInstallAction() {
+        let app = self.launch(readOnly: true)
+        let github = app.buttons["chat-plugin-detail-ch_github"]
+        XCTAssertTrue(github.waitForExistence(timeout: 15))
+        github.tap()
+        XCTAssertTrue(app.staticTexts["Follow issues and pull requests from your chat."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Install"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertFalse(app.buttons["chat-plugin-install-ch_github"].exists)
+    }
+
+    private func launch(readOnly: Bool) -> XCUIApplication {
+        self.continueAfterFailure = false
+        let app = XCUIApplication()
+        setupSnapshot(app)
+        app.launchArguments += [
+            "--openclaw-initial-tab", "chat", "--openclaw-initial-destination", "chat",
+            "--openclaw-sidebar-visibility", "hidden", "--openclaw-screenshot-mode", "--openclaw-clawhub-fixture",
+        ]
+        if readOnly { app.launchArguments.append("--openclaw-clawhub-read-only") }
+        app.launch()
+        return app
+    }
+}

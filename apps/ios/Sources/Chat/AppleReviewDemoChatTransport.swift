@@ -638,6 +638,20 @@ actor LocalFixtureChatStore {
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia
         }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-clawhub-fixture") {
+            historyWireMessages = try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+            [{"role":"user","__openclaw":{"id":"plugin-question"},
+              "content":[{"type":"text","text":"Which plugins could help with our release?"}]},
+             {"role":"assistant","__openclaw":{"id":"plugin-reply"},"content":[
+             {"type":"text","text":"These three plugins can help:"},
+             {"type":"clawhub","kind":"plugin","id":"ch_github","name":"GitHub","official":true,"installed":false},
+             {"type":"clawhub","kind":"plugin","id":"ch_notes","name":"Release Notes",
+              "official":false,"installed":false},
+             {"type":"clawhub","kind":"plugin","id":"ch_slack","name":"Slack","official":true,"installed":true}]}]
+            """#.utf8))
+        }
+        #endif
         if let tiles = try ResourceTileFixture.history() {
             historyWireMessages = tiles
         }

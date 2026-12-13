@@ -6,7 +6,7 @@ extension OpenClawChatDisplayOptions {
         let primaryText = ChatMessageVisibleText.displayText(
             in: message,
             includeThinking: self.contains(.reasoning))
-        if message.content.contains(where: \.isInlineAttachment) {
+        if message.hasRecommendation || message.content.contains(where: \.isInlineAttachment) {
             return true
         }
 

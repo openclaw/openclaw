@@ -482,6 +482,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// Compared by send phase only: SwiftUI diffs this Equatable view with `==` even without the
     /// render gate, so a phase left out of it would keep a confirmed message dimmed.
     var userBubbleAccessories: ChatUserBubbleAccessories?
+    @Environment(\.openClawChatPluginTile) private var pluginTile
     @Environment(\.chatInlineVideos) private var inlineVideos
     @Environment(\.openClawReadingPosition) private var readingPosition
     @Environment(\.locale) private var locale
@@ -749,7 +750,7 @@ extension ChatMessageBubble {
                 }
             } else {
                 #if os(iOS)
-                if self.message.content.contains(where: \.isInlineAttachment) {
+                if self.message.content.contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil }) {
                     self.assistantMediaContent(text: text, color: textColor)
                 } else {
                     self.assistantText(text, color: textColor)
@@ -826,6 +827,8 @@ extension ChatMessageBubble {
             switch parts[index] {
             case let .text(prose):
                 self.assistantText(prose, color: color)
+            case let .plugin(id, name):
+                self.pluginTile?(id, name)
             case let .attachments(range):
                 if let album = ChatMessagePhotoAlbum(Array(self.message.content[range]), sentPhotos: false),
                    album.pages.count == range.count

@@ -110,7 +110,8 @@ extension OpenClawChatMessageContent {
     }
 
     fileprivate func isVisibleWorkBoundary(role: String) -> Bool {
-        if self.isInlineAttachment || self.preview?.inlineWidgetPath != nil { return true }
+        if self.isInlineAttachment || self.preview?.inlineWidgetPath != nil ||
+            (role.lowercased() == "assistant" && self.pluginRecommendation != nil) { return true }
         guard !self.isWorkContent,
               ChatMessageVisibleText.isVisibleContentType(self.type, role: role) else { return false }
         let message = OpenClawChatMessage(role: role, content: [self], timestamp: nil)
