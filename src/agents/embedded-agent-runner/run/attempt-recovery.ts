@@ -369,11 +369,11 @@ export async function recoverEmbeddedRunAttempt(input: {
   );
   const failureReason = promptError
     ? failoverReasonFromClassification(retryFailure)
-    : retryPolicy?.reason ??
+    : (retryPolicy?.reason ??
       (idleTimedOut ||
       (attemptAssistant && providerTransportFailed && isRetryableAssistantError(attemptAssistant))
         ? "timeout"
-        : null);
+        : null));
   const compactionSelection = resolveCompactionLiveModelSelection({
     current: {
       provider: preparedRuntime.provider,
