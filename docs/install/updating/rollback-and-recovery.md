@@ -502,6 +502,56 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 - Check: [Troubleshooting](/gateway/troubleshooting)
 - For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/).
 
+### Recover an older Linux user service
+
+Use this only if the installed updater rejects `OPENCLAW_SYSTEMD_UNIT` even
+though the saved name matches the service. **This briefly stops the Gateway.**
+The example backs up `openclaw-work.service`, installs `openclaw-gateway-work.service`,
+retries the update and checks that the Gateway responds.
+Save the printed backup path so you can restore the service file if installation fails.
+
+Run as the service owner with the same [configuration directory](/cli/gateway/service#manage-the-gateway-service)
+as the systemd user manager. The profile must specify its port and have one
+enabled user service with no custom settings or drop-ins. Replace `work` with
+your profile name. Skip `default`, `gateway`, `node` and names starting with
+`gateway-` or `node-`. Those names can belong to another service.
+
+```bash
+(
+  set -eu
+  unset OPENCLAW_SYSTEMD_UNIT
+  profile=work
+  case "$profile" in
+    default|gateway|gateway-*|node|node-*) exit 1 ;;
+  esac
+  unit="openclaw-$profile.service"
+  current="openclaw-gateway-$profile.service"
+  file=$(systemctl --user show --property=FragmentPath --value "$unit")
+  test "$file" = "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
+  test -f "$file"
+  test ! -L "$file"
+  grep -Fxq 'Environment=OPENCLAW_SERVICE_KIND=gateway' "$file"
+  grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$file"
+  grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$unit" "$file"
+  test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
+  backup=$(mktemp -d "$HOME/openclaw-unit-backup.XXXXXXXX")
+  printf 'Moving %s to %s\n' "$file" "$backup"
+  systemctl --user disable --now "$unit"
+  mv -- "$file" "$backup/"
+  systemctl --user daemon-reload
+  openclaw --profile "$profile" gateway install
+  openclaw --profile "$profile" update
+  openclaw --profile "$profile" gateway status --require-rpc
+)
+```
+
+If the checks stop before printing the backup path, leave the service running
+and check the unit location, profile and service name.
+
+If installation fails, stop and disable any replacement before moving the
+backup file back to its original path. Run `systemctl --user daemon-reload`,
+then `systemctl --user enable --now openclaw-work.service` for this example.
+
 ### Unattended repair on your own inference
 
 Updates, validation, verification, and rollback do not require inference or model

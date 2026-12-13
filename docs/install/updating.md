@@ -254,6 +254,19 @@ Before a significant update, [create a verified backup](#before-updating-create-
 Automatic config copies and migration recovery originals are not a full-state
 backup.
 
+## Older Linux user services for named profiles
+
+An updater containing this fix keeps `openclaw-work.service` when you run
+`openclaw --profile work update` and the saved name matches the installed
+service. Older updaters may reject
+`OPENCLAW_SYSTEMD_UNIT` before reading the new package. Unsetting it in your
+shell leaves the saved name unchanged.
+
+If an older updater refuses a matching name on a standard single-user install,
+[back up and reinstall the service](/install/updating/rollback-and-recovery#recover-an-older-linux-user-service)
+as `openclaw-gateway-work.service`, then retry the update.
+**Reinstalling briefly stops the Gateway.**
+
 ## Linux system service run by another account
 
 A common Linux layout has an administrator-managed global npm package owned by
