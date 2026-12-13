@@ -55,8 +55,6 @@ describe("private session source staging", () => {
       this: MemoryIndexDatabase,
       ...args
     ) {
-      // The shadow is complete; simulate forget advancing the published revision
-      // before the final publication obtains transaction admission.
       seedMemoryForgetTombstones({ agentId: "main", sessionIds: ["shadow-session"] });
       return publish.apply(this, args);
     });
@@ -213,7 +211,7 @@ describe("private session source staging", () => {
       throw new Error("controlled late vector setup");
     });
     // SAFETY: the fixture injects the existing timeout outcome while leaving
-    // the separate underlying setup task pending; no production hook is added.
+
     const owner = manager as unknown as {
       db: DatabaseSync;
       withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T>;
@@ -288,7 +286,6 @@ describe("private session source staging", () => {
       path.join(fixture.paths.memory, "transfer.md"),
       "Violet transfer source.\n".repeat(30_000),
     );
-    // Admission opens retained identity descriptors asynchronously; retirement closes them.
     const shadows: number[] = [];
     const open = syncFs.open;
     vi.spyOn(syncFs, "open").mockImplementation(((file: syncFs.PathLike, ...args: unknown[]) => {
@@ -330,7 +327,6 @@ describe("private session source staging", () => {
     rejectedTransfer.mockRestore();
     await manager.sync({ reason: "retry", force: true });
     expect(snapshot(db)).toEqual(before);
-    // Completed and failed rebuilds both delete their shadow; neither may keep it open.
     expect(shadows).not.toHaveLength(0);
     expect(closed.mock.calls.flat()).toEqual(expect.arrayContaining(shadows));
   });
