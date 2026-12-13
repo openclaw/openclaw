@@ -7,19 +7,38 @@ import {
 } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as authRuntime from "./auth-profiles.runtime.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { FailoverError } from "./failover-error.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { isFallbackSummaryError, type ModelFallbackRunFn } from "./model-fallback-attempt.js";
-import {
-  markProbeAttempt,
-  releaseProbeAttempt,
-  resolveCooldownDecision,
-  resolveProbeThrottleKey,
-} from "./model-fallback-cooldown.js";
+import { prepareCooldownProbeAttempt } from "./model-fallback-cooldown.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import * as sessionSuspension from "./session-suspension.js";
 import { createModelFallbackConfig } from "./test-helpers/model-fallback-config-fixture.js";
+
+function prepareRateLimitedProbe(provider: string, model: string, agentDir: string) {
+  return prepareCooldownProbeAttempt({
+    candidate: { provider, model, routeOrigin: "requested", routeResolution: "resolved" },
+    isPrimary: true,
+    requestedModel: true,
+    hasFallbackCandidates: false,
+    hasRemainingCandidate: false,
+    isAgentHarnessPreflightFailure: false,
+    authRuntime: {
+      ...authRuntime,
+      isProfileInCooldown: () => true,
+      resolveProfilesUnavailableReason: () => "rate_limit",
+    },
+    authStore: { version: 1, profiles: {} },
+    candidateAuthProfileIds: ["primary"],
+    transientProbeAlreadyUsed: false,
+    agentDir,
+    pushSkippedAttempt: () => {},
+    observeCandidateDecision: async () => {},
+    onTerminalSessionSuspension: () => {},
+  });
+}
 
 describe("personal account fallback cooldown summaries", () => {
   it.each([
@@ -60,7 +79,7 @@ describe("personal account fallback cooldown summaries", () => {
           usageStats,
         });
         const agentDir = state.agentDir();
-        markProbeAttempt(now, resolveProbeThrottleKey("openai", agentDir));
+        await prepareRateLimitedProbe("openai", model, agentDir);
         const run = vi.fn(async () => "unexpected inference");
         await expect(
           runWithModelFallback({
@@ -112,7 +131,7 @@ describe("personal account fallback cooldown summaries", () => {
             usageStats: stage === "skipped" ? usageStats : {},
           });
           const agentDir = state.agentDir();
-          markProbeAttempt(now, resolveProbeThrottleKey("anthropic", agentDir));
+          await prepareRateLimitedProbe("anthropic", model, agentDir);
           const err = await runWithModelFallback({
             cfg: {
               plugins: { enabled: false },
@@ -312,68 +331,51 @@ describe("fallback probe and deferred suspension guards", () => {
       });
     await action(suspend);
   }
-  it("re-probes a single-provider primary blocked by a far-future subscription_limit (#90702)", () => {
-    const now = 1700000000000,
-      soonest = now + 6 * 24 * 60 * 60 * 1000,
-      throttleKey = resolveProbeThrottleKey("openai", `probe-${crypto.randomUUID()}`);
-    const decision = () =>
-      resolveCooldownDecision({
-        candidate: { provider: "openai", model: "gpt-4.1-mini" },
-        isPrimary: true,
-        requestedModel: true,
-        hasFallbackCandidates: false,
-        now,
-        probeThrottleKey: throttleKey,
-        authRuntime: {
-          getSoonestCooldownExpiry: () => soonest,
-          resolveProfilesUnavailableReason: () => "rate_limit",
-        },
-        authStore: {
-          version: 1,
-          profiles: {},
-          usageStats: {
-            "openai-profile-1": {
-              blockedUntil: soonest,
-              blockedReason: "subscription_limit",
-              blockedSource: "wham",
-            },
-          },
-        },
-        profileIds: ["openai-profile-1"],
-      });
-    expect(decision()).toEqual({ type: "attempt", reason: "rate_limit", markProbe: true });
-    markProbeAttempt(now - 10000, throttleKey);
-    expect(decision()).toEqual({ type: "suspend_session", reason: "rate_limit" });
-  });
-  it("only releases the cooldown probe reservation it owns", () => {
-    const now = 1700000000000;
-    const throttleKey = resolveProbeThrottleKey("openai", `probe-${crypto.randomUUID()}`);
-    const decision = (at: number) =>
-      resolveCooldownDecision({
-        candidate: { provider: "openai", model: "gpt-4.1-mini" },
-        isPrimary: true,
-        requestedModel: true,
-        hasFallbackCandidates: false,
-        now: at,
-        probeThrottleKey: throttleKey,
-        authRuntime: {
-          getSoonestCooldownExpiry: () => null,
-          resolveProfilesUnavailableReason: () => "rate_limit",
-        },
-        authStore: { version: 1, profiles: {}, usageStats: {} },
-        profileIds: ["openai-profile-1"],
-      });
-    const first = markProbeAttempt(now, throttleKey);
-    const current = markProbeAttempt(now + 1, throttleKey);
+  it.each([0, 30_000])(
+    "keeps the current recovery probe when an older reservation is released (%i ms apart)",
+    async (elapsed) => {
+      const now = 1_700_000_000_000;
+      using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const agentDir = `probe-${crypto.randomUUID()}`;
+      const prepare = () => prepareRateLimitedProbe("openai", "gpt-4.1-mini", agentDir);
+      const earlier = (await prepare()).runOptions?.releaseUnstartedProbe;
+      expect(earlier).toBeTypeOf("function");
+      if (elapsed === 0) {
+        earlier?.();
+      }
 
-    releaseProbeAttempt(first);
-    expect(decision(now + 30_000)).toEqual({ type: "suspend_session", reason: "rate_limit" });
+      clock.mockReturnValue(now + elapsed);
+      const current = (await prepare()).runOptions?.releaseUnstartedProbe;
+      expect(current).toBeTypeOf("function");
+      earlier?.();
+      await expect(prepare()).resolves.toMatchObject({ skipCandidate: true });
 
-    releaseProbeAttempt(current);
-    expect(decision(now + 30_000)).toEqual({
-      type: "attempt",
-      reason: "rate_limit",
-      markProbe: true,
+      current?.();
+      await expect(prepare()).resolves.toMatchObject({ attemptedDuringCooldown: true });
+    },
+  );
+  it("keeps the recovery probe charged when a returned result reports missing tool output", async () => {
+    await withOpenClawTestState({ label: "probe-missing-tool-result" }, async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: { primary: { type: "api_key", provider: "openai", key: "fixture-key" } },
+        usageStats: {
+          primary: { cooldownUntil: Date.now() + 60_000, cooldownReason: "overloaded" },
+        },
+      });
+      const missing = { reason: "missing_tool_result" };
+      const run = vi.fn(async () => missing);
+      const candidate = {
+        agentDir: state.agentDir(),
+        skipAuthProfileRuntime: false,
+        fallbacksOverride: [],
+        run,
+      };
+      await expect(
+        runProbe({ ...candidate, classifyResult: ({ result }) => ({ error: result }) }),
+      ).rejects.toBe(missing);
+      await expect(runProbe(candidate)).rejects.toMatchObject({ code: "MODEL_FALLBACK_SKIPPED" });
+      expect(run).toHaveBeenCalledOnce();
     });
   });
   it("releases a probe reservation returned by harness preflight", async () => {
@@ -383,6 +385,23 @@ describe("fallback probe and deferred suspension guards", () => {
       .mockRejectedValueOnce(preflightError);
     await withCooldownedProbe("fallback-preflight-probe-failure", run, async (invoke) => {
       await expect(invoke()).rejects.toBe(preflightError);
+      await expect(invoke()).resolves.toMatchObject({
+        outcome: "completed",
+        result: "primary recovered",
+      });
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+  it("retries after an execution owner releases its unstarted probe", async () => {
+    const run = vi
+      .fn<ModelFallbackRunFn<string>>(async () => "primary recovered")
+      .mockImplementationOnce(async (_provider, _model, options) => {
+        expect(options?.releaseUnstartedProbe).toBeTypeOf("function");
+        options?.releaseUnstartedProbe?.();
+        throw new Error("unstarted execution owner refusal");
+      });
+    await withCooldownedProbe("fallback-execution-owner-probe-refusal", run, async (invoke) => {
+      await expect(invoke()).rejects.toThrow("unstarted execution owner refusal");
       await expect(invoke()).resolves.toMatchObject({
         outcome: "completed",
         result: "primary recovered",
