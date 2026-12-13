@@ -1,5 +1,6 @@
 import { fork } from "node:child_process";
 import { rm } from "node:fs/promises";
+import { getEmbeddedStandaloneRuntimeRoot } from "../../../cli-invocation.mjs";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -25,7 +26,9 @@ export async function prepareColdArchiveInProcess(
   signal.throwIfAborted();
   const entry = resolveRuntimeProcessEntrypointUrl("sessionTranscriptArchive");
   const child = fork(entry, [SQLITE_COLD_PREPARATION_CHILD], {
-    env: resolveRuntimeWorkerEnv(entry, process.env),
+    env: getEmbeddedStandaloneRuntimeRoot()
+      ? resolveRuntimeWorkerEnv(entry, process.env)
+      : process.env,
     execArgv: [...resolveRuntimeWorkerArgv(entry).slice(0, -1), "--max-old-space-size=512"],
     serialization: "advanced",
     stdio: ["ignore", "ignore", "inherit", "ipc"],
