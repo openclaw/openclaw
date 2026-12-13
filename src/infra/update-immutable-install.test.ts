@@ -49,6 +49,10 @@ vi.mock("./update-immutable-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-immutable-service.js")>()),
   readImmutableService: async () => ({ command: { environment: { PATH: "/usr/bin:/bin" } } }),
 }));
+vi.mock("./update-global.js", async (original) => ({
+  ...(await original<typeof import("./update-global.js")>()),
+  createGlobalInstallEnv: async () => ({}),
+}));
 vi.mock("../process/exec.js", async (original) => ({
   ...(await original<typeof import("../process/exec.js")>()),
   runCommandWithTimeout: mocks.command,
