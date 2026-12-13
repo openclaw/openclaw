@@ -19,7 +19,6 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { prepareEmbeddedAttemptTransport } from "./attempt-stream-settle.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture } = await vi.hoisted(
   async () => await import("./attempt-execution-phase.test-support.js"),
 );

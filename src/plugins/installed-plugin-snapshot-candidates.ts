@@ -3,7 +3,6 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { PluginMetadataLeaseContext } from "./plugin-lifecycle-lease.js";
 import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.types.js";
 
-/** This journal survives before the first installed-index row and never changes inventory. */
 export async function updatePluginSnapshotCandidates(params: {
   stateDir: string;
   lease: PluginMetadataLeaseContext;

@@ -184,7 +184,6 @@ export function updateRegistryWorktreeInDatabase(
     .where((eb) =>
       eb.or(changedColumns.map((column) => eb(column, "is distinct from", values[column]!))),
     );
-  // Retained/failed outcomes belong only to the observed live lifecycle.
   if (input.onlyIfLive) {
     update = update.where("removed_at", "is", null);
   }
@@ -368,7 +367,6 @@ export function assertWorktreeRegistryPredicates(
   }
 }
 
-/** Git equality cannot release provisioned bytes or a live lifecycle's recovery custody. */
 function assertSnapshotRetirementInDatabase(
   db: EngineConnection,
   observed: ManagedWorktreeRecord,

@@ -88,7 +88,6 @@ describe("chat.send late queued follow-up disposition", () => {
   it("gives a pending source's only delivery to the retry it hands off to", async () => {
     const { deliver, disposition: source } = createFixture();
     const retry = source.deliver.createSourceRetry();
-    // A late deferral of the original source cannot reopen its delivery.
     source.recordQueued();
     await source.deliver(batch("source-run"));
     await retry(batch("recovery-run"));

@@ -18,13 +18,10 @@ export type ContextEngineAssemblySnapshot = AssemblyTarget & {
 };
 
 type AssemblyAttempt = { snapshot?: ContextEngineAssemblySnapshot };
-// Core selection and SDK assembly can load in different runtime chunks. Share the
-// scope carrier, never a last-budget value or settings across attempts.
 const assemblyAttempt = new AsyncContext<AssemblyAttempt>(
   Symbol.for("openclaw.contextEngineAssemblyAttempt"),
 );
 
-/** Each concrete retry owns its assembly facts; rejected and concurrent attempts share none. */
 export async function runWithContextEngineAssemblyAttempt<T>(run: () => Promise<T>) {
   const attempt: AssemblyAttempt = {};
   registerTurnObject("turn_async_store", attempt);
@@ -90,7 +87,6 @@ export function resolveContextEngineCompletionRuntimeContext(
     assembly ?? null,
   );
   const promptCache = result.promptCache ? { promptCache: result.promptCache } : {};
-  // A startup estimate may describe the thread's previous model.
   const reportedContextTokens =
     result.contextTokensSource === "runtime" || result.contextTokensSource === "runtime-configured"
       ? result.contextTokens
@@ -101,7 +97,6 @@ export function resolveContextEngineCompletionRuntimeContext(
       acceptedModel.provider !== params.provider ||
       acceptedModel.model !== params.modelId)
   ) {
-    // Native identity alone does not attest the host's window or context cap.
     return {
       provider: acceptedModel.provider,
       modelId: acceptedModel.model,

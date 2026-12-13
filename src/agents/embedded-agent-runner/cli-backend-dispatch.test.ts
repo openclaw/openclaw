@@ -399,7 +399,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         openClaw: ["memory_search", "memory_get", "notes_retrieve_context"],
       },
     });
-    // Embedded toolsAllow must never reach the CLI runner: it fails closed.
     expect(cliParams).not.toHaveProperty("toolsAllow");
   });
 
@@ -418,8 +417,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
   });
 
-  // Fail-closed tool policy: only a named allowlist is expressible on the CLI surface. Every
-  // other embedded tool state keeps the passthrough so no closed state silently widens.
   it.each([
     ["a mixed wildcard allowlist", { toolsAllow: ["memory_search", "*"] }],
     ["no allowlist", { toolsAllow: undefined }],
@@ -432,8 +429,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(runCliAgent).not.toHaveBeenCalled();
   });
 
-  // A session fork lists every session tool for its cache and executes only its own; on a
-  // subscription CLI only those run, under the source session's permission ceiling and requester.
   it("runs a session fork on the subscription CLI under its source session's policy", async () => {
     readSessionEntryReadOnlyInWorker.mockResolvedValue({
       sessionId: "source-session",
@@ -471,8 +466,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
   });
 
-  // The fork branches the source's native session at the reply it reads through, with the
-  // source's tool list for its cache, and runs only its own tools.
   it.each([
     ["ends on a native reply", "native-reply", true, true],
     ["ends on a reply of another native session", "native-reply", false, true],
@@ -527,7 +520,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         requestedRouteResolution: "resolved",
       });
       const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
-      // The fork's system prompt names the model the source's turns name, not its runtime alias.
       expect(cliParams.requesterModel).toEqual({ provider: "anthropic", model: "claude-opus-4-8" });
       if (!sameNativeSession || !nativeFileExists) {
         expect(cliParams.controlOperation).toBeUndefined();
@@ -543,7 +535,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         toolExecutionAllow: ["read"],
         cwd: "/tmp/recall/source-cwd",
       });
-      // No exact cap: the run lists the source session's own tools for its cached prefix.
       expect(cliParams.cliToolAvailability).toBeUndefined();
       const grant = buildCliMcpGrantContext({
         run: cliParams,
@@ -557,7 +548,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         toolExecutionAllow: ["read"],
         runtimePolicySessionKey: "agent:main:source",
       });
-      // Native CLI tools never run in a fork, even ones the source session lists.
       expect(
         isCliNativeToolCallable(
           { ...cliParams, cliToolAvailability: { native: ["WebSearch"], openClaw: [] } },
@@ -661,7 +651,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         isError: false,
         resultContentSource: "network",
       });
-      // Soft tool failures must surface as isError like the native path.
       emitTool(cliParams.runId, {
         phase: "result",
         name: "mcp__openclaw__memory_get",
@@ -679,7 +668,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       { toolName: "memory_get", isError: true },
     ]);
 
-    // The bridge must not outlive the run.
     emitTool(params.runId, {
       phase: "result",
       name: "mcp__openclaw__memory_search",

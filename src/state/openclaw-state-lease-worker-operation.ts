@@ -11,7 +11,6 @@ import type { DomainScope } from "./openclaw-state-worker-store.types.js";
 
 export { prepareOpenClawStateLeaseStorageRuntime as prepareOpenClawStateLeaseWorkerRuntime } from "./openclaw-state-lease-worker-storage.js";
 
-/** Retain the actual lease until every admitted worker transaction has settled. */
 export function runWithOpenClawStateLeaseWorker<T>(
   lease: OpenClawStateWorkerLeaseContext,
   context: OpenClawStateWorkerContext,
@@ -37,7 +36,6 @@ export function runWithOpenClawStateLeaseWorker<T>(
   );
 }
 
-/** Share one actor operation while every original lease retains its native settlement. */
 export function runWithOpenClawStateLeasesWorker<T>(
   leases: readonly OpenClawStateWorkerLeaseContext[],
   context: OpenClawStateWorkerContext,

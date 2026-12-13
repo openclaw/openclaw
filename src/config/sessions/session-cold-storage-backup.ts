@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { SqliteArchiveOneShotWorkerData } from "./session-accessor.sqlite-archive-types.js";
 
-/** The caller retains its private snapshot until embedding joins, before compaction/publication. */
 export async function embedSessionColdArchivesInSnapshot(params: {
   database: DatabaseSync;
   sourceStorePath: string;

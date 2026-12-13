@@ -10,7 +10,6 @@ describe("OpenClaw ID client channel", () => {
     expect(resolveOpenClawIdClientChannel(undefined)).toBeUndefined();
   });
 
-  // Spec section 11 #7: relayed traffic arrives on the local host but is never direct loopback.
   it("never lets a relayed client act as the local operator", () => {
     expect(
       resolveOpenClawIdClientChannel({

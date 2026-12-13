@@ -56,12 +56,10 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-/** Formats the visible terminal reason for an interrupted turn that retained partial output. */
 export function formatCliTerminalInterruption(interruption: CliTerminalInterruption): string {
   return `CLI turn ${interruption.reason} after partial output`;
 }
 
-/** Marks the history reseed this native session received, so imports can strip it. */
 export function buildCliReseedReceipt(params: {
   runParams: RunCliAgentParams;
   output: Pick<CliOutput, "finalPromptText">;
@@ -88,7 +86,6 @@ export function buildCliReseedReceipt(params: {
   };
 }
 
-/** Native continuity for a returned session, keyed to this run's auth and prompt facts. */
 export function buildCliSessionBinding(
   context: PreparedCliRunContext,
   sessionId: string,
@@ -233,8 +230,6 @@ async function retireCliRunMcpRuntime(
   if (params.cleanupBundleMcpOnRunEnd !== true) {
     return;
   }
-  // Preparation can open native-policy transports before an execution context exists.
-  // The exact run session owns retirement even if its admission was revoked.
   const { retireSessionMcpRuntime } = await import("../agent-bundle-mcp-tools.js");
   await runCliCleanup(params, "cli-bundle-mcp-retire", async () => {
     await retireSessionMcpRuntime({
@@ -313,11 +308,8 @@ export async function settlePreparedCliRun(params: {
       diagnosticLifecycle?.setPhase("cleanup");
     }
   }
-  // Retiring a caller is not a provider failure and must not quarantine its credential.
   try {
     runParams.assertCurrent?.();
-    // Settle only after backend recovery is exhausted. Recording inside an
-    // attempt would quarantine a healthy profile for a recovered session fault.
     if (context.effectiveAuthProfileId && context.authProfileStore) {
       const profileId = context.effectiveAuthProfileId;
       const authProfileStore = context.authProfileStore;
@@ -517,7 +509,6 @@ export function buildCliRunResult(params: {
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
-  /** Turn facts settled before the result: context size and the transcript-priced cost. */
   preparedContextAgentMeta: Pick<EmbeddedAgentMeta, "contextTokens" | "costUsd" | "cliUsageWrite">;
 }): EmbeddedAgentRunResult {
   const {
@@ -597,8 +588,6 @@ export function buildCliRunResult(params: {
   });
   const unflushed = !sessionBindingDisabled && effectiveCliSessionId && bindingFlushOk === false;
   const terminalInterruption = output.terminalInterruption;
-  // Cancellation preserves established continuity, but an unfinished replacement
-  // still needs cleanup even when managed sessions skip the transcript probe.
   const cliSessionBindingCleared =
     sessionBindingDisabled ||
     unflushed ||
@@ -693,8 +682,6 @@ export function buildCliRunResult(params: {
         ? { disposition: "empty" as const }
         : preparedReply.terminalReply,
       terminalReplyExpectation: replyExpectation,
-      // An empty final message is recorded as "" so capture never falls back to
-      // the cumulative raw text.
       ...(rawFinalText !== undefined && rawFinalText !== rawText
         ? { finalAssistantMessageRawText: rawFinalText }
         : {}),
@@ -743,8 +730,6 @@ export function buildCliRunResult(params: {
       ...(output.toolSummary ? { toolSummary: output.toolSummary } : {}),
       agentMeta: {
         sessionId: agentSessionId,
-        // Sessions persist the selected model provider; the CLI backend id stays in
-        // the execution trace and keys native session bindings.
         provider: runParams.modelProvider ?? runParams.provider,
         model: context.modelId,
         ...(requestedAccessProgram !== undefined &&

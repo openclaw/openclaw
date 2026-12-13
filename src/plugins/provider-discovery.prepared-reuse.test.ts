@@ -159,8 +159,6 @@ async function fixture(runtimeAuth = true, authOnly?: "collision" | "sibling") {
         ...params,
         agentDir: state.agentDir(),
         authStore: { version: 1, profiles: {} },
-        // Only the catalog-specific config enables synthetic auth, so this observes
-        // the composed descriptor callback instead of the general entry-auth lookup.
         explicitProviders: { [liveId]: { ...providerConfig, models: [] } },
         preparedStaticProviderCatalog,
         ...changes,
@@ -236,7 +234,6 @@ it.each(["registry", "config", "env", "mixed", "startup"] as const)(
           : { env: { ...f.env, DESCRIPTOR_TEST_REVISION: "next" } };
       f.bind(registry, inputs);
     } else if (change === "mixed") {
-      // Derived unions cannot claim that every handle came from this runtime.
       prepared = { entries: prepared.entries, providers: prepared.providers };
     }
     using plans = vi.spyOn(modelCatalog, "planEffectiveModelCatalogRows");

@@ -58,7 +58,6 @@ describeLive("subagent message pause live", () => {
             ? true
             : undefined,
         );
-        // Only the child learns this marker, after the requester has yielded.
         gate.release(pauseMarker);
         const paused = await until("child paused awaiting a continuation", () =>
           listSubagentRunsForRequester(parentKey).find(
