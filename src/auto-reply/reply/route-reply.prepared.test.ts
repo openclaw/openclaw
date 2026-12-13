@@ -202,6 +202,8 @@ describe("prepared reply routing", () => {
     "single-other-room",
     "accepted-caption",
     "album-caption",
+    "partial-caption",
+    "mixed-group",
     "no-id-other",
     "no-id-matching",
   ] as const)("retains physical evidence after %s", async (mode) => {
@@ -214,7 +216,7 @@ describe("prepared reply routing", () => {
       mode === "refused-caption";
     const album = mode === "album-caption";
     const noId = mode === "no-id-other" || mode === "no-id-matching";
-    if (permanent || mode === "accepted-caption") {
+    if (permanent || mode === "accepted-caption" || mode === "mixed-group") {
       files.push("https://example.invalid/three.png");
     }
     const caption = album ? "x".repeat(1200) : "Results";
@@ -230,7 +232,16 @@ describe("prepared reply routing", () => {
         NonNullable<ChannelOutboundAdapter["sendMedia"]>
       >[0]["onDeliveryResult"],
     ) => {
-      const results = album ? [accepted, { ...accepted, messageId: "second" }] : [accepted];
+      const second = { ...accepted, messageId: "second" };
+      const results =
+        mode === "mixed-group"
+          ? [
+              { ...accepted, roomId: destination.to },
+              { ...second, roomId: "!other:example.invalid" },
+            ]
+          : album
+            ? [accepted, second]
+            : [accepted];
       for (const result of results) {
         await onDeliveryResult?.(result);
       }
@@ -241,23 +252,31 @@ describe("prepared reply routing", () => {
             : results,
         kind: "media",
       });
-      if (mode === "accepted-caption" || mode === "refused-album" || mode === "refused-caption") {
+      if (
+        mode === "accepted-caption" ||
+        mode === "partial-caption" ||
+        mode === "refused-album" ||
+        mode === "refused-caption"
+      ) {
         receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
         receipt.platformMessageIds.push("caption");
       }
       throw createChannelPartialDeliveryError(refused(), {
         messageIds: receipt.platformMessageIds,
         visibleReplySent: true,
-        content: mode === "split-caption" || album ? "" : caption,
+        content:
+          mode === "split-caption" || album ? "" : mode === "partial-caption" ? "Res" : caption,
         mediaProgress:
           mode === "unknown-scope" || mode === "gallery"
             ? undefined
             : {
-                accepted: album ? 2 : 1,
+                accepted: results.length,
                 attempted:
-                  mode === "refused-caption"
+                  mode === "refused-caption" || mode === "partial-caption"
                     ? 1
-                    : mode === "refused-album" || mode === "accepted-caption"
+                    : mode === "refused-album" ||
+                        mode === "accepted-caption" ||
+                        mode === "mixed-group"
                       ? 3
                       : 2,
               },
@@ -290,6 +309,8 @@ describe("prepared reply routing", () => {
       },
       sendPayload:
         mode === "group" ||
+        mode === "mixed-group" ||
+        mode === "partial-caption" ||
         mode === "gallery" ||
         mode === "accepted-caption" ||
         mode === "receipt-other-room" ||
@@ -360,7 +381,16 @@ describe("prepared reply routing", () => {
         expect(evidence).toEqual({ status: "rejected" });
         return;
       }
+      if (mode === "partial-caption") {
+        expect(evidence).toMatchObject({
+          route: undefined,
+          captionRemainder: "ults",
+          mediaRoutes: [room, undefined],
+        });
+        return;
+      }
       const expected = {
+        "mixed-group": [room, undefined, undefined],
         "split-caption": [room],
         "album-caption": [room, room],
         "receipt-other-room": [undefined, undefined],

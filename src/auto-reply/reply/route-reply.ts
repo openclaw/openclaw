@@ -403,6 +403,7 @@ async function routeReplyOperation(
         status,
         route: evidence.caption === "missing" ? undefined : (evidence.caption ?? physical[0]),
         mediaRoutes,
+        ...(evidence.captionRemainder ? { captionRemainder: evidence.captionRemainder } : {}),
       });
       return;
     }

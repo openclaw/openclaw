@@ -28,4 +28,9 @@ type PartRoute = DeliveryContext | "rejected" | undefined;
 
 export type FinalDelivery =
   | { status: "rejected" }
-  | { status: "confirmed" | "pending"; route: PartRoute; mediaRoutes?: readonly PartRoute[] };
+  | {
+      status: "confirmed" | "pending";
+      route: PartRoute;
+      mediaRoutes?: readonly PartRoute[];
+      captionRemainder?: string;
+    };

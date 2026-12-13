@@ -41,7 +41,11 @@ import {
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
-import { mediaResultsByOutcome, type MediaSendResult } from "./delivery-media-results.js";
+import {
+  groupedMediaResults,
+  mediaResultsByOutcome,
+  type MediaSendResult,
+} from "./delivery-media-results.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
   isConcreteDeliveryMessageId,
@@ -383,6 +387,7 @@ export async function deliverOutboundPayloadsCore(
     let mediaResults: MediaSendResult[] | undefined;
     let textOnly = false;
     let caption: "missing" | "rejected" | undefined;
+    let captionRemainder: string | undefined;
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
@@ -401,6 +406,7 @@ export async function deliverOutboundPayloadsCore(
           files: payloadSummary.mediaUrls,
           textOnly,
           caption,
+          captionRemainder,
         });
       }
       payloadOutcomes.push(recordedOutcome);
@@ -693,6 +699,19 @@ export async function deliverOutboundPayloadsCore(
           if (content === "") {
             caption = permanent ? "rejected" : "missing";
           }
+          if (
+            !permanent &&
+            content &&
+            mediaProgress &&
+            mediaProgress.accepted > 0 &&
+            mediaProgress.accepted === mediaProgress.attempted &&
+            receipt?.parts.some((part) => part.kind === "text") &&
+            payloadSummary.text.startsWith(content) &&
+            content.length < payloadSummary.text.length
+          ) {
+            caption = "missing";
+            captionRemainder = payloadSummary.text.slice(content.length);
+          }
           if (!mediaResults && mediaProgress && receipt?.parts.length) {
             const { accepted, attempted } = mediaProgress;
             if (
@@ -706,10 +725,19 @@ export async function deliverOutboundPayloadsCore(
               if (permanent && accepted === attempted) {
                 caption = "rejected";
               }
-              const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
-              mediaResults = Array.from({ length: permanent ? attempted : accepted }, (_, index) =>
-                index < accepted ? placement : "rejected",
-              );
+              mediaResults = groupedMediaResults({
+                channel,
+                receipt,
+                progress: failedPayloadResults,
+                placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+                threadId: preparedTarget.threadId,
+                accepted,
+              });
+              if (permanent) {
+                while (mediaResults.length < attempted) {
+                  mediaResults.push("rejected");
+                }
+              }
             }
           }
         }

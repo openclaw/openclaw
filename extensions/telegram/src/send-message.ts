@@ -462,6 +462,7 @@ export async function sendMessageTelegram(
 
       // Use HTML conversion so markdown renders like captions.
       if (followUpText) {
+        const captionStart = sender.parts.length;
         let textResult: TelegramSendResult;
         try {
           textResult = await sendChunkedText(followUpText, "text follow-up send", {
@@ -502,10 +503,14 @@ export async function sendMessageTelegram(
             return { ...finalMediaResult, meta };
           }
           await recordMediaPromptContext(false);
+          const accepted = sender.parts
+            .slice(captionStart)
+            .map((part) => part.plainText)
+            .join("");
           return sender.fail(
             error,
             0,
-            isChannelPartialDeliveryError(error) ? undefined : { content: "" },
+            accepted || !isChannelPartialDeliveryError(error) ? { content: accepted } : undefined,
           );
         }
         const mediaReplyToId = resolveAcceptedReplyToMessageId(acceptedMediaParams)?.toString();

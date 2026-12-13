@@ -353,10 +353,12 @@ describe("Telegram send recovery conformance over HTTP", () => {
     async (text, attempted, refusal) => {
       const doc = path.join(fixture.mediaDir, "report.pdf");
       await fs.writeFile(doc, "%PDF-1.4\nreport");
+      const textLimit = 4000;
       let dispatch = 0;
       await expect(
         sendMessageTelegram("123", text, {
           ...mediaOptions(),
+          textLimit,
           mediaUrls: [doc, ...photos.slice(0, 2), doc],
           onPlatformSendDispatch: async () => {
             if (++dispatch === refusal) {
@@ -370,6 +372,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       ).rejects.toMatchObject({
         deliveryResult: {
           mediaProgress: { accepted: 1, attempted },
+          ...(refusal === 3 ? { content: text.slice(0, textLimit) } : {}),
           messageIds: refusal === 3 ? ["1", "2"] : ["1"],
         },
       });
