@@ -737,6 +737,47 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  // Feishu replies to an explicit anchor ahead of any thread id, wherever that message is.
+  it.each([
+    { name: "the topic's root", replyTo: "om_root", denied: false },
+    { name: "a message in a sibling topic", replyTo: "om_sibling", denied: true },
+  ])("judges a confined Feishu topic turn's reply to $name", async ({ replyTo, denied }) => {
+    const { feishuPlugin } = await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
+      pluginId: "feishu",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
+    );
+    const cfg: OpenClawConfig = {
+      channels: { feishu: { appId: "cli_test", appSecret: "test" } },
+      tools: { message: { crossContext: { confineChatTypes: ["group"] } } },
+    };
+    const send = runMessageAction({
+      cfg,
+      action: "send",
+      params: { channel: "feishu", target: "chat:oc_group", message: "probe", replyTo },
+      toolContext: {
+        ...feishuPlugin.threading?.buildToolContext?.({
+          cfg,
+          context: {
+            To: "chat:oc_group",
+            ChatType: "group",
+            MessageThreadId: "om_root",
+            CurrentMessageId: "om_trigger",
+          },
+        }),
+        currentChannelProvider: "feishu",
+      },
+      dryRun: true,
+    });
+    if (denied) {
+      await expect(send).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
+      return;
+    }
+    await expect(send).resolves.toMatchObject({ kind: "send", channel: "feishu" });
+  });
+
   // Discord sends a sticker to its target channel and ignores a thread id.
   it.each([
     { name: "its own channel with an unused thread id", target: "channel:111", denied: false },

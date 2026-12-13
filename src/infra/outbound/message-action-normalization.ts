@@ -23,7 +23,9 @@ import {
 } from "./message-action-spec.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
 
-const THREAD_ID_PARAM_KEYS = ["threadId", "thread_id", "messageThreadId", "message_thread_id"];
+// Shared spellings only: Telegram's `messageThreadId` stays with its adapter, which reads it ahead
+// of `threadId`, so another channel never turns it into its own thread selector.
+const THREAD_ID_PARAM_KEYS = ["threadId", "thread_id"];
 const TARGET_PARAM_KEYS = ["target", "to", "channelId"];
 
 /**
@@ -79,10 +81,9 @@ export function normalizeMessageActionInput(params: {
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
   const { action, toolContext } = params;
-  // Shared param readers also accept each key's snake_case form, and provider handlers may
-  // read `messageThreadId` before `threadId` (Telegram does). Fold every spelling into one
-  // string `threadId` (core reads only strings) so cross-context policy, core delivery and
-  // the provider all judge one thread. Compare them before the alias fold below drops
+  // Shared param readers also accept `thread_id`. Fold both spellings into one string
+  // `threadId` (core reads only strings) so cross-context policy, core delivery and the
+  // provider all judge one thread. Compare them before the alias fold below drops
   // `thread_id`, or a conflicting spelling would be discarded instead of rejected.
   const threadIds = new Set(
     THREAD_ID_PARAM_KEYS.map((key) => readExactIdParam(action, key, normalizedArgs[key])),

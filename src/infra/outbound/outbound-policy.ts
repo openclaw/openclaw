@@ -203,12 +203,33 @@ function resolveDeniedThreadPlacement(
     return outside ? `message="${outside}"` : undefined;
   }
   const threading = getChannelPlugin(params.channel)?.threading;
+  const messageAddressed = threading?.threadAddressing === "message";
+  // A content send that names a message to reply to can land where that message is (Feishu
+  // replies to its anchor ahead of any thread id, and its thread-reply names the message to
+  // thread under), so from a thread turn the anchor must be a message known to be in the
+  // thread. Message-addressed channels judge `replyTo` with their own precedence below.
+  if (
+    !messageAddressed &&
+    resolveChannelMessageActionFacts(params.action)?.crossContext === "marker"
+  ) {
+    const anchors = [
+      params.args.replyTo ?? params.args.reply_to,
+      params.action === "thread-reply"
+        ? (params.args.messageId ?? params.args.message_id)
+        : undefined,
+    ].map((raw) => (typeof raw === "number" ? String(raw) : normalizeOptionalString(raw)));
+    const outsideAnchor = anchors.find(
+      (anchor) => anchor && anchor !== sourceThread && anchor !== sourceMessage,
+    );
+    if (outsideAnchor) {
+      return `reply to message="${outsideAnchor}"`;
+    }
+  }
   if (!SEPARATE_THREAD_DELIVERY_ACTIONS.has(params.action) || threading?.resolveCurrentChannelId) {
     return undefined;
   }
   // A message-addressed transport posts a reply into the replied message's thread. Slack's send
   // takes replyTo ahead of threadId and its upload an explicit threadId ahead of replyTo.
-  const messageAddressed = threading?.threadAddressing === "message";
   const replyTo = messageAddressed ? readToolStringParam(params.args, "replyTo") : undefined;
   const explicitThread = readToolStringParam(params.args, "threadId");
   const thread =
@@ -267,6 +288,28 @@ function resolveJudgedTargets(
   const threadedTarget = threadId
     ? (resolveCurrentChannelId?.({ to, threadId }) ?? requestedTarget)
     : requestedTarget;
+  // Telegram reads `messageThreadId` (or `message_thread_id`) ahead of `threadId`. A thread the
+  // channel resolves inside the target's conversation can be that topic, so judge it as well;
+  // Discord resolves a thread to its own channel and never reads the alias.
+  const aliasTargets = resolveCurrentChannelId
+    ? ["messageThreadId", "message_thread_id"].flatMap((key) => {
+        const raw = params.args[key];
+        const aliasThread =
+          typeof raw === "number"
+            ? Number.isSafeInteger(raw)
+              ? String(raw)
+              : undefined
+            : normalizeOptionalString(raw);
+        const aliasTarget = aliasThread
+          ? resolveCurrentChannelId({ to, threadId: aliasThread })
+          : undefined;
+        return aliasTarget &&
+          resolveBaseConversation(params.channel, aliasTarget) ===
+            resolveBaseConversation(params.channel, to)
+          ? [aliasTarget]
+          : [];
+      })
+    : [];
   // A thread is not authority for an effect outside it: other actions must also request the
   // current conversation, and a thread they carry can only narrow that. A thread the channel
   // resolves to another conversation replaces the target, which only a delivery follows: Discord
@@ -278,8 +321,8 @@ function resolveJudgedTargets(
     resolveBaseConversation(params.channel, threadedTarget) ===
       resolveBaseConversation(params.channel, requestedTarget);
   const judged = delivers
-    ? [threadedTarget]
-    : [requestedTarget, narrowsTarget ? threadedTarget : undefined];
+    ? [threadedTarget, ...aliasTargets]
+    : [requestedTarget, narrowsTarget ? threadedTarget : undefined, ...aliasTargets];
   return judged.filter((target): target is string => target !== undefined);
 }
 

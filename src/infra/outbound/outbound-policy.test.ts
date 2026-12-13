@@ -266,6 +266,34 @@ describe("outbound policy helpers", () => {
     });
   });
 
+  // A reply anchor can name a message in another thread of the channel (Feishu replies to it).
+  it.each([
+    {
+      action: "send" as const,
+      args: { replyTo: "1700000000.000300" },
+      expected: /reply to message="1700000000.000300"/,
+    },
+    { action: "send" as const, args: { replyTo: "1700000000.000200" }, expected: "allow" as const },
+    {
+      action: "thread-reply" as const,
+      args: { messageId: "1700000000.000300" },
+      expected: /reply to message="1700000000.000300"/,
+    },
+  ])("judges a thread turn's $action anchored to $args", ({ action, args, expected }) => {
+    expectCrossContextPolicyResult(expected, {
+      cfg: { tools: { message: { crossContext: { allowWithinProvider: false } } } },
+      channel: "workspace",
+      action,
+      args: { to: "C1", ...args },
+      toolContext: {
+        currentChannelId: "C1",
+        currentChannelProvider: "workspace",
+        currentThreadTs: "1700000000.000100",
+        currentMessageId: "1700000000.000200",
+      },
+    });
+  });
+
   it("uses presentation when available and preferred", async () => {
     const decoration = await buildCrossContextDecoration({
       cfg: { channels: { richchat: {} } } as OpenClawConfig,
