@@ -85,7 +85,8 @@ export async function readSubagentRunAnnounceResultUsing(
     ((terminalReply?.disposition === "visible" && Boolean(capturedResult)) ||
       isLegacyResultWithoutTerminalReply ||
       terminalReply?.disposition === "empty" ||
-      terminalReply?.disposition === "silent");
+      terminalReply?.disposition === "silent" ||
+      child.cleanupCompletedAt !== undefined);
   if (!inspectRawReply) {
     return { text: capturedResult, isCurrent };
   }

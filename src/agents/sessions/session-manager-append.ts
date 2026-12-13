@@ -1,5 +1,4 @@
 import { isPendingBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { stripContinuationSignal } from "../../auto-reply/continuation/signal.js";
 import {
   readTranscriptMutationAtSync,
   validatePreparedAssistantAppendSync,
@@ -56,32 +55,6 @@ import type {
   SessionEntry,
   SessionMessageEntry,
 } from "./session-manager-types.js";
-
-function assistantMessageHasDelegateBracket(message: {
-  content?: unknown;
-  text?: unknown;
-}): boolean {
-  if (
-    typeof message.text === "string" &&
-    stripContinuationSignal(message.text).signal?.kind === "delegate"
-  ) {
-    return true;
-  }
-  if (typeof message.content === "string") {
-    return stripContinuationSignal(message.content).signal?.kind === "delegate";
-  }
-  if (!Array.isArray(message.content)) {
-    return false;
-  }
-  return message.content.some(
-    (block) =>
-      block &&
-      typeof block === "object" &&
-      (block as { type?: unknown }).type === "text" &&
-      typeof (block as { text?: unknown }).text === "string" &&
-      stripContinuationSignal((block as { text: string }).text).signal?.kind === "delegate",
-  );
-}
 
 export class SessionManagerAppend extends SessionManagerSuffixPersistence {
   #lastMessageAppend:
@@ -663,27 +636,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     }
   > {
     if (message.role === "assistant") {
-      const openclawMeta = (message as Record<string, unknown>)["__openclaw"];
-      const rawRunId =
-        openclawMeta && typeof openclawMeta === "object"
-          ? (openclawMeta as { runId?: unknown }).runId
-          : undefined;
-      const runId = typeof rawRunId === "string" && rawRunId.trim() ? rawRunId.trim() : undefined;
-      if (runId && assistantMessageHasDelegateBracket(message)) {
-        const [{ subagentRuns }, { openOpenClawStateDatabase }, { readSubagentRun }] =
-          await Promise.all([
-            import("../subagents/registry/subagent-registry-memory.js"),
-            import("../../state/openclaw-state-db.js"),
-            import("../subagents/registry/subagent-registry.store.sqlite.js"),
-          ]);
-        const existingRun =
-          subagentRuns.get(runId) ?? readSubagentRun(openOpenClawStateDatabase(), runId);
-        if (existingRun?.cleanupCompletedAt !== undefined) {
-          throw new Error(
-            `Cannot append continuation delegate bracket to completed subagent run ${runId}`,
-          );
-        }
-      }
       applyAssistantDeliveryDirectives(message);
     }
     const appended = await this.appendEntryAsync<SessionMessageEntry>(
