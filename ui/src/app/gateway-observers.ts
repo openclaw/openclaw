@@ -178,6 +178,7 @@ export function createGatewayMetadataObserver(
       if (!currentRead) {
         return undefined;
       }
+      // SAFETY: publishConnectModelCatalog sends models.snapshot as a full catalog or an unchanged receipt.
       const publication = event.payload as NegotiatedModelsSnapshotEvent;
       if (
         !("catalog" in publication) ||
