@@ -1013,7 +1013,9 @@ export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): v
     const primaryProfile = splitTrailingAuthProfile(primaryRef.trim()).profile;
     let pinnedToApiKey = false;
     if (primaryProfile !== undefined) {
-      const storedProfile = existingProfiles?.find((profile) => profile.profileId === primaryProfile);
+      const storedProfile = existingProfiles?.find(
+        (profile) => profile.profileId === primaryProfile,
+      );
       pinnedToApiKey = storedProfile
         ? storedProfile.credential.type === "api_key" || storedProfile.credential.type === "token"
         : config.auth?.profiles?.[primaryProfile]?.mode === "api_key";
@@ -1031,7 +1033,9 @@ export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): v
     }
   }
   const useStarter = setDefault || (!credentialOnly && !primaryRef?.trim());
-  const modelId = useStarter ? resolveKilocodeOAuthDefaultModelId(config, provider) : primaryModelId;
+  const modelId = useStarter
+    ? resolveKilocodeOAuthDefaultModelId(config, provider)
+    : primaryModelId;
   if (modelId !== undefined && resolveConfiguredModel) {
     const label = useStarter ? "default Kilo model" : "selected model";
     const model = resolveConfiguredModel("kilocode", modelId);
@@ -1057,7 +1061,6 @@ export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): v
   } else if (provider.baseUrl) {
     try {
       assertKilocodeOAuthGatewayBase(provider.baseUrl);
-      return;
     } catch (cause) {
       const hasUsableModelOverride = (provider.models ?? []).some((row) => {
         if (!row.baseUrl) {
