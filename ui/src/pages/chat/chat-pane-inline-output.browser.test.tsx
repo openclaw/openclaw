@@ -81,9 +81,16 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     sessionInfo: row,
     inFlightRun: { runId, startedAt, text: "", events: recoveryEvents },
   };
+  let recoveryGate: Promise<void> | undefined;
+  let recoveryArrived: (() => void) | undefined;
+  const readHistory = async () => {
+    recoveryArrived?.();
+    await recoveryGate;
+    return history;
+  };
   const mounted = createMountedPanes([row], "main", undefined, {
-    "chat.startup": () => history,
-    "chat.history": () => history,
+    "chat.startup": readHistory,
+    "chat.history": readHistory,
   });
   const gatewayUrl = mounted.context.gateway.connection.gatewayUrl;
   const originalSettings = loadSettings(gatewayUrl);
@@ -318,6 +325,11 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect(firstRow.querySelector(".chat-cmd--name")).toBe(commandToken);
 
   // Grouped disclosure consumes the same invocation facts through its full body.
+  const recoveryStarted = Promise.withResolvers<void>();
+  const recoveryResponse = Promise.withResolvers<void>();
+  onTestFinished(() => recoveryResponse.resolve());
+  recoveryArrived = recoveryStarted.resolve;
+  recoveryGate = recoveryResponse.promise;
   setInline(false);
   // Replacing the lease also publishes approval replay; finish that pane frame
   // before measuring the independent stdout update below.
@@ -339,6 +351,12 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect
     .poll(() => pane.querySelector(".chat-tool-term__out code")?.textContent)
     .toBe("Fresh stdout line.");
+  await recoveryStarted.promise;
+  await expect.poll(() => publishedPositionSettled).toBe(false);
+  await settleViewport();
+  recoveryGate = undefined;
+  recoveryArrived = undefined;
+  recoveryResponse.resolve();
   await waitForOutputAdmission();
   await settleViewport();
   await expect.poll(() => publishedPositionSettled).toBe(true);
