@@ -30,11 +30,11 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   const initialQuery = query();
   const mode = host.sidebarAgentsMode;
   const grouping = host.effectiveSessionsGrouping();
-  const readRows = () => host.selectedAgentSessionRows(host.getSessionNavigationState());
-  const initialRows = readRows();
-  const previousKeys = new Set(initialRows.map((row) => row.key));
+  const initial = host.getSessionNavigationState();
+  let rows = host.selectedAgentSessionRows(initial);
+  const previousKeys = new Set(rows.map((row) => row.key));
   const previousGroups = new Map(
-    host.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
+    host.zonedVisibleSections(rows).sections.map((group) => [group.id, group]),
   );
   // Server pages include workers and scheduled/system sessions hidden by the projection.
   for (;;) {
@@ -49,11 +49,20 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
     ) {
       return;
     }
-    if (!more || readRows().some((row) => !previousKeys.has(row.key))) {
+    const navigation = host.getSessionNavigationState();
+    rows = host.selectedAgentSessionRows(navigation);
+    if (!more || rows.some((row) => !previousKeys.has(row.key))) {
       break;
     }
+    const pending = host.sessionData.sidebarContinuation?.pendingLineage;
+    if (pending?.size) {
+      const held = new Set(initial.visibleSessionRows.map((row) => row.key));
+      if (navigation.visibleSessionRows.some(({ key }) => pending.has(key) && !held.has(key))) {
+        break;
+      }
+    }
   }
-  for (const group of host.zonedVisibleSections(readRows()).sections) {
+  for (const group of host.zonedVisibleSections(rows).sections) {
     const previousGroup = previousGroups.get(group.id);
     if (
       group.visibleRowCount > 0 &&
@@ -112,7 +121,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     return undefined;
   }
   const projection = new SidebarProjectionMemo<SessionsListResult | null>();
-  let rows: SessionsListResult | null = null;
+  let lineageRevision = 0;
   type WorkerLookup = {
     controller: AbortController;
     current(): boolean;
@@ -140,17 +149,20 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         return primary;
       }
       const base = primary.result;
-      const page = snapshot.pagination ?? snapshot.result;
+      const continuation = snapshot.result;
+      const page = snapshot.pagination ?? continuation;
       const result = projection.read(
-        () => [base, rows, page],
-        () =>
-          base && page
+        () => [base, continuation, page, lineageRevision],
+        () => {
+          const rows = projectWorkers(base?.sessions ?? [], continuation?.sessions ?? []);
+          return base && page
             ? {
-                ...appendSessionResults(base, { ...base, sessions: rows?.sessions ?? [] }),
+                ...appendSessionResults(base, { ...base, sessions: rows }),
                 hasMore: page.hasMore,
                 nextOffset: page.nextOffset,
               }
-            : base,
+            : base;
+        },
       );
       return { ...primary, result, loading: primary.loading || snapshot.loading };
     },
@@ -203,19 +215,16 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       }
       if (current()) {
         lookup.row = worker?.key === key && !worker.archived ? worker : null;
-        rows = project();
+        lineageRevision += 1;
         entry.publish();
       }
       return;
     }
   };
-  function project() {
-    const result = snapshot.result;
-    const base = canonical ? sessions.presentation : sessions.listSnapshot(query);
-    const baseRows = base.agentId === query.agentId ? base.result?.sessions : undefined;
+  function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
     const needed = new Set<string>();
     pendingLineage.clear();
-    const held = result?.sessions ?? [];
+    let knownRows: Map<string, GatewaySessionRow> | undefined;
     for (const row of held) {
       let key = resolveSidebarSessionParentKey(row, mainKeys);
       for (
@@ -223,9 +232,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         key && isSubagentSessionKey(key) && depth < MAX_SESSION_LINEAGE_DEPTH;
         depth++
       ) {
-        const known =
-          baseRows?.find((candidate) => candidate.key === key) ??
-          held.find((candidate) => candidate.key === key);
+        knownRows ??= new Map([...held, ...base].map((candidate) => [candidate.key, candidate]));
+        const known = knownRows.get(key);
         if (known) {
           key = resolveSidebarSessionParentKey(known, mainKeys);
           continue;
@@ -243,19 +251,16 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         break;
       }
     }
-    const visible = result && needed.size ? [...result.sessions] : undefined;
+    const visible = needed.size ? [...held] : held;
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {
         lookup.controller.abort();
         workers.delete(key);
       } else if (lookup.row) {
-        visible?.push(lookup.row);
+        visible.push(lookup.row);
       }
     }
-    if (!result || !visible) {
-      return result;
-    }
-    return { ...result, sessions: visible };
+    return visible;
   }
 
   owner.sidebarContinuation = entry;
@@ -267,18 +272,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     const previous = snapshot;
     snapshot = next;
     entry.error = next.error;
-    if (next.result !== previous.result || (!rows && next.result)) {
-      if (
-        next.pagination?.prefixSampledAt !== undefined &&
-        next.pagination !== previous.pagination
-      ) {
-        for (const [key, lookup] of workers) {
-          if (lookup.row !== undefined) {
-            workers.delete(key);
-          }
+    if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
+      for (const [key, lookup] of workers) {
+        if (lookup.row !== undefined) {
+          workers.delete(key);
         }
       }
-      rows = project();
     }
     entry.publish();
   });

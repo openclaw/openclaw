@@ -738,8 +738,78 @@ describe("sidebar session feedback", () => {
     harness.publishList({ result: first });
     const { sidebar } = await mountSidebar(createGateway(client), harness.sessions);
     const button = await pageButton(sidebar);
-    return { sidebar, first, button, list: harness.list.mockClear() };
+    return {
+      sidebar,
+      first,
+      button,
+      list: harness.list.mockClear(),
+      publishList: harness.publishList,
+    };
   }
+
+  async function mountWorkerPage() {
+    const parent = "agent:main:project";
+    const worker = {
+      key: "agent:main:subagent:review",
+      kind: "direct",
+      spawnedBy: parent,
+    } as const;
+    const child = {
+      key: "agent:main:dashboard:notes",
+      kind: "direct",
+      spawnedBy: worker.key,
+    } as const;
+    const describeWorker = vi.fn().mockResolvedValue({ session: worker });
+    const client = createTestGatewayClient((method, params) =>
+      method === "sessions.describe" && asOptionalRecord(params)?.key === worker.key
+        ? describeWorker()
+        : {},
+    );
+    const page = await mountPagedSidebar(parent, client);
+    return { ...page, parent, worker, child, describeWorker };
+  }
+
+  it("skips a duplicate page but stops at a new chat waiting for its worker", async () => {
+    const { sidebar, first, list, child, describeWorker } = await mountWorkerPage();
+    const lookup = createDeferred();
+    describeWorker.mockReturnValueOnce(lookup.promise);
+    list
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ...sessionsResult([child]), hasMore: true, nextOffset: 2 })
+      .mockResolvedValue({ ...sessionsResult([]), hasMore: false, nextOffset: null });
+    const offsets = () => list.mock.calls.map(([query]) => query?.offset ?? 0);
+    try {
+      await sidebar.loadMoreSidebarSessions();
+      expect(describeWorker).toHaveBeenCalledOnce();
+      expect(offsets()).toEqual([0, 1]);
+      expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(2);
+      await sidebar.loadMoreSidebarSessions();
+      expect(offsets()).toEqual([0, 1, 2]);
+    } finally {
+      lookup.resolve();
+    }
+  });
+
+  it("rechecks a paged chat when the primary refresh drops its worker", async () => {
+    const { sidebar, first, list, publishList, parent, worker, child, describeWorker } =
+      await mountWorkerPage();
+    publishList({ result: sessionsResult([...first.sessions, worker]) });
+    list.mockResolvedValue({
+      ...sessionsResult([...first.sessions, child]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    const children = () =>
+      sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.sessionData.refreshSidebarSessions();
+    expect(children()).toContain(child.key);
+    expect(describeWorker).not.toHaveBeenCalled();
+    publishList({ result: first });
+    await vi.waitFor(() => expect(children()).toContain(child.key));
+    expect(describeWorker).toHaveBeenCalledOnce();
+    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
+  });
 
   it("waits for recovery when the next sidebar page is temporarily unavailable", async () => {
     const { first, button, list } = await mountPagedSidebar("agent:main:current");

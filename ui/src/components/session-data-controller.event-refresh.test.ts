@@ -15,6 +15,7 @@ import type { SessionGateway } from "../lib/sessions/session-capability.ts";
 import { SwarmRosterHydrator } from "../lib/sessions/swarm-roster.ts";
 import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
+import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
 import { SessionDataOwner } from "./session-data.ts";
 
@@ -94,7 +95,9 @@ function createFilteredSessionController(
     },
   } as GatewayBrowserClient;
   const { gateway, update, emitEvent } = createGatewayHarness(client);
-  update({ hello: { type: "hello-ok", protocol: 4, features: { capabilities } } });
+  update({
+    hello: { ...gatewayHelloForMethods([], ["operator.read"]), features: { capabilities } },
+  });
   let selectedAgentId = "main";
   const agentSelection = {
     get state() {
