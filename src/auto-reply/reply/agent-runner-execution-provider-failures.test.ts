@@ -577,7 +577,6 @@ describe("executeAgentTurn: provider failures", () => {
         }),
       }),
     );
-    // ICU versions use different connectors between the localized date and time.
     expect(payload.text).toContain("dans 2 heures (");
     expect(payload.text).toContain("26 nov. 2026");
     expect(payload.text).toContain("11:00 UTC+9)");

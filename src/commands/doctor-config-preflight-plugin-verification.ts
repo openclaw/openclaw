@@ -79,7 +79,6 @@ export async function runDoctorPluginConvergence(params: {
     await import("./doctor/shared/plugin-migration-availability.js");
   const isUpdateRehearsal = Boolean(resolveUpdateRehearsalRoot(params.env));
   if (isUpdateRehearsal) {
-    // Shipped drivers run this preflight inside their fixed canary deadline.
     note(
       "Plugin refresh deferred to live update finalization; the canary verifies copied plugin payloads without downloading replacements.",
       `Doctor ${PLUGIN_AVAILABILITY_POLICY.severity}s`,
@@ -109,7 +108,6 @@ export async function runDoctorPluginConvergence(params: {
     const { pending, ...migrationInspection } = await inspectPluginMigrationAvailability({
       ...params,
       installRecords: plan.installRecords,
-      // Already-installed migration owners remain available during unattended diagnostics.
       deferInstallation: deferredToUpdate,
     });
     return {
@@ -219,8 +217,6 @@ export async function refreshStartupPluginQuarantine(params: {
   const { maybeRepairPluginOpenClawHostLinks } = await import("./doctor-plugin-host-links.js");
   let effectFailure: { error: unknown } | undefined;
   try {
-    // External Node/package-manager reinstalls bypass update finalization. Repair
-    // only owned host links before their stale targets can quarantine valid plugins.
     await maybeRepairPluginOpenClawHostLinks({
       env: params.env,
       installRecords: plan.installRecords,

@@ -1,5 +1,3 @@
-// Registers a selected memory provider so realtime fast-context tests reach the
-// host's real provider acquisition instead of a mocked lookup.
 import {
   createEmptyPluginRegistry,
   setActivePluginRegistry,

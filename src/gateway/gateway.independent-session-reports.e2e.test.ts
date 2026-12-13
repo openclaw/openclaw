@@ -245,7 +245,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   }
 }, 60_000);
 
-// The HTTP provider scripts tool choices only; creation, sends, turns and history are real.
 it("shows independent session reports while keeping supervised coordination private", async () => {
   for (const independent of [false, true]) {
     const marker = `PROVENANCE_SOURCE_report_visibility_${independent}`;
@@ -362,7 +361,6 @@ it("shows independent session reports while keeping supervised coordination priv
   }
 }, 60_000);
 
-// Real sessions_create and sessions_send turns; only the model's choices are scripted.
 it("keeps an independent opening's result obligation while accepting its peer silence", async () => {
   const marker = "PROVENANCE_SOURCE_independent_obligation";
   const parentKey = "agent:main:dashboard:independent-obligation";
@@ -396,7 +394,6 @@ it("keeps an independent opening's result obligation while accepting its peer si
       return { text: `${marker}_CREATED` };
     }
     if (prompt.includes(`${marker}_SEND`)) {
-      // The parent's history already ends with the sessions_create output.
       if (!sendIssued) {
         sendIssued = true;
         return {
@@ -428,9 +425,7 @@ it("keeps an independent opening's result obligation while accepting its peer si
 
   await start(parentKey, `${marker}_SEND`);
   expect({
-    // The opening's NO_REPLY is refused, so the run asks the model again for its result.
     opening: { status: openingOutcome.status, modelCalls: openingPrompts.length },
-    // A later message from the creator is a peer message: exact NO_REPLY is accepted once.
     note: { result: sent, modelCalls: notePrompts.length },
   }).toMatchObject({
     opening: { status: "ok", modelCalls: 2 },

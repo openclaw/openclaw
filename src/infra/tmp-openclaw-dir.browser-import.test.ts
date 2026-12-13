@@ -1,4 +1,3 @@
-// Covers browser-safe importing of temp-dir helpers with fs shims.
 import { Buffer } from "node:buffer";
 import crypto from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";

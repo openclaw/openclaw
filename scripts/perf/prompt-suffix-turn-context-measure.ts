@@ -1,17 +1,3 @@
-/**
- * Prompt rendering/pinning owner comparison, without Gateway or provider calls.
- * node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/prompt-suffix-turn-context-measure.ts base|candidate|paired timing|allocation [2000]
- * Paired mode runs five counterbalanced pairs in one process; keep allocation separate.
- * Each arm gets fresh session pins, warmup, and an explicit GC outside its window.
- * Both arms call the current render/pin owners. Base supplies the old whole extra
- * prompt; candidate applies the repaired turn placement and encodes that carrier.
- * Forty tools, 32 KiB stable workspace instructions, alternating conversation
- * metadata and stable child policy model warm runs of two sessions.
- * The child case compares launch-only versus every-run delivery of the same policy.
- * Session depth/mode are prepared fixture facts; registry lookup costs are not measured.
- * Counts cover rendered-prefix changes and prompt updates, not cache hits or billing.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -85,7 +71,6 @@ async function measure(arm: "base" | "candidate", pair: number) {
         : childRun
           ? {
               persistent: buildSubagentStandingInstructions({
-                spawnMode: "run",
                 childDepth: 1,
                 maxSpawnDepth: 5,
               }),

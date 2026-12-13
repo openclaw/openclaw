@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#
-# Shared Docker E2E image resolver/builder.
-# Suite-specific scripts call this to resolve overrides, reuse pulled images, or
-# build the runner/functional images with the prepared OpenClaw package tarball.
+
+
+
+
 
 DOCKER_E2E_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${ROOT_DIR:-$(cd "$DOCKER_E2E_LIB_DIR/../.." && pwd)}"
@@ -49,8 +49,8 @@ docker_e2e_read_nonnegative_decimal_env() {
   if [[ "$value" == *.* ]]; then
     fractional_part="${value#*.}"
   fi
-  # These suite knobs are human-authored resource/time ceilings. Reject
-  # pathological decimal strings before Docker setup instead of failing later.
+
+
   if [ "${#integer_part}" -gt 9 ] || [ "${#fractional_part}" -gt 6 ]; then
     echo "invalid $name: $value" >&2
     return 2
@@ -105,8 +105,8 @@ docker_e2e_build_or_reuse() {
   local target="${5:-}"
   local skip_build="${6:-0}"
   if [ -z "$target" ] && [ "$dockerfile" = "$ROOT_DIR/scripts/e2e/Dockerfile" ]; then
-    # The generic E2E image defaults to the package-installed app image; tests
-    # that need a clean install runner pass target=bare explicitly.
+
+
     target="functional"
   fi
 
@@ -154,8 +154,8 @@ docker_e2e_build_or_reuse() {
       fi
       return "$context_status"
     fi
-    # The Dockerfile never sees repo sources as app input; functional installs
-    # exactly this tarball through a named BuildKit context.
+
+
     build_args+=(--build-context "openclaw_package=$package_context")
     build_args+=(--build-arg "OPENCLAW_FS_SAFE_NATIVE_CONTRACT=${OPENCLAW_FS_SAFE_NATIVE_CONTRACT:-required}")
   fi

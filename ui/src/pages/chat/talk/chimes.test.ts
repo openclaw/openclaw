@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { prepareTalkChimes } from "./chimes-gesture.ts";
 import { TalkChimes } from "./chimes.ts";
+import { MockAudioBufferSource } from "./input.test-support.ts";
 
 const allCues = { wake: true, bye: true, follow: true };
 
@@ -75,7 +76,7 @@ it("plays follow only when split capture reports a resumed reply, never on realt
 });
 
 it("retries a failed cue download on the next Talk call", async () => {
-  const start = vi.fn();
+  const source = new MockAudioBufferSource();
   const fetchCue = vi.fn(async (url: string) => ({
     ok: !url.includes("chime_wake") || fetchCue.mock.calls.length > 1,
     arrayBuffer: async () => new ArrayBuffer(0),
@@ -87,12 +88,7 @@ it("retries a failed cue download on the next Talk call", async () => {
       state = "running";
       resume = async () => {};
       decodeAudioData = async () => ({});
-      createBufferSource = () => ({
-        addEventListener: vi.fn(),
-        connect: vi.fn(),
-        start,
-        stop: vi.fn(),
-      });
+      createBufferSource = () => source;
     },
   );
   try {
@@ -102,12 +98,12 @@ it("retries a failed cue download on the next Talk call", async () => {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
-    expect(start).not.toHaveBeenCalled();
+    expect(source.start).not.toHaveBeenCalled();
 
     prepareTalkChimes();
     await vi.dynamicImportSettled();
     new TalkChimes(allCues, false).status("listening", true);
-    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalledOnce());
     expect(fetchCue).toHaveBeenCalledTimes(4);
   } finally {
     vi.unstubAllGlobals();

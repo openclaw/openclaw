@@ -61,7 +61,6 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
     workerPlacementDispatchService: {
       ...harness.service,
       dispatch: (request, transition, authorize, ...rest) => {
-        // Match the synthetic provider's environment identity without replacing the created session.
         return harness.service.dispatch(
           { ...request, idempotencyKey: "session-dispatch:session-1:1" },
           transition,
@@ -124,7 +123,6 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
             execute: async (command, options) => {
               const result = await worker.execute(command, options);
               if (holdInitialization && command.type === "session.lifecycle.project") {
-                // Keep the real first-turn postimage pending while dispatch reaches its claim guard.
                 holdInitialization = false;
                 initializationCommitted.resolve();
                 await initializationRelease.promise;

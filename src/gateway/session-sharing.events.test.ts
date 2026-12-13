@@ -212,8 +212,6 @@ it("checks prepared invited membership at final Gateway event delivery after rev
           event,
           payload,
           prepared: {
-            // Step 1 prepares this policy; configuration activation belongs to step 13.
-            // Membership and the delivery decision still use their production owners.
             sharing: prepareSessionSharing(
               { cfg, client: recipient },
               {

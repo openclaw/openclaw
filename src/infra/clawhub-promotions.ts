@@ -11,10 +11,6 @@ import {
 } from "./clawhub-client.js";
 import { parseRegistryNpmSpec } from "./npm-registry-spec.js";
 
-// The payload is declarative only: provider/authChoiceId/pluginNames are
-// validated against the local provider catalog by the caller before any
-// install/auth action, so a malformed or hostile record cannot execute code.
-
 type ClawHubPromotionModel = {
   modelRef: string;
   alias?: string;
@@ -39,9 +35,6 @@ export type ClawHubPromotion = {
   launchPageUrl?: string;
 };
 
-// Shell-safe contract for provider/model refs: they are echoed into
-// copy-paste CLI commands, so whitespace and shell metacharacters must fail
-// parsing rather than reach a terminal.
 const CLAWHUB_PROMOTION_MODEL_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
 function parseClawHubPromotionModel(value: unknown, context: string): ClawHubPromotionModel {
@@ -63,8 +56,6 @@ function parseClawHubPromotionModel(value: unknown, context: string): ClawHubPro
   return model;
 }
 
-// ClawHub's server-side slug contract. Enforced here because slugs are echoed
-// into copy-paste CLI commands; anything else would be a shell-injection path.
 const CLAWHUB_PROMOTION_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 const CLAWHUB_PROMOTION_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._@/-]*$/;
@@ -100,9 +91,6 @@ function parseClawHubPromotion(value: unknown): ClawHubPromotion {
       context,
     ),
   };
-  // Identifier fields are echoed into error messages and config; hold them to
-  // a safe identifier grammar so remote payloads cannot smuggle terminal
-  // controls or whitespace through failure paths.
   const identifierFields = ["provider", "authChoiceId"] as const;
   for (const field of identifierFields) {
     const parsed = readClawHubStringField(value, field, context);

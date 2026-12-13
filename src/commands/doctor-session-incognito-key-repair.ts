@@ -124,7 +124,6 @@ export async function repairReservedIncognitoSessionKeys(params: {
   for (const rename of journalRenames) {
     pendingKeys.add(rename.from);
   }
-  // Refuse before opening a writer: a partial shared rename or journal is not a PG repair.
   if (pendingKeys.size > 0 && hasPostgresAgent) {
     throw new ReservedIncognitoSessionKeyRepairError();
   }
@@ -237,7 +236,6 @@ function applyReservedIncognitoKeyRenameColumns(
   if (renames.length === 0) {
     return;
   }
-  // Board widget foreign keys are immediate; defer them so every key-bearing row renames atomically.
   database.db.exec("PRAGMA defer_foreign_keys = ON;"); // sqlite-allow-raw -- transaction-local FK deferral.
   for (const rename of renames) {
     const affected = executeSqliteQuerySync(
@@ -311,9 +309,7 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
       if (isRecord(entry)) {
         collectSessionEntryKeyFields(attachSessionEntrySnapshots(entry, row), keys);
       }
-    } catch {
-      // Canonical rows are valid JSON; a malformed row is reported by the existing integrity pass.
-    }
+    } catch {}
   }
   collectColumns(db.selectFrom("board_tabs").select("session_key"));
   collectColumns(db.selectFrom("board_widgets").select("session_key"));

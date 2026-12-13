@@ -31,7 +31,6 @@ function records(value: unknown): Record<string, unknown>[] {
   return record ? [record, ...Object.values(record).flatMap(records)] : [];
 }
 
-// Real Gateway, tools and committed child return. Only provider decisions are scripted.
 it(
   "delivers one Goal continuation after direct or queued creation and a delegated or ordinary final",
   {
@@ -75,8 +74,6 @@ it(
     for (const scenario of scenarios) {
       void scenario.failed.promise.catch(() => {});
     }
-    // chat.send acknowledges durable admission before enqueue publication. Observe
-    // the real queue decision, without replacing it, before releasing its predecessor.
     const enqueue = queueLifecycle.markFollowupRunEnqueued;
     const observeQueue = vi
       .spyOn(queueLifecycle, "markFollowupRunEnqueued")
@@ -151,7 +148,6 @@ it(
                 await scenario.releaseChild.promise;
                 return scenario.childResult;
               }
-              // A completion check after a final reply is not a script step; nothing advances.
               if (isCompletionCheckRequest(body)) {
                 return "NO_REPLY";
               }
@@ -272,8 +268,6 @@ it(
                 expect(accepted.status).toBe("started");
                 if (scenario.queued) {
                   await wait(scenario.enqueued.promise);
-                  // Observe the second user input queued behind the held predecessor,
-                  // before any Goal exists; the later automatic nudge is a distinct turn.
                   expect(
                     await fixture.client.request("chat.history", {
                       sessionKey: scenario.sessionKey,

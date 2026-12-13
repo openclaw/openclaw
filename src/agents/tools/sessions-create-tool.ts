@@ -130,7 +130,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      // Spawn treats non-string destination values as absent; reject them like sessions.create.
       for (const key of ["label", "agentId", "cwd", "group", "model"]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
@@ -189,8 +188,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         );
         return sessionCreated(created.key, created);
       }
-      // An unlinked source has no person to select. Ignore only this stray model selector,
-      // never a linked participant refusal or a missing/revoked requester context.
       const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
         caller?.operationalRunInstance,
       );

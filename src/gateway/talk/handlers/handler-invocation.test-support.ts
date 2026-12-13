@@ -89,7 +89,6 @@ export function createTalkHandlerCaller(talkHandlers: GatewayRequestHandlers) {
         isWebchatConnect: () => false,
         respond,
         context: context as never,
-        // Row creation is mocked here; talk-target.test covers the real post-ensure fence.
         ...(admission?.authorization
           ? {
               sessionMutationAuthorization: {

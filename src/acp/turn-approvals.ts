@@ -9,10 +9,12 @@ import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "../infra/plugin-approvals.js
 
 const APPROVAL_TRANSPORT_SLACK_MS = 10_000;
 const ACP_GRANT_SCOPE_ID = "acp-turn-approvals";
+let permissionGrants:
+  | typeof import("../agents/harness/native-hook-relay-permissions.js")
+  | undefined;
 
-export async function forgetAcpTurnApprovalGrants(): Promise<void> {
-  const grants = await import("../agents/harness/native-hook-relay-permissions.js");
-  grants.forgetHostPermissionAllowAlways(ACP_GRANT_SCOPE_ID);
+export function forgetAcpTurnApprovalGrants(): void {
+  permissionGrants?.forgetHostPermissionAllowAlways(ACP_GRANT_SCOPE_ID);
 }
 
 type AcpTurnApprovalsParams = {
@@ -111,7 +113,8 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
       return {
         request: async (request: AcpRuntimeApprovalRequest): Promise<AcpRuntimeApprovalOutcome> => {
           const signal = AbortSignal.any([attempt.signal, request.signal]);
-          const grants = await import("../agents/harness/native-hook-relay-permissions.js");
+          const grants = (permissionGrants ??=
+            await import("../agents/harness/native-hook-relay-permissions.js"));
           assertActive();
           signal.throwIfAborted();
           const canRemember = params.chatGrants !== false && request.canAllow && !request.warning;

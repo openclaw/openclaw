@@ -9,8 +9,6 @@ export const SETUP_HISTORY_KEYS = [
   "lastRunMode",
 ] as const;
 
-// Search and the curated view expose the same fields. Projection never changes
-// the draft: onboarding-owned acknowledgement/model state must survive edits.
 export function setupVisibleSchema(schema: JsonSchema): JsonSchema {
   return {
     ...schema,

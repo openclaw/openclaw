@@ -1,6 +1,3 @@
-/**
- * Runtime-config-backed provider auth that does not require plugin activation.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   getRuntimeConfigSnapshot,
@@ -16,7 +13,6 @@ import { mintSecretSentinel } from "../secrets/sentinel.js";
 import * as authConfig from "./model-auth-provider-config.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
-/** Reads a runtime-resolved credential for a SecretRef-backed provider entry. */
 export function resolveManagedSecretRefRuntimeProviderAuth(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
@@ -28,8 +24,6 @@ export function resolveManagedSecretRefRuntimeProviderAuth(params: {
   if (!runtimeConfig || !authConfig.hasSecretRefProviderApiKey(sourceConfig, params.provider)) {
     return undefined;
   }
-  // Captured runtime providers usually match even though their full config differs from source.
-  // Check that narrow boundary before comparing the entire fleet config.
   const usesRuntimeProvider =
     authConfig.providerConfigMatchesRuntimeSnapshot({
       inputConfig: params.cfg,

@@ -36,7 +36,9 @@ function LiveAutomation(props: { jobId: string; name: string }) {
   let watch: ReturnType<typeof watchCronJobDefinition> | undefined;
   onSettled(() => {
     if (app) {
-      const observer = watchCronJobDefinition(app.gateway, props.jobId, publish);
+      const observer = watchCronJobDefinition(app.gateway, props.jobId, publish, {
+        reuseForChat: true,
+      });
       watch = observer;
       return () => observer.dispose();
     }
@@ -52,7 +54,6 @@ function LiveAutomation(props: { jobId: string; name: string }) {
   const href = () => pathForRoute("cron", app?.basePath ?? "") + search();
   const open = () => app?.navigate("cron", { search: search() });
   const menuId = createUniqueId();
-  // The optimistic target shows while the write is in flight.
   const enabled = (saved: { enabled: boolean }) => state().saving ?? saved.enabled;
   const menuItem = (id: string, label: string, icon: IconName, rest: Partial<MenuItem> = {}) =>
     ({
@@ -77,7 +78,6 @@ function LiveAutomation(props: { jobId: string; name: string }) {
         active ? "pause" : "play",
         { disabled: locked || state().saving !== undefined },
       ),
-      // A paused script copy must be reviewed and resumed before it may run.
       ...(saved.enabled || saved.payloadSource?.kind !== "scriptCopy"
         ? [
             menuItem("run", t("cron.actions.runNow"), "zap", {

@@ -38,12 +38,9 @@ type GatewaySessionRunFailure = {
   error: unknown;
   errorKind?: "state_contention";
   suppressErrorNotice?: boolean;
-  /** Host-authored copy already shown to the requester; wins over error-derived copy. */
   notice?: string;
   summaryAsTitle?: true;
-  /** Desktop-only presentation metadata; never replaces shared content. */
   desktopNotice?: string;
-  /** Provider error observation; only its bounded cause is kept. */
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
@@ -75,7 +72,6 @@ export async function recordGatewaySessionRunFailure(
         renderAssistantRequestFailureCopy({ storageFailure }) ??
         renderManagedWorktreeFailureCopy(sanitized) ??
         cyberPolicyNotice ??
-        // A host-created update error's message is the instruction the user needs.
         (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
         renderCodexAppServerFailureCopy(sanitized) ??
         (isProviderRefusalNoticeText(sanitized)

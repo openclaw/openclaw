@@ -176,7 +176,6 @@ describe("telegram ingress spool ordering", () => {
         expect(dispatchOrder).toContain(9);
         expect(dispatchOrder.indexOf(9)).toBeLessThan(dispatchOrder.indexOf(11));
       } finally {
-        // Release pending delivery before waiting for the monitor to stop.
         registration.complete(null);
         await monitor.stop();
       }
@@ -274,7 +273,6 @@ describe("telegram ingress spool ordering", () => {
           botInfo,
           dispatch,
         });
-      // The first process admits the tap and a later topic message, then stops mid-dispatch.
       const firstDispatched: (number | null)[] = [];
       const { promise: interrupted, resolve: interrupt } = createDeferred<void>();
       const first = startMonitor(async (update) => {
@@ -304,7 +302,6 @@ describe("telegram ingress spool ordering", () => {
       const stopped = first.stop();
       interrupt();
       await stopped;
-      // A later record change must not move the queued tap: its topic comes from the spool.
       await recordTelegramSentWidget({
         accountId: "acct",
         chatId: "7",
