@@ -399,8 +399,10 @@ async function routeReplyOperation(
         files[index] = "";
         return physical[index];
       });
-      const captionRoute = evidence.captionPlacement
-        ? placed(evidence.captionPlacement)
+      const captionRoute = evidence.captionPages
+        ? evidence.captionPages.every((page) => page !== "unknown" && placed(page))
+          ? intended
+          : undefined
         : physical[0];
       params.onFinalDelivery({
         status,

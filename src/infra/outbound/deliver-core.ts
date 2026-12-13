@@ -42,14 +42,14 @@ import {
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
 import {
-  groupedMediaResults,
   mediaResultsByOutcome,
   type MediaSendResult,
+  resolveMediaReceipt,
+  type RoutedDeliveryEvidence,
 } from "./delivery-media-results.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
   isConcreteDeliveryMessageId,
-  type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
@@ -389,7 +389,7 @@ export async function deliverOutboundPayloadsCore(
     let textOnly = false;
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
-    let captionPlacement: DeliveryPlacementEvidence | undefined;
+    let captionPages: RoutedDeliveryEvidence["captionPages"];
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
@@ -409,7 +409,7 @@ export async function deliverOutboundPayloadsCore(
           textOnly,
           caption,
           captionRemainder,
-          captionPlacement,
+          captionPages,
         });
       }
       payloadOutcomes.push(recordedOutcome);
@@ -716,30 +716,27 @@ export async function deliverOutboundPayloadsCore(
             caption = "missing";
             captionRemainder = payloadSummary.text.slice(content.length);
           }
-          if (!mediaResults && mediaProgress && receipt?.parts.length) {
+          if (mediaProgress && receipt?.parts.length) {
             const { accepted, attempted } = mediaProgress;
-            if (
-              Number.isSafeInteger(accepted) &&
-              Number.isSafeInteger(attempted) &&
-              accepted > 0 &&
-              accepted <= attempted &&
-              attempted <= payloadSummary.mediaUrls.length &&
-              receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
-            ) {
+            const resolved = resolveMediaReceipt({
+              channel,
+              receipt,
+              progress: failedPayloadResults,
+              placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+              threadId: preparedTarget.threadId,
+              mediaProgress,
+              fileCount: payloadSummary.mediaUrls.length,
+              priorMedia: mediaResults,
+            });
+            if (resolved) {
               if (permanent && accepted === attempted) {
                 caption = "rejected";
               } else if (content === "") {
                 caption = "missing";
               }
               acceptedByReceipt = true;
-              ({ media: mediaResults, captionPlacement } = groupedMediaResults({
-                channel,
-                receipt,
-                progress: failedPayloadResults,
-                placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
-                threadId: preparedTarget.threadId,
-                accepted,
-              }));
+              mediaResults = resolved.media;
+              captionPages = resolved.captionPages;
               if (permanent) {
                 while (mediaResults.length < attempted) {
                   mediaResults.push("rejected");
