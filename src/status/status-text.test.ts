@@ -746,7 +746,6 @@ describe("prepared status", () => {
         resolvedHarness: "fixture-native",
       });
     await expectText(reply(), ["Context: 45k/128k"]);
-    // Include all status consumers, with headroom for the selected/active model lookups.
     expect(normalize.mock.calls.length).toBeLessThan(entries.length * 10);
     policy.mockImplementation((provider) =>
       provider === "fixture"
@@ -896,6 +895,32 @@ describe("prepared status", () => {
       );
     },
   );
+
+  it("reads session cost while the provider usage probe is still pending", async () => {
+    let releaseUsage: (() => void) | undefined;
+    mocks.usage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseUsage = () => resolve(usageSummary());
+        }),
+    );
+    mocks.cost.mockResolvedValue({
+      cacheStatus: { status: "fresh" },
+      summaries: [{ totalTokens: 456_000, totalCost: 1.23, missingCostEntries: 0 }],
+    });
+    const pending = render({ ...oauth, sessionEntry: entry({ sessionId: "cost-session" }) });
+    await vi.waitFor(() => {
+      expect(mocks.usage).toHaveBeenCalledTimes(1);
+      expect(mocks.cost).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.cost.mock.calls[0]?.[0]).toMatchObject({
+      requestRefresh: false,
+      maxPublicationWaitMs: 1_000,
+    });
+    releaseUsage?.();
+    const text = await pending;
+    expect(text).toContain("📊 Usage: 5h 75% left\n💵 $1.23 · 456k tok (today)");
+  });
 
   it.each([
     { reasoning: true, expected: "think high" },

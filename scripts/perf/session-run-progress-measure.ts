@@ -1,9 +1,3 @@
-/**
- * Run-state owner proof: 10k rows (6k finished subagents), 40 agents, 64 follow-up turns.
- * Run with: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-run-progress-measure.ts
- * On the base revision, pass --baseline (the prepared reader does not exist there).
- * Reports five untraced CPU samples and separate sampled-allocation passes; no Gateway claim.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

@@ -1,4 +1,3 @@
-// Media parse tests cover media reference parsing from text and payloads.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -227,7 +226,6 @@ describe("splitMediaFromOutput", () => {
   });
 
   it.each([
-    // A backtick wrapper does not turn a whitespace-separated list into one filename.
     ["MEDIA:`/tmp/a.png /tmp/b.png`", ["/tmp/a.png", "/tmp/b.png"]],
     [
       "MEDIA:`/tmp/first image.png /tmp/second image.png`",
@@ -249,12 +247,10 @@ describe("splitMediaFromOutput", () => {
     ['MEDIA:["/tmp/render,final.png","/tmp/b.png"]', ["/tmp/render,final.png", "/tmp/b.png"]],
     ['MEDIA:["/tmp/a.png"]', ["/tmp/a.png"]],
   ] as const)("attaches every reference a serialized JSON array states: %s", (input, mediaUrls) => {
-    // Compact and spaced JSON arrays must attach every member.
     expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
   });
 
   it("separates every quoted member of a list, bare filenames included", () => {
-    // Quote pairs delimit bare filenames; they must never be welded to adjacent paths.
     for (const [input, mediaUrls] of [
       ['MEDIA:"/tmp/first.png" "second.png"', ["/tmp/first.png", "second.png"]],
       ['MEDIA:"second.png" "/tmp/first.png"', ["second.png", "/tmp/first.png"]],
@@ -264,11 +260,9 @@ describe("splitMediaFromOutput", () => {
     ] as const) {
       expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
     }
-    // The same two references written on two lines, which is the contract those lists have to match.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png"\nMEDIA:"second.png"', {
       mediaUrls: ["/tmp/first.png", "second.png"],
     });
-    // A member that is not a reference of its own stays visible text rather than joining its neighbour.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png" "second"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second"',
@@ -276,7 +270,6 @@ describe("splitMediaFromOutput", () => {
   });
 
   it("separates quoted references that a comma divides", () => {
-    // A comma between quoted references separates attachments just as it does for bare paths.
     expectParsedMediaOutputCase("MEDIA:/tmp/first.png, /tmp/second.png", {
       mediaUrls: ["/tmp/first.png", "/tmp/second.png"],
     });
@@ -292,26 +285,20 @@ describe("splitMediaFromOutput", () => {
     ] as const) {
       expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
     }
-    // Non-reference members remain visible text.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png", "second"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second"',
     });
-    // A comma inside one quoted reference stays part of its value, not a separator.
     expectAcceptedMediaPathCase("/tmp/Hello, World.png", 'MEDIA:"/tmp/Hello, World.png"');
-    // Unquoted prose after a comma does not form a reference list.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png", the picture above', {
       mediaUrls: ["/tmp/first.png"],
     });
-    // An apostrophe before a comma can belong to the directory name, not a closing delimiter.
     expectParsedMediaOutputCase("MEDIA:'/tmp/Students', 2024/album.png' '/tmp/second.png'", {
       mediaUrls: ["/tmp/Students', 2024/album.png", "/tmp/second.png"],
     });
-    // The comma after the closing delimiter does separate a quoted sibling.
     expectParsedMediaOutputCase("MEDIA:'/tmp/Students', 2024/album.png', '/tmp/second.png'", {
       mediaUrls: ["/tmp/Students', 2024/album.png", "/tmp/second.png"],
     });
-    // One reference needs no following quote, so an apostrophe before a comma stays inside its value.
     expectAcceptedMediaPathCase(
       "/tmp/Students', 2024/album.png",
       "MEDIA:'/tmp/Students', 2024/album.png'",
@@ -323,12 +310,10 @@ describe("splitMediaFromOutput", () => {
     "MEDIA:'first.png,' 'second.png,'",
     'MEDIA:"first" "second.png,"',
   ] as const)("keeps an all-rejected quoted list as text: %s", (input) => {
-    // Rejected list members must not be welded into a synthetic filename by whole-payload fallback.
     expectUnrecognizedMediaTextCase(input);
   });
 
   it("keeps a quoted list whose every member is rejected as text", () => {
-    // Also keep lists whose whole payload cannot resemble a filename.
     for (const input of [
       'MEDIA:"first.png," "second"',
       'MEDIA:"first" "second"',
@@ -336,7 +321,6 @@ describe("splitMediaFromOutput", () => {
     ] as const) {
       expectUnrecognizedMediaTextCase(input);
     }
-    // Accepted members remain separate from rejected text.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png" "second,"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second,"',
@@ -345,14 +329,12 @@ describe("splitMediaFromOutput", () => {
       mediaUrls: ["first.png"],
       text: '"second.png,"',
     });
-    // Policy-rejected paths and URLs are removed without promoting the remaining words to media.
     expectRejectedMediaPathCase('MEDIA:"../../a" "../../b"');
     expectPolicyRejectedMediaUrlCase('MEDIA:"http://evil.example/x.png" "y.png,"');
     expectPolicyRejectedMediaUrlCase('MEDIA:"http://evil.example/x.png" "y"');
   });
 
   it("keeps a quoted reference whole when its own value contains that quote", () => {
-    // Inner quotes belong to a signed URL and must not truncate it or leak its suffix into text.
     for (const [input, expected] of [
       [
         "MEDIA:'https://example.com/video.mp4?token=it's' /tmp/second.png",
@@ -366,7 +348,6 @@ describe("splitMediaFromOutput", () => {
         "MEDIA:'https://example.com/video.mp4?token=it'\\''s' /tmp/second.png",
         ["https://example.com/video.mp4?token=it'\\''s", "/tmp/second.png"],
       ],
-      // Quoting the sibling must preserve the same boundary.
       [
         "MEDIA:'https://example.com/video.mp4?token=it's' '/tmp/second.png'",
         ["https://example.com/video.mp4?token=it's", "/tmp/second.png"],
@@ -381,7 +362,6 @@ describe("splitMediaFromOutput", () => {
   });
 
   it("keeps a quoted reference whole when its own value holds that quote and whitespace", () => {
-    // Inner quotes and filename whitespace can coexist within one reference.
     for (const [input, expected] of [
       ["MEDIA:'/tmp/team's.v1 final/image.png'", ["/tmp/team's.v1 final/image.png"]],
       [
@@ -394,10 +374,8 @@ describe("splitMediaFromOutput", () => {
   });
 
   it.each([
-    // Whitespace after an inner quote does not necessarily end the enclosing filename.
     ["MEDIA:'/tmp/parents' photos/photo.png'", ["/tmp/parents' photos/photo.png"]],
     ['MEDIA:"/tmp/parents" photos/photo.png"', ['/tmp/parents" photos/photo.png']],
-    // Preserve the existing whole-payload interpretation of this ambiguous remainder.
     [
       "MEDIA:'/tmp/parents' photos/photo.png' '/tmp/second.png'",
       ["/tmp/parents' photos/photo.png' '/tmp/second.png"],
@@ -410,21 +388,18 @@ describe("splitMediaFromOutput", () => {
   );
 
   it.each([
-    // Quotes inside an unquoted path are filename text rather than reference delimiters.
     ["MEDIA:/tmp/album 'best' photos/image.png", ["/tmp/album 'best' photos/image.png"]],
     ['MEDIA:/tmp/album "best" photos/image.png', ['/tmp/album "best" photos/image.png']],
     [
       "MEDIA:/tmp/album 'best' photos/image.png /tmp/second.png",
       ["/tmp/album 'best' photos/image.png", "/tmp/second.png"],
     ],
-    // A slash inside the quoted fragment must not make it an independent attachment.
     ["MEDIA:/tmp/album 'best/photos' final.png", ["/tmp/album 'best/photos' final.png"]],
     ['MEDIA:/tmp/album "best/photos" final.png', ['/tmp/album "best/photos" final.png']],
     [
       "MEDIA:/tmp/album 'best/photos' final.png /tmp/second.png",
       ["/tmp/album 'best/photos' final.png", "/tmp/second.png"],
     ],
-    // A quoted sibling stays separate even when a filename's inner quote ends beside a slash.
     [
       "MEDIA:/tmp/album 'best'/final.png '/tmp/second.png'",
       ["/tmp/album 'best'/final.png", "/tmp/second.png"],
@@ -445,25 +420,19 @@ describe("splitMediaFromOutput", () => {
   });
 
   it("keeps a trailing quote pair inside one quoted reference", () => {
-    // Adjacent trailing quotes are part of the signed URL, not an empty sibling reference.
     expectParsedMediaOutputCase('MEDIA:"https://example.com/video.mp4?token=ends"""', {
       mediaUrls: ['https://example.com/video.mp4?token=ends""'],
     });
   });
 
   it.each([
-    // Unclosed quotes do not delimit a list; retain normal cleanup or literal-text behavior.
     ["MEDIA:'/tmp/photo.png", ["/tmp/photo.png"]],
     ['MEDIA:"/tmp/photo.png', ["/tmp/photo.png"]],
     ["MEDIA:`/tmp/photo.png", ["/tmp/photo.png"]],
     ["MEDIA:/tmp/photo.png'", ["/tmp/photo.png"]],
-    // An unclosed quote must not fuse two references that whitespace already separated.
     ["MEDIA:/tmp/photo.png '/tmp/second.png", ["/tmp/photo.png", "/tmp/second.png"]],
-    // Ambiguous unmatched delimiters retain the whole-payload interpretation.
     ["MEDIA:'/tmp/first.png' \"/tmp/second.png'", ["/tmp/first.png' \"/tmp/second.png"]],
-    // A single quoted value is one reference even when the quote pair wraps leading whitespace.
     ["MEDIA:' /tmp/photo.png'", ["/tmp/photo.png"]],
-    // A stray trailing quote must not split an inner filename fragment.
     ["MEDIA:/tmp/album 'best/photos' final.png'", ["/tmp/album 'best/photos' final.png"]],
   ] as const)("reads a payload with an unclosed quote as main reads it: %s", (input, mediaUrls) => {
     expectParsedMediaOutputCase(input, { mediaUrls });
@@ -485,7 +454,6 @@ describe("splitMediaFromOutput", () => {
   });
 
   it("preserves quoted punctuation when a reference shares the line with another one", () => {
-    // Splitting siblings must preserve signed URL punctuation just as single-reference parsing does.
     const base = "https://example.com/video.mp4?token=ends";
     for (const suffix of [",", ")", "]", "\\"]) {
       const signed = `${base}${suffix}`;
@@ -928,7 +896,6 @@ describe("splitMediaFromOutput", () => {
         { text: prose.trimEnd(), mediaUrls: [url] },
         extractMarkdownImages,
       );
-      // Quadratic delimiter scans take seconds; normal parsing stays well below this margin.
       expect(performance.now() - startedAt).toBeLessThan(2_000);
     },
   );

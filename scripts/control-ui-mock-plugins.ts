@@ -1,4 +1,3 @@
-// Plugin-catalog fixtures for the Control UI mock dev harness.
 import { createHash } from "node:crypto";
 import type {
   PluginCatalogEntry,
@@ -342,7 +341,6 @@ export function buildPluginCatalogMock(options: PluginCatalogMockOptions = {}) {
   };
 }
 
-/** Parameterized plugins.inspect fixtures for the consent dialog and detail overlay. */
 export function buildPluginInspectMock(options: PluginCatalogMockOptions = {}) {
   const emptyDeclared: PluginDeclaredSurface = {
     channels: [],
@@ -585,7 +583,6 @@ function installPluginLifecycleMock(
           reject("This mock plugin cannot be removed.");
           return;
         }
-        // Official entries remain discoverable; externally installed entries leave the catalog.
         if (plugin.install) {
           Object.assign(plugin, {
             installed: false,

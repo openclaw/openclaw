@@ -1,4 +1,3 @@
-// Offline synthetic state; the caller owns the new directory and Gateway lifecycle.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -237,7 +236,6 @@ function transcript(
   return events;
 }
 
-/** Refuses existing state and seeds through the existing offline benchmark/storage owners. */
 export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
   if (!Number.isInteger(options.port) || options.port < 19600 || options.port > 19699) {
     throw new Error("Warm-reload Gateway port must be between 19600 and 19699");
@@ -368,7 +366,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
     if (options.composerControls) {
       config.plugins.allow!.push("anthropic");
       config.plugins.entries!.anthropic = { enabled: true };
-      // A mock endpoint would withdraw the catalog's window and thinking facts.
       config.models.providers!.anthropic = {
         baseUrl: "https://api.anthropic.com",
         apiKey: "synthetic-loopback-provider-key",
@@ -610,7 +607,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
         entries.readSessionEntryStore(agentDb.openOpenClawAgentDatabase(database)),
       );
       if (options.detailsSubagentActivity) {
-        // The base fixture already retains its first ordinary child under this target.
         const key = `agent:${agentId}:team-shape-session-${teamShapeRootSessionCount(sessions)}`;
         const child = inventory.find(([sessionKey]) => sessionKey === key)?.[1];
         if (!child?.label || child.parentSessionKey !== targets[0]!.key) {
@@ -649,7 +645,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
               key,
               {
                 ...old.entry,
-                // The first expanded category contains the real retained-run parent cohort.
                 category: child
                   ? undefined
                   : sidebarGroups[parent ? 5 : category === 5 ? 6 : category],
