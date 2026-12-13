@@ -248,7 +248,6 @@ describe("optional media tool factory planning", () => {
         }),
       ).toBe(expected);
     }
-    // A key on the provider entry is usable auth; a marker counts only on a local route.
     const custom = config.models?.providers?.custom ?? {};
     Object.assign(custom, { apiKey: "ollama-local" });
     expect(available(createAuthStore())).toBe(false);
@@ -259,7 +258,6 @@ describe("optional media tool factory planning", () => {
   });
 
   it("does not plan media factories from workspace-scoped metadata without workspace context", () => {
-    // Workspace snapshots are process-local facts and must not leak to unrelated runs.
     const config: OpenClawConfig = {};
     vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     installSnapshot(
@@ -435,7 +433,6 @@ describe("optional media tool factory planning", () => {
     const config: OpenClawConfig = {};
     const workspaceDir = process.cwd();
     vi.stubEnv("ANTHROPIC_API_KEY", "unrelated-fixture-key");
-    // No automatic PDF model exists in this workspace; only the active model can qualify.
     installSnapshot(config, createStandardMediaPlugins("openrouter"), workspaceDir);
     const resolveSpy = vi.spyOn(pdfModelConfigModule, "resolvePdfModelConfigForTool");
 
