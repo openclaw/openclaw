@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, expect, it, vi } from "vitest";
@@ -667,7 +666,6 @@ describe("prepared model runtime scoped refresh", () => {
         plugins: { allow: ["demo"], entries: { demo: { enabled: true } } },
       });
       const learned = entry("demo", "learned", "Learned");
-      // Discovered by full acquisition only: neither configured nor credentialed.
       const unrelated = entry("unrelated", "found", "Found");
       serveCatalog(makeCatalog([learned, unrelated], { routeVariants: [learned] }));
       try {
@@ -763,8 +761,6 @@ describe("prepared model runtime scoped refresh", () => {
     });
     const freeInput = inputFor("free");
     const proInput = inputFor("pro");
-    // The harness stubs discovery, not the snapshot's catalog guards. Real worker retirement
-    // and auth liveness are covered by prepared-model-catalog-worker.integration.test.ts.
     catalogWorker.mockImplementation(async () => makeCatalog());
     await refreshPreparedModelRuntimeSnapshots(initialConfig, options);
     const retainedReader = getPreparedModelRuntimeSnapshot(freeInput)!;

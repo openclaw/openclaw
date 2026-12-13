@@ -144,8 +144,6 @@ export function readLastAnthropicIterationUsage(
   if (!Array.isArray(usage.iterations) || usage.iterations.length === 0) {
     return { state: "invalid" };
   }
-  // Anthropic documents the final iteration as the true context window.
-  // Top-level cache fields remain cumulative billing totals across iterations.
   const iteration = readAnthropicIterationUsage(usage.iterations.at(-1));
   if (!iteration) {
     return { state: "invalid" };
@@ -160,7 +158,6 @@ export function readLastAnthropicIterationUsage(
   };
 }
 
-/** Rewrite inclusive `input_tokens` to the uncached bucket; omitted cache reads keep the last report. */
 function excludeCacheReadFromInput(
   target: Usage,
   usage: AnthropicUsagePayload,
@@ -173,7 +170,6 @@ function excludeCacheReadFromInput(
   return { ...usage, input_tokens: Math.max(0, input - cacheRead) };
 }
 
-/** Record independent billing buckets without treating zero placeholders as context proof. */
 export function applyAnthropicMessageStartUsage(
   target: Usage,
   reportedPayload: AnthropicUsagePayload,
@@ -198,7 +194,6 @@ export function applyAnthropicMessageStartUsage(
   return promptTokens > 0 ? promptUsage : undefined;
 }
 
-/** Keep billing and context distinct; omitted usage preserves the last snapshot. */
 export function applyAnthropicMessageDeltaUsage(
   target: Usage,
   reportedUsage: AnthropicUsagePayload | undefined,

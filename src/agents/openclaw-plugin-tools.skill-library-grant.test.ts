@@ -12,8 +12,6 @@ import type { SkillLibraryAuthoringCapability } from "../skills/library/authorin
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-// A run's personal-library grant governs only plugins that author the agent's own skills
-// (manifest `agentSkillsDir`, as skill-workshop declares); other plugins' tools are untouched.
 it.each(["personal", "workspace"] as const)(
   "applies the %s library grant only to plugins that author agent skills",
   async (defaultTarget) => {
@@ -112,8 +110,6 @@ it.each(["personal", "workspace"] as const)(
         }),
       );
       const names = tools.map((tool) => tool.name);
-      // A session lists one tool set: a personal-default requester keeps the agent's own skill
-      // authoring listed, and its call is refused before the plugin runs.
       expect(names).toEqual(["author_skill", "third_party_note"]);
       const results = [];
       for (const tool of tools) {
@@ -123,7 +119,6 @@ it.each(["personal", "workspace"] as const)(
         expect(results[0]?.details).toMatchObject({ gated: true });
         expect(JSON.stringify(results[0]?.content)).toContain("Use skill_library instead.");
       }
-      // Only the skill author's calls recheck the grant's current administrator authority.
       expect(assertWorkspaceCurrent).toHaveBeenCalledTimes(defaultTarget === "workspace" ? 1 : 0);
       expect(executed).toEqual(
         defaultTarget === "personal" ? ["third_party_note"] : ["author_skill", "third_party_note"],

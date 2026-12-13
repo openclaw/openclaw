@@ -28,7 +28,7 @@ import { sessionNavigationTarget } from "./lib/sessions/route-navigation.ts";
 import {
   createSettingsSearchTextMatcher,
   settingsSearchTitleRank,
-} from "./lib/settings-search-text.ts";
+} from "./lib/settings-navigation.ts";
 
 function expectBase(base: string, ...paths: string[]) {
   for (const path of paths) {

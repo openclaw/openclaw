@@ -743,7 +743,6 @@ describe("event automation durable admission", () => {
     let editing: Promise<unknown> | undefined;
     const stopObserving = observeCronJobCommits(f.job.id, (state) => {
       if (state.queuedAtMs !== undefined && !editing) {
-        // Hold the real partition after request commit and before queue activation.
         editing = f.cron.updateWithPrecondition(f.job.id, { name: "held source" }, async () => {
           reserved.resolve();
           await release.promise;

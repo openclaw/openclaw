@@ -54,10 +54,6 @@ function createProviderOwnedGoogleTransportStreamFn(
 
 type TransportDispatch = {
   create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
-  /**
-   * The transport sends `StreamOptions.cachePrewarm` as a cache read without output: Anthropic
-   * Messages `max_tokens: 0`, OpenAI Responses `prompt_cache_options.prewarm`.
-   */
   cachePrewarm?: true;
 };
 
@@ -83,11 +79,6 @@ function createSupportedTransportStreamFn(
   return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
 }
 
-/**
- * Why this request cannot renew a prompt cache as a `cachePrewarm`, or undefined when it can.
- * Any other transport would answer a prewarm as an ordinary generation, and a request sent with
- * `cacheRetention: "none"` carries no cache to renew.
- */
 export function resolvePromptCachePrewarmRefusal(
   model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
   requestParams?: Record<string, unknown>,
@@ -99,14 +90,11 @@ export function resolvePromptCachePrewarmRefusal(
     return "no known warmable lifetime";
   }
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
-  // The tier is the one the request asks for, before model restrictions: a model without
-  // Ultrafast refuses the request rather than sending Fast.
   return resolveOpenAIResponsesRequestServiceTier(model, requestParams) === "ultrafast"
     ? "prewarm unsupported on the ultrafast tier"
     : undefined;
 }
 
-/** Maps public model APIs to the internal transport API id used by simple runtime dispatch. */
 export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
   if (OPENAI_RESPONSES_APIS.has(api)) {
     const alias = `openclaw-${api}-transport` as Api;
@@ -115,7 +103,6 @@ export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
   return SIMPLE_TRANSPORT_API_ALIAS[api];
 }
 
-/** Creates a managed transport stream only when request overrides require it. */
 export function createTransportAwareStreamFnForModel(
   model: Model,
   ctx?: ProviderTransportStreamContext,
@@ -136,7 +123,6 @@ export function createTransportAwareStreamFnForModel(
   return streamFn;
 }
 
-// Public entry points share the same transport dispatch; managed selection retains its guard.
 export {
   createSupportedTransportStreamFn as createOpenClawTransportStreamFnForModel,
   createSupportedTransportStreamFn as createBoundaryAwareStreamFnForModel,

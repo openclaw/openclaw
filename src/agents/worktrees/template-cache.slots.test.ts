@@ -152,7 +152,6 @@ it.each(["sandbox-test", "btrfs"])(
 
 it("retains the newest four generations when background builds share foreground recency", async () => {
   for (const [index, commit] of ["a", "b", "c", "d", "e"].entries()) {
-    // Reverse UUID order so recency ties cannot accidentally select the newest build.
     const id = `00000000-0000-4000-8000-00000000000${5 - index}`;
     const templatePath = path.join(root, "templates", ".templates", id);
     await fs.mkdir(templatePath, { recursive: true });

@@ -18,7 +18,6 @@ function installLocalTransport(bridge: ReturnType<typeof createSandboxFsBridge>)
   const local = createSandboxFsBridgeFromResolver((filePath, cwd) =>
     bridge.resolvePath({ filePath, cwd }),
   );
-  // Replace only byte transport; retain guards, pinned reads, and session readback verification.
   const write = vi
     .spyOn(bridge, "writeFile")
     .mockImplementation((params) => local.writeFile(params));

@@ -11,7 +11,6 @@ import {
   type SecretRef,
 } from "./types.secrets.js";
 
-/** `null` means this value has not passed through authoritative config env substitution. */
 export type ConfigResolutionFacts = ReadonlySet<string> | null;
 
 const configResolutionFacts = new WeakMap<object, ReadonlySet<string>>();
@@ -113,7 +112,6 @@ type SerializedConfigResolutionFacts = Readonly<{
   envSecretRefs: readonly (readonly [string, ConfigEnvSecretRefFact])[];
 }> | null;
 
-/** Captures loader provenance as deterministic data for a prepared worker generation. */
 export function serializeConfigResolutionFacts(
   target: unknown,
   includesPath?: (path: string) => boolean,
@@ -136,7 +134,6 @@ export function serializeConfigResolutionFacts(
   };
 }
 
-/** Restores known-empty facts too: absence would reparse decoded literals as references. */
 export function restoreConfigResolutionFacts(
   target: unknown,
   data: SerializedConfigResolutionFacts,
@@ -156,21 +153,18 @@ export function hasUnresolvedConfigPath(target: unknown, path: string): boolean 
   return getConfigResolutionFacts(target)?.has(path) === true;
 }
 
-/** Returns only a still-pending reference recorded from the authored config source. */
 export function getAuthoredConfigSecretRef(target: unknown, path: string): SecretRef | null {
   const facts = getConfigResolutionFacts(target);
   const fact = facts ? envSecretRefsByFacts.get(facts)?.get(path) : undefined;
   return fact?.state === "pending" ? fact.ref : null;
 }
 
-/** Returns the env source of a value that config substitution already materialized. */
 export function getResolvedConfigEnvSecretRef(target: unknown, path: string): SecretRef | null {
   const facts = getConfigResolutionFacts(target);
   const fact = facts ? envSecretRefsByFacts.get(facts)?.get(path) : undefined;
   return fact?.state === "resolved" ? fact.ref : null;
 }
 
-/** Collect authored env references, including shorthand already materialized by config loading. */
 export function collectEnvSecretRefIds(value: unknown): Set<string> {
   const facts = getConfigResolutionFacts(value);
   const ids = new Set<string>();
@@ -179,7 +173,6 @@ export function collectEnvSecretRefIds(value: unknown): Set<string> {
   }
   const seen = new WeakSet<object>();
   const visit = (candidate: unknown): void => {
-    // Loaded strings are decoded literals; only their recorded provenance can name a reference.
     const ref = typeof candidate === "string" && facts !== null ? null : parseSecretRef(candidate);
     if (ref?.source === "env" && isValidEnvSecretRefId(ref.id)) {
       ids.add(ref.id);
@@ -197,7 +190,6 @@ export function collectEnvSecretRefIds(value: unknown): Set<string> {
   return ids;
 }
 
-/** An absent path is distinct from an own property whose value is undefined. */
 function readConfigFactPathValue(
   root: unknown,
   tokens: readonly ConcreteConfigPathSegment[],
@@ -217,10 +209,6 @@ function readConfigFactPathValue(
   return { value: cursor };
 }
 
-/**
- * Captures recorded path values before a rewrite can mutate shared parents.
- * Carry only facts whose own value and concrete path survive on the result.
- */
 export function captureConfigResolutionFactsThroughRewrite(
   source: unknown,
 ): (target: unknown) => void {
@@ -251,26 +239,15 @@ export function captureConfigResolutionFactsThroughRewrite(
     );
 }
 
-/**
- * Carries recorded facts onto a rewritten config, dropping the paths the rewrite invalidated.
- * The source must still have its original values; capture facts before in-place rewrites.
- *
- * Repair and migration rebuild config through `structuredClone`, so the result reaches its callers
- * without the facts keyed to the original object. A path whose value survived the rewrite unchanged
- * still describes the same authored reference; one the rewrite moved, dropped, or overwrote does
- * not, so it must not keep answering path lookups on the rewritten config.
- */
 export function copyConfigResolutionFactsThroughRewrite(source: unknown, target: unknown): void {
   captureConfigResolutionFactsThroughRewrite(source)(target);
 }
 
-/** Reads inline references from authored facts and structured references from their values. */
 export function resolveConfigSecretRef(params: {
   config: unknown;
   path: string;
   value: unknown;
   defaults?: Parameters<typeof parseSecretRef>[1];
-  /** Authoring and audit consumers also need the source of materialized values. */
   includeResolved?: boolean;
 }): SecretRef | null {
   return typeof params.value === "string" && getConfigResolutionFacts(params.config) !== null

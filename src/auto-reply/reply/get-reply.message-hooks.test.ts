@@ -184,7 +184,6 @@ async function runLocalPathSelfServeCase(params: {
   provider?: string;
   model?: string;
   senderIsOwner?: boolean;
-  /** The DM peer key session initialization fixes for a channel DM in main. */
   runtimePolicySessionKey?: string;
 }) {
   const ctx = buildCtx(params.ctx);

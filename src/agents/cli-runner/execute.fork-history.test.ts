@@ -241,7 +241,6 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction/,
   );
   if (requesterId) {
-    // Same copied transcript, but message policy invalidated its native checkpoint.
     const fresh = (
       reason: "message-policy" | "auth-unknown" | "cwd" | "session-expired" = "message-policy",
       child = target,
@@ -298,7 +297,6 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     } else {
       expect(opening.resumeContext).toContain("[Image attachment]");
     }
-    // The copied spawning input survives the loss of a native checkpoint or conversation.
     const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
     Object.assign(context, rejected);
     context.openClawHistoryPrompt = context.params.prompt;
@@ -347,7 +345,6 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
     context.forkImageSources = opening.forkImageSources;
-    // The task can quote the complete handoff. Only the screened, private copy counts.
     context.params.prompt = opening.resumeContext;
     context.beforeModelRequest = async ({ prompt, prependContext }) => {
       expect(prependContext).toContain(opening.resumeContext);
@@ -443,7 +440,6 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       forkImages: checkpointOpening.forkImages,
     });
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...opening.forkImages, steered]);
-    // Outside the opening turn, only the matching steer is inherited.
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
   }

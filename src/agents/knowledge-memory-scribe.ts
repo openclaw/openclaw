@@ -65,7 +65,6 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
   return scribe === "memory" ? new MemoryScribeWork() : undefined;
 }
 
-/** Projects this run's checkpoint results, not the model's recollection of earlier runs. */
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,

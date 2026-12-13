@@ -32,9 +32,6 @@ export async function resolveSandboxFileIdentity(params: {
       signal: params.signal,
     });
   }
-  // Shipped plugin bridges may predate physical identity support. Normalize
-  // equivalent lexical spellings without claiming to resolve remote aliases;
-  // current bridges supply their own physical identity above.
   const resolved = params.bridge.resolvePath({ filePath: params.filePath, cwd: params.cwd });
   const containerPath = resolved.containerPath;
   return resolved.hostPath

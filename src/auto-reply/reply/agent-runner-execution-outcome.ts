@@ -123,7 +123,6 @@ async function recordSessionEventTerminalOutcome(
   );
 }
 
-/** Source custody settles native work before publishing the turn's terminal observations. */
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -150,11 +149,9 @@ export async function runAgentTurnWithOutcome(
           sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
           sessionId: params.followupRun.run.sessionId,
           agentId: params.followupRun.run.agentId,
-          // Dequeued turns retain the physical source selected at admission.
           storePath: params.followupRun.controllerInput
             ? getSessionControllerSourceIdentity(params.followupRun.controllerInput).storePath
             : params.storePath,
-          // Unbound event wakes inherit custody; absent fields must not erase its original actor.
           ...(adapter?.requester?.connectionId !== undefined
             ? { ownerConnId: adapter.requester.connectionId }
             : {}),

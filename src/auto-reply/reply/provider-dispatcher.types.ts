@@ -16,7 +16,6 @@ type DispatchReplyContext = MsgContext | FinalizedMsgContext;
 type DispatchReplyOptions = Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
   PluginCommandReplyOptions;
 
-/** Buffered block dispatcher entry point used by provider reply flows. */
 export type DispatchReplyWithBufferedBlockDispatcher = (params: {
   ctx: DispatchReplyContext;
   cfg: OpenClawConfig;
@@ -27,7 +26,6 @@ export type DispatchReplyWithBufferedBlockDispatcher = (params: {
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
 }) => Promise<DispatchFromConfigResult>;
 
-/** Plain dispatcher entry point used when block buffering is not needed. */
 export type DispatchReplyWithDispatcher = (params: {
   ctx: DispatchReplyContext;
   cfg: OpenClawConfig;

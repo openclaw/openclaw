@@ -106,7 +106,6 @@ function webchatReplyMediaAuthority(
   };
 }
 
-/** Retain one policy snapshot for both prepared reads and their live custody checks. */
 export function captureWebchatReplyMediaAuthority(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
@@ -124,7 +123,6 @@ export function captureWebchatReplyMediaAuthority(
   };
 }
 
-/** Keep the selected media policy current through the session writer's receipts. */
 export async function captureWebchatReplyMediaScope(
   params: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
     sessionKey: string;
@@ -225,7 +223,6 @@ type WebchatReplyContent = Awaited<ReturnType<typeof buildAssistantReplyContentF
   managedMediaPrepareFailed: boolean;
 };
 
-/** Keep normalization and grouped content preparation inside one media custody scope. */
 export async function withPreparedWebchatReplyMedia<T>(
   params: WebchatReplyMediaPreparationParams,
   prepare: (media: {
@@ -239,7 +236,6 @@ export async function withPreparedWebchatReplyMedia<T>(
   const hasMedia = sourcePayloads.some(
     (payload) => resolveSendableOutboundReplyParts(payload).mediaUrls.length > 0,
   );
-  // Finalization can await transcript reads after capture while a writer publishes.
   const publication = scope.prepareRead();
   if (publication) {
     await publication;
@@ -323,7 +319,6 @@ function resolveWebchatReplyWorkspace(
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
   const entry = params.sessionEntry;
-  // Placement can be remote before any workspace metadata has been published.
   const remote = Boolean(
     entry?.execNode ||
     entry?.deviceFolder ||
@@ -347,7 +342,6 @@ function resolveWebchatReplyWorkspaceOnly(params: WebchatReplyMediaScope): boole
     : resolveEffectiveToolFsWorkspaceOnly(params);
 }
 
-/** Trusted audio bypasses staging, but its reader must use the same session workspace. */
 export function getWebchatReplyMediaLocalRoots(
   params: Awaited<ReturnType<typeof captureWebchatReplyMediaScope>> & { storePath?: string },
 ): readonly string[] {
@@ -382,7 +376,6 @@ export function getWebchatReplyMediaLocalRoots(
 }
 
 function shouldPreserveDisplayMediaUrl(payload: ReplyPayload, mediaUrl: string): boolean {
-  // Trusted audio keeps its playback path and size cap; the reader still enforces local roots.
   return (
     mediaUrl.trim().toLowerCase().startsWith("data:") ||
     (isAudioFileName(mediaUrl) &&
@@ -390,7 +383,6 @@ function shouldPreserveDisplayMediaUrl(payload: ReplyPayload, mediaUrl: string):
   );
 }
 
-/** Normalize reply media paths for webchat display without leaking sensitive media. */
 export async function normalizeWebchatReplyMediaPathsForDisplay(
   params: Awaited<ReturnType<typeof captureWebchatReplyMediaScope>> & {
     payloads: ReplyPayload[];
@@ -435,7 +427,6 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
     const normalized: ReplyPayload[] = [];
     for (const payload of params.payloads) {
       if (payload.sensitiveMedia === true) {
-        // Suppressed media must not be copied into managed outbound storage for display.
         normalized.push(payload);
         continue;
       }
@@ -453,6 +444,9 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       const sourceUrls = new Map(getReplyPayloadMetadata(payload)?.replyMediaSourceUrls);
       const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
       const mediaFailures: ReplyMediaFailure[] = [...previousMediaFailures];
+      const failureSources = new Map(
+        getReplyPayloadMetadata(payload)?.assistantMediaFailureSources,
+      );
       let text = payload.text;
       for (const { url: mediaUrl, attachment } of collectReplyMediaEntries(payload, mediaUrls)) {
         if (shouldPreserveDisplayMediaUrl(payload, mediaUrl)) {
@@ -479,6 +473,10 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
             previousMediaFailures.length,
           ),
         );
+        for (const [failure, source] of getReplyPayloadMetadata(normalizedPayload)
+          ?.assistantMediaFailureSources ?? []) {
+          failureSources.set(failure, source);
+        }
         text = normalizedPayload.text;
         if (normalizedMediaUrls.length === 0) {
           continue;
@@ -498,7 +496,12 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       normalized.push(
         setReplyPayloadMetadata(merged, {
           replyMediaSourceUrls: sourceUrls,
-          ...(mediaFailures.length > 0 ? { assistantMediaFailures: mediaFailures } : {}),
+          ...(mediaFailures.length > 0
+            ? {
+                assistantMediaFailures: mediaFailures,
+                assistantMediaFailureSources: failureSources,
+              }
+            : {}),
         }),
       );
     }

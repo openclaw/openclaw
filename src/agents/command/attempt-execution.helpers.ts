@@ -104,7 +104,6 @@ async function scanJsonlFile(filePath: string): Promise<JsonlFileScan> {
   );
 }
 
-/** Checks whether the active SQLite history contains a persisted assistant turn. */
 export async function sessionTranscriptHasContent(
   target: SessionTranscriptRuntimeTarget | undefined,
   abortSignal?: AbortSignal,
@@ -279,7 +278,6 @@ export function resolveFallbackRetryPrompt(params: {
   if (!params.sessionHasHistory && !prelude) {
     return params.body;
   }
-  // Retain the original task: failed history may not contain enough context to reconstruct it.
   const retryMarked = `[Retry after the previous model attempt failed or timed out]\n\n${params.body}`;
   return prelude ? `${prelude}\n\n${retryMarked}` : retryMarked;
 }
@@ -309,9 +307,6 @@ function extractFallbackTurnText(message: ClaudeCliFallbackSeed["recentTurns"][n
       parts.push(rec.text);
       continue;
     }
-    // Tool calls: render as a compact "(tool: name)" hint so the fallback
-    // model sees the conversation flow without the full tool argument blob,
-    // which is rarely useful out of context and chews through char budget.
     if (isToolCallBlock(rec) && typeof rec.name === "string") {
       parts.push(`(tool call: ${rec.name})`);
       continue;
@@ -361,7 +356,6 @@ function formatFallbackTurns(
   return lines.join("\n");
 }
 
-/** Prefer the harvested summary, then retain recent turns within the fallback prompt budget. */
 export async function buildClaudeCliFallbackContextPrelude(
   entry: Parameters<typeof resolveClaudeCliHistoryBinding>[0],
 ): Promise<string> {
@@ -382,9 +376,6 @@ export async function buildClaudeCliFallbackContextPrelude(
       sections.push(summarySection);
       remaining -= summarySection.length;
     } else {
-      // Truncate the summary at a word boundary if it's huge; clearly mark
-      // the truncation so the fallback model treats the prelude as a hint,
-      // not exhaustive state.
       const slice = truncateUtf16Safe(seed.summaryText, Math.max(0, remaining - 64));
       const lastBreak = slice.lastIndexOf(" ");
       const trimmed = lastBreak > 0 ? slice.slice(0, lastBreak).trimEnd() : slice.trimEnd();
@@ -398,15 +389,12 @@ export async function buildClaudeCliFallbackContextPrelude(
       sections.push(`\nRecent turns:\n${text}`);
     }
   }
-  // No summary AND no fittable turns => nothing to seed beyond the heading,
-  // which would just confuse the model. Drop the prelude entirely.
   if (sections.length === 1) {
     return "";
   }
   return sections.join("\n");
 }
 
-/** Withholds only a possible exact leading control line while ACP is producing output. */
 export function createAcpVisibleTextAccumulator() {
   let visibleText = "";
   let rawText = "";
@@ -428,8 +416,6 @@ export function createAcpVisibleTextAccumulator() {
         const candidate = rawText.trimStart().toUpperCase();
         const stripped = stripMixedSilentReplyTokens(rawText);
         if (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate)) {
-          // A literal newline ends the one permitted control line. Its suffix
-          // is ordinary text, even if it spells another control token.
           if (stripped === null) {
             return null;
           }
@@ -471,7 +457,6 @@ export function rebaseExecApprovalContinuationPromptRange(params: {
   };
 }
 
-/** Restores completion tools only on runtimes that enforce the captured requester cap. */
 export function resolveCompletionToolPolicy(params: {
   run: { sessionEntry: SessionEntry | undefined; opts: AgentCommandOpts };
   trustedSubagentAnnounceHandoff: boolean;
@@ -503,8 +488,6 @@ export function resolveCompletionToolPolicy(params: {
         !run.opts.trustedInternalHandoff?.settleBatch &&
         !messageToolOwnsVisibleReply(run.opts))) &&
     (!messageToolOwnsVisibleReply(run.opts) || completionNeedsMessageDelivery);
-  // CLI message-only delivery keeps its existing narrow grant. A denied completion
-  // must clear an explicit cap so its owner can relay frozen text tool-free.
   const runtimeToolsAllow = isSubagentAnnounceHandoff
     ? completionRetainsRequesterTools
       ? run.opts.toolsAllow

@@ -134,7 +134,6 @@ describe("runGuidedOnboarding", () => {
 
     await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
 
-    // Both attempts follow an explicit choice of the existing route.
     expect(activate).toHaveBeenCalledTimes(2);
     expect(activate.mock.calls.map(([call]) => call.kind)).toEqual([
       "existing-model",

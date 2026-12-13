@@ -140,13 +140,11 @@ function refFacts(
   };
 }
 
-/** Read-only observation. Callers must retain admission and revalidate before using or disclosing it. */
 export async function inspectOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   session: PublicationSessionIdentity;
   requester: GitHubPublicationRequesterV2;
   assertCurrent: () => void;
-  /** The receipt the caller just completed; the session does not select it until it binds the PR. */
   published?: GitHubPublicationRow;
 }): Promise<{
   result: Inspection;
@@ -167,7 +165,6 @@ export async function inspectOwnGitHubPullRequest(params: {
   if (!authority.operatorWrite && actor.kind !== "operator") {
     throw new OperatorRefusalError("channel-unverified", { action: "inspect this PR" });
   }
-  // Updating an imported PR must not create guest author eligibility.
   const published =
     params.published ??
     (await readSharedGitHubPublication(params.session, {
@@ -199,7 +196,6 @@ export async function inspectOwnGitHubPullRequest(params: {
     requireAuthorship: Boolean(params.requester.snapshot.participation),
     verifyPublication: params.requester.snapshot.participation
       ? async (body, url) => {
-          // The creation marker identifies the original receipt; later updates cannot lend ownership.
           for (const match of body.matchAll(/<!-- openclaw-publication:([a-f0-9-]{36}) -->/gu)) {
             const created = await readSharedGitHubPublication(params.session, {
               requestId: match[1]!,
@@ -242,7 +238,6 @@ export async function inspectOwnGitHubPullRequest(params: {
   };
 }
 
-/** Execution authorizes reuse before observing another request's PR as this request's result. */
 export async function assertParticipantPullRequestReuse(
   requester: GitHubPublicationRequesterV2 | undefined,
   pullRequestUrl: string,
@@ -258,7 +253,6 @@ export async function assertParticipantPullRequestReuse(
   }
 }
 
-/** Read-only consumers retain linked ownership unless the action owner supplies full-write authority. */
 export async function readOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   agentId: string;
@@ -288,7 +282,6 @@ export async function readOwnGitHubPullRequest(params: {
   let checkedConfig = config;
   const assertIdentityCurrent = () => {
     params.reader.assertCurrent();
-    // Retained readers outlive config/secrets reloads; only an API base change revokes them.
     const currentConfig = currentGitHubPublicationConfig();
     if (
       (identity.host ?? "github.com") !== host ||
@@ -339,7 +332,6 @@ export async function readOwnGitHubPullRequest(params: {
     );
   };
   const baseRepository = repositoryFacts(await read(`repos/${target.repository}`));
-  // Shared reader access alone must never disclose a private PR's existence or author.
   let linkedIds = admittedIds;
   if (baseRepository.private && !operatorWrite) {
     linkedIds = [];
@@ -414,7 +406,6 @@ export async function readOwnGitHubPullRequest(params: {
     }
     return false;
   };
-  // Every action asks the same question: is this the person's PR, or can a linked account write its branch?
   let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
     ? undefined
     : (repository) => hasAccess(repository, author.id, author.login);
@@ -472,7 +463,6 @@ export async function readOwnGitHubPullRequest(params: {
     assertCurrent,
     assertIdentityCurrent,
     details: pr,
-    // Enterprise credentials must not inherit the public API's default destination.
     credential:
       identity.env.GH_TOKEN && hasReadEndpoint
         ? { token: identity.env.GH_TOKEN, apiBaseUrl, assertCurrent: assertIdentityCurrent }

@@ -72,7 +72,6 @@ it("retires only affected row vectors, preserves witnesses, and releases selecti
     expect(update).not.toHaveBeenCalled();
     update.mockRestore();
     expect(views[2]!.rows).toBe(vectors[2]);
-    // Replacing membership must remove the old key, including duplicate aliases.
     lists.setRows(views[0]!, [row("other"), row("other")], true);
     revisions.publishFacts({ key: "hot" });
     expect(views[0]!.rows).toHaveLength(2);
@@ -82,7 +81,6 @@ it("retires only affected row vectors, preserves witnesses, and releases selecti
     expect(views.map((view) => view.rows)).toEqual([undefined, undefined, undefined]);
     expect(views[2]!.rowHistory).toHaveLength(1);
     read();
-    // Revision-only invalidation also runs before a retained selection can be read.
     lists.get("2").selection = selection;
     lists.update(views[2]!);
     projection.state.revision = {};

@@ -381,7 +381,6 @@ describe("canvas.document.preview", () => {
               break;
           }
         };
-        // Replacing an otherwise live resolver/registry only retires already-captured requests.
         if (when === "before" && (boundary === "resolver" || boundary === "method-registry")) {
           continue;
         }

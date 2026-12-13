@@ -249,12 +249,13 @@ suite.define(() => {
 
         await openUsageFilter(page, "Model");
         const option = page.getByRole("menuitemcheckbox", { name: "Local Model", exact: true });
+        const modelFilter = { projection: "overview", query: 'model:"Local Model" ' };
+        const before = (await gateway.getRequests("sessions.usage", modelFilter)).length;
         await option.click();
+        await gateway.waitForRequest("sessions.usage", { after: before, match: modelFilter });
         await expect.poll(() => option.getAttribute("aria-checked")).toBe("true");
         await page.locator(".usage-filter-menu__trigger").click();
         await option.waitFor({ state: "hidden" });
-        const modelFilter = { projection: "overview", query: 'model:"Local Model" ' };
-        await gateway.waitForRequest("sessions.usage", { match: modelFilter });
         const query = page.locator(".usage-filter-menu__query input");
         await openUsageFilter(page);
         await page.mouse.move(0, 0);
@@ -290,7 +291,7 @@ suite.define(() => {
         await expect
           .poll(() => page.locator(".usage-metric-badge").allTextContents())
           .toEqual(["100 Tokens", "$0.01 Cost", "1 Sessions"]);
-        expect(await gateway.getRequests("sessions.usage", modelFilter)).toHaveLength(1);
+        expect(await gateway.getRequests("sessions.usage", modelFilter)).toHaveLength(before + 1);
       },
     );
   });

@@ -40,9 +40,7 @@ afterEach(() => {
 
 const PLUGIN_ID = "skill-authoring-proof";
 const TOOL = "proof_skill_write";
-// Owns `other-skills`; plugin A has no way to name it.
 const OTHER_PLUGIN_ID = "skill-authoring-other";
-// Declares no agentSkillsDir, so it has no skills root to author.
 const NOROOT_PLUGIN_ID = "skill-authoring-noroot";
 const NOROOT_TOOL = "noroot_skill_write";
 const SKILL_NAME = "proof-learned";
@@ -50,8 +48,6 @@ const REVOKED_SKILL = "proof-revoked";
 const SKILL_DESCRIPTION = "PROOF_SKILL_DESCRIPTION use when proving plugin skill authoring";
 const SKILL_MD = `---\nname: ${SKILL_NAME}\ndescription: ${SKILL_DESCRIPTION}\n---\n\nFollow the proof.\n`;
 
-// A third-party-shaped plugin that writes only through the skill authoring SDK subpath; the
-// host resolves its skills root from its own manifest, confines, scans, refreshes, dispatches.
 function pluginSource(pluginId: string, tool: string, eventsFile: string, pauseFile: string) {
   return `import fs from "node:fs";
 import {
@@ -167,7 +163,6 @@ function writeToolCall(
 const toolOutputs = (input: unknown[]) =>
   input.filter((item) => isRecord(item) && item.type === "function_call_output");
 
-/** Responses requests carry the system prompt as the first input message; compare it as system. */
 function withLeadingSystemMessage(snapshot: ProviderPrefixSnapshot): ProviderPrefixSnapshot {
   const [first, ...rest] = snapshot.history;
   const message = first ? (JSON.parse(first) as { role?: unknown }) : undefined;
@@ -181,11 +176,6 @@ function withLeadingSystemMessage(snapshot: ProviderPrefixSnapshot): ProviderPre
 const WORKSHOP_SKILL = "workshop-proof";
 const WORKSHOP_DESCRIPTION = "WORKSHOP_SKILL_DESCRIPTION use when proving core Workshop authoring";
 
-/**
- * The skill refresh contract a committed skill write follows, from the provider requests around
- * it: `sameTurn` compares the request right after the write's tool output with the one before;
- * `nextTurn` compares the next turn's first request with the write turn's last one.
- */
 function expectSkillRefresh(
   name: string,
   ...raw: [
@@ -199,9 +189,7 @@ function expectSkillRefresh(
   const sameTurn = withLeadingSystemMessage(raw[1]);
   const turnEnd = withLeadingSystemMessage(raw[2]);
   const nextTurn = withLeadingSystemMessage(raw[3]);
-  // Within the write's turn the cacheable prefix stays byte-identical; history only appends.
   assertStableProviderPrefix(before, sameTurn, { label: "same turn after skill write" });
-  // Refreshes append instructions without rewriting the admitted system or history.
   assertStableProviderPrefix(turnEnd, nextTurn, { label: "next turn after skill write" });
   const catalogEntries = (item: string) =>
     extractFirstTextBlock(JSON.parse(item))
@@ -229,7 +217,6 @@ it(
     const { envSnapshot, tempHome, workspaceDir } = await setupGatewayTempHome({
       prefix: "openclaw-gw-skill-authoring-",
     });
-    // The subpath is private to bundled plugins; the private-QA switch admits this fixture.
     vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "1");
     const token = nextGatewayId("skill-authoring-token");
     const eventsFile = path.join(tempHome, "skill-changed.jsonl");
@@ -258,8 +245,6 @@ it(
       { agentSkillsDir: "other-skills" },
       `export default { id: ${JSON.stringify(OTHER_PLUGIN_ID)}, register() {} };\n`,
     );
-    // The bundled skill-workshop plugin owns skill_workshop and its `workshop-skills` folder;
-    // this harness turns bundled plugins off, so enable a bundled root holding its source.
     deleteTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS");
     await shareCoreWithWorkshopPluginForTest();
     await writePlugin(
@@ -452,7 +437,6 @@ it(
         await runTurn("TURN_TWO: which skills do you have?");
         expect(requests).toHaveLength(5);
 
-        // Prompt caching: a plugin commit follows core Workshop's skill refresh contract.
         await runTurn("TURN_WORKSHOP: save a Workshop skill.");
         await runTurn("TURN_WORKSHOP_NEXT: which skills do you have?");
         expect(requests).toHaveLength(8);
@@ -463,8 +447,6 @@ it(
         expect(JSON.stringify(toolOutputs(requests[6]?.input ?? []).at(-1))).toContain(
           `Created \\"${WORKSHOP_SKILL}\\"`,
         );
-        // Disable the plugin while its background write awaits. Disposal revokes the plugin
-        // generation, so the late write commits nothing and no skill_changed fires.
         await runTurn("TURN_THREE: save another skill.");
         await vi.waitFor(() => expect(readFileSync(pauseFile, "utf8")).toBe("paused"), {
           timeout: 30_000,
@@ -488,8 +470,6 @@ it(
         await expect(
           fs.stat(path.join(agentDir, "proof-skills", REVOKED_SKILL)),
         ).rejects.toMatchObject({ code: "ENOENT" });
-        // Workshop is a plugin author too (accepted cutover change); the revoked write added no
-        // event.
         const allEvents = (await fs.readFile(eventsFile, "utf8"))
           .trim()
           .split("\n")

@@ -56,7 +56,6 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
   });
-  // The group comes from the source session key, not from a live turn.
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
 });
 
@@ -75,7 +74,6 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
   const source = await groupSession();
   setActivePluginRegistry(createEmptyPluginRegistry());
   onTestFinished(resetPluginRuntimeStateForTest);
-  // Shaped like an ACP agent harness: it owns its own provider id and nothing else.
   registerAgentHarness({
     id: "acp-antigravity",
     label: "Antigravity",
@@ -95,7 +93,6 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
   await expect(fork({ provider: "acp-antigravity", model: "gemini-4-neon" })).rejects.toThrow(
     "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime",
   );
-  // A provider config gives the built-in runtime a route, whatever the harness.
   await expect(
     fork(
       { provider: "acp-antigravity", model: "gemini-4-neon" },

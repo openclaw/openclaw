@@ -1,6 +1,4 @@
 import { Type } from "typebox";
-// Embedded system prompt tests cover prompt assembly for provider guidance,
-// delegation mode, workspace-only safety, memory sections, and active processes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearMemoryPluginState,
@@ -61,8 +59,6 @@ function fixedEmbeddedPromptInputs(): Parameters<typeof buildConfiguredAgentSyst
 
 describe("buildConfiguredAgentSystemPrompt", () => {
   afterEach(() => {
-    // Memory prompt sections are shared plugin state, so each prompt-rendering
-    // test leaves the global registry clean.
     clearMemoryPluginState();
   });
 
@@ -161,7 +157,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [sessions],
       });
 
-      // The trigger stays in the prompt; sessions_create's description carries the details.
       expect(prompt.includes("`sessions_create`")).toBe(surface === "create");
       expect(prompt).not.toContain("## Delegation");
     },

@@ -476,7 +476,6 @@ it.each([
       const firstFiller = index.indexOf("\n- a_");
       const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
       expect(firstFiller).toBeGreaterThan(0);
-      // A short plugin row can still fit at the end. Only the admitted core tool is pinned.
       expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
       if (!candidate) {
         expect(schedulerRow).toBe(-1);

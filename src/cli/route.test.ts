@@ -43,7 +43,6 @@ vi.mock("../plugins/runtime/runtime-registry-loader.js", async (importOriginal) 
   ensurePluginRegistryLoaded: ensurePluginRegistryLoadedMock,
 }));
 
-// Keep route selection and argument parsing real; replace only command side effects.
 vi.mock("../commands/status.js", () => ({ statusCommand: runRouteMock }));
 // mock-isolation: Verify lean JSON dispatch without collecting live status.
 vi.mock("../commands/status-json.js", () => ({ statusJsonCommand: statusJsonMock }));
@@ -73,7 +72,6 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 
 describe("tryRouteCli", () => {
   let tryRouteCli: typeof import("./route.js").tryRouteCli;
-  // Capture the same loggingState reference that route.js uses.
   let loggingState: typeof import("../logging/state.js").loggingState;
   let originalEnv: ReturnType<typeof captureEnv>;
   let originalForceStderr: boolean;

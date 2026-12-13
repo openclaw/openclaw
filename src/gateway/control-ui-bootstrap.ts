@@ -79,7 +79,6 @@ export async function prepareControlUiBootstrapConfig(
         ? import("./control-ui-plugin-assets.js").then(({ listControlUiPluginCatalog }) =>
             listControlUiPluginCatalog().then(
               ({ plugins }) => plugins,
-              // The post-connect plugins.controlUi.list RPC owns user-visible catalog errors.
               () => [],
             ),
           )

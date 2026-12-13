@@ -266,7 +266,6 @@ function archiveTest(name: string, run: (fixture: ArchiveCleanup) => Promise<voi
 }
 
 afterEach(async () => {
-  // Vitest cancellation rejects its wrapper before the retained handler body finishes.
   await archiveFixture.cleanup();
   await disposeSessionReadContexts();
 });
@@ -433,7 +432,6 @@ archiveTest(
         },
       }).then(
         (lease) => {
-          // Unexpected admission still owns a lease; the assertion below rejects the result.
           lease.release();
           return lease;
         },
@@ -1049,9 +1047,7 @@ test.each([true, false])(
       for (const pid of pids) {
         try {
           process.kill(pid, "SIGKILL");
-        } catch {
-          // Already stopped.
-        }
+        } catch {}
       }
     }
   },

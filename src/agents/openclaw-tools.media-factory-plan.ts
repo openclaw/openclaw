@@ -70,7 +70,6 @@ export function isToolExplicitlyAllowedByFactoryPolicy(params: {
   );
 }
 
-/** Merges factory policy lists while preserving stable unique entries. */
 export function mergeFactoryPolicyList(
   ...lists: Array<string[] | undefined>
 ): string[] | undefined {
@@ -230,8 +229,6 @@ export function resolveOptionalMediaToolFactoryPlan(
     hasExplicitToolModelConfig(defaults?.pdfModel) ||
     hasExplicitToolModelConfig(defaults?.imageModel);
   if (params.config?.plugins?.enabled === false || lacksSandboxFilesystem(params)) {
-    // Optional media tools are plugin/capability backed. Disabling plugins shuts them off even when
-    // stale defaults or env availability would otherwise appear to make a tool available.
     return {
       imageGenerate: false,
       videoGenerate: false,

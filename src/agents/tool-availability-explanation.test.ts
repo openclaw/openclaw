@@ -29,7 +29,6 @@ async function explainOne(config: OpenClawConfig, toolName = "web_fetch", plugin
   return report.tools[0];
 }
 
-// Ordinary allowlist and deny paths are covered through the plugin runtime e2e suites.
 describe("explainToolAvailability", () => {
   it.each([
     [
@@ -74,7 +73,6 @@ describe("explainToolAvailability", () => {
   });
 
   it("applies manifest tool-profile grants like real tool construction", async () => {
-    // memory-core declares toolMetadata.intent.profiles: ["coding", "messaging"].
     expect(await explainOne({ tools: { profile: "coding" } }, "intent", "memory-core")).toEqual({
       name: "intent",
       available: true,

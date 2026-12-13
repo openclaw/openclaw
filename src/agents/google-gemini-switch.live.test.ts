@@ -1,4 +1,3 @@
-// Live-checks Gemini switching after unsigned tool calls from another provider surface.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
@@ -46,7 +45,6 @@ describeLive("gemini live switch", () => {
                   id: "call_1",
                   name: "bash",
                   arguments: { command: "ls -la" },
-                  // No thoughtSignature: simulates Claude via Antigravity.
                 },
               ],
               api: "google-gemini-cli",
@@ -74,14 +72,9 @@ describeLive("gemini live switch", () => {
         },
       );
 
-      // Preview models can have upstream transient failures; non-preview
-      // coverage still proves unsigned prior tool calls do not poison Gemini.
       if (modelId.includes("preview") && res.stopReason === "error") {
         return;
       }
-      // Surface the sanitized provider error so a stable-model failure is diagnosable
-      // from the assertion alone. Credentials are redacted defensively and
-      // each field bounded; no request payload or credential material is included.
       const sanitize = (value: string | undefined, fallback: string) =>
         (value ?? fallback).split(GEMINI_KEY).join("[redacted]").slice(0, 500);
       const providerErrorDetail =

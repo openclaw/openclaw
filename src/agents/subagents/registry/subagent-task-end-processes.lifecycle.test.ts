@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { mkdtempSync } from "node:fs";
@@ -54,7 +53,6 @@ function lifecycle(runId: string, childKey: string, data: Record<string, unknown
   emitAgentEvent({ runId, sessionKey: childKey, sessionId: runId, stream: "lifecycle", data });
 }
 
-/** Error and timeout wait out the retry grace before their terminal row; skip only that wait. */
 function failure(data: Record<string, unknown>) {
   return (runId: string, childKey: string) => {
     const realSetTimeout = globalThis.setTimeout;
@@ -72,7 +70,6 @@ function failure(data: Record<string, unknown>) {
   };
 }
 
-/** The child's three styles of leftover work: a hand-off, a service and a survivor. */
 async function startChildProcesses(childKey: string): Promise<number[]> {
   const pidOf = (text: string | undefined) => Number(/PID=(\d+)/.exec(text ?? "")?.[1]);
   return withEnvAsync(
@@ -123,7 +120,6 @@ type EndCause = {
   end: (runId: string, childKey: string) => unknown;
 };
 
-// One row per way a subagent's task ends; a new end cause is a new row.
 it.each<EndCause>([
   {
     cause: "complete",
@@ -212,9 +208,7 @@ it.each<EndCause>([
       for (const pid of pids) {
         try {
           process.kill(pid, "SIGKILL");
-        } catch {
-          // Already stopped.
-        }
+        } catch {}
       }
     }
   },
@@ -246,7 +240,6 @@ it("a later publication of an ended child's row leaves a replacement session's p
     timeout: 30_000,
   });
   await fixture.settle();
-  // The child key now belongs to a reset session whose own work started after that end.
   const pids = await startChildProcesses(childKey);
   try {
     await mutateSubagentRuns([runId], (rows) => ({
@@ -259,9 +252,7 @@ it("a later publication of an ended child's row leaves a replacement session's p
     for (const pid of pids) {
       try {
         process.kill(pid, "SIGKILL");
-      } catch {
-        // Already stopped.
-      }
+      } catch {}
     }
   }
 }, 60_000);

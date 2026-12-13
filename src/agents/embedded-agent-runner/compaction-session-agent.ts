@@ -50,7 +50,6 @@ async function prepareCompactionSessionAgent(params: {
   runtimePlan?: AgentRuntimePlan;
   modelCallUrgency?: ModelCallUrgency;
   contextTokenBudget: number;
-  /** Compaction request facts the `before_model_request` hook context carries. */
   params: { sessionKey?: string };
   trigger?: PluginHookAgentContext["trigger"];
   resolvedMessageProvider?: string;
@@ -68,8 +67,6 @@ async function prepareCompactionSessionAgent(params: {
     transportAuthAvailable: Boolean(transportApiKey?.trim()),
     authProfileId: params.runtimePlan?.auth.forwardedAuthProfileId,
   }).streamFn;
-  // Summaries resend older history, so they pass the same final request gate as turns,
-  // at the same depth: provider/config payload wrappers applied below run first.
   params.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
     params.session.agent.streamFn,
     {
@@ -131,8 +128,6 @@ async function prepareCompactionSessionAgent(params: {
           }
         : undefined,
       nativeWebSearchPolicyContext: {
-        // Summaries have no tool loop; provider-hosted tools must not inherit
-        // the originating conversation's broader web-search authority.
         webSearchEnabled: false,
         runtimeToolAllowlist: [],
       },
@@ -146,7 +141,6 @@ async function prepareCompactionSessionAgent(params: {
   };
 }
 
-/** Build transport state without constructing an AgentSession or transcript manager. */
 export async function prepareCompactionSessionStream(
   runtime: Pick<
     PreparedCompactionRuntime,
@@ -202,7 +196,6 @@ export async function prepareCompactionSessionStream(
   return { session, ...transport };
 }
 
-/** Request/output progress and fallback preparation share the silence watchdog. */
 export function startCompactionDiagnosticStream(
   runtime: PreparedCompactionRuntime,
   streamFn: StreamFn,

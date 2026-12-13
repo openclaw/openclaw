@@ -43,7 +43,6 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
 
 export const WORKER_BUNDLE_CHUNK_PATH_PATTERN = /^worker-chunk-[A-Za-z0-9_-]+\.mjs$/u;
 
-/** Immutable source archive within the running node's owning package, outside its dist inventory. */
 export function workerBundleArchiveRelativePath(sha256: string): string {
   if (!/^[a-f0-9]{64}$/u.test(sha256)) {
     throw new Error("Invalid worker bundle archive SHA-256");
@@ -62,7 +61,6 @@ export type WorkerBundleHashEntry = {
   sha256: string;
 };
 
-/** Hashes the canonical worker manifest shared by Gateway bundles and node-local installs. */
 export function hashWorkerBundleManifest(entries: readonly WorkerBundleHashEntry[]): string {
   const hash = createHash("sha256");
   hash.update(`${WORKER_BUNDLE_MANIFEST_VERSION}\0`);

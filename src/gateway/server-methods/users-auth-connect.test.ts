@@ -219,8 +219,6 @@ describe("users model-account connection lifecycle", () => {
           sensitive: true,
           signal: manual.signal,
           validate: () => {
-            // Browser completion retires the prompt before the service resumes
-            // from the Promise returned by the synchronous validator's answer.
             queueMicrotask(() => manual.abort(new Error("Browser callback won")));
             return "Rejected answer";
           },
@@ -327,7 +325,6 @@ describe("users model-account connection lifecycle", () => {
     } else {
       expect(exchange).toHaveResolved();
     }
-    // A merged-away owner cannot authorize even an observation of its old operation.
     const observer = createClient("profile-admin", ["operator.admin"]);
     if (change === "merge") {
       expect(await flowRpc("status", flow, {}, "profile-1", observer)).toHaveBeenCalledWith(
