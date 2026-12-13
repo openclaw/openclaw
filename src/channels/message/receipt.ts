@@ -115,17 +115,6 @@ export function createMessageReceiptFromOutboundResults(params: {
       ),
     );
   });
-  const lastPartIndexById = new Map<string, number>();
-  parts.forEach((part, index) => {
-    const id = normalizeOptionalString(part.platformMessageId);
-    if (id) {
-      lastPartIndexById.set(id, index);
-    }
-  });
-  const uniqueParts = parts.filter((part, index) => {
-    const id = normalizeOptionalString(part.platformMessageId);
-    return !id || lastPartIndexById.get(id) === index;
-  });
   const platformMessageIds = normalizeUniqueTrimmedStringList(
     sentResults.flatMap((result) =>
       result.receipt
@@ -141,7 +130,7 @@ export function createMessageReceiptFromOutboundResults(params: {
   return {
     ...(platformMessageIds[0] ? { primaryPlatformMessageId: platformMessageIds[0] } : {}),
     platformMessageIds,
-    parts: uniqueParts,
+    parts,
     ...(aggregateThreadId ? { threadId: aggregateThreadId } : {}),
     ...((params.replyToId ?? firstNestedReceipt?.replyToId)
       ? { replyToId: params.replyToId ?? firstNestedReceipt?.replyToId }

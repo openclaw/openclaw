@@ -44,7 +44,7 @@ import {
 type MatrixDraftController = Awaited<ReturnType<typeof createMatrixDraftController>>;
 type MatrixReplyDeliveryResult = LivePreviewDeliveryResult;
 
-function mergeMatrixReplyDeliveryResults(
+export function mergeMatrixReplyDeliveryResults(
   results: readonly MatrixReplyDeliveryResult[],
 ): MatrixReplyDeliveryResult {
   const single = results.length === 1 ? results[0] : undefined;
@@ -60,7 +60,28 @@ function mergeMatrixReplyDeliveryResults(
     .filter(Boolean)
     .join("\n");
   if (visibleResults.some((result) => result.receipt || result.messageIds?.length)) {
-    return createAcceptedChannelDeliveryResult({ deliveryResults: visibleResults, content });
+    const merged = createAcceptedChannelDeliveryResult({
+      deliveryResults: visibleResults,
+      content,
+    });
+    const lastPartById = new Map(
+      merged.receipt.parts.map((part) => [part.platformMessageId, part]),
+    );
+    const seen = new Set<string>();
+    merged.receipt.parts = merged.receipt.parts
+      .filter((part) => {
+        if (seen.has(part.platformMessageId)) {
+          return false;
+        }
+        seen.add(part.platformMessageId);
+        return true;
+      })
+      .map((part, index) => {
+        const kept = lastPartById.get(part.platformMessageId)!;
+        kept.index = index;
+        return kept;
+      });
+    return merged;
   }
   return { visibleReplySent: true, content };
 }
