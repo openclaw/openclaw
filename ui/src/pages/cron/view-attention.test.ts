@@ -68,3 +68,43 @@ it("shows a run already in progress rather than implying that scheduling stopped
   expect(warning?.textContent).toContain("A new run is in progress");
   expect(warning?.textContent).not.toContain("No further run");
 });
+
+it("labels a retained outcome as the previous run's while a new run is going", async () => {
+  const cases = [
+    {
+      state: { lastRunStatus: "error", lastError: "Previous failure" },
+      title: "Previous run failed",
+    },
+    {
+      state: {
+        lastMeaningfulResult: { outcome: "needs_attention", summary: "Check two chats", atMs: 1 },
+      },
+      title: "Previous run: Needs attention",
+    },
+  ] as const;
+  for (const { state, title } of cases) {
+    const container = await renderView({
+      editingJob: createJob("running", { state: { ...state, runningAtMs: 10 } }),
+      detailTab: "history",
+    });
+    const notice = container.querySelector(".cron-failure-details");
+    expect(notice?.querySelector("strong")?.textContent).toBe(title);
+    // The retained outcome belongs to the previous run: it must not read as an active alert.
+    expect(notice?.getAttribute("role")).toBe("status");
+    expect(notice?.classList.contains("cron-failure-details--previous")).toBe(true);
+    expect(notice?.textContent).toContain("A new run is in progress");
+  }
+});
+
+it("keeps an active outcome an alert when no run is going", async () => {
+  const container = await renderView({
+    editingJob: createJob("settled", {
+      state: { lastRunStatus: "error", lastError: "Provider rejected the request" },
+    }),
+    detailTab: "history",
+  });
+  const notice = container.querySelector(".cron-failure-details");
+  expect(notice?.getAttribute("role")).toBe("alert");
+  expect(notice?.classList.contains("cron-failure-details--previous")).toBe(false);
+  expect(notice?.querySelector("strong")?.textContent).toBe("Last run failed");
+});
