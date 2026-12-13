@@ -38,7 +38,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createVisitorAccessPluginConfig } from "../test-utils/visitor-access-config.test-support.js";
 import { resetPluginBlobStoreForTests } from "./plugin-blob-store.js";
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
@@ -49,6 +48,31 @@ import {
   createPluginStateSyncKeyedStore,
   resetPluginStateStoreForTests,
 } from "./plugin-state-store.js";
+
+const replacementAdmission = vi.hoisted(() => ({
+  observe: undefined as ((stage: string) => void) | undefined,
+}));
+vi.mock("../infra/sqlite-worker-operation-admission.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../infra/sqlite-worker-operation-admission.js")>();
+  return {
+    ...actual,
+    createSqliteWorkerOperationAdmission: (
+      admit: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[0],
+      ...args: [
+        attachment?: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[1],
+        prepare?: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[2],
+      ]
+    ) =>
+      actual.createSqliteWorkerOperationAdmission(
+        (request, grant) => {
+          replacementAdmission.observe?.(request.stage);
+          admit(request, grant);
+        },
+        ...args,
+      ),
+  };
+});
 
 const it = stateTest("plugin-state-store.runtime");
 function workerCommand(message: unknown) {
@@ -494,28 +518,7 @@ describe("plugin-state-store.runtime", () => {
           void later.catch(() => {});
         }
       };
-      const runOperation = stateWorkerStore.runOpenClawStateWorkerOperation;
-      const admission =
-        kind === "blob"
-          ? vi
-              .spyOn(stateWorkerStore, "runOpenClawStateWorkerOperation")
-              .mockImplementation((context, operation, options) =>
-                runOperation(context, operation, {
-                  ...options,
-                  existingOnly: options?.existingOnly ?? false,
-                  createAdmission:
-                    options?.createAdmission &&
-                    ((owner) => {
-                      const created = options.createAdmission!(owner);
-                      created.admission.observeRequests((request) => replace(request.stage));
-                      return created;
-                    }),
-                }),
-              )
-          : probe.admission(mutationAdmission, (request, grant, admit) => {
-              replace(request.stage);
-              admit(request, grant);
-            });
+      replacementAdmission.observe = replace;
       try {
         await expect(old.write("key", "A")).resolves.toBeUndefined();
         expect(replaced).toBe(true);
@@ -530,7 +533,7 @@ describe("plugin-state-store.runtime", () => {
         expect(await successor!.read("queued")).toBeUndefined();
         expect(await successor!.read("stale")).toBeUndefined();
       } finally {
-        admission.mockRestore();
+        replacementAdmission.observe = undefined;
         await Promise.allSettled([queued, later]);
       }
     },
