@@ -240,7 +240,7 @@ describe("openclaw.chat", () => {
     }
   });
 
-  it("refuses to create a session before inference is available", async () => {
+  it("refuses natural-language input before inference is available", async () => {
     inferenceFallbackMocks.verify.mockResolvedValueOnce({
       ok: false,
       status: "unavailable",
@@ -248,7 +248,10 @@ describe("openclaw.chat", () => {
     });
     const sessions = new Map<string, SystemAgentChatSession>();
 
-    const call = await callChat(makeContext(sessions), { sessionId: "s1" });
+    const call = await callChat(makeContext(sessions), {
+      sessionId: "s1",
+      message: "Help me set up OpenClaw.",
+    });
 
     expect(call).toMatchObject({
       ok: false,
