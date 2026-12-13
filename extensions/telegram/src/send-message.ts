@@ -90,7 +90,13 @@ export async function sendMessageTelegram(
     let finalMediaBatch = true;
     let captionPending = false;
     let acceptedFiles = 0;
-    let mediaProgress: { accepted: number; attempted: number } | undefined;
+    let replaced = 0;
+    let mediaProgress: Parameters<typeof createChannelPartialDeliveryError>[1]["mediaProgress"];
+    const progress = (attempted: number) => ({
+      accepted: acceptedFiles,
+      attempted,
+      ...(replaced ? { replaced } : {}),
+    });
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
         ...params,
@@ -311,10 +317,7 @@ export async function sendMessageTelegram(
       const { media, mediaPlan, mediaSender, documentSender } = first;
       const batchReplyMarkup = first.index === 0 ? replyMarkup : undefined;
       const attempted = first.index + batch.length;
-      mediaProgress =
-        acceptedFiles === 0 || acceptedFiles === first.index
-          ? { accepted: acceptedFiles, attempted }
-          : undefined;
+      mediaProgress = progress(attempted);
       finalMediaBatch = attempted === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
       captionPending ||= Boolean(followUpText);
@@ -381,6 +384,7 @@ export async function sendMessageTelegram(
           const textResult = await sendChunkedText(text, "voice fallback text send", {
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
           });
+          replaced = batch.length;
           captionPending = false;
           recordActivity();
           return textResult;
@@ -389,8 +393,7 @@ export async function sendMessageTelegram(
         throw error;
       }
       acceptedFiles += mediaParts.length;
-      mediaProgress =
-        acceptedFiles === attempted ? { accepted: acceptedFiles, attempted } : undefined;
+      mediaProgress = progress(attempted);
       const lastMedia = mediaParts.reduce((_previous, part) => part);
       let mediaDeliveryResult: TelegramSendResult | undefined;
       const recordedMedia = new Set<Message>();

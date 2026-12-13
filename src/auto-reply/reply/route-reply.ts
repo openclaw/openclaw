@@ -354,7 +354,7 @@ async function routeReplyOperation(
     if (!params.onFinalDelivery) {
       return;
     }
-    if (evidence?.media?.length && evidence.files) {
+    if (evidence?.media && evidence.files && (evidence.media.length || evidence.captionPages)) {
       const physical = evidence.media.map((part) =>
         part && part !== "rejected" ? placed(part) : part,
       );

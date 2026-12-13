@@ -1073,9 +1073,14 @@ signal also reaches the binary transfer where the caller supplies one.
 
 When an adapter sends files in order, include `mediaProgress` in the partial-delivery
 error if you know both counts. Set `accepted` to the number of consecutive files
-the provider accepted from the start. Set `attempted` to the number of files
+the provider accepted from the start. If the provider refused leading files
+and acknowledged replacement text instead, set `replaced` to that file count.
+Count `accepted` from the first file after those replacements. Never count a
+replacement as an accepted file. Set `attempted` to the number of files
 through the failed request. Count each file even when several share one message
-ID. Separate caption pages don't increase either count.
+ID. Include replaced files in `attempted`. Separate caption pages don't
+increase any file count. If only text arrived, report zero accepted files.
+The acknowledged text can settle without blocking a retry of unsent files.
 
 Omit `mediaProgress` if either count is unknown. OpenClaw then makes one retry
 decision for the whole grouped reply. For a retryable failure with recorded
@@ -1100,7 +1105,8 @@ When a group spans rooms or threads, OpenClaw excludes an accepted file
 from selective retry if it can't identify the file or establish its destination.
 For example, if the receipt places the file here and its separate caption
 elsewhere, only the caption needs a retry. This also applies to a single
-`sendMedia` request with valid `mediaProgress`.
+`sendMedia` request that returns a compound receipt before a later file fails,
+or one that throws a partial-delivery error with valid `mediaProgress`.
 
 OpenClaw checks each caption page separately. If the receipt reports rooms or
 threads, a page missing that information has unknown placement. A different

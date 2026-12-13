@@ -587,13 +587,34 @@ export async function deliverOutboundPayloadsCore(
             }
             throw error;
           }
+          const compound =
+            unit.caption && delivery.receipt?.parts.some((part) => part.kind === "text")
+              ? delivery.receipt
+              : undefined;
+          const progress = compound ? results.slice(resultIndex) : undefined;
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
-          mediaResults?.push(
-            !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
-              ? undefined
-              : mediaPlacement?.snapshot(preparedTarget.threadId),
-          );
+          if (mediaResults && mediaPlacement) {
+            const placement = mediaPlacement.snapshot(preparedTarget.threadId);
+            const resolved =
+              recorded && compound && progress
+                ? resolveMediaReceipt({
+                    channel,
+                    receipt: compound,
+                    progress,
+                    placement,
+                    threadId: preparedTarget.threadId,
+                    mediaProgress: { accepted: 1, attempted: 1 },
+                    fileCount: 1,
+                  })
+                : undefined;
+            captionPages ??= resolved?.captionPages;
+            mediaResults.push(
+              !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
+                ? undefined
+                : (resolved?.media[0] ?? placement),
+            );
+          }
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
@@ -687,7 +708,7 @@ export async function deliverOutboundPayloadsCore(
             captionRemainder = payloadSummary.text.slice(content.length);
           }
           if (mediaProgress && receipt?.parts.length) {
-            const { accepted, attempted } = mediaProgress;
+            const { accepted, attempted, replaced = 0 } = mediaProgress;
             const resolved = resolveMediaReceipt({
               channel,
               receipt,
@@ -699,13 +720,15 @@ export async function deliverOutboundPayloadsCore(
               priorMedia: mediaResults,
             });
             if (resolved) {
-              if (permanent && accepted === attempted) {
+              if (permanent && accepted + replaced === attempted) {
                 caption = "rejected";
               } else if (content === "") {
                 caption = "missing";
               }
               acceptedByReceipt = true;
               mediaResults = resolved.media;
+              if (replaced)
+                mediaResults.unshift(...Array<MediaSendResult>(replaced).fill("rejected"));
               captionPages = resolved.captionPages;
               if (permanent) {
                 while (mediaResults.length < attempted) {

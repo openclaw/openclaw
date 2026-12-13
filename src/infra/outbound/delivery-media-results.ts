@@ -1,4 +1,5 @@
 import type { MessageReceipt, MessageReceiptSourceResult } from "../../channels/message/types.js";
+import type { ChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import type { OutboundDeliveryResult, OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
@@ -29,14 +30,14 @@ export function resolveMediaReceipt(params: {
   progress: readonly OutboundDeliveryResult[];
   placement: DeliveryPlacementEvidence;
   threadId?: string | number | null;
-  mediaProgress: { accepted: number; attempted: number };
+  mediaProgress: NonNullable<ChannelPartialDeliveryError["deliveryResult"]["mediaProgress"]>;
   fileCount: number;
   priorMedia?: readonly MediaSendResult[];
 }):
   | { media: MediaSendResult[]; captionPages?: RoutedDeliveryEvidence["captionPages"] }
   | undefined {
   const { channel, receipt, progress, placement, threadId, priorMedia } = params;
-  const { accepted, attempted } = params.mediaProgress;
+  const { accepted, attempted, replaced = 0 } = params.mediaProgress;
   const pages = receipt.parts.filter((part) => part.kind === "text");
   if (
     (priorMedia && (priorMedia.length !== 1 || attempted !== 1 || !pages.length)) ||
@@ -45,7 +46,10 @@ export function resolveMediaReceipt(params: {
     accepted < 0 ||
     (accepted === 0 &&
       (attempted === 0 || !pages.length || pages.length !== receipt.parts.length)) ||
-    accepted > attempted ||
+    !Number.isSafeInteger(replaced) ||
+    replaced < 0 ||
+    (replaced > 0 && !pages.length) ||
+    accepted + replaced > attempted ||
     attempted > params.fileCount ||
     !receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
   ) {

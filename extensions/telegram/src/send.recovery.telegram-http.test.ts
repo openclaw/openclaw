@@ -829,7 +829,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expect(requests[1]!.fields.text).toBe(text);
     expect(photo).toHaveBeenCalledTimes(1);
     expect(error).toMatchObject({
-      deliveryResult: { mediaProgress: { accepted: 0, attempted: 2 } },
+      deliveryResult: { mediaProgress: { accepted: 0, attempted: 2, replaced: 1 } },
     });
     expect(error).not.toMatchObject({ deliveryResult: { content: "" } });
   });
