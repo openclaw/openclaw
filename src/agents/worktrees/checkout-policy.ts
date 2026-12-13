@@ -30,7 +30,7 @@ async function sandboxHostLayouts(
     { listAgentIds, resolveAgentWorkspaceDir },
     { isLocalSandboxWorkspaceBackend, resolveSandboxConfigForAgent },
     { resolveSandboxFsMount },
-    { isSandboxRuntimeWorkspaceSlug },
+    { isSandboxRuntimeWorkspaceSlug, resolveSandboxWorkspaceLayoutPaths },
     { resolveSandboxMountSelection, resolveSandboxTmpfsMounts, resolveWorkspaceSkillMountTargets },
   ] = await Promise.all([
     import("../agent-scope-config.js"),
@@ -40,7 +40,23 @@ async function sandboxHostLayouts(
     import("../sandbox/workspace-mounts.js"),
   ]);
   const layouts: SandboxHostLayout[] = [];
-  for (const agentId of listAgentIds(cfg)) {
+  const agentIds = listAgentIds(cfg);
+  const agentScopedWorkspaceOwners = new Map<string, string>();
+  for (const agentId of agentIds) {
+    const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
+    if (sandbox.scope !== "agent") {
+      continue;
+    }
+    const workspaceRoot = await physicalPath(resolveUserPath(sandbox.workspaceRoot, env));
+    const { sandboxWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
+      cfg: { ...sandbox, workspaceRoot },
+      rawSessionKey: "",
+      agentId,
+      workspaceDir: resolveAgentWorkspaceDir(cfg, agentId, env),
+    });
+    agentScopedWorkspaceOwners.set(sandboxWorkspaceDir, agentId);
+  }
+  for (const agentId of agentIds) {
     const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
     if (sandbox.mode === "off" || !isLocalSandboxWorkspaceBackend(sandbox.backend)) {
       continue;
@@ -56,8 +72,13 @@ async function sandboxHostLayouts(
       } else {
         for (const target of targets) {
           const [slug] = path.relative(workspaceRoot, target).split(path.sep);
-          if (slug && isSandboxRuntimeWorkspaceSlug(slug)) {
-            workspaceDirs.add(path.join(workspaceRoot, slug));
+          if (!slug || !isSandboxRuntimeWorkspaceSlug(slug)) {
+            continue;
+          }
+          const workspaceDir = path.join(workspaceRoot, slug);
+          const owner = agentScopedWorkspaceOwners.get(workspaceDir);
+          if (!owner || owner === agentId) {
+            workspaceDirs.add(workspaceDir);
           }
         }
       }

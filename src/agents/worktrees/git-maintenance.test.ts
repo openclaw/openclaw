@@ -13,6 +13,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../sandbox/shared.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import {
   createWorktreeGitMaintenance,
@@ -216,6 +217,23 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const freshWorkspaceRoot = tempDirs.make("worktree-sandbox-fresh-rw-");
   const freshSkillBindRoot = tempDirs.make("worktree-sandbox-fresh-skill-bind-");
   const freshSkillBind = await initRepo(freshSkillBindRoot);
+  const sharedRoot = await fs.realpath(tempDirs.make("worktree-sandbox-shared-root-"));
+  const sharedReaderWorkspace = tempDirs.make("worktree-sandbox-shared-reader-");
+  const sharedIsolatedWorkspace = tempDirs.make("worktree-sandbox-shared-isolated-");
+  const sharedLayout = (agentId: string, workspaceAccess: "ro" | "none", workspaceDir: string) =>
+    resolveSandboxWorkspaceLayoutPaths({
+      cfg: { scope: "agent", workspaceAccess, workspaceRoot: sharedRoot },
+      rawSessionKey: "",
+      agentId,
+      workspaceDir,
+    }).sandboxWorkspaceDir;
+  const sharedReaderOwned = await initRepo(
+    sharedLayout("shared-reader", "ro", sharedReaderWorkspace),
+  );
+  const sharedIsolatedOwned = await initRepo(
+    sharedLayout("shared-isolated", "none", sharedIsolatedWorkspace),
+  );
+  const sharedUnknown = await initRepo(path.join(sharedRoot, `workspace-${"b".repeat(32)}`));
   const remoteRoot = tempDirs.make("worktree-sandbox-ssh-");
   const remote = await initRepo(remoteRoot);
   const config = {
@@ -268,6 +286,24 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             docker: { binds: [`${isolatedSkillBindRoot}:/workspace/skills:rw`] },
           },
         },
+        "shared-reader": {
+          workspace: sharedReaderWorkspace,
+          sandbox: {
+            mode: "all" as const,
+            scope: "agent" as const,
+            workspaceAccess: "ro" as const,
+            workspaceRoot: sharedRoot,
+          },
+        },
+        "shared-isolated": {
+          workspace: sharedIsolatedWorkspace,
+          sandbox: {
+            mode: "all" as const,
+            scope: "agent" as const,
+            workspaceAccess: "none" as const,
+            workspaceRoot: sharedRoot,
+          },
+        },
         remote: {
           workspace: remoteRoot,
           sandbox: {
@@ -295,6 +331,9 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
     droppedBind,
     isolatedSkillBind,
     freshSkillBind,
+    sharedReaderOwned,
+    sharedIsolatedOwned,
+    sharedUnknown,
   };
   for (const [name, repo] of Object.entries(repos)) {
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
@@ -320,7 +359,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   await createWorktreeGitMaintenance(env, () => config)({ automatic: true, progress: automatic });
 
   expect(automatic.result.issues.toSorted((a, b) => a.id!.localeCompare(b.id!))).toEqual(
-    [bound, writable, isolated].toSorted().map((id) => ({
+    [bound, writable, isolated, sharedIsolatedOwned, sharedUnknown].toSorted().map((id) => ({
       id,
       stage: "git-maintenance",
       outcome: "deferred",
@@ -341,6 +380,9 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(droppedBind)).toBeLessThan(before.droppedBind);
   expect(await packs(isolatedSkillBind)).toBeLessThan(before.isolatedSkillBind);
   expect(await packs(freshSkillBind)).toBeLessThan(before.freshSkillBind);
+  expect(await packs(sharedReaderOwned)).toBeLessThan(before.sharedReaderOwned);
+  expect(await packs(sharedIsolatedOwned)).toBe(before.sharedIsolatedOwned);
+  expect(await packs(sharedUnknown)).toBe(before.sharedUnknown);
 
   const requested = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ progress: requested });
