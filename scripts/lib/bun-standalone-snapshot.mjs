@@ -16,7 +16,6 @@ export const STANDALONE_RUNTIME_ROOTS = [
   "docs",
 ];
 
-/** Stage beside the output, which may itself be inside the checkout. */
 export function createStandaloneStagingRoot(destinationRoot) {
   const parent = path.dirname(destinationRoot);
   fs.mkdirSync(parent, { recursive: true });
