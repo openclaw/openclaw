@@ -84,7 +84,7 @@ export async function readSubagentRunAnnounceResultUsing(
     return { text: capturedResult, isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
-    return { text: capturedResult, isCurrent };
+    return { text: capturedResult, isCurrent, authoritativeSourceUnavailable: true };
   }
   const { answer, continuationParts } = await readSubagentRunFinalMessageUsing(child, deps, () => {
     if (!isCurrent()) {

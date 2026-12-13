@@ -1,4 +1,3 @@
-import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { captureSessionWatcherStorePaths } from "../../../config/sessions/session-store-path.js";
 import {
   getAgentEventLifecycleGeneration,
@@ -8,7 +7,6 @@ import { prepareSubagentTerminalState } from "../../../sessions/subagent-termina
 import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { peekSwarmStructuredOutput } from "../../tools/structured-output-tool.js";
-import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { clearPublishedSwarmCollectorOutput } from "../swarm/swarm-collector.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -111,46 +109,9 @@ export async function completeSubagentRunAttempt(
       now,
       structuredOutput,
     );
-    const runtimeCfg = params.getRuntimeConfig();
-    const candidateTerminalReply =
-      completeParams.terminalReply ?? selected.completion?.terminalReply;
-    let authoritativeBracketPresence: "present" | "absent" | undefined;
-    if (
-      runtimeCfg.agents?.defaults?.continuation?.enabled === true &&
-      candidateTerminalReply?.disposition === "visible" &&
-      terminal.captureOutcome.status === "ok"
-    ) {
-      const candidateRun = {
-        ...selected,
-        endedReason: completeParams.reason,
-        execution: {
-          ...selected.execution,
-          status: "terminal" as const,
-          outcome: terminal.captureOutcome,
-        },
-        completion: {
-          required: selected.expectsCompletionMessage === true,
-          ...selected.completion,
-          terminalReply: candidateTerminalReply,
-          resultText: candidateTerminalReply.text,
-        },
-      };
-      try {
-        const rawResult = await readSubagentRunAnnounceResult(candidateRun, () => candidateRun);
-        if (!rawResult.authoritativeSourceUnavailable) {
-          const parts = rawResult.continuationParts ?? (rawResult.text ? [rawResult.text] : []);
-          const hasBracket = parts.some(
-            (part) => stripContinuationSignal(part).signal?.kind === "delegate",
-          );
-          authoritativeBracketPresence = hasBracket ? "present" : "absent";
-        }
-      } catch {
-        // Leave undefined (unknown) when the authoritative raw reply cannot be read.
-      }
-    }
     const prepared = {
       now,
-      childAgentId: resolveSubagentChildSessionOwner(selected, runtimeCfg).agentId,
+      childAgentId: resolveSubagentChildSessionOwner(selected, params.getRuntimeConfig()).agentId,
       watcherStorePaths: captureSessionWatcherStorePaths([selected.requesterSessionKey]),
       suppressSessionEffects,
       structuredOutput,
@@ -158,7 +119,6 @@ export async function completeSubagentRunAttempt(
         ? await captureSubagentRunResult(context, selected, terminal.captureOutcome, assertCurrent)
         : undefined,
       collectorSession,
-      authoritativeBracketPresence,
     };
     assertCurrent();
     let settled: ReturnType<typeof subagentTerminalTransition.complete>;

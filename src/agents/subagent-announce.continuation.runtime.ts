@@ -426,32 +426,42 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       )?.status;
       bracketDrainArmed = true;
     } else if (signal.postCompaction) {
-      const staged = await stagePostCompactionDelegate(
-        params.childSessionKey,
-        {
-          task: signal.task,
-          createdAt: Date.now(),
-          ...(signal.targetSessionKey ? { targetSessionKey: signal.targetSessionKey } : {}),
-          ...(signal.targetSessionKeys?.length
-            ? { targetSessionKeys: signal.targetSessionKeys }
-            : {}),
-          ...(signal.fanoutMode ? { fanoutMode: signal.fanoutMode } : {}),
-          ...(chainSilent ? { silent: true } : {}),
-          ...(chainWake ? { silentWake: true } : {}),
-          ...(internalTraceparent
-            ? { traceparent: internalTraceparent, traceparentProvenance: "internal" as const }
-            : {}),
-          ...(signal.model ? { model: signal.model } : {}),
-          originRunId: params.childRunId,
-        },
-        { recordId: bracketRecordId },
-      );
+      let staged: Awaited<ReturnType<typeof stagePostCompactionDelegate>>;
+      try {
+        staged = await stagePostCompactionDelegate(
+          params.childSessionKey,
+          {
+            task: signal.task,
+            createdAt: Date.now(),
+            ...(signal.targetSessionKey ? { targetSessionKey: signal.targetSessionKey } : {}),
+            ...(signal.targetSessionKeys?.length
+              ? { targetSessionKeys: signal.targetSessionKeys }
+              : {}),
+            ...(signal.fanoutMode ? { fanoutMode: signal.fanoutMode } : {}),
+            ...(chainSilent ? { silent: true } : {}),
+            ...(chainWake ? { silentWake: true } : {}),
+            ...(internalTraceparent
+              ? { traceparent: internalTraceparent, traceparentProvenance: "internal" as const }
+              : {}),
+            ...(signal.model ? { model: signal.model } : {}),
+            originRunId: params.childRunId,
+          },
+          { recordId: bracketRecordId },
+        );
+      } catch (err) {
+        defaultRuntime.log(
+          `[warn] Failed to stage post-compaction bracket delegate for ${params.childRunId}: ${String(err)}`,
+        );
+        staged = undefined;
+      }
       if (!staged) {
         reportOwnedDelegateAdmissionFailure({
           childSessionKey: params.childSessionKey,
           eventSessionKey: params.targetRequesterSessionKey,
           ownerAgentId: childOwnerAgentId,
         });
+        bracketElectionUnresolved = true;
+        await params.onBracketElectionUnresolved?.();
         bracketDrainArmed = true;
       } else {
         originDelegateFlowStatus = staged.status;
