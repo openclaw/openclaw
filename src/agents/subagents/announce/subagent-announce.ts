@@ -539,6 +539,16 @@ async function runSubagentAnnounceFlowBound(
         continuationCoordinated = true;
         params.onContinuationElectionResolved?.();
       } else if (
+        params.hasPendingContinuationElection &&
+        !ownRawHasDelegateBracket &&
+        ownResult &&
+        !ownResult.authoritativeSourceUnavailable
+      ) {
+        // Authoritative raw transcript is readable and verified bracket-free; clear a
+        // transient-miss pending marker rather than retrying every 15s indefinitely.
+        continuationCoordinated = true;
+        params.onContinuationElectionResolved?.();
+      } else if (
         params.hasPendingContinuationElection ||
         (ownRawHasDelegateBracket && !continuation.continuationEnabled)
       ) {
