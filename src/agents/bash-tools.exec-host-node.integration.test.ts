@@ -989,7 +989,9 @@ it.each([
       applyEnv: false,
     });
     onTestCleanup(() => nodeState.cleanup());
-    const command = canonical ? "/usr/bin/./printf" : "/usr/bin/printf";
+    const command = canonical
+      ? `${path.dirname(printfRealPath)}/./${path.basename(printfRealPath)}`
+      : printfRealPath;
     const realpath = fs.realpath;
     let nodeFilesystem = false;
     using launches = vi.spyOn(nodeCommand, "runCommand");
@@ -1016,7 +1018,7 @@ it.each([
     });
     resolveDecision({ decision: "deny" });
     withEnv(nodeState.envVars, () =>
-      saveRules(policy !== "denied" ? [{ pattern: "/usr/bin/printf" }] : [], {
+      saveRules(policy !== "denied" ? [{ pattern: printfRealPath }] : [], {
         security: policy === "gateway-only" ? "full" : "allowlist",
         ask: canonical || gatewayRestricted ? "off" : "on-miss",
       }),
