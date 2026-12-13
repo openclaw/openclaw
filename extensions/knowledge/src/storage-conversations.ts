@@ -309,23 +309,24 @@ export class StorageConversations extends StorageIngestion {
       );
       return refreshed.state === "published" ? published : refreshed;
     }
-    for (const [n, lesson] of input.lessons.entries()) {
+    const fresh = input.lessons.flatMap((lesson, n) => {
       const item = plan[n]!;
-      if (item.duplicateOf || item.sameAs !== undefined) {
-        continue;
-      }
-      const upload = await this.attach(
-        {
-          requestId: randomUUID(),
-          filename: "excerpt.txt",
-          mediaType: "text/plain",
-          attribution,
-          offset: 0,
-          final: true,
-          data: Buffer.from(lesson.excerpt).toString("base64"),
-        },
-        access,
-      );
+      return item.duplicateOf || item.sameAs !== undefined ? [] : [{ lesson, item, n }];
+    });
+    const uploads = await this.attachMany(
+      fresh.map(({ lesson }) => ({
+        requestId: randomUUID(),
+        filename: "excerpt.txt",
+        mediaType: "text/plain",
+        attribution,
+        offset: 0,
+        final: true,
+        data: Buffer.from(lesson.excerpt).toString("base64"),
+      })),
+      access,
+    );
+    for (const [index, { lesson, item, n }] of fresh.entries()) {
+      const upload = uploads[index]!;
       if (!upload.evidence) {
         throw new Error("The conversation excerpt was not retained; no checkpoint was published.");
       }
