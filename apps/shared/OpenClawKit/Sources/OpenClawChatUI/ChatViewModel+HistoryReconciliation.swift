@@ -1058,7 +1058,8 @@ extension OpenClawChatViewModel {
             // locally retained outbox bubbles until history proves their keys.
             persistTranscriptToCache(
                 session: request.session,
-                messages: nextMessages,
+                messages: self.provisionalOlderHistoryIDs.isEmpty
+                    ? nextMessages : nextMessages.filter { !self.isProvisionalHistoryRow($0.id) },
                 canonicalMessageIdempotencyKeys: Set(
                     (isDelta ? nextMessages.filter { self.historyDeltaMessageIDs.contains($0.id) } : incoming)
                         .compactMap(\.idempotencyKey)))

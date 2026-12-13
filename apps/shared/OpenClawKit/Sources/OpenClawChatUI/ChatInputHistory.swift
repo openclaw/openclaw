@@ -13,6 +13,7 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
+    private var provisionalCount = 0
     private var pendingTranscriptEchoes: [String] = []
 
     var isRecalling: Bool {
@@ -24,11 +25,14 @@ struct ChatInputHistory: Equatable, Sendable {
         if !text.isEmpty, self.entries.first != text {
             self.prepend(text)
             self.enforceLimit()
+        } else if self.entries.first == text, self.provisionalCount == self.entries.count {
+            self.provisionalCount -= 1
         }
         if let transcriptEcho {
             let echo = Self.normalized(transcriptEcho)
             if !echo.isEmpty, echo != text, self.transcriptSnapshot.contains(echo) {
                 if let index = self.entries.firstIndex(of: echo) {
+                    if index >= self.entries.count - self.provisionalCount { self.provisionalCount -= 1 }
                     self.entries.remove(at: index)
                     if self.cursor == index {
                         self.resetNavigation()
@@ -54,7 +58,9 @@ struct ChatInputHistory: Equatable, Sendable {
     /// absent from the transcript (notably local slash commands) remain recallable.
     /// Fresh launches use visible transcript text by contract; without web-style
     /// persistence, generated quote markup cannot be safely reverse-engineered.
-    mutating func seed(transcriptInputs: [String]) {
+    mutating func seed(transcriptInputs: [String], provisionalInputs: [String] = []) {
+        self.entries.removeLast(self.provisionalCount)
+        self.provisionalCount = 0
         var transcript: [String] = []
         for input in transcriptInputs {
             let text = Self.normalized(input)
@@ -77,6 +83,13 @@ struct ChatInputHistory: Equatable, Sendable {
             self.prepend(entry, movingFrom: self.entries.firstIndex(of: entry))
         }
         self.enforceLimit()
+        for input in provisionalInputs.reversed() {
+            guard self.entries.count < Self.limit else { break }
+            let text = Self.normalized(input)
+            guard !text.isEmpty, self.entries.last != text else { continue }
+            self.entries.append(text)
+            self.provisionalCount += 1
+        }
         self.transcriptSnapshot = transcript
         self.hasSeededTranscript = true
     }
@@ -148,6 +161,7 @@ struct ChatInputHistory: Equatable, Sendable {
 
     private mutating func enforceLimit() {
         if self.entries.count > Self.limit {
+            self.provisionalCount = max(0, self.provisionalCount - (self.entries.count - Self.limit))
             self.entries.removeLast(self.entries.count - Self.limit)
             if let cursor, !self.entries.indices.contains(cursor) {
                 self.resetNavigation()
@@ -294,6 +308,7 @@ extension OpenClawChatViewModel {
     }
 
     func seedInputHistory(from messages: [OpenClawChatMessage]) {
+        var provisional: [String] = []
         let transcriptInputs = messages.compactMap { message -> String? in
             guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" else {
                 return nil
@@ -302,10 +317,20 @@ extension OpenClawChatViewModel {
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !Self.isLegacyAttachmentOnlyText(text, in: message)
             else { return nil }
+            if self.isProvisionalHistoryRow(message.id) {
+                provisional.append(text)
+                return nil
+            }
             return text
         }
         let key = self.visibleComposerKey
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(transcriptInputs: transcriptInputs)
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
+            transcriptInputs: transcriptInputs, provisionalInputs: provisional)
+        if let history = self.inputHistoriesBySession[key], let cursor = history.cursor,
+           !history.entries.indices.contains(cursor)
+        {
+            _ = self.cancelInputRecall()
+        }
     }
 
     func noteComposerInputChanged() {

@@ -127,6 +127,75 @@ struct ChatViewModelOlderHistoryTests {
         #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
     }
 
+    @Test(arguments: [1, 200]) @MainActor
+    func `revalidating an earlier page keeps prompt order and a clean second open`(repetitions: Int) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let cache = databases.store(gatewayID: "gateway")
+        func question(_ text: String, seq: Int) -> AnyCodable {
+            AnyCodable([
+                "role": "user", "content": [["type": "text", "text": text]],
+                "timestamp": seq * 1000, "__openclaw": ["id": "m\(seq)", "seq": seq],
+            ])
+        }
+        let links = String(repeating: "https://example.org/apps/chat/old/page/01/part/2 ", count: repetitions)
+        let prefix = (1...49).map { historyRow(links, id: "m\($0)", seq: $0) }
+        let older = prefix + [question("old?", seq: 50), question("deleted?", seq: 51)]
+        let newest = [historyPage([question("latest?", seq: 52)], olderCursor: "page")]
+        await cache.storeHistoryPage(
+            OpenClawChatViewModel.decodeMessages(older),
+            sessionKey: "main",
+            agentID: nil,
+            cursor: "page",
+            depth: 0)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: newest,
+            older: ["page": historyPage(prefix + [question("corrected?", seq: 50)])],
+            gate: gate,
+            cache: cache)
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while reader.messages.count == 1, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(reader.messages.count == 52)
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        await reader.pendingCacheWriteTask?.value
+        await gate.open()
+        #expect(await load.value)
+        #expect(reader.messages.count == 51)
+        #expect(Array(Self.texts(reader).suffix(2)) == ["corrected?", "latest?"])
+        #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+        #expect(reader.input == "latest?")
+        #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+        #expect(reader.input == "corrected?")
+        #expect(!reader.recallPreviousInput(caretOnFirstLine: true))
+        reader.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let (_, returning) = self.fixture(newest: newest, older: [:], cache: reopened.store(gatewayID: "gateway"))
+        defer { returning.detachTransport() }
+        returning.paintFromCacheIfNeeded(session: returning.currentSessionSnapshot())
+        await returning.transcriptCacheReadTask?.value
+        #expect(Self.texts(returning) == ["latest?"])
+        try #require(await returning.refreshHistoryAfterRun().applied)
+        #expect(await returning.loadOlderHistory())
+        #expect(returning.olderHistoryLoadFailed)
+        #expect(returning.messages.count == 51)
+        #expect(Array(Self.texts(returning).suffix(2)) == ["corrected?", "latest?"])
+        #expect(returning.recallPreviousInput(caretOnFirstLine: true))
+        #expect(returning.input == "latest?")
+        #expect(returning.recallPreviousInput(caretOnFirstLine: true))
+        #expect(returning.input == "corrected?")
+        await returning.pendingCacheWriteTask?.value
+    }
+
     @Test @MainActor
     func `older page uses the returned cursor and prepends in order without duplicates`() async {
         let (log, model) = self.fixture(
