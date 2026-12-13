@@ -12,6 +12,7 @@ export type PaneSessionHandoff = {
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
   attachments: ChatAttachment[];
+  editorAttachmentsIncomplete?: boolean;
   composerFallbacks?: Record<string, ChatComposerMemoryFallback>;
   draft: string;
   mentions?: readonly HumanMention[];

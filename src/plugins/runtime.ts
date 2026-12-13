@@ -9,6 +9,7 @@ import {
   trackAsyncWork,
 } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   drainGlobalSingletonLifecycleState,
   resolveGlobalSingleton,
@@ -293,7 +294,9 @@ function syncPluginAgentEventBridge(): void {
   const isLive = () => state.activeRegistry === registry && state.activeVersion === version;
   const deliver = (event: AgentEventPayload) => {
     if (isLive()) {
-      dispatchPluginAgentEventSubscriptions({ registry, event, isLive });
+      runInDetachedAsyncContext(() =>
+        dispatchPluginAgentEventSubscriptions({ registry, event, isLive }),
+      );
     }
   };
   const unsubscribeEvents = onAgentEvent(deliver);

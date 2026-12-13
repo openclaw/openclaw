@@ -8,6 +8,7 @@ import type {
   WorkboardSessionsBoardView,
 } from "@openclaw/workboard-contract";
 import type { ControlUiHost, ControlUiSession } from "openclaw/plugin-sdk/control-ui";
+import { isWorkboardReadRefused } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { normalizeWorkboardChange } from "../../lib/workboard/change-payload.ts";
@@ -31,6 +32,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   let active = false;
   let generation = 0;
   let attempted = false;
+  let readRefused = false;
   let pending: Promise<boolean> | undefined;
   let snapshot: WorkboardSessionsBoardRead | undefined;
   // Board metadata survives people-filter changes; session emptiness needs its own accepted read.
@@ -52,6 +54,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   let restoredBoardId: string | undefined;
   const invalidate = () => {
     generation += 1;
+    readRefused = false;
     writing = undefined;
     pending = undefined;
     revision = undefined;
@@ -179,11 +182,13 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         if (!more) {
           revision = result.revision;
         }
+        readRefused = false;
         sessionsLoaded = true;
         error = undefined;
         return true;
       } catch (cause) {
         if (current(id, receipt)) {
+          readRefused = isWorkboardReadRefused(cause, "workboard.sessionsBoard.read");
           error = formatUiError(cause);
         }
         return false;
@@ -245,6 +250,9 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     },
     get snapshot() {
       return snapshot;
+    },
+    get readRefused() {
+      return readRefused;
     },
     get sessionsLoaded() {
       return sessionsLoaded;
