@@ -608,7 +608,7 @@ it.each([
     );
     if (warning) {
       expect(stderr).toContain(warning);
-      expect(stderr).toContain("openclaw automations edit job-1 --description ''");
+      expect(stderr).toContain("openclaw automations edit job-1 --description=`");
     } else {
       expect(stderr).not.toContain("--declaration-key matched");
     }
@@ -645,6 +645,38 @@ it("quotes shell-expanded and dash-prefixed values and keeps the profile hint in
     vi.unstubAllEnvs();
   }
 });
+
+it.each([
+  {
+    args: ["--port", "19100", "--token", "fixture-secret-token"],
+    command: "openclaw automations edit job-1 --name second --port 19100`",
+    repeat: " with the same --token you passed to this add.",
+  },
+  {
+    args: [
+      "--url",
+      "ws://gateway.invalid:19100/?token=fixture-secret-token",
+      "--password",
+      "fixture-secret-password",
+    ],
+    command: "openclaw automations edit job-1 --name second`",
+    repeat: " with the same --url, --password you passed to this add.",
+  },
+])(
+  "keeps the edit command on the Gateway that handled the keyed add without echoing credentials (%j)",
+  async ({ args, command, repeat }) => {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job: declaredJob },
+      "--name",
+      "second",
+      ...args,
+    );
+    expect(stderr).toContain(command + repeat);
+    expect(stderr).not.toContain("fixture-secret-token");
+    expect(stderr).not.toContain("fixture-secret-password");
+    expect(stderr).not.toContain("gateway.invalid");
+  },
+);
 
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {
   vi.useFakeTimers();

@@ -55,11 +55,19 @@ function formatEditArg(value: string): string {
   return /^[\w@%+:,./-]+$/.test(value) ? value : shellEscape(value);
 }
 
+function formatEditOption(flag: string, value: string): string {
+  if (value === "") {
+    return `${flag}=`;
+  }
+  return `${flag}${value.startsWith("-") ? "=" : " "}${formatEditArg(value)}`;
+}
+
 function warnUnappliedDeclarationOptions(
   res: unknown,
   requested: ReadonlyArray<
     readonly [keyof typeof DECLARATION_UNRECONCILED_FIELDS, string | undefined]
   >,
+  gateway: Pick<GatewayRpcOpts, "url" | "port" | "token" | "password">,
 ): void {
   if (!isRecord(res) || res.created !== false || !isRecord(res.job)) {
     return;
@@ -79,13 +87,19 @@ function warnUnappliedDeclarationOptions(
   const kept = unapplied.map(
     ({ flag, stored }) => `${flag} (kept ${JSON.stringify(stored ?? null)})`,
   );
-  const editArgs = unapplied.map(
-    ({ flag, value }) => `${flag}${value.startsWith("-") ? "=" : " "}${formatEditArg(value)}`,
-  );
+  const editArgs = unapplied.map(({ flag, value }) => formatEditOption(flag, value));
+  if (gateway.port !== undefined) {
+    editArgs.push(formatEditOption("--port", String(gateway.port)));
+  }
+  const repeatFlags = (["url", "token", "password"] as const)
+    .filter((key) => gateway[key] !== undefined)
+    .map((key) => `--${key}`);
+  const repeatHint =
+    repeatFlags.length > 0 ? ` with the same ${repeatFlags.join(", ")} you passed to this add` : "";
   defaultRuntime.error(
     theme.warn(
       `--declaration-key matched existing job ${jobId}; these options were not applied: ${kept.join(", ")}. ` +
-        `To apply them, run \`${formatCliCommand("openclaw automations edit")} ${formatEditArg(jobId)} ${editArgs.join(" ")}\`.`,
+        `To apply them, run \`${formatCliCommand("openclaw automations edit")} ${formatEditArg(jobId)} ${editArgs.join(" ")}\`${repeatHint}.`,
     ),
   );
 }
@@ -462,21 +476,25 @@ export function registerCronAddCommand(cron: Command) {
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
             if (declarationKey) {
-              warnUnappliedDeclarationOptions(res, [
-                ["--name", name],
+              warnUnappliedDeclarationOptions(
+                res,
                 [
-                  "--description",
-                  typeof opts.description === "string" ? (description ?? "") : undefined,
+                  ["--name", name],
+                  [
+                    "--description",
+                    typeof opts.description === "string" ? (description ?? "") : undefined,
+                  ],
+                  [
+                    "--session",
+                    sessionSource === "cli"
+                      ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
+                      : undefined,
+                  ],
+                  ["--session-key", sessionKey],
+                  ["--wake", cmd.getOptionValueSource("wake") === "cli" ? wakeMode : undefined],
                 ],
-                [
-                  "--session",
-                  sessionSource === "cli"
-                    ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
-                    : undefined,
-                ],
-                ["--session-key", sessionKey],
-                ["--wake", cmd.getOptionValueSource("wake") === "cli" ? wakeMode : undefined],
-              ]);
+                opts,
+              );
             }
             await warnIfCronSchedulerDisabled(opts);
           } catch (err) {
