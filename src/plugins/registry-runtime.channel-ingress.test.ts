@@ -77,8 +77,8 @@ const ingressBinding = {
 function route(overrides: Partial<ContextParams["route"]> = {}) {
   return { agentId: "main", routeSessionKey: sessionKey, ...overrides };
 }
-function group(overrides: Partial<ContextParams["conversation"]> = {}) {
-  return { kind: "group" as const, id: "room-1", parentId: "parent-1", ...overrides };
+function dm(overrides: Partial<ContextParams["conversation"]> = {}) {
+  return { kind: "direct" as const, id: "dm-1", ...overrides };
 }
 function expectProvenance(context: object, audit?: ChannelAdmissionAudit) {
   expect(inspect(context)).toMatchObject({ ingressState: audit ? "present" : "unknown" });
@@ -392,7 +392,7 @@ describe("bundled channel ingress runtime ownership", () => {
     }
   });
 
-  it("binds authenticated owner turns to the exact live trusted channel plugin", async () => {
+  it("binds ingress turns to the live channel plugin, trusted or not", async () => {
     const runtime = createPluginRuntime();
     const command = vi.fn(async () => ({ payloads: [] }));
     Object.defineProperty(runtime.agent, "runCommandFromIngress", {
@@ -415,61 +415,116 @@ describe("bundled channel ingress runtime ownership", () => {
     };
     const { record: owner, api: ownerApi } = addPlugin("discord", "bundled", "discord");
     const { api: foreignApi } = addPlugin("foreign", "bundled");
-    const { record: untrusted, api: untrustedApi } = addPlugin(
-      "impostor",
+    const { record: community, api: communityApi } = addPlugin(
+      "community-chat",
       "workspace",
       "community",
     );
     markPluginRegistryActive(registryBuilder.registry);
     const options = {
-      message: "owner turn",
+      message: "voice turn",
       messageChannel: "discord" as const,
-      senderIsOwner: true,
+      runContext: { senderId: "owner-1" },
       allowModelOverride: false,
     };
     const commandRuntime = { log: vi.fn(), error: vi.fn() } as never;
     const retained = ownerApi.runtime.agent.runCommandFromIngress;
 
     await expect(retained(options, commandRuntime)).resolves.toEqual({ payloads: [] });
-    expect(command).toHaveBeenCalledWith(options, commandRuntime);
+    expect(command).toHaveBeenLastCalledWith(
+      { ...options, senderIsOwner: false, toolBindings: undefined },
+      commandRuntime,
+    );
     await expect(
       foreignApi.runtime.agent.runCommandFromIngress(options, commandRuntime),
-    ).rejects.toThrow('Plugin "foreign" cannot admit authenticated owner authority');
-    const guestOptions = { ...options, messageChannel: "community", senderIsOwner: false };
-    const retainedGuest = untrustedApi.runtime.agent.runCommandFromIngress;
-    await expect(retainedGuest(guestOptions, commandRuntime)).resolves.toEqual({ payloads: [] });
-    expect(command).toHaveBeenLastCalledWith(guestOptions, commandRuntime);
-    let ownerClaimReads = 0;
+    ).rejects.toThrow('Plugin "foreign" cannot run turns for channel "discord"');
+
+    // A community plugin's owner claim no longer fails the turn; the host decides owner.
+    const claimed = { ...options, messageChannel: "community", senderIsOwner: true };
+    const retainedCommunity = communityApi.runtime.agent.runCommandFromIngress;
+    await expect(retainedCommunity(claimed, commandRuntime)).resolves.toEqual({ payloads: [] });
+    expect(command).toHaveBeenLastCalledWith(
+      { ...claimed, toolBindings: undefined },
+      commandRuntime,
+    );
     let channelReads = 0;
-    const changingGuestOptions = {
-      ...guestOptions,
-      get senderIsOwner() {
-        return ownerClaimReads++ > 0;
-      },
+    const changingOptions = {
+      ...options,
       get messageChannel() {
         return channelReads++ === 0 ? "community" : "discord";
       },
     };
-    await expect(retainedGuest(changingGuestOptions, commandRuntime)).resolves.toEqual({
+    await expect(retainedCommunity(changingOptions, commandRuntime)).resolves.toEqual({
       payloads: [],
     });
     expect(command).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageChannel: "community", senderIsOwner: false }),
+      expect.objectContaining({ messageChannel: "community" }),
       commandRuntime,
     );
-    expect({ ownerClaimReads, channelReads }).toEqual({ ownerClaimReads: 1, channelReads: 1 });
-    await expect(
-      retainedGuest({ ...guestOptions, senderIsOwner: true }, commandRuntime),
-    ).rejects.toThrow('Plugin "impostor" cannot admit authenticated owner authority');
+    expect(channelReads).toBe(1);
 
     registryBuilder.rollbackPluginGlobalSideEffects(owner.id, owner);
     await expect(retained(options, commandRuntime)).rejects.toThrow(
-      'Plugin "discord" cannot admit authenticated owner authority',
+      'Plugin "discord" cannot run turns for channel "discord"',
     );
-    registryBuilder.rollbackPluginGlobalSideEffects(untrusted.id, untrusted);
-    await expect(retainedGuest(guestOptions, commandRuntime)).rejects.toThrow(
-      'Plugin "impostor" cannot admit authenticated owner authority',
+    registryBuilder.rollbackPluginGlobalSideEffects(community.id, community);
+    await expect(retainedCommunity(claimed, commandRuntime)).rejects.toThrow(
+      'Plugin "community-chat" cannot run turns for channel "community"',
     );
+    expect(command).toHaveBeenCalledTimes(3);
+  });
+
+  it("admits channel-less voice-bridge turns with bindings only for the plugin's own tools", async () => {
+    const runtime = createPluginRuntime();
+    const command = vi.fn(async () => ({ payloads: [] }));
+    Object.defineProperty(runtime.agent, "runCommandFromIngress", {
+      configurable: true,
+      value: command,
+    });
+    const registryBuilder = createRegistry(runtime);
+    const addPlugin = (id: string, origin: "bundled" | "workspace") => {
+      const record = createPluginRecord({ id, origin, contracts: { tools: [`${id}_call`] } });
+      registryBuilder.registry.plugins.push(record);
+      return registryBuilder.createApi(record, { config: {} }).runtime.agent.runCommandFromIngress;
+    };
+    const bundled = addPlugin("phone", "bundled");
+    const community = addPlugin("bridge", "workspace");
+    markPluginRegistryActive(registryBuilder.registry);
+    const commandRuntime = { log: vi.fn(), error: vi.fn() } as never;
+    const guest = {
+      message: "caller turn",
+      allowModelOverride: false,
+      toolBindings: { phone_call: { kind: "active-call", callId: "call-1" } },
+    };
+
+    await expect(bundled(guest, commandRuntime)).resolves.toEqual({ payloads: [] });
+    expect(command).toHaveBeenLastCalledWith(
+      { ...guest, senderIsOwner: false, messageChannel: undefined },
+      commandRuntime,
+    );
+    // A bundled bridge that authenticated its owner (FaceTime owner handles) may elevate.
+    await expect(bundled({ ...guest, senderIsOwner: true }, commandRuntime)).resolves.toEqual({
+      payloads: [],
+    });
+    expect(command).toHaveBeenLastCalledWith(
+      { ...guest, senderIsOwner: true, messageChannel: undefined },
+      commandRuntime,
+    );
+    const communityGuest = { message: "caller turn", allowModelOverride: false };
+    await expect(community(communityGuest, commandRuntime)).resolves.toEqual({ payloads: [] });
+
+    await expect(
+      community({ ...communityGuest, senderIsOwner: true }, commandRuntime),
+    ).rejects.toThrow('Plugin "bridge" cannot admit authenticated owner authority');
+    await expect(bundled({ ...guest, messageChannel: "discord" }, commandRuntime)).rejects.toThrow(
+      'Plugin "phone" cannot run turns for channel "discord"',
+    );
+    await expect(
+      bundled({ ...guest, toolBindings: { browser: { kind: "tab" } } }, commandRuntime),
+    ).rejects.toThrow('Plugin "phone" cannot bind tool "browser" it does not declare.');
+    await expect(
+      community({ ...communityGuest, toolBindings: guest.toolBindings }, commandRuntime),
+    ).rejects.toThrow('Plugin "bridge" cannot bind tool "phone_call" it does not declare.');
     expect(command).toHaveBeenCalledTimes(3);
   });
 
@@ -514,7 +569,7 @@ describe("bundled channel ingress runtime ownership", () => {
     expectIngress(registeredRuntime!.turn, ingress, "present", { channelId: "deferred-channel" });
   });
 
-  it.each(["accepted", "mismatched", "builder failure"] as const)(
+  it.each(["accepted", "builder failure"] as const)(
     "consumes the handoff after its first %s attempt",
     async (outcome) => {
       const bundled = bundledRuntime();
@@ -530,11 +585,7 @@ describe("bundled channel ingress runtime ownership", () => {
           }),
         ).toThrow("context failed");
       } else {
-        if (outcome === "mismatched") {
-          input.conversation = { kind: "group", id: "other-room" };
-        }
-        const state = outcome === "accepted" ? "present" : "unknown";
-        expectIngressState(bundled.buildContext(input), state);
+        expectIngressState(bundled.buildContext(input), "present");
       }
       expectIngress(bundled, ingress, "unknown");
     },
@@ -543,46 +594,77 @@ describe("bundled channel ingress runtime ownership", () => {
   it.each<
     [
       string,
-      Partial<ContextParams>?,
+      Partial<ContextParams>,
+      Record<string, unknown>,
       Parameters<typeof resolveIngressForRuntime>[2]?,
-      ("event" | "accessor")?,
     ]
   >([
-    ["agent", { route: route({ agentId: "other-agent" }) }],
-    ["session", { route: route({ routeSessionKey: "agent:main:channel-owner:dm:other" }) }],
-    ["message", { messageId: "message-2" }],
-    ["event kind", { inboundEventKind: "room_event" }],
-    ["conversation kind and id", { conversation: { kind: "group", id: "room-2" } }],
+    ["agent", { route: route({ agentId: "other-agent" }) }, { AgentId: "main" }],
+    [
+      "session",
+      { route: route({ routeSessionKey: "agent:main:channel-owner:dm:other" }) },
+      { SessionKey: sessionKey },
+    ],
+    ["message", { messageId: "message-2" }, { MessageSid: "message-1" }],
+    ["event kind", { inboundEventKind: "room_event" }, { InboundEventKind: "user_request" }],
+    [
+      "conversation kind and id",
+      { conversation: { kind: "group", id: "room-2" } },
+      { ChatType: "direct", ChatId: "dm-1" },
+    ],
     [
       "thread",
-      { conversation: group({ threadId: "thread-2" }) },
-      { conversation: group({ threadId: "thread-1" }) },
+      { conversation: dm({ threadId: "thread-2" }) },
+      { MessageThreadId: "thread-1" },
+      { conversation: dm({ threadId: "thread-1" }) },
     ],
-    ["parent", { conversation: group({ parentId: "parent-2" }) }, { conversation: group() }],
-    ["native channel", { conversation: { kind: "direct", id: "dm-1", nativeChannelId: "other" } }],
-    ["routing account owner", { route: route({ accountId: "other-account" }) }],
-    ["participant", { senderId: "person-b" }],
+    [
+      "parent",
+      { conversation: dm({ parentId: "parent-2" }) },
+      { ThreadParentId: "parent-1" },
+      { conversation: dm({ parentId: "parent-1" }) },
+    ],
+    [
+      "native channel",
+      { conversation: { kind: "direct", id: "dm-1", nativeChannelId: "other" } },
+      { NativeChannelId: undefined },
+    ],
+    ["routing account", { route: route({ accountId: "other-account" }) }, { AccountId: "default" }],
+    ["participant", { senderId: "person-b" }, { SenderId: "person-a" }],
     [
       "omitted native conversation",
-      undefined,
+      {},
+      { NativeChannelId: "native-dm-1" },
       { contextBinding: { ...ingressBinding, nativeChannelId: "native-dm-1" } },
     ],
-    ["mutated event", undefined, undefined, "event"],
-    ["accessor-bearing event", undefined, undefined, "accessor"],
-  ])("rejects first-use %s substitution", async (_name, context, overrides, mutation) => {
-    const bundled = bundledRuntime();
-    const ingress = await bundled.resolveIngress("person-a", overrides);
-    const getter = vi.fn(() => {
-      throw new Error("must not run");
-    });
-    if (mutation === "event") {
-      ingress.state.event.kind = "reaction";
-    } else if (mutation === "accessor") {
-      Object.defineProperty(ingress.state, "event", { configurable: true, get: getter });
-    }
-    expectIngress(bundled, ingress, "unknown", context);
-    expect(getter).not.toHaveBeenCalled();
-  });
+  ])(
+    "builds the context in the admitted scope when the plugin's %s differs",
+    async (_name, context, expected, overrides) => {
+      const bundled = bundledRuntime();
+      const ingress = await bundled.resolveIngress("person-a", overrides);
+      const built = bundled.buildContext(contextParams({ ingress, ...context }));
+      expectIngressState(built, "present");
+      expect(built).toMatchObject(expected);
+    },
+  );
+
+  it.each(["event", "accessor"] as const)(
+    "rejects a first-use %s substitution on the ingress result",
+    async (mutation) => {
+      const bundled = bundledRuntime();
+      const ingress = await bundled.resolveIngress("person-a");
+      const getter = vi.fn(() => {
+        throw new Error("must not run");
+      });
+      if (mutation === "event") {
+        ingress.state.event.kind = "reaction";
+      } else {
+        Object.defineProperty(ingress.state, "event", { configurable: true, get: getter });
+      }
+      expectIngress(bundled, ingress, "unknown");
+      expect(getter).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["bundled", "shared-owner", "shared-owner"],
@@ -696,7 +778,9 @@ describe("bundled channel ingress runtime ownership", () => {
 
     expectIngress(bundled, { ...first }, "unknown");
     expectIngress(bundled, [first, same], "present", { messageId: "message-2" });
-    expectIngress(bundled, [first, mixed], "unknown");
+    expectIngress(bundled, [await bundled.resolveIngress("person-a"), mixed], "unknown", {
+      senderId: "person-b",
+    });
   });
 });
 

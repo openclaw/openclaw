@@ -1,5 +1,6 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiMockBootstrapConfig } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatMessage,
   createChatFlowE2eSuite,
@@ -11,6 +12,73 @@ import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-su
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
+  it("keeps a saved reaction without an empty assistant row", async () => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width: 1000, height: 680 },
+        colorScheme: "dark",
+      },
+      async ({ page }) => {
+        const sessionKey = "agent:main:main";
+        const sessionId = "reaction-only-session";
+        const messageId = "release-checklist";
+        const runId = "reaction-only";
+        const toolCallId = "react-to-checklist";
+        const args = { action: "react", emoji: "👍", final: true };
+        const prompt =
+          "The release checklist is ready. Just give me a thumbs-up when you've seen it.";
+        await page.route("**/control-ui-config.json", (route) =>
+          route.fulfill({
+            json: { ...createControlUiMockBootstrapConfig(), chatBubblesEnabled: true },
+          }),
+        );
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [{ key: sessionKey, sessionId, kind: "group" }],
+          historyMessages: [
+            chatMessage("user", prompt, {
+              timestamp: 1_782_000_000_000,
+              __openclaw: { id: messageId, seq: 1, runId, senderName: "Avery" },
+            }),
+            {
+              role: "assistant",
+              timestamp: 1_782_000_000_010,
+              runId,
+              content: [{ type: "toolCall", id: toolCallId, name: "message", arguments: args }],
+              activity: [
+                {
+                  kind: "tool",
+                  itemId: "tool:react-to-checklist",
+                  toolCallId,
+                  name: "message",
+                  title: "React to message",
+                  phase: "end",
+                  status: "completed",
+                  hideFromChannelProgress: true,
+                },
+              ],
+            },
+          ],
+          sessionReactions: {
+            [sessionKey]: {
+              [messageId]: [
+                { emoji: "👍", count: 1, identities: [{ id: "agent:main", label: "Assistant" }] },
+              ],
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const reaction = page
+          .locator(".chat-group.user", { hasText: prompt })
+          .locator(`.chat-message-reactions[data-message-id="${messageId}"]`)
+          .getByRole("button", { name: "👍 Assistant", exact: true });
+        await reaction.waitFor();
+        expect(await page.locator(".chat-group.assistant").count()).toBe(0);
+      },
+    );
+  });
+
   it.each([560, 1024])("keeps earlier own actions reachable by touch at %ipx", async (width) => {
     await suite.withPage(
       {
@@ -208,8 +276,22 @@ suite.define(() => {
         expect(
           (await gateway.waitForRequest("session.reactions.set", { after })).params,
         ).toMatchObject({ messageId, ...fields });
+      const setReaction = "session.reactions.set";
+      await gateway.deferNext(setReaction);
       await pick(footerPicker, "🎉");
-      await expectSet(0, { sessionKey, emoji: "🎉" });
+      await expectSet(0, { sessionKey, emoji: "🎉", remove: false });
+      await expect.poll(summary).toBe("🎉 You");
+      await tab.click();
+      expect(
+        await tabPicker.getByRole("button", { name: "🎉 1" }).getAttribute("aria-pressed"),
+      ).toBe("true");
+      await page.keyboard.press("Escape");
+      await gateway.rejectDeferred(setReaction, { message: "Reaction was not saved." });
+      await reactions.waitFor({ state: "detached" });
+      await page.getByText("Reaction was not saved.", { exact: false }).first().waitFor();
+      await message.locator(".chat-bubble").filter({ hasText: prompt }).hover();
+      await pick(footerPicker, "🎉");
+      await expectSet(1, { emoji: "🎉" });
       await expect.poll(summary).toBe("🎉 You");
       // A lone reaction shows no number, and the tab hangs off the message's own bubble.
       expect(await tab.textContent()).toBe("🎉");
@@ -221,18 +303,21 @@ suite.define(() => {
       await pick(tabPicker, "More…");
       // A complete emoji applies on input, so the OS picker needs no extra keystroke.
       await tabPicker.getByRole("searchbox", { name: "Search emoji…", exact: true }).fill("🦞");
-      await expectSet(1, { emoji: "🦞" });
+      await expectSet(2, { emoji: "🦞" });
       await expect.poll(summary).toBe("🎉 You; 🦞 You");
-      expect(await tab.textContent()).toBe("🎉🦞2");
+      expect(await tab.textContent()).toBe("🎉🦞");
       // The opened tab lists the existing reactions; pressing one's own removes it.
       await expect
         .poll(() => tabPicker.locator(".chat-reaction-picker").getAttribute("data-phase"))
         .toBe("hidden");
+      await gateway.deferNext(setReaction);
       await tab.click();
       await tabPicker
         .locator('.chat-reaction-chip[aria-pressed="true"][aria-label="🦞 1"]')
         .click();
-      await expectSet(2, { emoji: "🦞", remove: true });
+      await expectSet(3, { emoji: "🦞", remove: true });
+      await expect.poll(summary).toBe("🎉 You");
+      await gateway.resolveDeferred(setReaction);
       await expect.poll(summary).toBe("🎉 You");
 
       const listRequests = (await gateway.getRequests("session.reactions.list")).length;
@@ -245,18 +330,27 @@ suite.define(() => {
         action: "added",
         actor: { type: "human", id: "profile-riley", label: "Riley" },
         reactions: [
-          { emoji: "👍", count: 1, identities: [{ id: "profile-sam", label: "Sam" }] },
+          { emoji: "👍", count: 1, identities: [{ id: "agent:main", label: "Assistant" }] },
           { emoji: "🎉", count: 1, identities: [{ id: "profile-avery", label: "Avery" }] },
-          { emoji: "👀", count: 1, identities: [{ id: "profile-riley", label: "Riley" }] },
+          {
+            emoji: "👀",
+            count: 2,
+            identities: [
+              { id: "profile-avery", label: "Avery" },
+              { id: "profile-riley", label: "Riley" },
+            ],
+          },
         ],
       });
-      await expect.poll(summary).toBe("👍 Sam; 🎉 You; 👀 Riley");
+      await expect.poll(summary).toBe("👀 You, Riley; 👍 Assistant; 🎉 You");
+      // Avery counts once across both emoji, and the assistant doesn't count as a person.
+      expect(await tab.textContent()).toBe("👀👍🎉2");
       // Hovering the tab names who reacted.
       const who = reactions.locator(".chat-reaction-who");
       expect(await who.isVisible()).toBe(false);
       await tab.hover();
       await expect.poll(() => who.isVisible()).toBe(true);
-      expect(await who.textContent()).toBe("👍Sam🎉You👀Riley");
+      expect(await who.textContent()).toBe("👀You, Riley👍Assistant🎉You");
       expect(await gateway.getRequests("session.reactions.list")).toHaveLength(listRequests);
 
       await page.getByRole("textbox", { name: "Chat composer" }).focus();

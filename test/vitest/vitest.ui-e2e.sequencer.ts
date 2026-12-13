@@ -1,7 +1,7 @@
 // Duration-weighted sharding keeps serial Control UI E2E runners from
 // clustering the slowest browser suites behind Vitest's equal-file-count hash.
 import { statSync } from "node:fs";
-import { basename, relative } from "node:path";
+import { basename, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { readUiE2eFileTimings } from "../../scripts/lib/ci-test-timings.mts";
@@ -105,6 +105,9 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 // These source fixtures borrow one invocation's compiled subprocess generation.
 // New borrowers may add preparation elsewhere until this measured group is refreshed.
 const UI_E2E_SHARED_WORKER_FILES = new Set([
+  "extensions/team-reports/browser/avatar.e2e.test.ts",
+  "extensions/team-reports/browser/navigation.e2e.test.ts",
+  "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
   "ui/src/e2e/guest-person-identities.e2e.test.ts",
   "ui/src/e2e/model-providers-profile-outcomes.e2e.test.ts",
   "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
@@ -112,6 +115,7 @@ const UI_E2E_SHARED_WORKER_FILES = new Set([
   "ui/src/e2e/question-guest.e2e.test.ts",
   "ui/src/e2e/route-asset-requests.e2e.test.ts",
   "ui/src/e2e/screen-requester-routing.e2e.test.ts",
+  "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
   "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
 ]);
 
@@ -154,14 +158,38 @@ export class UiE2eSequencer extends BaseSequencer {
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     // Vitest invokes shard() only when config.shard is present.
+    const shard = this.ctx.config.shard!;
+    const webkitFiles = new Set(
+      (process.env.OPENCLAW_UI_E2E_WEBKIT_FILES ?? "")
+        .split("\n")
+        .filter(Boolean)
+        .map((file) => resolve(file)),
+    );
+    const weights = new Map<TestSpecification, number>();
+    let totalWeight = 0;
+    let webkitWeight = 0;
+    for (const file of files) {
+      const weight = estimateFileSeconds(file.moduleId) / effectiveProjectWorkers(file);
+      weights.set(file, weight);
+      totalWeight += weight;
+      if (webkitFiles.has(file.moduleId)) {
+        webkitWeight += weight;
+      }
+    }
+    // A WebKit-heavy PR selection still needs its parallel shards.
+    const groupWebkit = webkitWeight <= totalWeight / shard.count;
     return selectWeightedShard(
       files,
-      this.ctx.config.shard!,
-      (file) => estimateFileSeconds(file.moduleId) / effectiveProjectWorkers(file),
-      (file) =>
-        UI_E2E_SHARED_WORKER_FILES.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"))
-          ? "compiled-workers"
-          : undefined,
+      shard,
+      (file) => weights.get(file)!,
+      (file) => {
+        if (
+          UI_E2E_SHARED_WORKER_FILES.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"))
+        ) {
+          return "compiled-workers";
+        }
+        return groupWebkit && webkitFiles.has(file.moduleId) ? "webkit" : undefined;
+      },
     );
   }
 }

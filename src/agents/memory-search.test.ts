@@ -52,11 +52,13 @@ function registerBaseMemoryEmbeddingProviders(options?: { includeGemini?: boolea
       id: "gemini",
       defaultModel: "gemini-embedding-001",
       transport: "remote",
-      supportsMultimodalEmbeddings: ({ model }) =>
+      mediaModalities: ({ model }) =>
         model
           .trim()
           .replace(/^models\//, "")
-          .replace(/^(gemini|google)\//, "") === "gemini-embedding-2-preview",
+          .replace(/^(gemini|google)\//, "") === "gemini-embedding-2-preview"
+          ? ["image", "audio"]
+          : [],
       create: async () => ({ provider: null }),
     };
     registerEmbeddingProvider(adapter);
@@ -284,6 +286,90 @@ describe("memory search config", () => {
     expect(resolveMemorySearchSyncConfig(cfg, "main")).toStrictEqual(expected.sync);
   });
 
+  it.each<[string, Search, Search, string, number | undefined]>([
+    [
+      "a different provider uses its own model and dimensions",
+      { provider: "openai", model: "text-embedding-3-small", outputDimensionality: 1536 },
+      { provider: "ollama" },
+      "nomic-embed-text",
+      undefined,
+    ],
+    [
+      "explicit model and dimensions override a different provider",
+      { provider: "openai", model: "text-embedding-3-small", outputDimensionality: 1536 },
+      { provider: "ollama", model: "mxbai-embed-large", outputDimensionality: 512 },
+      "mxbai-embed-large",
+      512,
+    ],
+    [
+      "an empty override inherits the configured model and dimensions",
+      { provider: "openai", model: "text-embedding-3-large", outputDimensionality: 1024 },
+      {},
+      "text-embedding-3-large",
+      1024,
+    ],
+    [
+      "the same explicit provider inherits the configured model and dimensions",
+      { provider: "openai", model: "text-embedding-3-large", outputDimensionality: 1024 },
+      { provider: "openai" },
+      "text-embedding-3-large",
+      1024,
+    ],
+  ])("resolves provider-specific defaults: %s", (_name, defaults, overrides, model, dimensions) => {
+    expect(resolve(defaults, overrides)).toMatchObject({ model, outputDimensionality: dimensions });
+  });
+
+  it("does not inherit another provider's input labels or model prefixes", () => {
+    expect(
+      resolve(
+        {
+          provider: "openai-compatible",
+          inputType: "retrieval",
+          queryInputType: "query",
+          documentInputType: "passage",
+          queryInstruction: "search_query: ",
+          inputFormat: { query: "query: ", document: "passage: " },
+        },
+        { provider: "ollama" },
+      ),
+    ).toMatchObject({
+      inputType: undefined,
+      queryInputType: undefined,
+      documentInputType: undefined,
+      queryInstruction: undefined,
+      inputFormat: undefined,
+    });
+  });
+
+  it("keeps explicit input labels and model prefixes when switching providers", () => {
+    expect(
+      resolve(
+        {
+          provider: "ollama",
+          inputType: "old-task",
+          queryInputType: "old-query",
+          documentInputType: "old-document",
+          queryInstruction: "old: ",
+          inputFormat: { query: "old: ", document: "old: " },
+        },
+        {
+          provider: "openai-compatible",
+          inputType: "retrieval",
+          queryInputType: "query",
+          documentInputType: "passage",
+          queryInstruction: "search_query: ",
+          inputFormat: { query: "query: ", document: "passage: " },
+        },
+      ),
+    ).toMatchObject({
+      inputType: "retrieval",
+      queryInputType: "query",
+      documentInputType: "passage",
+      queryInstruction: "search_query: ",
+      inputFormat: { query: "query: ", document: "passage: " },
+    });
+  });
+
   it("merges defaults and overrides", () => {
     const resolved = resolve(
       {
@@ -311,6 +397,7 @@ describe("memory search config", () => {
           " docs ",
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
         ],
+        excludePaths: [" ./memory/dreaming/ ", "  ", "/archive/**"],
       },
       {
         extraPaths: [
@@ -318,6 +405,7 @@ describe("memory search config", () => {
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
           { path: "../team-notes", pattern: "decisions/**/*.md" },
         ],
+        excludePaths: ["memory/dreaming/**", "notes\\old\\"],
       },
     );
     expect(resolved?.extraPaths).toEqual([
@@ -326,6 +414,7 @@ describe("memory search config", () => {
       { path: "../team-notes", pattern: "runbooks/**/*.md" },
       { path: "../team-notes", pattern: "decisions/**/*.md" },
     ]);
+    expect(resolved?.excludePaths).toEqual(["memory/dreaming/**", "archive/**", "notes/old/**"]);
   });
 
   it("normalizes multimodal settings", () => {
@@ -345,19 +434,65 @@ describe("memory search config", () => {
     });
   });
 
-  it.each<[string, Search, RegExp]>([
+  it.each(["gemini-embedding-2-preview", "gemini-embedding-001"])(
+    "rejects a fallback with configured media even if %s skips them",
+    (model) => {
+      expect(() =>
+        resolve(
+          multimodalSearch({
+            model,
+            fallback: "openai",
+            multimodal: { enabled: true, allowPartial: true, modalities: ["image"] },
+          }),
+        ),
+      ).toThrow(/memory\.search\.multimodal does not support memory\.search\.fallback/);
+    },
+  );
+
+  it.each<[string, Search, string[], string[]]>([
     [
-      "unsupported provider",
+      "a text-only model",
       { provider: "openai", model: "text-embedding-3-small" },
-      /memory\.search\.multimodal requires a provider adapter that supports multimodal embeddings/,
+      [],
+      ["image", "audio"],
     ],
+    ["an image-only model", { provider: "vision", model: "vision-embed" }, ["image"], ["audio"]],
     [
-      "fallback",
-      { fallback: "openai" },
-      /memory\.search\.multimodal does not support memory\.search\.fallback/,
+      "a plugin with the deprecated boolean",
+      { provider: "legacy", model: "eg2" },
+      ["image", "audio"],
+      [],
     ],
-  ])("rejects multimodal memory with %s", (_name, overrides, error) => {
-    expect(() => resolve(multimodalSearch(overrides))).toThrow(error);
+  ])("indexes only the media %s embeds", (_name, overrides, modalities, skippedModalities) => {
+    registerEmbeddingProvider({
+      id: "vision",
+      transport: "remote",
+      mediaModalities: () => ["image"],
+      create: async () => ({ provider: null }),
+    });
+    const legacy: MemoryEmbeddingProviderAdapter = {
+      id: "legacy",
+      transport: "remote",
+      supportsMultimodalEmbeddings: () => true,
+      create: async () => ({ provider: null }),
+    };
+    registerEmbeddingProvider(legacy);
+    const resolved = resolve(
+      multimodalSearch({
+        ...overrides,
+        multimodal: {
+          enabled: true,
+          allowPartial: skippedModalities.length > 0,
+          modalities: ["all"],
+        },
+      }),
+    );
+    expect(resolved?.multimodal).toEqual({
+      enabled: true,
+      modalities,
+      maxFileBytes: 10 * 1024 * 1024,
+      ...(skippedModalities.length ? { skippedModalities } : {}),
+    });
   });
 
   it("accepts Gemini multimodal memory even when the runtime registry has not registered Gemini yet", () => {

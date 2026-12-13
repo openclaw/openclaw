@@ -30,7 +30,9 @@ type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string 
 /** Identifies which background producer wrote a result row. */
 export type BackgroundSessionResultProvenance =
   | { kind: "cron"; jobId: string; runId: string }
-  | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND };
+  | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
+  /** A confirmed send made by another conversation's turn, such as a message-tool send. */
+  | { kind: "session"; sessionKey: string };
 
 /** Appends a background result without waiting for the target conversation's active turn. */
 export async function commitBackgroundResultToSession(params: {
@@ -182,7 +184,11 @@ export async function commitBackgroundResultToSession(params: {
               },
             ],
             touchSessionEntry: true,
-            sessionLifecyclePatch: { lastInteractionAt: message.timestamp },
+            // A committed background result is visible chat content.
+            sessionLifecyclePatch: {
+              lastInteractionAt: message.timestamp,
+              lastActivityAt: message.timestamp,
+            },
             updateMode: "inline",
             // A retry can finish media ownership after a committed append failed to publish.
             publishWhen: params.prepareDisplayContent ? "always" : undefined,

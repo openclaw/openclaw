@@ -1,5 +1,6 @@
 // Channel id tests cover identifier normalization and validation helpers.
 import { describe, expect, it, vi } from "vitest";
+import * as bundledChannelCatalog from "./bundled-channel-catalog-read.js";
 import { findChatChannelLabel, normalizeChatChannelId } from "./ids.js";
 
 vi.hoisted(() => {
@@ -29,8 +30,16 @@ describe("channel ids", () => {
     expect(findChatChannelLabel(channel)).toBe(label);
   });
 
-  it("does not fall back to runtime metadata for unknown channels", () => {
-    expect(findChatChannelLabel("external-chat")).toBeUndefined();
-    expect(findChatChannelLabel(" ")).toBeUndefined();
+  it("normalizes runtime channel IDs without using runtime labels", () => {
+    const catalog = vi
+      .spyOn(bundledChannelCatalog, "findBundledChannelCatalogMetadata")
+      .mockReturnValue({ id: "external-chat", label: "External Chat" });
+    try {
+      expect(normalizeChatChannelId("external-chat")).toBe("external-chat");
+      expect(findChatChannelLabel("external-chat")).toBeUndefined();
+      expect(findChatChannelLabel(" ")).toBeUndefined();
+    } finally {
+      catalog.mockRestore();
+    }
   });
 });

@@ -377,6 +377,7 @@ function copyMetadata(params: CopyMetadataParams): void {
         rootDir: pluginDir,
         controlUi: manifest.controlUi,
         channels: manifest.channels,
+        pluginId,
         rejectHardlinks: false,
       });
       if (!controlUi.ok) {
@@ -404,16 +405,20 @@ function copyMetadata(params: CopyMetadataParams): void {
       copyPluginIcons(pluginDir, distPluginDir);
       const pluginRoot = fs.realpathSync(pluginDir);
       const presentationAssets = new Set(collectPluginThemeAssetPaths(bundledManifest));
-      if (controlUi.value?.panelIcon) {
-        presentationAssets.add(controlUi.value.panelIcon);
+      const controlUiIcons = new Set(
+        [controlUi.value?.panelIcon, controlUi.value?.navigationIcon].filter(
+          (icon): icon is string => Boolean(icon),
+        ),
+      );
+      for (const icon of controlUiIcons) {
+        presentationAssets.add(icon);
       }
       for (const relativePath of presentationAssets) {
-        const maxBytes =
-          relativePath === controlUi.value?.panelIcon
-            ? SESSION_ICON_SVG_MAX_BYTES
-            : relativePath.toLowerCase().endsWith(".svg")
-              ? PLUGIN_ACTIVITY_ICON_MAX_BYTES
-              : MAX_THEME_DEFINITION_BYTES * 4;
+        const maxBytes = controlUiIcons.has(relativePath)
+          ? SESSION_ICON_SVG_MAX_BYTES
+          : relativePath.toLowerCase().endsWith(".svg")
+            ? PLUGIN_ACTIVITY_ICON_MAX_BYTES
+            : MAX_THEME_DEFINITION_BYTES * 4;
         const file = openRootFileSync({
           absolutePath: path.resolve(pluginRoot, relativePath),
           rootPath: pluginRoot,

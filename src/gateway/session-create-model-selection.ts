@@ -9,6 +9,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { captureDelegatedToolPolicyAssertion } from "../agents/delegated-tool-policy.js";
 import { resolveModelProviderAuthConfig } from "../agents/model-auth-provider-route.js";
 import { findModelCatalogEntry } from "../agents/model-catalog-lookup.js";
@@ -16,9 +17,14 @@ import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js"
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { resolveDefaultModelForAgent, type ModelRef } from "../agents/model-selection.js";
+import {
+  isCliProvider,
+  resolveDefaultModelForAgent,
+  type ModelRef,
+} from "../agents/model-selection.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import type { SessionForkAdmission } from "../auto-reply/reply/session-fork.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -27,7 +33,6 @@ import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
 import type { ModelAccountConnectAction } from "./model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "./model-account-connect-errors.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   prepareSessionPatchRuntimeSelection,
   prepareSessionPatchModelSelection,
@@ -56,6 +61,8 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     | "model"
     | "agentRuntime"
     | "requestingOperatorScopes"
+    | "callerCanConsentToNativeRuntime"
+    | "preparedPermissionSelection"
     | "requestingOperatorProfileId"
     | "operatorRoleActor"
     | "waitForModelCatalog"
@@ -82,7 +89,8 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     agentId: params.agentId,
     operatorAuthority: params.operatorAuthority,
     validateInheritedRuntime: true,
-    callerCanConsent: request.requestingOperatorScopes?.includes(ADMIN_SCOPE) === true,
+    callerCanConsent:
+      request.callerCanConsentToNativeRuntime === true && !request.preparedPermissionSelection,
     patch: { key: sessionKey, agentRuntime: request.agentRuntime, model: request.model },
     entry,
     catalog: params.catalog?.entries,
@@ -231,6 +239,7 @@ export function prepareSessionCreateModelSelection(params: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
         agentRuntimeOverride: inherited.agentRuntimeOverride,
+        agentRuntimeOverrideSource: inherited.agentRuntimeOverrideSource,
         authProfileOverride: inherited.authProfileOverride,
       },
     };
@@ -243,8 +252,8 @@ export function prepareSessionCreateModelSelection(params: {
     agentId,
     catalog: [],
     raw: model,
-    defaultProvider: defaults.provider,
-    defaultModel: defaults.model,
+    defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
+    defaultModel: defaults?.model,
     preparedModelSelection,
   });
   if (!resolved.ok) {
@@ -269,7 +278,9 @@ export function prepareSessionCreateModelSelection(params: {
     selection: {
       providerOverride: resolved.provider,
       modelOverride: resolved.model,
-      ...(agentRuntimeOverride ? { agentRuntimeOverride } : {}),
+      ...(agentRuntimeOverride
+        ? { agentRuntimeOverride, agentRuntimeOverrideSource: "user" as const }
+        : {}),
       ...(resolved.profile ? { authProfileOverride: resolved.profile } : {}),
     },
   };
@@ -309,7 +320,6 @@ export function resolveSessionCreationCommitGuard(
     assertDelegationCurrent?.();
     if (hasSelection) {
       prepared.assertPreparedTargetCurrent();
-      prepared.readOperatorAuthority()?.assertCurrent();
       const error = prepared.validateSelection();
       if (error) {
         throw new Error(error.message);
@@ -346,11 +356,16 @@ export async function prepareSessionCreateDefaultAccount(params: {
     await import("../agents/auth-profiles/session-override.js");
   params.assertCurrent?.();
   params.defaults.assertCurrent();
+  const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  if (!sessionModel) {
+    // No configured model: no account to bind; the session is created unpinned.
+    return { ok: true, validate: () => undefined };
+  }
   const selected = prepareSessionPatchModelSelection({
     cfg: params.cfg,
     agentId: params.agentId,
     selection: {
-      ...resolveSessionModelRef(params.cfg, params.entry, params.agentId),
+      ...sessionModel,
       isDefault: params.resetToDefault,
     },
     resetToDefault: params.resetToDefault,
@@ -406,14 +421,35 @@ export function resolveSessionCreateCatalogSelectionError(
     : undefined;
 }
 
-export async function resolveSessionForkMaxTokens(params: {
+export async function resolveSessionForkAdmission(params: {
+  explicitChatFork: boolean;
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   entry: SessionEntry;
   loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
-}): Promise<number | undefined> {
+}): Promise<SessionForkAdmission> {
   const childModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  if (!childModel) {
+    return { enforceTokenLimit: true };
+  }
+  const runtimeId = resolveEffectiveAgentRuntime({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    provider: childModel.provider,
+    modelId: childModel.model,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.entry,
+  });
+  // The built-in API runner budgets the child's working context at request time.
+  // Native sessions may resume their own history; keep their existing admission policy.
+  if (
+    params.explicitChatFork &&
+    runtimeId === "openclaw" &&
+    !isCliProvider(childModel.provider, params.cfg)
+  ) {
+    return { enforceTokenLimit: false };
+  }
   const childCatalog = params.loadGatewayModelCatalogSnapshot
     ? await params.loadGatewayModelCatalogSnapshot()
     : undefined;
@@ -426,14 +462,7 @@ export async function resolveSessionForkMaxTokens(params: {
       ? selectModelCatalogRuntimeEntry({
           entry: childLogicalEntry,
           routeVariants: childCatalog.routeVariants,
-          runtimeId: resolveEffectiveAgentRuntime({
-            cfg: params.cfg,
-            agentId: params.agentId,
-            provider: childModel.provider,
-            modelId: childModel.model,
-            sessionKey: params.sessionKey,
-            sessionEntry: params.entry,
-          }),
+          runtimeId,
           allowApiFallback: false,
         }).entry
       : undefined;
@@ -449,10 +478,13 @@ export async function resolveSessionForkMaxTokens(params: {
     modelContextWindow: childContextWindow.contextTokens,
     allowCacheLookup: false,
   });
-  return childContextWindow.contextTokens
-    ? Math.min(
-        resolvedForkMaxTokens ?? childContextWindow.contextTokens,
-        childContextWindow.contextTokens,
-      )
-    : resolvedForkMaxTokens;
+  return {
+    enforceTokenLimit: true,
+    maxTokens: childContextWindow.contextTokens
+      ? Math.min(
+          resolvedForkMaxTokens ?? childContextWindow.contextTokens,
+          childContextWindow.contextTokens,
+        )
+      : resolvedForkMaxTokens,
+  };
 }

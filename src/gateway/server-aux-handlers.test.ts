@@ -197,7 +197,7 @@ function createSecretsReloadHarness(params: SecretsReloadHarnessParams) {
 }
 
 function createRotationHarness(
-  params: Omit<SecretsReloadHarnessParams, "prepareRuntimeSecretsSnapshot"> = {},
+  params: Omit<SecretsReloadHarnessParams, "prepareRuntimeSecretsSnapshot">,
   previous = slackConfig("old-slack-secret"),
   next = slackConfig("new-slack-secret"),
 ) {

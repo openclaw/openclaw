@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 
@@ -105,6 +106,24 @@ describe("Control UI document shell", () => {
       "rgb(244, 244, 245)",
     );
     win.frameElement?.remove();
+  });
+
+  it("reuses the recovery sidebar artwork in the connecting frame", () => {
+    const source = new DOMParser()
+      .parseFromString(inlineControlUiStatusSidebar(html), "text/html")
+      .getElementById("openclaw-status-sidebar")!;
+    const recoverySidebar = document.importNode(source, true);
+    document.body.append(recoverySidebar);
+    const mounted = mountSolid(() => createComponent(ConnectingSplash, {}));
+    try {
+      const connectingSidebar = mounted.container.querySelector(".connect-splash__sidebar");
+      expect(connectingSidebar?.innerHTML.trim()).toBe(recoverySidebar.innerHTML.trim());
+      expect(connectingSidebar?.querySelector('[data-status-rail-item="pages"]')).not.toBeNull();
+      expect(recoverySidebar.children.length).toBe(2);
+    } finally {
+      mounted.unmount();
+      recoverySidebar.remove();
+    }
   });
 
   it.each([

@@ -213,6 +213,19 @@ export function assertRequiredParams(
   const missingLabels = missingRequiredParamLabels(record, groups);
 
   if (missingLabels.length > 0) {
+    if (
+      toolName === "edit" &&
+      missingLabels.length === 1 &&
+      missingLabels[0] === "edits" &&
+      Array.isArray(record.edits)
+    ) {
+      const index = record.edits.findIndex(
+        (edit: unknown) => getToolParamsRecord(edit)?.oldText === "",
+      );
+      if (index !== -1) {
+        throw parameterValidationError(`edits[${index}].oldText must be a non-empty string`);
+      }
+    }
     const joined = missingLabels.join(", ");
     const noun = missingLabels.length === 1 ? "parameter" : "parameters";
     const receivedHint = formatReceivedParamHint(record, groups);

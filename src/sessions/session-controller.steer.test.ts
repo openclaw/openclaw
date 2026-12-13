@@ -148,7 +148,7 @@ function startTurn(
   cleanups.push(() => {
     operation.complete();
     retireSessionControllerInput(input);
-    clearSessionControllerMailbox(input.mailbox, () => {});
+    clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
   });
   if (params.direct) {
     retireSessionControllerInput(input);
@@ -692,9 +692,7 @@ describe("steerSessionControllerOperation", () => {
       { toolAuthorityPreparation: preparation() },
       "stale guidance",
     );
-    const rejected = expect(result).rejects.toThrow(
-      "Message injection authority is no longer current",
-    );
+    const rejected = expectRejected(result, "injection_unavailable");
     try {
       await gate.entered;
       operation.attachBackend(backend);
@@ -704,6 +702,41 @@ describe("steerSessionControllerOperation", () => {
     await rejected;
     expect(injected).toBe(false);
     expect(operation.abortSignal.aborted).toBe(false);
+  });
+
+  it("leaves an unaccepted steer available for the next turn when the receiver stops", async () => {
+    const gate = controllerGate();
+    const { operation, input } = startTurn();
+    const inject = vi.fn();
+    operation.attachBackend(
+      makeBackend("stopping-steer", {
+        queueMessage: async () => {
+          throw new Error("Expected asynchronous prepared injection");
+        },
+        async queueMessageAsync(_text, options, authority) {
+          await gate.run();
+          authority.assertCurrent();
+          inject();
+          options?.onQueueAccepted?.(true);
+        },
+      }),
+    );
+    const result = expectRejected(
+      steer(input, { toolAuthorityPreparation: preparation() }),
+      "injection_unavailable",
+    );
+    try {
+      await gate.entered;
+      expect(operation.abortByUser()).toBe(true);
+    } finally {
+      gate.release();
+    }
+    await result;
+    expect(inject).not.toHaveBeenCalled();
+    expectQueued(input);
+    operation.complete();
+    const claim = expectDefined(tryClaimSessionControllerTask(input), "retained fallback input");
+    releaseSessionControllerClaim(claim);
   });
 
   it("keeps an outcome-only duplicate caller source-bound without leaking its acceptance rejection", async () => {

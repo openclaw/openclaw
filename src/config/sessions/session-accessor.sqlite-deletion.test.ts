@@ -17,6 +17,7 @@ import type {
   AgentHarness,
   AgentHarnessSessionDeletionParams,
 } from "../../agents/harness/types.js";
+import { writePrivateTempFile } from "../../agents/sessions/tools/private-temp-file.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -195,6 +196,73 @@ describe("session deletion and native owner state", () => {
       url: "https://github.com/openclaw/fixture.git",
       assertCurrent: () => {},
     });
+
+  const writeSpill = (id: string) =>
+    writePrivateTempFile("openclaw-tool-result", `output of ${id}`, {
+      owner: { agentId: "main", sessionId: id },
+    });
+  const removeWithTranscript = (key = sessionKey) =>
+    deleteSessionEntryLifecycle({
+      agentId: "main",
+      storePath,
+      target: { canonicalKey: key, storeKeys: [key] },
+      archiveTranscript: true,
+    });
+
+  // Full tool outputs leave with their transcript; another chat's stay readable.
+  it("removes a deleted session's spill files with its transcript and keeps another session's", async () => {
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const deletedFile = await writeSpill(sessionId);
+    const keptFile = await writeSpill(`kept-${sessionId}`);
+
+    await removeWithTranscript();
+
+    expect(read()).toBeUndefined();
+    await expect(fs.stat(path.dirname(deletedFile))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(keptFile, "utf8")).toBe(`output of kept-${sessionId}`);
+    await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
+  });
+
+  // A cron continuation row shares the stable row's session id: deleting one keeps the
+  // transcript the other still references, so the files its footers name stay too.
+  it("keeps spill files when another row still references the transcript", async () => {
+    await seed(sessionKey, null);
+    await seed(baseKey, null);
+    replaceTranscriptEventsSync({ sessionKey: baseKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const file = await writeSpill(sessionId);
+
+    await removeWithTranscript();
+
+    expect(read()).toBeUndefined();
+    expect(read(baseKey)?.sessionId).toBe(sessionId);
+    expect(await fs.readFile(file, "utf8")).toBe(`output of ${sessionId}`);
+    await fs.rm(path.dirname(file), { recursive: true, force: true });
+  });
+
+  // A reset leaves the older transcript and its files; deleting the chat removes both generations.
+  it("removes spill files of historical transcripts the deletion removes", async () => {
+    const historicalId = "historical-spill-session";
+    await replaceSessionEntry({ sessionKey, storePath }, { sessionId: historicalId, updatedAt: 1 });
+    replaceTranscriptEventsSync({ sessionKey, sessionId: historicalId, storePath }, [
+      { type: "session", id: historicalId },
+    ]);
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const historicalFile = await writeSpill(historicalId);
+    const currentFile = await writeSpill(sessionId);
+
+    await removeWithTranscript();
+
+    await expect(fs.stat(path.dirname(historicalFile))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.dirname(currentFile))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it("cleans repository state in the explicit environment and preserves the ambient same-key session", async () => {
     const ambientEnv = { ...process.env };

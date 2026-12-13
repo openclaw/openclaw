@@ -28,6 +28,7 @@ import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
 } from "./ingress-attribution.js";
+import { resolveOpenClawIdOwnerProfile } from "./openclaw-id/owner-account.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
@@ -54,6 +55,8 @@ import { formatForLog } from "./ws-log.js";
 const profileLog = createSubsystemLogger("gateway/user-profiles");
 
 export type AuthenticatedHttpUserProfile = {
+  /** Identity established by the authenticator, independently of display attribution. */
+  personProfileId?: string;
   authenticatedUserProfile?: GatewayClient["authenticatedUserProfile"];
   /** Original authenticated device authority, retained across synthetic execution clients. */
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
@@ -61,6 +64,7 @@ export type AuthenticatedHttpUserProfile = {
   operatorRolePolicy?: GatewayOperatorRoleDefinition;
   operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   operatorRoleActor?: GatewayOperatorRoleActor;
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess;
   hasCurrentProfileAuthority?: () => boolean;
 };
 
@@ -176,6 +180,9 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
     assertRemoteControlUiIngressCurrent(ingress);
     const principal = ingress.resolvePrincipal();
     return {
+      ...(principal.principal.kind !== "owner"
+        ? { personProfileId: principal.principal.profileId }
+        : {}),
       authenticatedUserProfile: principal.authenticatedUserProfile,
       openclawIdPrincipal: principal.openclawIdPrincipal,
       preparedSessionProfile: principal.preparedSessionProfile,
@@ -214,6 +221,17 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
   };
   assertCurrent();
   const options = { assertCurrent };
+  if (params.authResult.deviceTokenPerson) {
+    const person = params.authResult.deviceTokenPerson;
+    const profile = await prepareHttpProfile(person.profileId, 0, assertCurrent, params.cfg);
+    if (profile.authenticatedUserProfile.profileId !== person.profileId) {
+      throw new Error("Personal device credential identity changed");
+    }
+    return {
+      ...profile,
+      personProfileId: profile.authenticatedUserProfile.profileId,
+    };
+  }
   const authenticatedUserId = normalizeOptionalString(params.authResult.user);
   const rolesConfigured = isNamedOperatorRoleEnforcementEnabled(params.cfg);
   const openclawIdPrincipal =
@@ -222,17 +240,30 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
     openclawIdPrincipal,
   });
   if (!authenticatedUserId) {
+    const openclawIdOwner = openclawIdPrincipal?.kind === "owner";
     if (
       shouldUseGatewayOwnerProfile({
         role: "operator",
         authenticatedUserId,
         authMethod: params.authResult.method,
         rolesConfigured,
-        openclawIdOwner:
-          params.authResult.method === "trusted-proxy" &&
-          params.authResult.openclawId?.kind === "owner",
+        openclawIdOwner,
       })
     ) {
+      // An owner device whose OpenClaw ID account is linked to a profile is that person,
+      // matching its Gateway connection. Owner authority still comes from the certificate.
+      if (openclawIdOwner) {
+        try {
+          const linked = await resolveOpenClawIdOwnerProfile();
+          assertCurrent();
+          if (linked) {
+            return await prepareHttpProfile(linked.profileId, linked.updatedAt, assertCurrent);
+          }
+        } catch (error) {
+          assertCurrent();
+          profileLog.warn(`linked owner profile resolution failed: ${formatForLog(error)}`);
+        }
+      }
       try {
         const displayName = await resolveHostAccountName();
         assertCurrent();
@@ -283,13 +314,20 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
       profileId,
       assertCurrent,
     });
-    const prepared = await prepareHttpProfile(
+    const profileResult = await prepareHttpProfile(
       profileId,
       profile.updatedAt,
       assertCurrent,
       usesSharedSecretGatewayMethod(params.authResult.method) ? undefined : params.cfg,
       openclawIdPrincipal,
     );
+    const prepared: AuthenticatedHttpUserProfile = {
+      ...profileResult,
+      ...(usesSharedSecretGatewayMethod(params.authResult.method)
+        ? {}
+        : // Authentication can name an alias. The prepared profile owns its canonical ID.
+          { personProfileId: profileResult.authenticatedUserProfile.profileId }),
+    };
     const delegation = params.authResult.delegation;
     if (delegation) {
       const profileCurrent = prepared.hasCurrentProfileAuthority;
@@ -333,7 +371,7 @@ async function prepareHttpProfile(
   const authority = await prepareUserProfileRoleAuthority(profileId);
   assertCurrent();
   if (!authority?.isCurrent()) {
-    throw new Error("HTTP profile authority changed during acquisition");
+    throw new Error("HTTP profile changed during acquisition. Retry the request.");
   }
   const display = authority.display;
   const member = operatorRoleSubject(authority).openclawIdMember;
@@ -355,7 +393,7 @@ async function prepareHttpProfile(
     : undefined;
   assertCurrent();
   if (!authority.isCurrent()) {
-    throw new Error("HTTP profile authority changed during acquisition");
+    throw new Error("HTTP profile changed during acquisition. Retry the request.");
   }
   return {
     ...projectHttpProfile(display, updatedAt, operatorRolePolicy, operatorAccessAuthority),

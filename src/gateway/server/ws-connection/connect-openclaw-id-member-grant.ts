@@ -7,6 +7,7 @@ import {
 import { getPairedDevice } from "../../../infra/device-pairing.js";
 import { prepareUserProfileRoleAuthority } from "../../../state/user-channel-identity-operations.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../../../state/user-profile-writes.js";
+import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
 import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
 import { GatewayOperatorAccessDeniedError } from "../../operator-access-policy.js";
 import { operatorRoleSubject } from "../../operator-role-enforcement.js";
@@ -89,6 +90,8 @@ export async function prepareOpenClawIdMemberConnect(
           },
         },
         {
+          onTokensRetired: (tokens) =>
+            retireSupersededDeviceTokenClients(context.handler.clients, tokens),
           assertCurrent: () => {
             if (!isConnectAuthorizationCurrent() || authority?.isCurrent() === false) {
               throw new DevicePairingAuthorityRefusedError("OpenClaw ID member role changed");

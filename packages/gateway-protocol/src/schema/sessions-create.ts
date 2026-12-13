@@ -88,6 +88,10 @@ export const SessionsCreateParamsSchema = closedObject({
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   task: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),
+  // One-way provenance claim for the initial turn text, matching chat.send: the
+  // text came from an agent-authored widget prompt and is never interpreted as a
+  // command or directive. Setting it can only reduce privilege, never elevate it.
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   mentions: Type.Optional(HumanMentionsSchema),
   attachments: Type.Optional(ChatAttachmentsSchema),
   projectId: Type.Optional(

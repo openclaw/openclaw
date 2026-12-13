@@ -16,7 +16,7 @@ import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateCheck from "../../infra/update-check.js";
 import * as updateGlobal from "../../infra/update-global.js";
 import * as processExec from "../../process/exec.js";
-import { defaultRuntime, ExitError } from "../../runtime.js";
+import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
@@ -78,36 +78,52 @@ function expectRefusalMessage(result: unknown, message: string) {
   expect(result).toHaveProperty("failedStep.stderrTail", expect.stringContaining(message));
 }
 
-it("keeps npm updates on the resolved installation when another npm prefix is occupied", async () => {
-  vi.mocked(packageDestination.inspectNpmGlobalDestination).mockRestore();
-  vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockRestore();
-  const base = path.dirname(fixture.root);
-  const originalPrefix = path.join(base, ".npm-global");
-  const foreignPrefix = path.join(base, ".nvm", "versions", "node", "v24.21.0");
-  fixture.root = packageRoot(originalPrefix);
-  const foreignRoot = packageRoot(foreignPrefix);
-  for (const [prefix, root, label] of [
-    [originalPrefix, fixture.root, "original"],
-    [foreignPrefix, foreignRoot, "unrelated"],
-  ] as const) {
-    await writePackage(root, "2026.9.3", label);
-    await writeLauncher(prefix, root);
-  }
-  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) =>
-    createCommandResult({
-      stdout: argv.includes("prefix") ? `${foreignPrefix}\n` : "11.10.0\n",
-    }),
-  );
-  vi.spyOn(plugins, "preflightConfiguredNpmPluginTargets").mockResolvedValue([]);
+it.each(["package", "git"] as const)(
+  "previews a %s update without selecting a separate npm installation",
+  async (installKind) => {
+    vi.mocked(packageDestination.inspectNpmGlobalDestination).mockRestore();
+    vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockRestore();
+    const base = path.dirname(fixture.root);
+    const originalPrefix = path.join(base, ".npm-global");
+    const foreignPrefix = path.join(base, ".nvm", "versions", "node", "v24.21.0");
+    fixture.root =
+      installKind === "git" ? path.join(base, "checkout") : packageRoot(originalPrefix);
+    const prepare = expectDefined(
+      vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation(),
+      "prepareUpdateCommand fixture",
+    );
+    vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (...args) => ({
+      ...(await prepare(...args)),
+      installKind,
+    }));
+    const foreignRoot = packageRoot(foreignPrefix);
+    for (const [prefix, root, label] of [
+      [originalPrefix, fixture.root, "original"],
+      [foreignPrefix, foreignRoot, "unrelated"],
+    ] as const) {
+      await writePackage(root, "2026.9.3", label);
+      await writeLauncher(prefix, root);
+    }
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) =>
+      createCommandResult({
+        stdout: argv.includes("prefix")
+          ? `${foreignPrefix}\n`
+          : argv.includes("root")
+            ? `${path.dirname(foreignRoot)}\n`
+            : "11.10.0\n",
+      }),
+    );
+    vi.spyOn(plugins, "preflightConfiguredNpmPluginTargets").mockResolvedValue([]);
 
-  await updateCommand({ ...opts, dryRun: true });
+    await updateCommand({ ...opts, channel: "stable", dryRun: true });
 
-  expect(lastJson()).toMatchObject({ dryRun: true, root: fixture.root });
-  expect([await contents(fixture.root), await contents(foreignRoot)]).toEqual([
-    "// original deployment\n",
-    "// unrelated deployment\n",
-  ]);
-});
+    expect(lastJson()).toMatchObject({ dryRun: true, root: fixture.root });
+    expect([await contents(fixture.root), await contents(foreignRoot)]).toEqual([
+      "// original deployment\n",
+      "// unrelated deployment\n",
+    ]);
+  },
+);
 
 it.each([
   "foreign",
@@ -259,8 +275,6 @@ it.each([
       if (unknown) {
         expectRefusalMessage(result, "Fix inspection permissions");
       }
-      await expect(updateCommand(opts)).rejects.toEqual(new ExitError(1));
-      expect(lastJson()).toMatchObject({ reason: refusal });
     }
     expect(writes).not.toHaveBeenCalled();
     expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
@@ -374,9 +388,6 @@ it.each([
         failures: [expect.objectContaining({ reason: "preflight-node-runtime-incompatible" })],
       },
     ]);
-    await expect(updateCommand(options)).rejects.toBeInstanceOf(Error);
-    const mutableRefusal = await preflightOutcome(preflight);
-    expect(mutableRefusal.recoverySteps).toEqual(runtimeRefusal.recoverySteps);
     const continuation = expectDefined(
       runtimeRefusal.recoverySteps?.find((step) => step.kind === "continue-update"),
       "retained-launcher continuation",

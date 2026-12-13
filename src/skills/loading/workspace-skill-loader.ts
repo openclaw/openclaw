@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import {
   captureSkillLibraryPreparation,
   loadSkillLibrarySelection,
@@ -113,6 +114,8 @@ function loadLocalSkillTiers(
     agentSourceKey,
     opts?.config ? fingerprintSkillSnapshotConfig(opts.config) : undefined,
     metadataId,
+    // Runtime still needs to publish plugin links after a read-only inspection.
+    isArtifactPreservingStateRead(),
     getSkillsSourceVersion(workspaceDir),
   ]);
   const sourceKey = JSON.stringify([
@@ -187,7 +190,7 @@ function mergeSkillTiers(
       },
     );
   }
-  if (!opts?.matchesSnapshotSkill) {
+  if (!opts?.matchesSnapshotSkill && !isArtifactPreservingStateRead()) {
     reportSkillPrecedenceCollisions(collisions, tiers.sourceKey);
   }
   entries.push(...select(libraryEntries));
@@ -501,7 +504,7 @@ export function loadVisibleSkills(
   workspaceDir: string,
   opts?: Omit<
     LocalWorkspaceSkillLoadOptions,
-    "bundledSkillName" | "executionWorkspaceDir" | "pluginSkillsDir" | "workspaceOnly"
+    "bundledSkillName" | "pluginSkillsDir" | "workspaceOnly"
   >,
 ): SkillEntry[] {
   const entries = mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);

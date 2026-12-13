@@ -225,25 +225,30 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it("rebuilds a same-commit release whose runtime artifacts do not verify", async () => {
     const { slot, running } = await singleReleaseInstall();
     target.runningRoot = running;
+    const beforeGitMutation = vi.fn(async () => {});
 
-    const result = await convert(slot);
+    const result = await convert(slot, { beforeGitMutation });
 
     expect(target.beforeRuntimeVerified).toEqual([false]);
     expect(result.status, JSON.stringify(result.steps)).toBe("ok");
     // The successful result carries the new release's verdict, not the incomplete one's.
     expect(result.recovery).toMatchObject({ serviceRestartSafe: true });
     expect(await fs.realpath(slot)).not.toBe(running);
+    expect(beforeGitMutation).toHaveBeenCalledOnce();
   });
 
   it("reports a current release as prepared so finalization never regenerates it", async () => {
     target.runtimeVerified = true;
     const { slot } = await singleReleaseInstall();
+    const beforeGitMutation = vi.fn(async () => {});
 
-    const result = await convert(slot);
+    const result = await convert(slot, { beforeGitMutation });
 
     expect(target.beforeRuntimeVerified).toEqual([true]);
     // Post-core finalization would otherwise run build scripts inside the release.
     expect(result).toMatchObject({ status: "skipped", sourceRuntimePrepared: true });
+    // A release that equals the running one changes nothing, so nothing is copied.
+    expect(beforeGitMutation).not.toHaveBeenCalled();
   });
 
   async function checkoutWithTwoCommits() {
@@ -850,7 +855,7 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it("leaves the legacy slot selected when conversion fails before activation", async () => {
     const { dir, checkout, serving, pulled } = await checkoutWithTwoCommits();
     const prefix = path.join(dir, "state", "git-install");
-    // Main builds since #199706 kept the link and its releases under lib/node_modules.
+    // Older main builds kept the link and its releases under lib/node_modules.
     const legacy = path.join(prefix, "lib", "node_modules", "openclaw");
     const legacyRelease = path.join(
       prefix,

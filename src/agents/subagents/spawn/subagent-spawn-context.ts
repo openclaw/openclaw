@@ -4,7 +4,9 @@ import { resolveThreadBindingSpawnPolicy } from "../../../channels/thread-bindin
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ContextEngine, SubagentSpawnPreparation } from "../../../context-engine/types.js";
+import { rememberCliForkRequester } from "../../cli-fork-requester.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
 import {
   ensureContextEnginesInitialized,
   forkSessionEntryFromParent,
@@ -64,6 +66,10 @@ export async function prepareSubagentSessionContext(params: {
     }
 
     params.assertActive?.();
+    const requester = captureGatewayForkRequester(
+      parentTarget.canonicalKey,
+      params.requesterAgentId,
+    );
     const forkedResult = await forkSessionEntryFromParent({
       commitGuard: params.assertActive,
       storePath: childTarget.readSource?.path ?? childTarget.storePath,
@@ -73,7 +79,12 @@ export async function prepareSubagentSessionContext(params: {
       sessionStoreKeys: childTarget.storeKeys,
       agentId: params.requesterAgentId,
       // This child already owns its audience; the fork only installs its initial context.
-      entryPatch: { preserveVisibility: true },
+      entryPatch: {
+        preserveVisibility: true,
+        forked: {
+          forkRequesterUserEntryId: requester?.userEntryId,
+        },
+      },
     });
     if (forkedResult.status === "missing-parent") {
       throw new Error(
@@ -99,6 +110,7 @@ export async function prepareSubagentSessionContext(params: {
         forkFallbackNote,
       };
     }
+    rememberCliForkRequester(childTarget, forkedResult.sessionEntry, requester);
     return {
       status: "ok",
       mode: "fork",

@@ -840,9 +840,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--json",
         "--no-restart",
         "--timeout",
-        process.platform === "win32" ? "600" : "1200",
+        "1200",
       ],
-      expectedPackageSpec: undefined,
+      expectedPackageSpec: "http://127.0.0.1:49152/openclaw-current.tgz",
       expectedNpmTag: undefined,
     },
     {
@@ -876,12 +876,8 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       FOO: "bar",
       OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
-      ...(testCase.expectedPackageSpec
-        ? {
-            OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
-            NPM_CONFIG_TAG: testCase.expectedNpmTag,
-          }
-        : {}),
+      OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
+      ...(testCase.expectedNpmTag ? { NPM_CONFIG_TAG: testCase.expectedNpmTag } : {}),
     });
   });
 
@@ -1219,6 +1215,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
+  });
+
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {
     expect(
       resolveInstalledCliInvocation(
@@ -1370,6 +1377,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
 
         const settlement = withinTest(releaseAndWait(), signal);
         await expect(settlement).rejects.toThrow(/Command timed out:/u);
+        await expect(settlement).rejects.toThrow(
+          /watchdog fired: \S+Z; child exit observed: \S+Z/u,
+        );
         await expect(settlement).rejects.toMatchObject({
           message: expect.stringMatching(
             /\nstderr tail:\n.{0,300}stderr sentinel 😀\nstdout tail:\n.{0,300}stdout sentinel 😀$/su,

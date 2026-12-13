@@ -1,6 +1,11 @@
+import { text } from "node:stream/consumers";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelApprovalNativeAdapter } from "../channels/plugins/types.adapters.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelApprovalHandlerFromCapability } from "./approval-handler-runtime.js";
 // Covers native approval runtime delivery and resolution.
 import {
   createExecRequest,
@@ -66,12 +71,69 @@ afterEach(async () => {
 
 const requireRecord = createRequireRecord("record", "expected-non-array-record");
 
-function mockCallArg(mock: ReturnType<typeof vi.fn>, index = 0): Record<string, unknown> {
-  const arg = mock.mock.calls[index]?.[0];
+function mockCallArg(mock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+  const arg = mock.mock.calls[0]?.[0];
   return requireRecord(arg);
 }
 
 describe("createChannelNativeApprovalRuntime", () => {
+  it("does not repeat a Slack approval or send a fallback after the card response is lost", async () => {
+    const options = { retryConfig: { retries: 1, minTimeout: 1 } };
+    const { slackPlugin, createSlackWebClient } = await loadBundledPluginFacade<{
+      slackPlugin: ChannelPlugin;
+      createSlackWebClient: (token: string, config: typeof options) => unknown;
+    }>({ pluginId: "slack", artifactBasename: "api" });
+    const requests: Promise<string>[] = [];
+    await withServer(
+      (req) => {
+        requests.push(text(req));
+        req.once("end", () => req.socket.destroy());
+      },
+      async (url) => {
+        vi.stubEnv("SLACK_API_URL", url + "/api/");
+        const client = createSlackWebClient("xoxb-test", options);
+        const handler = await createChannelApprovalHandlerFromCapability({
+          label: "test/slack",
+          clientDisplayName: "Test",
+          channel: "slack",
+          channelLabel: "Slack",
+          accountId: "default",
+          capability: slackPlugin.approvalCapability,
+          cfg: {
+            channels: {
+              slack: {
+                botToken: "xoxb-test",
+                appToken: "xapp-test",
+                execApprovals: { enabled: true, approvers: ["U123OWNER"], target: "channel" },
+              },
+            },
+          },
+          context: { app: { client }, workspaceTeamId: "TWORKSPACE" },
+        });
+        expect.assert(handler);
+        try {
+          await handler.start();
+          await handler.handleRequested({
+            ...execRequest,
+            expiresAtMs: Date.now() + 60_000,
+            request: {
+              ...execRequest.request,
+              turnSourceChannel: "slack",
+              turnSourceTo: "channel:C123",
+              turnSourceAccountId: "default",
+            },
+          });
+          const forms = (await Promise.all(requests)).map((raw) => new URLSearchParams(raw));
+          expect(forms.map((form) => form.has("blocks") && form.get("channel"))).toEqual(["C123"]);
+          expect(hoisted.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+        } finally {
+          await handler.stop();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+  });
+
   it("dedupes converged prepared targets", async () => {
     vi.useFakeTimers();
     const adapter: ChannelApprovalNativeAdapter = {

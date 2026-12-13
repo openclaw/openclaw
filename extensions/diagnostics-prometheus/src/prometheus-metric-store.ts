@@ -21,7 +21,7 @@ type ScalarSample = {
   name: string;
   prefix: Buffer;
   value: number;
-  rendered?: Uint8Array;
+  rendered?: Buffer<ArrayBuffer>;
   renderedDirty: boolean;
 };
 
@@ -36,7 +36,7 @@ type HistogramSample = {
   sumPrefix: Buffer;
   countPrefix: Buffer;
   sum: number;
-  rendered?: Uint8Array;
+  rendered?: Buffer<ArrayBuffer>;
   renderedDirty: boolean;
 };
 
@@ -70,6 +70,9 @@ export const AGENT_DURATION_BUCKETS_SECONDS = [...DURATION_BUCKETS_SECONDS, 900,
 const DROPPED_SERIES_COUNTER_NAME = "openclaw_prometheus_series_dropped_total";
 
 const DROPPED_FAMILY_COUNTER_NAME = "openclaw_prometheus_family_series_dropped_total";
+const RESPONSE_BLOCK_BYTES = 4096;
+const SERIES_GROWTH_BYTES = 64;
+const EMPTY_BLOCK = Buffer.alloc(0);
 // Exporter stop/start resets counters, but warnings are once per family per process.
 const warnedFamilies = new Set<string>();
 
@@ -85,7 +88,9 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
   let droppedSeries = 0;
   let retainedSeries = 0;
   const familyCounts = new Map<string, number>();
-  const familyDrops = new Map<string, number>();
+  const familyDrops = new Map<string, { count: number; prefix: Buffer }>();
+  let droppedPrefix: Buffer | undefined;
+  let replacedGauges: typeof gauges.shapes | undefined;
   const headers = new Map<string, { type: string; help: string; bytes: Buffer }>();
   // Prefix views share only exporter-owned chunks, never unrelated Buffer-pool traffic.
   let prefixBuffer = Buffer.alloc(0);
@@ -105,10 +110,18 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     prefixOffset += prefixBuffer.write(text, prefixOffset);
     return prefixBuffer.subarray(start, prefixOffset);
   };
-  // Scratch for one changed series; cached blocks never share response backing storage.
-  let scratch = Buffer.alloc(0);
+  let responseCapacity = 0;
 
-  const series = <T>(map: MetricSeries<T>, name: string, labels: LabelSet) => {
+  const series = <T>(
+    shapesByName: MetricSeries<T>["shapes"],
+    name: string,
+    labels: LabelSet,
+    admit = true,
+  ) => {
+    const shapes = shapesByName.get(name);
+    if (!shapes && !admit) {
+      return undefined;
+    }
     let labelCount = 0;
     for (const key in labels) {
       if (Object.hasOwn(labels, key)) {
@@ -116,7 +129,7 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       }
     }
     let shape: LabelShape<T> | undefined;
-    shapes: for (const candidate of map.shapes.get(name) ?? []) {
+    candidates: for (const candidate of shapes ?? []) {
       if (candidate.keys.length !== labelCount) {
         continue;
       }
@@ -124,7 +137,7 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       for (const key of candidate.keys) {
         const value = labels[key];
         if (value === undefined || !Object.prototype.propertyIsEnumerable.call(labels, key)) {
-          continue shapes;
+          continue candidates;
         }
         node = node?.values?.get(value);
       }
@@ -134,10 +147,21 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       }
       break;
     }
+    if (!admit) {
+      return undefined;
+    }
     const count = familyCounts.get(name) ?? 0;
     if (count >= limitFor(name) || retainedSeries >= MAX_PROMETHEUS_SERIES) {
       droppedSeries++;
-      familyDrops.set(name, (familyDrops.get(name) ?? 0) + 1);
+      const drop = familyDrops.get(name);
+      if (drop) {
+        drop.count++;
+      } else {
+        familyDrops.set(name, {
+          count: 1,
+          prefix: encodePrefix(`${DROPPED_FAMILY_COUNTER_NAME}${formatLabels({ family: name })} `),
+        });
+      }
       if (onSeriesDropped && !warnedFamilies.has(name)) {
         warnedFamilies.add(name);
         onSeriesDropped(name);
@@ -152,11 +176,10 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
         keys: Object.keys(labels).toSorted((left, right) => left.localeCompare(right)),
         root: {},
       };
-      const shapes = map.shapes.get(name);
       if (shapes) {
         shapes.push(shape);
       } else {
-        map.shapes.set(name, [shape]);
+        shapesByName.set(name, [shape]);
       }
     }
     let node = shape.root;
@@ -189,7 +212,7 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     ) {
       return;
     }
-    const node = series(map, name, labels);
+    const node = series(map.shapes, name, labels);
     if (!node) {
       return;
     }
@@ -205,7 +228,11 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
         node.sample.renderedDirty = true;
       }
     } else {
-      node.sample = {
+      const previous =
+        replacedGauges && map === gauges
+          ? series(replacedGauges, name, labels, false)?.sample
+          : undefined;
+      node.sample = previous ?? {
         help,
         key: metricKey(name, labels),
         name,
@@ -213,6 +240,11 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
         value,
         renderedDirty: true,
       };
+      if (previous) {
+        previous.help = help;
+        previous.renderedDirty ||= previous.value !== value;
+        previous.value = value;
+      }
       map.samples.push(node.sample);
       map.sorted = false;
     }
@@ -234,14 +266,28 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
   ) => scalar(gauges, name, help, labels, value, "set");
 
   const clearGauges = (name: PrometheusMetricName) => {
+    const shapes = gauges.shapes.get(name);
+    if (!shapes) {
+      return;
+    }
+    replacedGauges?.set(name, shapes);
     headers.delete(name);
     const previousLength = gauges.samples.length;
     gauges.shapes.delete(name);
     gauges.samples = gauges.samples.filter((sample) => sample.name !== name);
-    const count = familyCounts.get(name) ?? 0;
-    const remaining = count - (previousLength - gauges.samples.length);
-    retainedSeries -= count - remaining;
-    familyCounts.set(name, remaining);
+    const removed = previousLength - gauges.samples.length;
+    retainedSeries -= removed;
+    familyCounts.set(name, (familyCounts.get(name) ?? 0) - removed);
+  };
+
+  /** Withdraw stale rows while reusing prepared bytes for series present in both snapshots. */
+  const replaceGaugeSnapshot = (record: () => void) => {
+    replacedGauges = new Map();
+    try {
+      record();
+    } finally {
+      replacedGauges = undefined;
+    }
   };
 
   const getHistogram = (
@@ -250,12 +296,13 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     labels: LabelSet,
     buckets: readonly number[] = DURATION_BUCKETS_SECONDS,
   ) => {
-    const node = series(histograms, name, labels);
+    const node = series(histograms.shapes, name, labels);
     if (!node) {
       return undefined;
     }
     let sample = node.sample;
     if (!sample) {
+      const labelText = formatLabels(labels);
       sample = {
         buckets,
         // Labels and bounds are fixed for this series; reset releases the prepared text.
@@ -267,8 +314,8 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
         help,
         key: metricKey(name, labels),
         name,
-        sumPrefix: encodePrefix(`${name}_sum${formatLabels(labels)} `),
-        countPrefix: encodePrefix(`${name}_count${formatLabels(labels)} `),
+        sumPrefix: encodePrefix(`${name}_sum${labelText} `),
+        countPrefix: encodePrefix(`${name}_count${labelText} `),
         sum: 0,
         renderedDirty: true,
       };
@@ -323,13 +370,14 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     if (family.type === "histogram") {
       recordHistogram(family.name, family.help, labels, value, family.buckets);
     } else {
+      // inc(labels, 0) exports a known label set at 0; max keeps an existing series unchanged.
       scalar(
         family.type === "counter" ? counters : gauges,
         family.name,
         family.help,
         labels,
         value,
-        family.type === "counter" ? "add" : "set",
+        family.type === "counter" ? (value === 0 ? "max" : "add") : "set",
       );
     }
   };
@@ -356,32 +404,46 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
   };
 
   const render = () => {
-    let scratchOffset = 0;
-    let totalBytes = 0;
-    const chunks: Uint8Array[] = [];
+    let block = EMPTY_BLOCK;
+    let blockOffset = 0;
+    let offset = 0;
+    let output = Buffer.alloc(responseCapacity);
     const append = (chunk: Uint8Array) => {
-      chunks.push(chunk);
-      totalBytes += chunk.length;
+      const end = offset + chunk.length;
+      if (end > output.length) {
+        const grown = Buffer.alloc(Math.max(end, output.length * 2));
+        grown.set(output.subarray(0, offset));
+        output = grown;
+      }
+      output.set(chunk, offset);
+      offset = end;
+    };
+    const begin = (storage: Buffer<ArrayBuffer>) => {
+      block = storage;
+      blockOffset = 0;
     };
     const write = (prefix: Buffer, value: number) => {
       const number = formatPrometheusNumber(value);
-      const required = scratchOffset + prefix.length + number.length + 1;
-      if (required > scratch.length) {
-        const grown = Buffer.allocUnsafeSlow(Math.max(required, scratch.length * 2));
-        grown.set(scratch.subarray(0, scratchOffset));
-        scratch = grown;
+      const required = blockOffset + prefix.length + number.length + 1;
+      if (required > block.length) {
+        if (required <= block.buffer.byteLength) {
+          block = Buffer.from(block.buffer);
+        } else {
+          const grown = Buffer.allocUnsafeSlow(
+            Math.max(required, block.buffer.byteLength + SERIES_GROWTH_BYTES),
+          );
+          if (blockOffset > 0) {
+            grown.set(block.subarray(0, blockOffset));
+          }
+          block = grown;
+        }
       }
-      scratch.set(prefix, scratchOffset);
-      scratchOffset += prefix.length;
-      scratchOffset += scratch.write(number, scratchOffset, "ascii");
-      scratch[scratchOffset++] = 10;
+      block.set(prefix, blockOffset);
+      blockOffset += prefix.length;
+      blockOffset += block.write(number, blockOffset, "ascii");
+      block[blockOffset++] = 10;
     };
-    const finish = (previous?: Uint8Array) => {
-      const output = previous?.length === scratchOffset ? previous : new Uint8Array(scratchOffset);
-      scratch.copy(output, 0, 0, scratchOffset);
-      scratchOffset = 0;
-      return output;
-    };
+    const finish = () => (blockOffset === block.length ? block : block.subarray(0, blockOffset));
     const emitted = new Set<string>();
     let previousName: string | undefined;
     const header = (name: string, type: string, help: string) => {
@@ -411,8 +473,9 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       for (const sample of sortedSamples(map)) {
         header(sample.name, type, sample.help);
         if (!sample.rendered || sample.renderedDirty) {
+          begin(sample.rendered ?? EMPTY_BLOCK);
           write(sample.prefix, sample.value);
-          sample.rendered = finish(sample.rendered);
+          sample.rendered = finish();
           sample.renderedDirty = false;
         }
         append(sample.rendered);
@@ -423,17 +486,19 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
           type,
           "New-series observations dropped because an exporter series budget was reached.",
         );
-        write(Buffer.from(`${DROPPED_SERIES_COUNTER_NAME} `), droppedSeries);
+        begin(EMPTY_BLOCK);
+        write((droppedPrefix ??= encodePrefix(`${DROPPED_SERIES_COUNTER_NAME} `)), droppedSeries);
         append(finish());
         header(
           DROPPED_FAMILY_COUNTER_NAME,
           type,
           "New-series observations dropped by bounded metric family.",
         );
-        for (const [family, count] of familyDrops) {
-          write(Buffer.from(`${DROPPED_FAMILY_COUNTER_NAME}${formatLabels({ family })} `), count);
+        for (const { prefix, count } of familyDrops.values()) {
+          blockOffset = 0;
+          write(prefix, count);
+          append(finish());
         }
-        append(finish());
       }
     }
     for (const sample of sortedSamples(histograms)) {
@@ -442,6 +507,16 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       }
       header(sample.name, "histogram", sample.help);
       if (!sample.rendered || sample.renderedDirty) {
+        // Leave room for growing values without reserving another copy of the prefixes.
+        begin(
+          sample.rendered ??
+            Buffer.allocUnsafeSlow(
+              sample.bucketPrefixes.reduce(
+                (size, prefix) => size + prefix.length + 2,
+                sample.sumPrefix.length + sample.countPrefix.length + 4 + SERIES_GROWTH_BYTES,
+              ),
+            ),
+        );
         let cumulative = 0;
         for (let bucketIndex = 0; bucketIndex < sample.counts.length; bucketIndex++) {
           cumulative += sample.counts[bucketIndex]!;
@@ -450,19 +525,18 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
         write(sample.bucketPrefixes[sample.counts.length]!, sample.count);
         write(sample.sumPrefix, sample.sum);
         write(sample.countPrefix, sample.count);
-        sample.rendered = finish(sample.rendered);
+        sample.rendered = finish();
         sample.renderedDirty = false;
       }
       append(sample.rendered);
     }
-    // A private backing store lets the HTTP owner release bytes after the write completes.
-    const output = Buffer.from(new ArrayBuffer(totalBytes));
-    let offset = 0;
-    for (const chunk of chunks) {
-      output.set(chunk, offset);
-      offset += chunk.length;
+    // Round capacity so changing a number's width rarely forces a response copy.
+    responseCapacity = Math.ceil(offset / RESPONSE_BLOCK_BYTES) * RESPONSE_BLOCK_BYTES;
+    if (output.length !== responseCapacity) {
+      output = Buffer.from(output.buffer.transfer(responseCapacity));
     }
-    return output;
+    // The HTTP owner can release this private backing store after the write completes.
+    return output.subarray(0, offset);
   };
 
   const reset = () => {
@@ -474,8 +548,9 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     retainedSeries = 0;
     familyCounts.clear();
     familyDrops.clear();
+    droppedPrefix = undefined;
     headers.clear();
-    scratch = Buffer.alloc(0);
+    responseCapacity = 0;
     prefixBuffer = Buffer.alloc(0);
     prefixOffset = 0;
   };
@@ -485,6 +560,7 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     counterValue,
     gauge,
     clearGauges,
+    replaceGaugeSnapshot,
     histogram,
     plugin,
     reserveHistogram,

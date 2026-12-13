@@ -53,7 +53,7 @@ export function buildMediaUnderstandingRegistry(
         : provider,
     );
   }
-  // Auto-register media-understanding for config providers with image-capable models (#51392)
+  // Auto-register media-understanding for config providers with image-capable models
   for (const providerId of listImageCapableConfiguredProviders(cfg)) {
     const normalizedKey = normalizeMediaProviderId(providerId);
     if (!registry.has(normalizedKey)) {

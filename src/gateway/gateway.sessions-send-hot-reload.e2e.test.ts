@@ -23,12 +23,13 @@ const MODEL_A = "reload-proof/model-a";
 const MODEL_B = "reload-proof/model-b";
 const SENDER_SESSION = "agent:sender:main";
 const INITIAL_PROMPT = "Start the reload proof.";
+const FOLLOWUP_PROMPT = "Continue the reload proof.";
 const TARGET_MESSAGE = "Hold this target turn across the runtime reload.";
 const TARGET_REPLY = "TARGET_REPLY_AFTER_RELOAD";
 const DISPATCH_COMPLETE = "SENDER_DISPATCH_COMPLETE";
 
 type ModelCall = {
-  kind: "dispatch" | "dispatch-complete" | "target" | "reply";
+  kind: "dispatch" | "dispatch-complete" | "target" | "reply" | "followup";
   model: string;
   raw: string;
 };
@@ -92,6 +93,9 @@ async function startProvider() {
     if (raw.includes(TARGET_REPLY)) {
       calls.push({ kind: "reply", model: modelId, raw });
       textResponse(response, "Requester received the target result.");
+    } else if (raw.includes(FOLLOWUP_PROMPT)) {
+      calls.push({ kind: "followup", model: modelId, raw });
+      textResponse(response, "Fresh requester work completed.");
     } else if (raw.includes(INITIAL_PROMPT) && raw.includes("function_call_output")) {
       calls.push({ kind: "dispatch-complete", model: modelId, raw });
       const result = readTargetToolResult(raw);
@@ -134,7 +138,7 @@ async function startProvider() {
 
 describe("sessions_send across prepared runtime reload", () => {
   it(
-    "finishes model-A work and re-admits one detached requester reply on model B",
+    "finishes model-A work and admits fresh work on model B without copying peer replies",
     { timeout: 90_000 },
     async () => {
       const provider = await startProvider();
@@ -274,13 +278,7 @@ describe("sessions_send across prepared runtime reload", () => {
         terminalReply: { disposition: "visible", text: TARGET_REPLY },
       });
 
-      phase = "waiting for detached reply";
-      await expect
-        .poll(() => provider.calls.filter((call) => call.kind === "reply").length, {
-          timeout: 20_000,
-          interval: 50,
-        })
-        .toBe(1);
+      phase = "waiting for send cleanup";
       await expect
         .poll(
           () =>
@@ -289,6 +287,24 @@ describe("sessions_send across prepared runtime reload", () => {
           { timeout: 20_000, interval: 50 },
         )
         .toBe(0);
+
+      phase = "starting fresh sender work";
+      await expect(
+        gateway.client.request<AgentResult>(
+          "agent",
+          {
+            sessionKey: SENDER_SESSION,
+            message: FOLLOWUP_PROMPT,
+            deliver: false,
+            idempotencyKey: randomUUID(),
+          },
+          { expectFinal: true },
+        ),
+      ).resolves.toMatchObject({ status: "ok" });
+      const senderHistory = await gateway.client.request("chat.history", {
+        sessionKey: SENDER_SESSION,
+      });
+      expect(JSON.stringify(senderHistory)).not.toContain(TARGET_REPLY);
 
       const target = readSessionStoreSummaryReadOnly(
         { agentId: "target", env: process.env },
@@ -301,15 +317,16 @@ describe("sessions_send across prepared runtime reload", () => {
           expect.objectContaining({ kind: "dispatch", model: "model-a" }),
           expect.objectContaining({ kind: "target", model: "model-a" }),
           expect.objectContaining({ kind: "dispatch-complete", model: "model-a" }),
-          expect.objectContaining({ kind: "reply", model: "model-b" }),
+          expect.objectContaining({ kind: "followup", model: "model-b" }),
         ]),
       );
       const dispatchComplete = provider.calls.find((call) => call.kind === "dispatch-complete");
       expect(dispatchComplete).toBeDefined();
       expect(readTargetToolResult(dispatchComplete?.raw ?? "")).toMatchObject({
         targetDisposition: "queued",
+        delivery: { status: "skipped" },
       });
-      expect(provider.calls.filter((call) => call.kind === "reply")).toHaveLength(1);
+      expect(provider.calls.filter((call) => call.kind === "reply")).toHaveLength(0);
       expect(provider.calls.filter((call) => call.kind === "target")).toHaveLength(1);
       expect(provider.calls).toHaveLength(4);
     },

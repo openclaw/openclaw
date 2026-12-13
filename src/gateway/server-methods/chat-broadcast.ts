@@ -10,15 +10,17 @@ import {
 } from "../chat-abort-lifecycle-internal.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { capLiveAssistantText } from "../live-chat-projector.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import type { GatewayBroadcastOpts } from "../server-broadcast-types.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import type { NotificationRunFacts } from "./shared-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type ChatBroadcastContext = Pick<
   GatewayRequestContext,
   "broadcast" | "nodeSendToSession" | "agentRunSeq"
 > &
-  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState">>;
+  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState" | "broadcastToConnIds">>;
 
 type SideResultPayload = {
   kind: "btw";
@@ -96,6 +98,10 @@ type ChatBroadcastParams = {
   runId: string;
   sessionKey: string;
   agentId?: string;
+  /** The ending run's facts when its runtime id differs from `runId`. */
+  notificationRun?: NotificationRunFacts;
+  /** Only this admitted connection receives the command's private display. */
+  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
 
 function broadcastChatPayload(
@@ -170,8 +176,14 @@ function broadcastChatFrame(
     (group
       ? { group, settle: params.state === "final" || params.state === "error" ? true : undefined }
       : undefined);
+  // A terminal carries its run's facts; a runtime-owned id is read here while it is current.
+  const notificationRun =
+    params.state === "delta"
+      ? undefined
+      : (params.notificationRun ?? captureNotificationRunFacts(params.runId));
   const opts: GatewayBroadcastOpts = {
     ...(excludeClientCapability ? { excludeClientCapability } : {}),
+    ...(notificationRun ? { notificationRun } : {}),
     ...(delivery ? { liveText: delivery } : {}),
     ...(liveText ? { dropIfSlow: true } : {}),
     sessionKeys: resolveChatSessionKeys({
@@ -180,7 +192,26 @@ function broadcastChatFrame(
       agentId: payloadAgentId,
     }),
   };
-  broadcastChatPayload({ ...params, agentId: payloadAgentId }, "chat", payload, opts);
+  const privateDisplay = params.privateDisplay;
+  const privateRecipients = privateDisplay ? new Set([privateDisplay.connId]) : undefined;
+  broadcastChatPayload(
+    { ...params, agentId: payloadAgentId },
+    "chat",
+    payload,
+    privateRecipients ? { ...opts, excludeConnIds: privateRecipients } : opts,
+  );
+  if (privateDisplay && privateRecipients) {
+    params.context.broadcastToConnIds?.(
+      "chat",
+      {
+        ...payload,
+        message: projectChatDisplayMessage(privateDisplay.message),
+        ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
+      },
+      privateRecipients,
+      opts,
+    );
+  }
 }
 
 /** Text-only clients need one acknowledgment; queue-aware clients use pending inputs. */

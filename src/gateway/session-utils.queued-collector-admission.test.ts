@@ -201,7 +201,7 @@ it.each([
       if (nativeRunId) {
         const source = rpcSourceTesting.get(nativeRunId);
         if (source) {
-          requestRpcSourceCancellation(source);
+          requestRpcSourceCancellation(source, undefined);
         }
         await dispatched.promise;
         clearAgentRunContext(nativeRunId);

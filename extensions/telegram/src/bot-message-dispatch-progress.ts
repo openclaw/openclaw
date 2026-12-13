@@ -104,6 +104,7 @@ export function createProgressState(
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: progressCompositor.previewToolProgressEnabled,
           richMessages: config.richMessages,
+          silent: config.streamMode === "progress",
           maxLines: resolveChannelProgressDraftMaxLines(config.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(config.telegramCfg),
         }),
@@ -151,19 +152,24 @@ export function createProgressState(
   };
 }
 
-export async function settleFailedFinalDelivery(turn: Turn): Promise<void> {
+export async function settleTelegramReplyNotice(
+  turn: Turn,
+  resumesAfterRestart: boolean,
+): Promise<void> {
   if (
     turn.isSuperseded() ||
     turn.previewLifecycle.finalSucceeded ||
     turn.finalHandoff !== undefined ||
     turn.context.ctxPayload.InboundEventKind === "room_event" ||
-    !turn.previewLifecycle.finalFailed
+    (!resumesAfterRestart && !turn.previewLifecycle.finalFailed)
   ) {
     return;
   }
-  const text = hasTelegramNetworkErrorCode(turn.finalDeliveryError)
-    ? "I couldn't deliver my reply because of a network problem. Please ask again."
-    : "I couldn't deliver my reply. Please ask again.";
+  const text = resumesAfterRestart
+    ? "Restarting. I'll finish this reply when I'm back."
+    : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
+      ? "I couldn't deliver my reply because of a network problem. Please ask again."
+      : "I couldn't deliver my reply. Please ask again.";
   const stream = turn.answerLane.stream;
   const messageId = stream?.messageId();
   if (
@@ -175,7 +181,7 @@ export async function settleFailedFinalDelivery(turn: Turn): Promise<void> {
   ) {
     await deliverFallback(
       turn,
-      [{ text, isError: true }],
+      resumesAfterRestart ? { text, isStatusNotice: true } : { text, isError: true },
       turn.telegramCfg.silentErrorReplies === true,
     );
     return;
@@ -242,6 +248,7 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: compositor.previewToolProgressEnabled,
           richMessages: turn.richMessages,
+          silent: turn.streamMode === "progress",
           maxLines: resolveChannelProgressDraftMaxLines(turn.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(turn.telegramCfg),
         }),

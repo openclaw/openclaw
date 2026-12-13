@@ -36,7 +36,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Fixture = Parameters<Parameters<typeof withMentionInbox>[0]>[0];
 
-function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
+function sessionContext(f: Fixture, cfg: OpenClawConfig) {
   return {
     mentionInbox: f.inbox,
     getRuntimeConfig: () => cfg,
@@ -45,7 +45,7 @@ function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
   };
 }
 
-function emitSettlement(f: Fixture, cfg: OpenClawConfig = {}) {
+function emitSettlement(f: Fixture, cfg: OpenClawConfig) {
   emitSessionsChanged(
     sessionContext(f, cfg),
     { sessionKey: SESSION_KEY, agentId: "main", reason: "agent.input.settled" },
@@ -214,7 +214,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
           expectMentionError(result, "UNAVAILABLE");
           expect(guard.mock.results).toContainEqual({
             type: "throw",
-            value: new Error("Mention authority changed before commit"),
+            value: new Error("Mention session changed before commit. Retry the request."),
           });
           await f.setSession({ visibility: "shared" });
         } else {

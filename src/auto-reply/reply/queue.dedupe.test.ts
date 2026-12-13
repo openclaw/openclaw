@@ -50,7 +50,7 @@ beforeEach(() => {
   resetRecentQueuedMessageIdDedupe();
 });
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 
@@ -247,7 +247,6 @@ describe("followup queue deduplication", () => {
   it.each([
     { storage: "pending", cap: 2, siblings: 1 },
     { storage: "retained-summary", cap: 1, siblings: 1 },
-    { storage: "elided-summary", cap: 1, siblings: 2 },
   ])(
     "releases an aborted $storage source while the reply queue stays dormant",
     async ({ storage, cap, siblings }) => {
@@ -270,14 +269,7 @@ describe("followup queue deduplication", () => {
         );
       }
       const queue = getExistingFollowupQueue(key);
-      const sources =
-        storage === "pending"
-          ? queue?.items
-          : storage === "retained-summary"
-            ? queue?.summaryEntries.map((entry) => entry.source)
-            : queue?.summaryElisions.flatMap((entry) =>
-                entry.entries.map((summary) => summary.source),
-              );
+      const sources = storage === "pending" ? queue?.items : queue?.summarySources;
       expect(
         sources?.some((run) => run.turnAdoptionLifecycle === first.turnAdoptionLifecycle),
       ).toBe(true);
@@ -308,7 +300,7 @@ describe("followup queue deduplication", () => {
     for (const messageId of ["m2", "m3"]) {
       expect(enqueueFollowupRun(key, source(messageId, { messageId }), capped)).toBe(true);
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     expect(onAbandoned).toHaveBeenCalledOnce();
     const retry = source("first");
     retry.turnAdoptionLifecycle = { onAdopted: () => {} };
@@ -327,7 +319,7 @@ describe("followup queue deduplication", () => {
     expect(enqueueFollowupRun(key, first, settings)).toBe(true);
     const admission = admitFollowupRunLifecycle(first);
     await vi.advanceTimersByTimeAsync(0);
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     const replacement = source("replacement");
     replacement.turnAdoptionLifecycle = { onAdopted: () => {} };
@@ -346,7 +338,7 @@ describe("followup queue deduplication", () => {
     await admitFollowupRunLifecycle(run);
     completeFollowupRunLifecycle(run);
     expect(onAbandoned).not.toHaveBeenCalled();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     expect(enqueueFollowupRun(key, source("redelivery"), settings)).toBe(false);
   });
 });

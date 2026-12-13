@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
@@ -27,6 +27,11 @@ it("isolates the source performance gateway from network and scheduled work", ()
   const fixtureRoot = tempDirs.make("openclaw-performance-isolation-");
   const binDir = join(fixtureRoot, "bin");
   mkdirSync(binDir);
+  // Keep the runner's standard utilities but not the optional ripgrep binary.
+  for (const command of ["cat", "grep", "mkdir", "mktemp", "rm", "sleep"]) {
+    const systemPath = ["/usr/bin", "/bin"].map((dir) => join(dir, command));
+    symlinkSync(expectDefined(systemPath.find(existsSync), command), join(binDir, command));
+  }
   const shim = `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
@@ -66,16 +71,10 @@ if (command === "node" && args[0] === "-e") {
   assert(fs.existsSync(path.join(env.CAPTURE_DIR, "gateway.ready")));
   event("http-health");
 } else {
-  assert.deepEqual(args.slice(0, 1), ["-q"]);
-  assert.equal(args.length, 3);
-  const catalog = args[1] === "catalogRefresh:";
-  assert.deepEqual(args.slice(1), catalog ? ["catalogRefresh:", "src/config/zod-schema.core.ts"] :
-    ["heartbeat:", "src/config/zod-schema.agent-defaults.ts"]);
-  event(catalog ? "catalog-probe" : "heartbeat-probe");
-  process.exit(Number(env[catalog ? "CATALOG_RG_STATUS" : "HEARTBEAT_RG_STATUS"]));
+  assert.fail("unexpected command: " + command);
 }
 `;
-  for (const command of ["node", "cp", "curl", "rg"]) {
+  for (const command of ["node", "cp", "curl"]) {
     writeFileSync(join(binDir, command), shim, { mode: 0o755 });
   }
 
@@ -91,6 +90,16 @@ if (command === "node" && args[0] === "-e") {
     const readCapture = (file: string) => readFileSync(join(captureDir, file), "utf8");
     mkdirSync(captureDir, { recursive: true });
     mkdirSync(sourcePerfDir);
+    const schemaDir = join(branchDir, "src", "config");
+    mkdirSync(schemaDir, { recursive: true });
+    writeFileSync(
+      join(schemaDir, "zod-schema.core.ts"),
+      expectsCatalogRefresh ? "catalogRefresh:" : "",
+    );
+    writeFileSync(
+      join(schemaDir, "zod-schema.agent-defaults.ts"),
+      expectsHeartbeat ? "heartbeat:" : "",
+    );
     const isolatedEnv = { ...process.env };
     const ambientKeys = (
       "OPENCLAW_SKIP_CRON OPENCLAW_SKIP_CHANNELS OPENCLAW_GATEWAY_TOKEN " +
@@ -100,7 +109,7 @@ if (command === "node" && args[0] === "-e") {
       delete isolatedEnv[name];
     }
     Object.assign(isolatedEnv, {
-      PATH: `${binDir}:/usr/bin:/bin`,
+      PATH: binDir,
       HOME: branchDir,
       TMPDIR: branchDir,
       CAPTURE_DIR: captureDir,
@@ -108,16 +117,14 @@ if (command === "node" && args[0] === "-e") {
       GITHUB_WORKSPACE: "/fixture/workspace",
       PERFORMANCE_HELPER_DIR: "/fixture/helpers",
       REAL_NODE: process.execPath,
-      CATALOG_RG_STATUS: expectsCatalogRefresh ? "0" : "1",
-      HEARTBEAT_RG_STATUS: expectsHeartbeat ? "0" : "1",
       SOURCE_PERF_DIR: sourcePerfDir,
       source_runs: "2",
     });
     const result = spawnSync(
-      "bash",
+      "/bin/bash",
       ["--noprofile", "--norc", "-c", `set -euo pipefail\n${workflowSlice}`],
       {
-        cwd: fixtureRoot,
+        cwd: branchDir,
         encoding: "utf8",
         env: isolatedEnv,
         timeout: 12_000,
@@ -127,8 +134,6 @@ if (command === "node" && args[0] === "-e") {
     expect(result.status, result.stderr).toBe(0);
 
     expect(readFileSync(eventsFile, "utf8").trim().split("\n")).toEqual([
-      "catalog-probe",
-      "heartbeat-probe",
       "gateway-run",
       "http-health",
       "gateway-health",

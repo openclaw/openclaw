@@ -6,6 +6,7 @@ import {
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   openNodeSqliteDatabase,
   tableExists,
   tableHasColumn,
@@ -38,62 +39,93 @@ export async function readMemoryForgetIndexInWorker(
   const result = withFreshOpenClawAgentDatabaseReadOnly(({ db }) => {
     const postgres = isPostgresSqlConnection(db);
     const kysely = getNodeSqliteKysely<ForgetDatabase>(db);
-    const indexedChunks = executeSqliteQuerySync(
-      db,
-      kysely
-        .selectFrom("memory_index_chunks as chunk")
-        .select(["chunk.id", "chunk.path", "chunk.source"])
-        .$if(tableExists(db, "memory_index_chunk_provenance"), (query) =>
-          query
-            .leftJoin(
-              "memory_index_chunk_provenance as provenance",
-              "provenance.chunk_id",
-              "chunk.id",
-            )
-            .select([
-              "provenance.origin_class as originClass",
-              "provenance.session_kind as sessionKind",
-            ]),
-        )
-        .select((eb) =>
-          eb
-            .case("chunk.source")
-            .when("sessions")
-            .then("")
-            .else(eb.ref("chunk.text"))
-            .end()
-            .as("text"),
-        ),
-    ).rows;
+    const indexedChunksBase = kysely
+      .selectFrom("memory_index_chunks as chunk")
+      .select(["chunk.id", "chunk.path", "chunk.source"])
+      .$if(tableExists(db, "memory_index_chunk_provenance"), (query) =>
+        query
+          .leftJoin(
+            "memory_index_chunk_provenance as provenance",
+            "provenance.chunk_id",
+            "chunk.id",
+          )
+          .select([
+            "provenance.origin_class as originClass",
+            "provenance.session_kind as sessionKind",
+          ]),
+      );
+    type IndexedChunk = {
+      id: string;
+      path: string;
+      source: string;
+      originClass?: ForgetDatabase["memory_index_chunk_provenance"]["origin_class"] | null;
+      sessionKind?: ForgetDatabase["memory_index_chunk_provenance"]["session_kind"] | null;
+    };
+    const indexedChunksQuery = indexedChunksBase.select((eb) =>
+      eb.case("chunk.source").when("sessions").then("").else(eb.ref("chunk.text")).end().as("text"),
+    );
     const changedPaths = new Set(request.changedPaths);
+    const matchesChunk = (chunk: IndexedChunk) =>
+      changedPaths.has(chunk.path) ||
+      referencesSession(chunk.path, params.agentId, params.sessionIds) ||
+      (params.sessionIds.size > 0 &&
+        chunk.source === "sessions" &&
+        (chunk.originClass === "system" ||
+          !isMemorySessionIndexable({ sessionKind: chunk.sessionKind ?? "unknown" }) ||
+          referencesSession(chunk.path, params.agentId, params.excludedSessionIds)));
     // Another workspace agent may already have scrubbed the shared file.
     // Its remaining indexed snapshot still owns evidence for this agent's purge.
-    for (const chunk of indexedChunks) {
+    // A later chunk can mark its file changed; order by path so only that file's metadata buffers.
+    const chunks: IndexedChunk[] = [];
+    let currentPath: string | undefined;
+    let pathChunks: IndexedChunk[] = [];
+    let selectedChunks: IndexedChunk[] = [];
+    const flushPath = () => {
+      if (currentPath === undefined) {
+        return;
+      }
+      for (const chunk of changedPaths.has(currentPath) ? pathChunks : selectedChunks) {
+        chunks.push(chunk);
+      }
+      pathChunks = [];
+      selectedChunks = [];
+    };
+    for (const chunk of iterateSqliteQuerySync(db, indexedChunksQuery.orderBy("chunk.path"))) {
+      if (currentPath !== undefined && chunk.path !== currentPath) {
+        flushPath();
+      }
+      currentPath = chunk.path;
+      const metadata: IndexedChunk = {
+        id: chunk.id,
+        path: chunk.path,
+        source: chunk.source,
+        originClass: chunk.originClass,
+        sessionKind: chunk.sessionKind,
+      };
+      pathChunks.push(metadata);
       if (
         chunk.source === "memory" &&
         scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text
       ) {
         changedPaths.add(chunk.path);
       }
+      if (matchesChunk(metadata)) {
+        selectedChunks.push(metadata);
+      }
     }
-    const chunks = indexedChunks.filter(
-      (chunk) =>
-        changedPaths.has(chunk.path) ||
-        referencesSession(chunk.path, params.agentId, params.sessionIds) ||
-        (params.sessionIds.size > 0 &&
-          chunk.source === "sessions" &&
-          (chunk.originClass === "system" ||
-            !isMemorySessionIndexable({ sessionKind: chunk.sessionKind ?? "unknown" }) ||
-            referencesSession(chunk.path, params.agentId, params.excludedSessionIds))),
-    );
+    flushPath();
     const removedSessionPaths = new Set(
       chunks.filter((chunk) => chunk.source === "sessions").map((chunk) => chunk.path),
     );
+    const sourcePaths = new Set([...params.removedPaths, ...removedSessionPaths]);
     const sources =
-      params.removedPaths.size > 0 || removedSessionPaths.size > 0
+      sourcePaths.size > 0
         ? executeSqliteQuerySync(
             db,
-            kysely.selectFrom("memory_index_sources").select(["path", "source"]),
+            kysely
+              .selectFrom("memory_index_sources")
+              .select(["path", "source"])
+              .where("path", "in", sqliteStringSet([...sourcePaths])),
           ).rows.filter(
             (source) =>
               params.removedPaths.has(source.path) ||

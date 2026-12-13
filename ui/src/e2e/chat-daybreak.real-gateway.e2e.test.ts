@@ -7,6 +7,7 @@ import { buffer } from "node:stream/consumers";
 import { zstdDecompressSync } from "node:zlib";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.js";
@@ -22,6 +23,7 @@ import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-d
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -222,7 +224,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
-                params: { transport: "sse", responsesServerCompaction: false },
+                params: { transport: "sse" },
               },
             },
           },
@@ -322,8 +324,8 @@ suite.define(() => {
         await pairControlUiPage(page, runCli);
         for (const advertised of [
           undefined,
-          [],
           ["standard", "daybreak_blue"],
+          [],
           ["standard", "daybreak_red"],
         ]) {
           programs = advertised;
@@ -356,15 +358,6 @@ suite.define(() => {
           }
           await picker.locator(".chat-controls__effort-menu").waitFor();
           await expect
-            .poll(() =>
-              picker
-                .locator("[data-chat-access-option]")
-                .evaluateAll((nodes) =>
-                  nodes.map((node) => node.getAttribute("data-chat-access-option")),
-                ),
-            )
-            .toEqual(advertised?.filter((program) => program !== "standard") ?? []);
-          await expect
             .poll(() => picker.getByRole("switch", { name: "Daybreak", exact: true }).count())
             .toBe(advertised?.some((program) => program !== "standard") ? 1 : 0);
           expect(inferenceRequests).toBe(inferenceCount);
@@ -385,11 +378,7 @@ suite.define(() => {
         const toggle = picker.getByRole("switch", { name: "Daybreak", exact: true });
         await toggle.check();
         await expect.poll(() => toggle.isChecked()).toBe(true);
-        await expect
-          .poll(() =>
-            picker.locator('[data-chat-access-option="daybreak_red"]').getAttribute("aria-pressed"),
-          )
-          .toBe("true");
+        await picker.getByText("Red", { exact: true }).waitFor();
         await expect
           .poll(async () => {
             const result = await call<SessionsListResult>("sessions.list", { agentId: "main" });
@@ -424,7 +413,7 @@ suite.define(() => {
     };
   }, 90_000);
 
-  it("rejects foreign grants and credential replacement before final Responses dispatch", async () => {
+  it("keeps another account’s Daybreak access out of requests after credential replacement", async () => {
     programs = ["standard", "daybreak_blue"];
     const configureKey = async (apiKey: string) => {
       const config = await call<{ hash: string }>("config.get", {});
@@ -484,6 +473,9 @@ suite.define(() => {
       const wait = (runId: string) =>
         call<{ status: string; error?: string }>("agent.wait", { runId, timeoutMs: 10_000 });
       const initialRequests = receipts.length;
+      programs = undefined;
+      expect(await catalog(control)).toBeUndefined();
+      programs = ["standard", "daybreak_blue"];
       const positive = await send(control, "Daybreak dispatch positive control.");
       expect((await wait(positive.runId)).status).toBe("ok");
       expect(receipts.slice(initialRequests)).toEqual([
@@ -495,13 +487,14 @@ suite.define(() => {
         const key = "agent:main:dispatch-" + phase;
         await create(key);
         expect(await catalog(key)).toEqual(["standard", "daybreak_blue"]);
-        const before = receipts.length;
+        const before = inferenceRequests;
+        const receiptStart = receipts.length;
         let runId: string;
         if (phase === "during-preparation") {
           preparationGate = undefined;
           runId = (await send(key, "DAYBREAK_REPLACEMENT_BARRIER")).runId;
           await expect.poll(() => Boolean(preparationGate)).toBe(true);
-          expect(receipts).toHaveLength(before);
+          expect(inferenceRequests).toBe(before);
         }
         await configureKey(unentitledKey);
         const selectedPrograms = await catalog(key);
@@ -512,26 +505,31 @@ suite.define(() => {
           preparationGate!.end("released");
           preparationGate = undefined;
         } else {
-          runId = (await send(key, "Reject the unentitled configured credential.")).runId;
+          runId = (await send(key, "Continue with the replacement credential.")).runId;
         }
         const terminal = await wait(runId!);
-        expect(["ok", "error"]).toContain(terminal.status);
-        const history = await call("chat.history", { sessionKey: key, limit: 20 });
-        // Replacement retires the prepared runtime before transport; a fresh run reaches Access.
-        const rejection =
-          phase === "during-preparation"
-            ? "prepared model runtime publication was superseded"
-            : "not advertised for the current account";
-        expect(JSON.stringify({ terminal, history })).toContain(rejection);
-        expect(receipts).toHaveLength(before);
+        const outboundResponses = receipts.slice(receiptStart);
+        if (phase === "before-admission") {
+          expect(terminal.status).toBe("ok");
+          expect(inferenceRequests).toBe(before + 1);
+          expect(outboundResponses).toEqual([
+            expect.objectContaining({ credential: "unentitled", access: { cyber: "standard" } }),
+          ]);
+        } else {
+          expect(terminal).toMatchObject({
+            status: "error",
+            error: expect.stringContaining("Daybreak setting"),
+          });
+          expect(inferenceRequests).toBe(before);
+          expect(outboundResponses).toEqual([]);
+        }
         trace.push({
           phase,
           selectedPrograms,
           foreignPrograms,
           terminal: terminal.status,
-          rejection,
           preparationBarrierObserved: phase === "during-preparation",
-          outboundResponsesRequests: receipts.length - before,
+          outboundResponses,
         });
       }
       proof.directCredentialAuthority = { complete: true, positiveRequests: 1, cases: trace };
@@ -621,7 +619,6 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const picker = page.locator(".chat-controls__effort-picker").first();
         const menu = picker.locator(".chat-controls__effort-menu");
-        const select = picker.locator("[data-chat-access-program]");
         const toggle = menu.getByRole("switch", { name: "Daybreak", exact: true });
         const open = async () => {
           await expect
@@ -640,6 +637,34 @@ suite.define(() => {
             animations: "disabled",
           });
           await writeFile(path.join(dir, name + "-" + stage + ".png"), frame.png);
+        };
+        const captureAccessNotice = async (stage: "before" | "after", surface: Locator) => {
+          if (!capture) {
+            return;
+          }
+          const frame = await takeControlUiScreenshotFrame(page, surface, [], {
+            elements: [surface],
+            animations: "disabled",
+          });
+          const annotated = await rasterizeProofAnnotations(suite.browser, {
+            viewport: page.viewportSize()!,
+            scale: await page.evaluate(() => window.devicePixelRatio),
+            image: frame.png,
+            annotations: [
+              {
+                kind: "outline",
+                rect: frame.elements[0]!.bounds,
+                text:
+                  stage === "before"
+                    ? "Unsupported Access before sending"
+                    : "System explains the fallback",
+                labelAt: { x: 650, y: 560 },
+                color: stage === "before" ? "#e5b567" : "#6ccf9b",
+              },
+            ],
+          });
+          await writeFile(path.join(dir, `access-notice-${stage}-clean.png`), frame.png);
+          await writeFile(path.join(dir, `access-notice-${stage}-annotated.png`), annotated);
         };
         const row = async () => {
           const result = await call<SessionsListResult>("sessions.list", {
@@ -718,7 +743,6 @@ suite.define(() => {
               await toggle.uncheck();
             } else if (value) {
               await toggle.check();
-              await select.locator(`[data-chat-access-option="${value}"]`).click();
             } else {
               // Automatic is an owner-level reset; the picker now offers an explicit on/off choice.
               await evaluateControlUiContext(
@@ -736,45 +760,31 @@ suite.define(() => {
               .toBe(Boolean(value && value !== "standard"));
           } catch (error) {
             await withTimeout(
-              page.evaluate(
-                ({ expected, choice: expectedChoice }) => {
-                  const activation = (
-                    window as typeof window & {
-                      daybreakToggleActivation?: {
-                        choice: number;
-                        events: Record<string, string | boolean>[];
-                      };
-                    }
-                  ).daybreakToggleActivation;
-                  const observed = activation?.choice === expectedChoice ? activation : undefined;
-                  const element = document.querySelector(".chat-controls__effort-picker");
-                  const selected = [
-                    ...(element?.querySelectorAll(
-                      '[data-chat-access-option][aria-pressed="true"]',
-                    ) ?? []),
-                  ];
-                  return {
-                    preferenceActivationObserved: Boolean(observed),
-                    preferenceActivationEvents: observed?.events ?? [],
-                    preferencePickerPresent: Boolean(element),
-                    preferenceMenuOpen: element?.hasAttribute("open") ?? false,
-                    preferenceToggleDisabled:
-                      element?.querySelector<HTMLInputElement>('[role="switch"]')?.disabled ?? null,
-                    preferenceToggleChecked:
-                      element?.querySelector<HTMLInputElement>('[role="switch"]')?.checked ?? null,
-                    preferenceAnyPressed: selected.length > 0,
-                    preferenceExpectedPressed:
-                      Boolean(element) &&
-                      (expected && expected !== "standard"
-                        ? selected.some(
-                            (option) => option.getAttribute("data-chat-access-option") === expected,
-                          )
-                        : selected.length === 0),
-                    preferenceSnapshot: Boolean(element?.closest("[data-composer-catalog-state]")),
-                  };
-                },
-                { expected: value, choice },
-              ),
+              page.evaluate((expectedChoice) => {
+                const activation = (
+                  window as typeof window & {
+                    daybreakToggleActivation?: {
+                      choice: number;
+                      events: Record<string, string | boolean>[];
+                    };
+                  }
+                ).daybreakToggleActivation;
+                const observed = activation?.choice === expectedChoice ? activation : undefined;
+                const element = document.querySelector(".chat-controls__effort-picker");
+                const caption = element?.querySelector(".chat-controls__access-caption");
+                return {
+                  preferenceActivationObserved: Boolean(observed),
+                  preferenceActivationEvents: observed?.events ?? [],
+                  preferencePickerPresent: Boolean(element),
+                  preferenceMenuOpen: element?.hasAttribute("open") ?? false,
+                  preferenceToggleDisabled:
+                    element?.querySelector<HTMLInputElement>('[role="switch"]')?.disabled ?? null,
+                  preferenceToggleChecked:
+                    element?.querySelector<HTMLInputElement>('[role="switch"]')?.checked ?? null,
+                  preferenceCaption: caption?.textContent ?? null,
+                  preferenceSnapshot: Boolean(element?.closest("[data-composer-catalog-state]")),
+                };
+              }, choice),
               500,
             )
               .then((facts) =>
@@ -800,14 +810,6 @@ suite.define(() => {
             { key, text, id: randomUUID() },
           );
         await open();
-        await expect.poll(() => select.count()).toBe(1);
-        expect(
-          await select
-            .locator("[data-chat-access-option]")
-            .evaluateAll((nodes) =>
-              nodes.map((node) => node.getAttribute("data-chat-access-option")),
-            ),
-        ).toEqual(["daybreak_blue", "daybreak_red"]);
         await expect.poll(() => toggle.isChecked()).toBe(false);
         const script = await page.locator('script[type="module"][src]').first().getAttribute("src");
         const bytes = await (
@@ -831,35 +833,16 @@ suite.define(() => {
           valueText: input.getAttribute("aria-valuetext"),
         }));
         await snapshot("both");
-        // Another session can have saved a different preferred program.
-        await choose("daybreak_blue");
-        await choose("standard");
-        await expect.poll(() => toggle.isEnabled()).toBe(true);
         await toggle.focus();
         await toggle.press("Space");
         await expect.poll(async () => (await row()).cyberAccessProgram).toBe("daybreak_blue");
-        const red = select.locator('[data-chat-access-option="daybreak_red"]');
-        await expect.poll(() => red.isEnabled()).toBe(true);
-        await red.focus();
-        await red.press("Enter");
-        await expect.poll(async () => (await row()).cyberAccessProgram).toBe("daybreak_red");
+        await menu.getByText("Blue", { exact: true }).waitFor();
         await expect
-          .poll(() => red.evaluate((element) => element === document.activeElement))
+          .poll(() => toggle.evaluate((element) => element === document.activeElement))
           .toBe(true);
-        await expect.poll(() => red.getAttribute("aria-pressed")).toBe("true");
-        await expect.poll(() => toggle.isEnabled()).toBe(true);
         await toggle.press("Space");
         await expect.poll(async () => (await row()).cyberAccessProgram).toBe("standard");
         await expect.poll(() => toggle.isChecked()).toBe(false);
-        await expect.poll(() => toggle.isEnabled()).toBe(true);
-        await toggle.press("Space");
-        await expect.poll(async () => (await row()).cyberAccessProgram).toBe("daybreak_red");
-        await expect.poll(() => red.getAttribute("aria-pressed")).toBe("true");
-        const blue = select.locator('[data-chat-access-option="daybreak_blue"]');
-        await expect.poll(() => blue.isEnabled()).toBe(true);
-        await blue.press("Space");
-        await expect.poll(async () => (await row()).cyberAccessProgram).toBe("daybreak_blue");
-        await expect.poll(() => blue.getAttribute("aria-pressed")).toBe("true");
         await choose("");
         for (const target of ["standard", ""]) {
           await choose("daybreak_blue");
@@ -917,41 +900,53 @@ suite.define(() => {
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await open();
-        await expect
-          .poll(() => select.locator('[data-chat-access-option="daybreak_red"]').count())
-          .toBe(0);
+        await menu.getByText("Blue", { exact: true }).waitFor();
         await snapshot("blue-only");
-        programs = [];
-        await call("models.list", { agentId: "main", refresh: true });
-        await page.reload();
-        await waitForControlUiGatewayReady(page);
-        await open();
-        await expect.poll(() => select.locator("[data-chat-access-option]").count()).toBe(0);
-        await expect.poll(() => toggle.isChecked()).toBe(true);
-        await expect
-          .poll(() => menu.getByText("Blue (unavailable)", { exact: true }).isVisible())
-          .toBe(true);
-        expect((await row()).cyberAccessProgram).toBe("daybreak_blue");
-        await snapshot("no-access");
-        programs = undefined;
-        await call("models.list", { agentId: "main", refresh: true });
-        await page.reload();
-        await waitForControlUiGatewayReady(page);
-        await open();
-        await expect.poll(() => select.locator("[data-chat-access-option]").count()).toBe(0);
-        await expect.poll(() => toggle.isChecked()).toBe(true);
-        expect((await row()).cyberAccessProgram).toBe("daybreak_blue");
-        await snapshot("unknown");
-        // Turning off the last stale selection removes this switch.
-        await toggle.press("Space");
-        await expect.poll(async () => (await row()).cyberAccessProgram).toBe("standard");
-        await expect.poll(() => toggle.count()).toBe(0);
-        await snapshot("stale-selection");
+        for (const advertised of [undefined, []]) {
+          programs = advertised;
+          const catalog = await call<ModelCatalogResult>("models.list", {
+            agentId: "main",
+            sessionKey: key,
+            refresh: true,
+          });
+          const model = catalog.models.find((entry) => entry.id === "gpt-6.1-sol");
+          expect(model?.availableAccessPrograms?.cyber).toEqual(advertised);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await open();
+          expect(await toggle.count()).toBe(0);
+          expect((await row()).cyberAccessProgram).toBe("daybreak_blue");
+          await snapshot(advertised ? "no-access" : "unknown");
+        }
+        await picker.locator("summary").click();
         const before = receipts.length;
-        await send("Continue after disabling stale Access.");
+        const notice = page.getByText(/Access level.*blue.*not available on this model.*standard/);
+        const previousNotices = await notice.count();
+        const transcriptReply = (index: number) =>
+          page
+            .getByRole("paragraph")
+            .and(page.getByText(`Fixture reply ${index}`, { exact: true }));
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Continue on Standard.");
+        await captureAccessNotice("before", composer);
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
         await expect.poll(() => receipts.length).toBe(before + 1);
         expect(receipts[before]?.access).toEqual({ cyber: "standard" });
+        expect((await row()).cyberAccessProgram).toBe("standard");
         await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
+        await transcriptReply(before).waitFor();
+        await expect.poll(() => notice.count()).toBe(previousNotices + 1);
+        await captureAccessNotice("after", notice.last());
+        await page.reload();
+        await waitForControlUiGatewayReady(page);
+        await expect.poll(() => notice.count()).toBe(previousNotices + 1);
+        await composer.fill("Continue with the repaired Access setting.");
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await expect.poll(() => receipts.length).toBe(before + 2);
+        await transcriptReply(before + 1).waitFor();
+        await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
+        expect(await notice.count()).toBe(previousNotices + 1);
+        proof.accessFallbackNotice = { persisted: true, duplicate: false, completedReplies: 2 };
       },
     );
     proof.complete = true;

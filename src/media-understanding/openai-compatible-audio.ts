@@ -22,6 +22,8 @@ export async function transcribeOpenAiCompatibleAudio(
     provider?: string;
     /** Form field that carries `language`; some models take a `languages[]` list instead. */
     languageField?: "language" | "languages[]";
+    /** Explicitly request JSON when the endpoint's default format is incompatible. */
+    responseFormat?: "json";
   },
 ): Promise<AudioTranscriptionResult> {
   const fetchFn = params.fetchFn ?? fetch;
@@ -49,6 +51,7 @@ export async function transcribeOpenAiCompatibleAudio(
       model,
       [params.languageField ?? "language"]: params.language,
       prompt: params.prompt,
+      response_format: params.responseFormat,
     },
   });
 

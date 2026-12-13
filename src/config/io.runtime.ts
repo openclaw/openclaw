@@ -239,8 +239,12 @@ export function readCurrentConfigForPolicyCheck(params: {
   configPath: string;
   env: NodeJS.ProcessEnv;
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
+  projectInvalidConfig?: (snapshot: ConfigFileSnapshot) => OpenClawConfig | undefined;
 }): OpenClawConfig {
-  return createCurrentConfigReader(params).loadConfig({ skipSuspiciousRecovery: true });
+  return createCurrentConfigReader(params).loadConfig({
+    skipSuspiciousRecovery: true,
+    projectInvalidConfig: params.projectInvalidConfig,
+  });
 }
 
 /** Keep the Template Add policy reader bound to its admitted plugin-state lease. */
@@ -390,12 +394,13 @@ export async function readSourceConfigSnapshot(
 
 export async function readConfigFileSnapshotForRuntimeTransaction(
   activeSourceConfig: OpenClawConfig,
+  options?: Pick<ConfigSnapshotReadOptions, "allowCurrentPluginMetadata">,
 ): Promise<ConfigFileSnapshot> {
   return await createConfigIO({
     env: createConfigRuntimeEnvBase(activeSourceConfig, process.env, {
       preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
     }),
-  }).readConfigFileSnapshot();
+  }).readConfigFileSnapshot(options);
 }
 
 export async function readConfigFileSnapshotForWrite(options?: {

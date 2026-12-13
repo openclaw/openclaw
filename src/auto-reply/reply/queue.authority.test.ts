@@ -2,35 +2,27 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import {
-  assertOperatorModelAllowed,
-  createAdmittedRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   readPreparedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
+import { DEFAULT_TOOL_DENY } from "../../agents/sandbox/constants.js";
+import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
 import { isToolAllowedByPolicies } from "../../agents/tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../agents/tool-policy.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import * as sessionFacts from "../../config/sessions/session-entry-read-facts.js";
 import * as sessionReaders from "../../config/sessions/session-transcript-worker-runtime.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureGatewayDeviceRevocation,
-  invalidateGatewayDeviceRevocation,
-} from "../../gateway/device-revocation.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
-import {
-  createContext,
-  createOperatorClient,
-} from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
@@ -45,6 +37,7 @@ import { resolveFollowupDeliveryStorageKey } from "./queue/delivery-context.js";
 import { admitFollowupRunLifecycle, completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
 import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 installQueueRuntimeErrorSilencer();
 const keys = new Set<string>();
@@ -58,28 +51,104 @@ const createQueueCase = (...args: Parameters<typeof makeQueueCase>) => {
   return q;
 };
 afterEach(() => {
-  keys.forEach((key) => clearFollowupQueue(key));
+  keys.forEach((key) => clearFollowupQueue(key, "reset"));
   keys.clear();
 });
 const webchatRun = (prompt: string, execution: Partial<FollowupRun["run"]> = {}) =>
   createRun({ prompt, originatingChannel: "webchat" }, execution);
 
+async function prepareCollectPolicyRuns(
+  state: OpenClawTestState,
+  {
+    restrictedIndex = 0,
+    ownSandbox,
+  }: { restrictedIndex?: number; ownSandbox?: "required" | "optional" } = {},
+) {
+  const sessionKey = "agent:main:collect-policy";
+  const policySessionKey = "agent:policy:collect-policy";
+  const firstStore = state.statePath("collect-main.sqlite");
+  const secondStore = state.statePath("collect-policy.sqlite");
+  const storeTemplate = state.statePath("collect-{agentId}.sqlite");
+  for (const storePath of ownSandbox ? [firstStore] : [firstStore, secondStore]) {
+    await upsertSessionEntryCore(
+      { agentId: "policy", sessionKey: policySessionKey, storePath, env: state.env },
+      { sessionId: "collect-policy", updatedAt: 1, sandboxMode: "off" },
+    );
+  }
+  if (ownSandbox) {
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey, storePath: firstStore, env: state.env },
+      {
+        sessionId: "collect-execution",
+        updatedAt: 1,
+        sandboxMode: "off",
+        ...(ownSandbox === "required" ? { sandbox: "required" as const } : {}),
+      },
+    );
+  }
+  // Settle setup owners before observing reads, including their WAL maintenance.
+  await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
+  // Both runs use main's physical store. A template resolves independently for the policy agent.
+  const sources = [firstStore, ownSandbox ? firstStore : storeTemplate].map((store, index) =>
+    webchatRun(`policy selection ${index}`, {
+      agentId: "main",
+      sessionKey,
+      runtimePolicySessionKey: policySessionKey,
+      senderIsOwner: true,
+      gatewayUiCommandTarget: { connId: "shared-browser", profileId: "viewer" },
+      clientCaps: ["ui-commands"],
+      config: {
+        session: { store },
+        agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {}, policy: {} } },
+        tools: {
+          sandbox: {
+            tools: { allow: ["*"], deny: index === restrictedIndex ? ["screen", "theme"] : [] },
+          },
+        },
+      },
+    }),
+  );
+  return { sources, firstStore, secondStore, policySessionKey };
+}
+
+async function collectPolicyDeliveries(sources: FollowupRun[], signal: AbortSignal) {
+  const q = createQueueCase();
+  sources.forEach((source) => q.add(source));
+  const sql = observeMainThreadSql();
+  try {
+    q.start();
+    // Wait for both source settlements, even if a regression combined them into one call.
+    await withinTest(
+      Promise.all(sources.map((source) => source.controllerInput!.settlement.promise)),
+      signal,
+    );
+    sql.expectIdle();
+    return q.calls.map(({ prompt, run }) => ({
+      prompts: prompt.match(/policy selection [01]/g),
+      configFrom: sources.findIndex((source) => source.run.config === run.config),
+    }));
+  } finally {
+    sql.restore();
+  }
+}
+
+const separatePolicyDeliveries = [
+  { prompts: ["policy selection 0"], configFrom: 0 },
+  { prompts: ["policy selection 1"], configFrom: 1 },
+];
+const mergedPolicyDeliveries = [
+  { prompts: ["policy selection 0", "policy selection 1"], configFrom: 1 },
+];
+
 function createOperatorAuthority() {
   let references = 1;
   const controller = new AbortController();
-  const authority: AdmittedRunOperatorAuthority = createAdmittedRunOperatorAuthority({
+  const authority: AdmittedRunOperatorAuthority = createTestOperatorAuthority({
     profileId: "guest",
     scopes: ["operator.read", "operator.write"],
     source: {},
     signal: controller.signal,
-    assertCurrent: () => {
-      controller.signal.throwIfAborted();
-      if (references <= 0) {
-        throw new Error("operator source released");
-      }
-    },
     retain: () => {
-      authority.assertCurrent();
       references += 1;
       return () => {
         references -= 1;
@@ -108,210 +177,6 @@ function prepareOperatorAdmission(run: FollowupRun, runId: string) {
 }
 
 describe("followup queue authority", () => {
-  it.for([false, true])(
-    "reauthorizes queued owner input after socket close (device revoked=%s)",
-    async (deviceRevoked, { signal }) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        const profile = ensureGatewayOwnerProfile("Queued owner");
-        const context = createContext();
-        context.resolveGatewayContext = () => context;
-        const connection = new AbortController();
-        const client = createOperatorClient({
-          profileId: profile.id,
-          scopes: ["operator.admin"],
-        });
-        client.connectionSignal = connection.signal;
-        client.internal = {
-          authenticatedOperator: true,
-          operatorRoleActor: { kind: "system" },
-        };
-        const device = captureGatewayDeviceRevocation(
-          context,
-          { deviceId: "queued-owner-device", role: "operator" },
-          () => !connection.signal.aborted,
-          connection.signal,
-        );
-        using _ = { [Symbol.dispose]: device.release };
-        const captured = await captureGatewayOperatorRunAuthority({
-          client,
-          context,
-          hasCurrentClientAuthority: device.isCurrent,
-          sourceAuthority: null,
-        });
-        if (!captured) {
-          throw new Error("expected captured owner authority");
-        }
-        const key = queueKey(`test-queued-owner-socket-close-${deviceRevoked}`);
-        const queued = webchatRun("queued owner request");
-        queued.operatorAuthority = captured.authority;
-        const effects: string[] = [];
-        const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-        try {
-          enqueueFollowupRun(key, queued, createQueueSettings({ mode: "followup" }));
-          const settlement = queued.controllerInput!.settlement.promise;
-          const completed = deviceRevoked
-            ? expect(settlement).rejects.toThrow(/authority is no longer active/)
-            : expect(settlement).resolves.toBeUndefined();
-          connection.abort(new Error("dashboard reloaded"));
-          if (deviceRevoked) {
-            invalidateGatewayDeviceRevocation(context, "queued-owner-device", "operator");
-          }
-          scheduleFollowupDrain(key, async (run) => {
-            await admitFollowupRunLifecycle(run);
-            effects.push(run.prompt);
-          });
-          await withinTest(completed, signal);
-          expect(effects).toEqual(deviceRevoked ? [] : ["queued owner request"]);
-          expect(captured.authority.signal?.aborted).toBe(false);
-          expect(captured.authority.assertCurrent).not.toThrow();
-          expect(errors).toHaveBeenCalledTimes(deviceRevoked ? 1 : 0);
-        } finally {
-          clearFollowupQueue(key);
-          captured.release();
-          errors.mockRestore();
-        }
-      });
-    },
-  );
-
-  it.for([
-    "write scope removal",
-    "agent policy restriction",
-    "model policy narrowing",
-    "model policy widening",
-    "sourceAgent narrowing",
-    "sourceAgent widening",
-  ] as const)(
-    "refuses queued input after %s without revoking the running turn",
-    async (restriction, { signal }) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        const profile = ensureProfileForEmail("queued-operator@example.test");
-        setUserProfileRole(profile.id, "writer");
-        using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-        const config = {
-          agents: {
-            entries: { source: { model: { primary: "fixture/a", fallbacks: ["fixture/b"] } } },
-          },
-          gateway: {
-            roles: {
-              default: "reader",
-              definitions: {
-                writer: {
-                  scopes: ["operator.read", "operator.write"],
-                  agents: "*",
-                  sessions: { others: "none" },
-                  modelPolicy: restriction.startsWith("sourceAgent")
-                    ? { sourceAgent: "source" }
-                    : { allow: ["fixture/a", "fixture/b"] },
-                },
-                reader: {
-                  scopes: ["operator.read"],
-                  agents: "*",
-                  sessions: { others: "none" },
-                },
-                restricted: {
-                  scopes: ["operator.read", "operator.write"],
-                  agents: [],
-                  sessions: { others: "none" },
-                  modelPolicy: { allow: ["fixture/a", "fixture/b"] },
-                },
-              },
-            },
-          },
-        } satisfies OpenClawConfig;
-        const context = createContext([], () => config);
-        context.resolveGatewayContext = () => context;
-        const client = createOperatorClient({
-          profileId: profile.id,
-          scopes: ["operator.read", "operator.write"],
-        });
-        client.internal = { authenticatedOperator: true };
-        const captured = await captureGatewayOperatorRunAuthority({
-          client,
-          context,
-          sourceAuthority: null,
-        });
-        if (!captured) {
-          throw new Error("expected captured Gateway operator authority");
-        }
-        const key = queueKey(`test-queued-gateway-role-change-${restriction}`);
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
-        const effects: string[] = [];
-        const onAdopted = vi.fn();
-        const onAbandoned = vi.fn();
-        const running = webchatRun("running request", { provider: "fixture", model: "a" });
-        running.operatorAuthority = captured.authority;
-        const queued = webchatRun("queued request", { provider: "fixture", model: "a" });
-        queued.operatorAuthority = captured.authority;
-        queued.turnAdoptionLifecycle = { onAdopted, onAbandoned };
-        const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-        const execute = async (run: FollowupRun) => {
-          await admitFollowupRunLifecycle(run);
-          effects.push(run.prompt);
-          if (run === running) {
-            entered.resolve();
-            await release.promise;
-            captured.authority.assertCurrent();
-            effects.push("running request finished");
-          }
-        };
-        try {
-          enqueueFollowupRun(key, running, createQueueSettings({ mode: "followup" }));
-          scheduleFollowupDrain(key, execute);
-          await withinTest(entered.promise, signal);
-          enqueueFollowupRun(key, queued, createQueueSettings({ mode: "followup" }));
-          scheduleFollowupDrain(key, execute);
-          if (restriction.startsWith("sourceAgent")) {
-            config.agents.entries.source.model.fallbacks =
-              restriction === "sourceAgent narrowing" ? [] : ["fixture/b", "fixture/c"];
-          } else if (restriction.startsWith("model policy")) {
-            config.gateway.roles.definitions.writer.modelPolicy = {
-              allow:
-                restriction === "model policy narrowing"
-                  ? ["fixture/a"]
-                  : ["fixture/a", "fixture/b", "fixture/c"],
-            };
-          } else {
-            setUserProfileRole(
-              profile.id,
-              restriction === "write scope removal" ? "reader" : "restricted",
-            );
-          }
-          expect(captured.authority.signal?.aborted).toBe(false);
-          expect(captured.authority.assertCurrent).not.toThrow();
-          const refused = expect(queued.controllerInput!.settlement.promise).rejects.toThrow(
-            "Your operator role changed",
-          );
-          release.resolve();
-          await withinTest(refused, signal);
-          expect(effects).toEqual(["running request", "running request finished"]);
-          expect(onAdopted).not.toHaveBeenCalled();
-          expect(onAbandoned).toHaveBeenCalledOnce();
-          expect(queued.controllerInput?.phase).toBe("consumed");
-          expect(queued.controllerInput?.retirementRequested).toBe(true);
-          expect(errors).toHaveBeenCalledExactlyOnceWith(
-            expect.stringContaining("mailbox execution failed for " + key + ": "),
-          );
-          expect(captured.authority.signal?.aborted).toBe(false);
-          expect(captured.authority.assertCurrent).not.toThrow();
-          expect(captured.authority.scopes).toEqual(["operator.read", "operator.write"]);
-          expect(() =>
-            assertOperatorModelAllowed(captured.authority, { provider: "fixture", model: "b" }),
-          ).not.toThrow();
-          expect(() =>
-            assertOperatorModelAllowed(captured.authority, { provider: "fixture", model: "c" }),
-          ).toThrow();
-        } finally {
-          release.resolve();
-          clearFollowupQueue(key);
-          captured.release();
-          errors.mockRestore();
-        }
-      });
-    },
-  );
-
   it.each([false, true])(
     "keeps different requesters separate when requests are identical=%s",
     async (identical) => {
@@ -412,14 +277,14 @@ describe("followup queue authority", () => {
     const authority = source.authority;
     const variants = [
       authority,
-      createAdmittedRunOperatorAuthority({
+      createTestOperatorAuthority({
         ...authority,
         scopes: ["operator.write", "operator.read", "operator.write"],
       }),
-      createAdmittedRunOperatorAuthority({ ...authority, signal: new AbortController().signal }),
-      createAdmittedRunOperatorAuthority({ ...authority, profileId: "maintainer" }),
-      createAdmittedRunOperatorAuthority({ ...authority, scopes: ["operator.admin"] }),
-      createAdmittedRunOperatorAuthority({ ...authority, source: {} }),
+      createTestOperatorAuthority({ ...authority, signal: new AbortController().signal }),
+      createTestOperatorAuthority({ ...authority, profileId: "maintainer" }),
+      createTestOperatorAuthority({ ...authority, scopes: ["operator.admin"] }),
+      createTestOperatorAuthority({ ...authority, source: {} }),
       undefined,
       authority,
     ];
@@ -428,10 +293,7 @@ describe("followup queue authority", () => {
     for (const [index, operatorAuthority] of variants.entries()) {
       enqueueFollowupRun(
         key,
-        {
-          ...webchatRun(`request ${index}`),
-          operatorAuthority,
-        },
+        { ...webchatRun(`request ${index}`), operatorAuthority },
         createQueueSettings(),
       );
     }
@@ -470,10 +332,10 @@ describe("followup queue authority", () => {
     expect(source.references()).toBe(0);
   });
 
-  it.for(["older client", "latest client", "operator grant"] as const)(
+  it.for(["older client", "latest client"] as const)(
     "honors %s cancellation ownership after collect admission",
     async (cancellation, { signal }) => {
-      const key = queueKey(`test-collect-operator-revocation-${cancellation}`);
+      const key = queueKey(`test-collect-operator-cancellation-${cancellation}`);
       const source = createOperatorAuthority();
       const firstCancel = new AbortController();
       const secondCancel = new AbortController();
@@ -493,7 +355,7 @@ describe("followup queue authority", () => {
       source.releaseRequest();
       scheduleFollowupDrain(key, async (run) => {
         const abortSignal = resolveFollowupAbortSignal(run);
-        const prepared = prepareOperatorAdmission(run, "collected-operator-revocation");
+        const prepared = prepareOperatorAdmission(run, "collected-operator-cancellation");
         try {
           await admitFollowupRunLifecycle(run);
           const context = await prepared.admit("embedded");
@@ -504,23 +366,12 @@ describe("followup queue authority", () => {
             effects.push(label);
           };
           performEffect("before cancellation");
-          const controller =
-            cancellation === "operator grant"
-              ? source.controller
-              : cancellation === "older client"
-                ? firstCancel
-                : secondCancel;
-          controller.abort();
           if (cancellation === "older client") {
+            firstCancel.abort();
             expect(abortSignal?.aborted).toBe(false);
             performEffect("after older client cancellation");
-            source.controller.abort();
           }
-          expect(abortSignal?.aborted).toBe(true);
-          if (cancellation !== "latest client") {
-            // Original grant revocation still applies after an older client is retired.
-            expect(assertCurrent).toThrow();
-          }
+          secondCancel.abort();
           expect(() => performEffect("after cancellation")).toThrow();
         } catch (error) {
           done.reject(error);
@@ -558,20 +409,35 @@ describe("followup queue authority", () => {
           .filter((run) => run.controllerInput?.custody.completed)
           .map((run) => run.controllerInput!.settlement.promise),
       );
-      expect(source.references()).toBe(dropPolicy === "summarize" ? 3 : 1);
-      clearFollowupQueue(key);
-      clearFollowupQueue(key);
+      expect(source.references()).toBe(dropPolicy === "summarize" ? 5 : 1);
+      clearFollowupQueue(key, "reset");
+      clearFollowupQueue(key, "reset");
       await Promise.all(runs.map((run) => run.controllerInput!.settlement.promise));
       expect(source.references()).toBe(0);
     },
   );
 
-  it("retains an independent operator source hold for a stranded delivery retry", async () => {
+  it("retains independent operator and callback holds for a stranded delivery retry", async () => {
     const key = queueKey("test-operator-delivery-retry");
     const source = createOperatorAuthority();
     const parent = createRun({ prompt: "original request" });
     parent.operatorAuthority = source.authority;
-    parent.turnAdoptionLifecycle = { onAdopted: () => {}, onSettled: source.releaseRequest };
+    let callbackReferences = 1;
+    parent[replyCallbackCustody] = {
+      retain: () => {
+        callbackReferences++;
+        return () => {
+          callbackReferences--;
+        };
+      },
+    };
+    parent.turnAdoptionLifecycle = {
+      onAdopted: () => {},
+      onSettled: () => {
+        source.releaseRequest();
+        callbackReferences--;
+      },
+    };
     const recovery = resolveStrandedReplyRecovery({
       base: parent,
       payloads: [],
@@ -592,9 +458,11 @@ describe("followup queue authority", () => {
     completeFollowupRunLifecycle(parent);
     await parent.controllerInput!.settlement.promise;
     expect(source.references()).toBe(1);
+    expect(callbackReferences).toBe(1);
+    expect(recovery.run.turnAdoptionLifecycle).toBeUndefined();
     scheduleFollowupDrain(key, async (run) => {
       try {
-        run.operatorAuthority?.assertCurrent();
+        expect(callbackReferences).toBe(1);
         delivered = run.operatorAuthority?.profileId === "guest";
       } catch (error) {
         failures.push(error);
@@ -606,6 +474,7 @@ describe("followup queue authority", () => {
     expect(failures).toEqual([]);
     expect(delivered).toBe(true);
     expect(source.references()).toBe(0);
+    expect(callbackReferences).toBe(0);
   });
 
   it("splits collect batches when queued authority facts change", async () => {
@@ -731,7 +600,7 @@ describe("followup queue authority", () => {
         ]);
       } finally {
         release.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -740,38 +609,8 @@ describe("followup queue authority", () => {
     signal,
   }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const sessionKey = "agent:main:collect-policy";
-      const policySessionKey = "agent:policy:collect-policy";
-      const firstStore = state.statePath("collect-main.sqlite");
-      const secondStore = state.statePath("collect-policy.sqlite");
-      const storeTemplate = state.statePath("collect-{agentId}.sqlite");
-      for (const storePath of [firstStore, secondStore]) {
-        await upsertSessionEntryCore(
-          { agentId: "policy", sessionKey: policySessionKey, storePath, env: state.env },
-          { sessionId: "collect-policy", updatedAt: 1, sandboxMode: "off" },
-        );
-      }
-      // Settle setup owners before observing reads, including their WAL maintenance.
-      await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
-      // Both executions belong to main's physical store. Independent policy lookup
-      // resolves the template for the policy agent, retaining the second-store wait.
-      const sources = [firstStore, storeTemplate].map((storePath, index) =>
-        webchatRun(`policy selection ${index}`, {
-          agentId: "main",
-          sessionKey,
-          runtimePolicySessionKey: policySessionKey,
-          senderIsOwner: true,
-          gatewayUiCommandTarget: { connId: "shared-browser", profileId: "viewer" },
-          clientCaps: ["ui-commands"],
-          config: {
-            session: { store: storePath },
-            agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {}, policy: {} } },
-            tools: {
-              sandbox: { tools: { allow: ["*"], deny: index === 0 ? ["screen", "theme"] : [] } },
-            },
-          },
-        }),
-      );
+      const { sources, firstStore, secondStore, policySessionKey } =
+        await prepareCollectPolicyRuns(state);
       const q = createQueueCase({ debounceMs: 0 }, 2);
       const entered = createDeferredCore();
       const resume = createDeferredCore();
@@ -782,7 +621,7 @@ describe("followup queue authority", () => {
         withinTest(Promise.race([progress, failed.promise]), signal);
       const reportFailure = vi.spyOn(defaultRuntime, "error").mockImplementation((message) => {
         if (String(message).includes(q.key)) {
-          clearFollowupQueue(q.key);
+          clearFollowupQueue(q.key, "reset");
           failed.reject(new Error(String(message)));
         }
       });
@@ -815,11 +654,12 @@ describe("followup queue authority", () => {
         calls.expectIdle();
         const foreign = new DatabaseSync(firstStore);
         try {
-          foreign
+          const { changes } = foreign
             .prepare(
               "UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.sandboxMode') WHERE session_key = ?",
             )
             .run(policySessionKey);
+          expect(changes).toBe(1);
         } finally {
           foreign.close();
         }
@@ -837,13 +677,155 @@ describe("followup queue authority", () => {
         calls.expectIdle();
       } finally {
         resume.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
         calls.restore();
         admission.mockRestore();
         reportFailure.mockRestore();
       }
     });
   });
+
+  it.for([
+    { boundary: "first row read", item: 0 },
+    { boundary: "batch read", item: 0 },
+    { boundary: "batch read", item: 1 },
+  ])(
+    "isolates collect policy tightened after $boundary (item $item)",
+    async ({ boundary, item }, { signal }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const { sources, firstStore, secondStore, policySessionKey } =
+          await prepareCollectPolicyRuns(state, { restrictedIndex: item });
+        using foreign = new DatabaseSync(item === 0 ? firstStore : secondStore);
+        const update = foreign.prepare(
+          "UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.sandboxMode') WHERE session_key = ? AND json_extract(entry_json, '$.sandboxMode') = 'off'",
+        );
+        // Bind only the external writer before observing Gateway-thread SQLite work.
+        const write = update.run.bind(update);
+        let changed: number | undefined;
+        const tightenPolicy = () => {
+          changed ??= Number(write(policySessionKey).changes);
+        };
+        const retain = sessionFacts.retainSessionEntryReadFacts;
+        const read = sandboxRuntime.readSandboxRuntimeStatusesForDelivery;
+        const injection =
+          boundary === "first row read"
+            ? vi
+                .spyOn(sessionFacts, "retainSessionEntryReadFacts")
+                .mockImplementation((...args) => {
+                  retain(...args);
+                  const [database, , result] = args;
+                  if (
+                    database.path === firstStore &&
+                    result.entries.some((entry) => entry.sessionKey === policySessionKey)
+                  ) {
+                    tightenPolicy();
+                  }
+                })
+            : vi
+                .spyOn(sandboxRuntime, "readSandboxRuntimeStatusesForDelivery")
+                .mockImplementationOnce(async (...args) => {
+                  const statuses = await read(...args);
+                  tightenPolicy();
+                  return statuses;
+                });
+        try {
+          const deliveries = await collectPolicyDeliveries(sources, signal);
+          expect(changed, "external write matched the opted-out policy row").toBe(1);
+          expect(deliveries).toEqual(separatePolicyDeliveries);
+        } finally {
+          injection.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.for(
+    [true, false].flatMap((browserTarget) =>
+      [
+        { setting: "mode", off: true, split: true },
+        { setting: "tool policy", deny: [["exec"], []], split: true },
+        {
+          setting: "explicit desktop deny",
+          deny: [[...DEFAULT_TOOL_DENY], undefined],
+          defaultAllow: true,
+          split: true,
+        },
+        { setting: "workspace access", rw: true, split: true },
+        {
+          setting: "equivalent tool lists",
+          deny: [
+            ["exec", "write"],
+            ["write", "exec"],
+          ],
+          split: false,
+        },
+        { setting: "identical settings", split: false },
+      ].map((policy) => ({ policy, browserTarget })),
+    ),
+  )(
+    "collects by effective sandbox $policy.setting on the same rows (browser target: $browserTarget)",
+    async ({ browserTarget, policy: { off, deny, defaultAllow, rw, split } }, { signal }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const store = state.statePath("collect-mode.sqlite");
+        const sessionKey = "agent:main:collect-mode";
+        const policyKey = "agent:policy:collect-mode";
+        for (const [agentId, key] of [
+          ["main", sessionKey],
+          ["policy", policyKey],
+        ] as const) {
+          await upsertSessionEntryCore(
+            { agentId, sessionKey: key, storePath: store, env: state.env },
+            { sessionId: key, updatedAt: 1 },
+          );
+        }
+        const sources = [0, 1].map((index) =>
+          webchatRun(`policy selection ${index}`, {
+            agentId: "main",
+            sessionKey,
+            runtimePolicySessionKey: policyKey,
+            senderIsOwner: true,
+            gatewayUiCommandTarget: browserTarget
+              ? { connId: "browser", profileId: "viewer" }
+              : undefined,
+            clientCaps: ["ui-commands"],
+            config: {
+              session: { store },
+              agents: {
+                defaults: {
+                  sandbox: {
+                    mode: off && index === 1 ? "off" : "all",
+                    workspaceAccess: rw && index === 1 ? "rw" : "ro",
+                  },
+                },
+                entries: { main: {}, policy: {} },
+              },
+              tools: {
+                sandbox: {
+                  tools: { allow: defaultAllow ? undefined : ["*"], deny: deny ? deny[index] : [] },
+                },
+              },
+            },
+          }),
+        );
+        expect(await collectPolicyDeliveries(sources, signal)).toEqual(
+          split ? separatePolicyDeliveries : mergedPolicyDeliveries,
+        );
+      });
+    },
+  );
+
+  it.for(["required", "optional"] as const)(
+    "honors the run's own %s sandbox with an opted-out peer policy and equal UI targets",
+    async (ownSandbox, { signal }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const { sources } = await prepareCollectPolicyRuns(state, { ownSandbox });
+        const deliveries = await collectPolicyDeliveries(sources, signal);
+        expect(deliveries).toEqual(
+          ownSandbox === "required" ? separatePolicyDeliveries : mergedPolicyDeliveries,
+        );
+      });
+    },
+  );
 
   it("keys collect batches by turn allowlists, intersections, disablement, and roles", () => {
     const keyFor = (

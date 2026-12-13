@@ -16,6 +16,7 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
+import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -30,8 +31,9 @@ import {
   readProjectedContinuation,
   type ProjectedContinuationSource,
 } from "../chat-turn-boundary.ts";
-import { ChatHandoffResume } from "./chat-handoff-sessions.tsx";
+import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
 import {
   ActivityGroup,
   MessageGroup,
@@ -66,7 +68,12 @@ type FrameProps = { frame: AgentRunFrameRenderItem; options: AgentRunFrameOption
 type BodyPart =
   | Exclude<AgentRunFrameRenderItem["parts"][number], { kind: "stream-run" }>
   | StreamGroupPart;
-type PartInput = { part: BodyPart; options: AgentRunFrameOptions };
+type PartResume = {
+  elapsed: number;
+  source: ProjectedContinuationSource;
+  receipt?: { key: string; elapsed: number };
+};
+type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
 type PartRange = {
   dependencies: readonly unknown[];
   start: Comment;
@@ -78,6 +85,7 @@ type PartRange = {
 type FrameBodyProps = {
   parts: readonly BodyPart[];
   options: AgentRunFrameOptions;
+  resumes: ReadonlyMap<string, PartResume>;
   children: (input: Accessor<PartInput>) => JSX.Element;
 };
 
@@ -85,7 +93,16 @@ function FrameBody(props: FrameBodyProps & { completedFragment: boolean }): JSX.
   return (
     <Show when={props.completedFragment} fallback={<RetainedFrameBody {...props} />}>
       <For each={props.parts} keyed={(part) => `${part.kind}:${part.key}`}>
-        {(part) => props.children(() => ({ part: part(), options: props.options }))}
+        {(part) =>
+          props.children(() => {
+            const value = part();
+            return {
+              part: value,
+              options: props.options,
+              resume: props.resumes.get(`${value.kind}:${value.key}`),
+            };
+          })
+        }
       </For>
     </Show>
   );
@@ -123,10 +140,12 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
   const update = ({
     parts,
     options,
+    resumes,
     render,
   }: {
     parts: readonly BodyPart[];
     options: AgentRunFrameOptions;
+    resumes: ReadonlyMap<string, PartResume>;
     render: typeof props.children;
   }) => {
     const keys = new Set(parts.map((part) => `${part.kind}:${part.key}`));
@@ -139,12 +158,19 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     }
     const ordered = parts.map((value) => {
       const key = `${value.kind}:${value.key}`;
-      const dependencies = options.partDependencies(value);
+      const resume = resumes.get(key);
+      const dependencies = [
+        ...options.partDependencies(value),
+        resume?.source,
+        resume?.elapsed,
+        resume?.receipt?.key,
+      ];
+      const input = { part: value, options, resume };
       const existing = ranges.get(key);
       if (existing) {
         if (!transcriptArraysEqual(existing.dependencies, dependencies)) {
           existing.dependencies = dependencies;
-          existing.write({ part: value, options });
+          existing.write(input);
         }
         return existing;
       }
@@ -155,14 +181,7 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
       const range = runWithOwner(owner, () =>
         createRoot((dispose): PartRange => {
           // The headline's connection scope must change with its activity.
-          const [readInput, write] = createSignal(
-            { part: value, options },
-            {
-              ownedWrite: true,
-              equals: (before, after) =>
-                before.part === after.part && before.options === after.options,
-            },
-          );
+          const [readInput, write] = createSignal<PartInput>(input, { ownedWrite: true });
           insert(parent, render(readInput), end);
           return { dependencies, start, end, write, dispose };
         }),
@@ -187,7 +206,12 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
       reference = range.start;
     }
   };
-  const input = () => ({ parts: props.parts, options: props.options, render: props.children });
+  const input = () => ({
+    parts: props.parts,
+    options: props.options,
+    resumes: props.resumes,
+    render: props.children,
+  });
   // Sample once without subscribing the frame owner; the effect owns later range updates.
   // Detached rows include their body immediately, while widgets still adopt after settlement.
   update(untrack(input));
@@ -264,10 +288,11 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
               : [],
         )
         .at(0) ?? null);
+  const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
   const sourcePreviews = actionOwner
     ? extractChatSourcePreviews({
         // Cited results can sit in an earlier rollup that no visible reply owns.
-        groups: frame.detachedGroups ? [...frame.detachedGroups, ...groups] : groups,
+        groups: replyGroups,
         answer: actionOwner.message,
         runId: frame.runId,
         basePath: opts.basePath,
@@ -277,10 +302,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
   // Work that resumed after a hidden wake marks where it picked up again. Rows
   // split from one resumed message share its time, so only the first draws it.
   // A virtualized fragment scans its whole run: work may stop in an earlier one.
-  const resumes = new Map<
-    string,
-    { yieldedAt: number; resumedAt: number; source: ProjectedContinuationSource }
-  >();
+  const resumes = new Map<string, PartResume>();
   let stopped: unknown;
   const runParts = fragment
     ? fragment.source.parts.flatMap<BodyPart>((part) =>
@@ -289,19 +311,27 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     : bodyParts;
   for (const part of runParts) {
     const partGroups = chatItemGroups(part);
-    const first = partGroups[0]?.messages[0]?.message;
+    const firstItem = partGroups[0]?.messages[0];
+    const first = firstItem?.message;
     const wokenBy = readProjectedContinuation(first);
     const resumedAt = rawMessageTimestamp(first);
     const yieldedAt = rawMessageTimestamp(stopped);
     // A spoken acknowledgment already marks where its handoff resumed.
     if (
+      firstItem &&
       wokenBy &&
       resumedAt &&
       yieldedAt &&
       yieldedAt < resumedAt &&
       !readHandoffDisplay(stopped)
     ) {
-      resumes.set(`${part.kind}:${part.key}`, { yieldedAt, resumedAt, source: wokenBy });
+      // A projected settle receipt already narrates this wake and carries its outcome.
+      const elapsed = resumedAt - yieldedAt;
+      const receipt =
+        wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
+          ? { key: firstItem.key, elapsed }
+          : undefined;
+      resumes.set(`${part.kind}:${part.key}`, { elapsed, source: wokenBy, receipt });
     }
     stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
   }
@@ -312,6 +342,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     bodyParts,
     firstBubbleKey,
     sourcePreviews,
+    replyGroups,
     resumes,
   };
 }
@@ -329,16 +360,19 @@ function RunFrame(props: FrameProps) {
   const state = createMemo(() => prepareFrame(props.frame, props.options));
   const shellOptions = createMemo(() => props.options.renderGroupOptions(state().shell));
   // Only the completed frame's action owner moves its summary into the outer footer.
-  const footerReactionMessageKey = () =>
-    shellOptions().bubbleMode ? undefined : state().actionOwner?.key;
+  const footerReactionMessageKey = createMemo(() =>
+    shellOptions().bubbleMode ? undefined : state().actionOwner?.key,
+  );
   const firstBubbleKey = createMemo(() => state().firstBubbleKey);
+  const completedFragment = () => Boolean(props.frame.fragment && !props.frame.fragment.last);
   const frameContent = [
     <FrameBody
       parts={state().bodyParts}
       options={props.options}
+      resumes={state().resumes}
       // Completed nonfinal fragments cannot contain widgets. Keep the final
       // reply's owner unchanged as it transitions from active to completed.
-      completedFragment={Boolean(props.frame.fragment && !props.frame.fragment.last)}
+      completedFragment={completedFragment()}
     >
       {(input) => {
         const part = () => input().part;
@@ -348,6 +382,18 @@ function RunFrame(props: FrameProps) {
             return firstBubbleKey();
           },
         });
+        const standaloneResume = () => {
+          const wake = input().resume;
+          if (!wake || wake.receipt) {
+            return undefined;
+          }
+          // The tool log already shows work resumed. With tools hidden, keep the wake's cue.
+          const kind = part().kind;
+          const hasVisibleActivity =
+            (kind === "activity-run" || kind === "work-group") &&
+            shellOptions().showToolCalls !== false;
+          return wake.source === "exec" && hasVisibleActivity ? undefined : wake;
+        };
         const groupOptions = (group: MessageGroupData) => ({
           ...options().renderGroupOptions(group),
           firstBubbleKey: firstBubbleKey(),
@@ -372,12 +418,11 @@ function RunFrame(props: FrameProps) {
           const value = part();
           return value.kind === "group" ? value : undefined;
         };
-        const resume = () => state().resumes.get(`${part().kind}:${part().key}`);
         return (
           <>
-            <Show when={resume()}>
+            <Show when={standaloneResume()}>
               {(display) => (
-                <ChatHandoffResume handoff={display()} source={display().source} sessions={[]} />
+                <ChatContinuationActivity source={display().source} elapsed={display().elapsed} />
               )}
             </Show>
             <Switch>
@@ -438,6 +483,7 @@ function RunFrame(props: FrameProps) {
                   <MessageGroupContent
                     group={group()}
                     options={groupOptions(group())}
+                    completionDelay={input().resume?.receipt}
                     footerReactionMessageKey={footerReactionMessageKey()}
                   />
                 )}
@@ -447,6 +493,9 @@ function RunFrame(props: FrameProps) {
         );
       }}
     </FrameBody>,
+    <Show when={props.frame.outcome.kind !== "active" && !completedFragment()}>
+      <McpConnectCards groups={state().replyGroups} />
+    </Show>,
     <Show when={state().sourcePreviews.length > 0}>
       <ChatLazyBoundary>
         <ChatSourcePreviews

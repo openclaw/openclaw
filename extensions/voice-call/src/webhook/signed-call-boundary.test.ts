@@ -28,7 +28,6 @@ const MISMATCH_SESSION_CALL_SID = "CA77777777777777777777777777777777";
 const ACCOUNT_SID = "AC11111111111111111111111111111111";
 const MATCHING_STREAM_SID = "MZ44444444444444444444444444444444";
 const MISMATCHED_STREAM_SID = "MZ55555555555555555555555555555555";
-const MULAW_SILENCE = Buffer.alloc(160, 0xff).toString("base64");
 const REDACTED_CALL_SID = "CA…redacted";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -119,6 +118,7 @@ async function postSignedTwilioWebhook(params: {
 
 function createExternalRealtimeProviderDouble() {
   const bridgeEntries: Array<() => void> = [];
+  const bridgeClosed = Promise.withResolvers<void>();
   const sendAudio = vi.fn();
   const bridge: RealtimeVoiceBridge = {
     connect: async () => {},
@@ -126,7 +126,7 @@ function createExternalRealtimeProviderDouble() {
     setMediaTimestamp: () => {},
     submitToolResult: () => {},
     acknowledgeMark: () => {},
-    close: () => {},
+    close: () => bridgeClosed.resolve(),
     isConnected: () => true,
     triggerGreeting: () => {},
   };
@@ -141,6 +141,7 @@ function createExternalRealtimeProviderDouble() {
     createBridge,
   };
   return {
+    bridgeClosed: bridgeClosed.promise,
     createBridge,
     provider,
     sendAudio,
@@ -167,8 +168,8 @@ function documentedTwilioStart(callSid: string, streamSid: string) {
   };
 }
 
-function sendDocumentedTwilioMedia(ws: WebSocket, streamSid: string): void {
-  for (let index = 0; index < 3; index += 1) {
+function sendDocumentedTwilioMedia(ws: WebSocket, streamSid: string, chunks: Buffer[]): void {
+  for (const [index, chunk] of chunks.entries()) {
     ws.send(
       JSON.stringify({
         event: "media",
@@ -177,7 +178,7 @@ function sendDocumentedTwilioMedia(ws: WebSocket, streamSid: string): void {
           track: "inbound",
           chunk: String(index + 1),
           timestamp: String(index * 20),
-          payload: MULAW_SILENCE,
+          payload: chunk.toString("base64"),
         },
         streamSid,
       }),
@@ -228,6 +229,7 @@ async function createSignedBoundaryHarness() {
   const processEvent = vi.spyOn(manager, "processEvent");
   const lookupCall = vi.spyOn(manager, "getCallByProviderCallId");
   const {
+    bridgeClosed,
     createBridge,
     provider: realtimeProvider,
     sendAudio,
@@ -241,9 +243,9 @@ async function createSignedBoundaryHarness() {
     undefined,
     undefined,
     {
-      info: () => {},
-      warn: () => {},
-      error: () => {},
+      info: (...a: unknown[]) => console.error("DBG info", ...a),
+      warn: (...a: unknown[]) => console.error("DBG warn", ...a),
+      error: (...a: unknown[]) => console.error("DBG error", ...a),
     },
   );
   const realtimeHandler = new RealtimeCallHandler(
@@ -266,6 +268,7 @@ async function createSignedBoundaryHarness() {
   return {
     authToken,
     baseUrl,
+    bridgeClosed,
     createBridge,
     lookupCall,
     processEvent,
@@ -336,6 +339,7 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
   const {
     authToken,
     baseUrl,
+    bridgeClosed,
     createBridge,
     lookupCall,
     processEvent,
@@ -375,9 +379,12 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     expect(processEvent).toHaveBeenCalledTimes(2);
     // Admission looks up the call, then rechecks it after awaited persistence.
     expect(lookupCall).toHaveBeenCalledTimes(2);
-    sendDocumentedTwilioMedia(matchingWs, MATCHING_STREAM_SID);
-    await vi.waitFor(() => expect(sendAudio).toHaveBeenCalledTimes(3));
+    const chunks = [0xff, 0x7f, 0xfe].map((sample) => Buffer.alloc(160, sample));
+    sendDocumentedTwilioMedia(matchingWs, MATCHING_STREAM_SID, chunks);
     sendDocumentedTwilioStop(matchingWs, MATCHING_CALL_SID, MATCHING_STREAM_SID);
+    // The carrier's stop follows its media on the same ordered stream.
+    await bridgeClosed;
+    expect(sendAudio.mock.calls).toEqual(chunks.map((chunk) => [chunk]));
     console.info(
       `[boundary-proof] start frame sent CallSid=${REDACTED_CALL_SID} -> entry reached; lookup=${lookupCall.mock.calls.length} event=${processEvent.mock.calls.length} bridge=${createBridge.mock.calls.length}`,
     );

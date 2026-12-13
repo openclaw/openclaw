@@ -5,8 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as concurrency from "./concurrency.js";
+import * as fsUtils from "./fs-utils.js";
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
@@ -18,6 +21,7 @@ import {
   normalizeExtraMemoryPaths,
   remapChunkLines,
   runWithConcurrency,
+  shouldSkipMemorySearchPath,
   stripMemoryAnnotationCarriers,
 } from "./internal.js";
 import { normalizeMemoryMultimodalSettings, type MemoryMultimodalSettings } from "./multimodal.js";
@@ -82,6 +86,31 @@ describe("memory host SDK package internals", () => {
       ).rejects.toThrow("path is not an allowed Markdown memory file");
     },
   );
+
+  it("lists a directory larger than the function argument limit in path order", async () => {
+    const workspaceDir = getTmpDir();
+    const memoryDir = path.join(workspaceDir, "memory");
+    await fs.mkdir(memoryDir);
+    await fs.writeFile(path.join(memoryDir, "sample.md"), "");
+    const scan = await fsUtils.walkDirectory(memoryDir);
+    const sample = expectDefined(scan.entries[0], "sample file");
+    // Vitest workers can have a larger stack than the CLI. Share fixture entries
+    // to exercise the transfer limit without allocating a million files or doing I/O.
+    const count = 1_100_000;
+    const first = { ...sample, path: path.join(memoryDir, "first.md") };
+    const entries = Array<(typeof scan.entries)[number]>(count).fill(sample);
+    entries[entries.length - 1] = first;
+    vi.spyOn(fsUtils, "walkDirectory").mockResolvedValue({
+      ...scan,
+      entries,
+      scannedEntryCount: count,
+    });
+    const canonical = Array<string>(count).fill(sample.path);
+    canonical[0] = first.path;
+    vi.spyOn(concurrency, "runWithConcurrency").mockResolvedValue(canonical);
+
+    await expect(listMemoryFiles(workspaceDir)).resolves.toEqual([first.path, sample.path]);
+  });
 
   it("bounds canonical reads and preserves discovery order when aliases settle out of order", async () => {
     const workspaceDir = getTmpDir();
@@ -234,6 +263,61 @@ describe("memory host SDK package internals", () => {
       path.join("extra", "note.md"),
       path.join("extra", "recording.m2a"),
     ]);
+  });
+
+  it("keeps generated dreaming reports out of default and overlapping extra paths", async () => {
+    const workspaceDir = getTmpDir();
+    const memoryDir = path.join(workspaceDir, "memory");
+    const dreamingDir = path.join(memoryDir, "dreaming", "light");
+    await fs.mkdir(dreamingDir, { recursive: true });
+    await fs.writeFile(path.join(memoryDir, "current.md"), "Current truth");
+    await fs.writeFile(path.join(dreamingDir, "report.md"), "Generated report");
+    for (const extraPaths of [undefined, [memoryDir], [dreamingDir]]) {
+      const files = await listMemoryFiles(workspaceDir, extraPaths);
+      expect(files.map((file) => path.relative(workspaceDir, file))).toEqual([
+        path.join("memory", "current.md"),
+      ]);
+    }
+  });
+
+  it("applies configured exclusion globs with the same semantics on Node and Bun", async () => {
+    const workspaceDir = getTmpDir();
+    const archiveDir = path.join(workspaceDir, "memory", "archive", "2025");
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "memory", "current.md"), "Current truth");
+    await fs.writeFile(path.join(archiveDir, "old.md"), "Old note");
+    await fs.writeFile(path.join(archiveDir, "pinned.keep.md"), "Kept note");
+    // Bun's path.matchesGlob has no extglobs.
+    const kept = await listMemoryFiles(workspaceDir, undefined, undefined, undefined, [
+      "memory/archive/**/!(*.keep).md",
+    ]);
+    expect(kept.map((file) => path.relative(workspaceDir, file)).toSorted()).toEqual([
+      path.join("memory", "archive", "2025", "pinned.keep.md"),
+      path.join("memory", "current.md"),
+    ]);
+  });
+
+  it("matches exclusion globs against workspace-relative paths only", () => {
+    const workspaceDir = path.resolve("/test/workspace");
+    const skipped = (relative: string, excludePaths = ["memory/archive/**", "memory/.notes/**"]) =>
+      shouldSkipMemorySearchPath({
+        workspaceDir,
+        absPath: path.resolve(workspaceDir, relative),
+        excludePaths,
+      });
+    expect(skipped("memory/archive")).toBe(true);
+    expect(skipped("memory/archive/2025/old.md")).toBe(true);
+    expect(skipped("memory/.notes/report.md")).toBe(true);
+    expect(skipped("memory/archive-notes.md")).toBe(false);
+    expect(skipped("memory/current.md")).toBe(false);
+    expect(skipped("../other/memory/archive/old.md")).toBe(false);
+    expect(skipped("..notes/report.md", ["..notes/**"])).toBe(true);
+    expect(skipped("memory/archive/2025/old.md", [])).toBe(false);
+    // Dreaming's generated reports are skipped without configuration.
+    expect(skipped("memory/dreaming", [])).toBe(true);
+    expect(skipped("memory/dreaming/light/report.md", [])).toBe(true);
+    expect(skipped("memory/dreaming-notes.md", [])).toBe(false);
+    expect(skipped("../other/memory/dreaming/report.md", [])).toBe(false);
   });
 
   it.each([
@@ -558,6 +642,17 @@ describe("memory host SDK package internals", () => {
     expect(imageEntry.contentText).toBe("Image file: diagram.png");
   });
 
+  it.each([
+    { name: "valid UTF-8 with BOM", bytes: Buffer.from("\uFEFFcafé 🦊"), text: "\uFEFFcafé 🦊" },
+    { name: "invalid UTF-8", bytes: Buffer.from([0xe2, 0x82, 0x61, 0xff]), text: "\uFFFDa\uFFFD" },
+  ])("preserves the decoded Markdown digest for $name", async ({ bytes, text }) => {
+    const workspace = getTmpDir();
+    const file = path.join(workspace, "note.md");
+    await fs.writeFile(file, bytes);
+    const entry = await buildFileEntry(file, workspace);
+    expect(entry?.hash).toBe(sha256Hex(text));
+  });
+
   it("retries transient markdown reads while building file entries", async () => {
     const tmpDir = getTmpDir();
     const notePath = path.join(tmpDir, "note.md");
@@ -587,6 +682,42 @@ describe("memory host SDK package internals", () => {
       expect(attempts).toBe(2);
     } finally {
       openSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    { kind: "markdown", mutation: "deletion" },
+    { kind: "multimodal", mutation: "deletion" },
+    { kind: "markdown", mutation: "replacement" },
+  ] as const)("handles $mutation during the guarded $kind read", async ({ kind, mutation }) => {
+    const workspace = getTmpDir();
+    const filePath = path.join(workspace, kind === "markdown" ? "note.md" : "diagram.png");
+    await fs.writeFile(filePath, kind === "markdown" ? "hello" : "png");
+    const entry = expectDefined(
+      await buildFileEntry(filePath, workspace, multimodal),
+      "file entry",
+    );
+    const read =
+      kind === "markdown"
+        ? () => buildFileEntry(filePath, workspace)
+        : () => buildMultimodalChunkForIndexing(entry);
+    const realOpen = fs.open;
+    vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      const handle = await realOpen(...args);
+      if (args[0] === filePath) {
+        // Change the real pathname after open, before the guarded read inspects it.
+        await fs.unlink(filePath);
+        if (mutation === "replacement") {
+          await fs.writeFile(filePath, "replacement");
+        }
+      }
+      return handle;
+    });
+
+    if (mutation === "deletion") {
+      await expect(read()).resolves.toBeNull();
+    } else {
+      await expect(read()).rejects.toMatchObject({ code: "path-mismatch" });
     }
   });
 
@@ -659,6 +790,10 @@ describe("memory host SDK package internals", () => {
 
     const chunks = chunkMarkdown(content, { tokens: 400, overlap: 80 });
 
+    expect(chunks.map((chunk) => chunk.text)).toEqual([
+      `${"a".repeat(900)}\n${"b".repeat(100)}`,
+      `${"b".repeat(100)}\n${"c".repeat(1450)}`,
+    ]);
     for (const chunk of chunks) {
       expect(chunk.text.length).toBeLessThanOrEqual(1600);
     }

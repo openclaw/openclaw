@@ -1,14 +1,7 @@
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  openOpenClawStateDatabase,
-} from "../../state/openclaw-state-db.js";
-import { acquireTestPortBlock, type TestPortClaim } from "../../test-utils/port-claims.js";
-import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
+import { expect, it, vi } from "vitest";
 import { updateStatusCommand } from "./status.js";
+import { useUpdateStatusStateFixture } from "./status.state-fixture.test-support.js";
 
 const copies = vi.hoisted(() => ({ count: 0, afterCopy: () => {} }));
 vi.mock("../../infra/sqlite-snapshot-source.js", async (importOriginal) => {
@@ -70,32 +63,13 @@ vi.mock("../../daemon/service.js", async (importOriginal) => ({
   resolveGatewayService: () => ({ readCommand: async () => null }),
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-let gatewayPort: TestPortClaim;
-beforeAll(async () => {
-  gatewayPort = await acquireTestPortBlock({ offsets: [0] });
-});
-afterAll(async () => {
-  await gatewayPort?.release();
-});
-afterEach(async () => {
-  await closeOpenClawStateDatabaseAsync();
-  vi.clearAllMocks();
-  vi.unstubAllEnvs();
+const createStateDatabase = useUpdateStatusStateFixture({
+  prefix: "openclaw-update-status-snapshot-",
+  isolateXdgCacheHome: true,
 });
 
 it("copies the state database once while a live writer commits between status sections", async () => {
-  const stateDir = tempDirs.make("openclaw-update-status-snapshot-");
-  const configPath = path.join(stateDir, "openclaw.json");
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-  vi.stubEnv("XDG_CACHE_HOME", path.join(stateDir, "cache"));
-  writeFixtureJsonSync(configPath, {
-    gateway: { mode: "local", auth: { mode: "none" }, port: gatewayPort.port },
-    plugins: { enabled: false },
-  });
-  const databasePath = openOpenClawStateDatabase().path;
-  await closeOpenClawStateDatabaseAsync();
+  const databasePath = await createStateDatabase();
   // Stands in for the running Gateway: every completed copy is followed by a commit.
   const writer = new DatabaseSync(databasePath);
   const commit = writer.prepare(
@@ -115,9 +89,7 @@ it("copies the state database once while a live writer commits between status se
   expect(report).not.toHaveProperty("runStatusError");
   expect(report).not.toHaveProperty("recoverySetsError");
   expect(report).not.toHaveProperty("migrationWarningsError");
-  // Only the absent Gateway's channel probe may fail; every state section read the image.
-  expect(
-    (report?.inspectionErrors as { section: string }[] | undefined)?.map((e) => e.section),
-  ).toEqual(["channels"]);
+  // Every state section read the one image; update status no longer probes channels.
+  expect(report).not.toHaveProperty("inspectionErrors");
   expect(copies.count).toBe(1);
 });

@@ -120,7 +120,7 @@ describe.skipIf(!isLiveTestEnabled())("uninspectable download policy (real Chrom
     await getPageForTargetId({
       cdpUrl,
       targetId,
-      ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+      cdpPolicy: { dangerouslyAllowPrivateNetwork: true },
     });
   }, 30_000);
 
@@ -146,6 +146,7 @@ describe.skipIf(!isLiveTestEnabled())("uninspectable download policy (real Chrom
   function save(policy?: SsrFPolicy) {
     return downloadCurrentDocumentViaPlaywright({
       cdpUrl,
+      cdpPolicy: {},
       targetId,
       expectedUrl: sourceUrl,
       rootDir: path.join(rootDir, "downloads"),

@@ -32,6 +32,7 @@ import {
   type EmbedSandboxMode,
 } from "../../../lib/chat/canvas-embed-policy.ts";
 import { createCanvasFramePresentation } from "../../../lib/chat/canvas-frame-presentation.ts";
+import { isLoaderUncarriedFrame } from "../../../lib/chat/loader-frame.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
@@ -54,6 +55,7 @@ import {
 } from "./chat-sidebar-file-mobile.tsx";
 import { SidebarFile } from "./chat-sidebar-file-view.tsx";
 import { SidebarImage, SidebarSvgFile, SidebarFileFallback } from "./chat-sidebar-image-view.tsx";
+import { LoaderCanvasFrame } from "./loader-canvas-frame.tsx";
 import { SessionDiffPanel } from "./session-diff-panel.tsx";
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -173,26 +175,38 @@ function CanvasPreview(props: {
     () => initialized,
   );
   return (
-    <Show when={presentation.identity()} keyed>
-      {(_identity) => (
-        <iframe
-          ref={() => {
-            initialized = false;
-          }}
-          onLoad={() => {
-            initialized = true;
-          }}
-          class="chat-tool-card__preview-frame"
+    <Show
+      when={!isLoaderUncarriedFrame(src(), sandbox())}
+      fallback={
+        <LoaderCanvasFrame
+          src={src() ?? ""}
           title={props.title}
           sandbox={sandbox()}
-          src={presentation.src()}
-          style={{
-            height: props.content.preferredHeight
-              ? `${props.content.preferredHeight}px`
-              : undefined,
-          }}
+          height={props.content.preferredHeight}
         />
-      )}
+      }
+    >
+      <Show when={presentation.identity()} keyed>
+        {(_identity) => (
+          <iframe
+            ref={() => {
+              initialized = false;
+            }}
+            onLoad={() => {
+              initialized = true;
+            }}
+            class="chat-tool-card__preview-frame"
+            title={props.title}
+            sandbox={sandbox()}
+            src={presentation.src()}
+            style={{
+              height: props.content.preferredHeight
+                ? `${props.content.preferredHeight}px`
+                : undefined,
+            }}
+          />
+        )}
+      </Show>
     </Show>
   );
 }
@@ -218,24 +232,11 @@ export function SidebarPanel(props: SidebarPanelProps) {
     (props.content?.kind === "image" || props.content?.kind === "attachment");
   const mobileReader = () =>
     mobileMedia() || (props.filePresentation === "mobile" && props.content?.kind === "file");
-  const fillHost = () =>
-    [
-      "file",
-      "markdown",
-      "attachment",
-      "session-diff",
-      "image",
-      "canvas",
-      "mcp-app-preview",
-    ].includes(props.content?.kind ?? "");
   // Text attachments initialize their own asynchronously loaded Markdown.
   const markdownPresented = createMemo(() => props.content?.kind !== "attachment");
   return (
     <div
-      class={{
-        "sidebar-panel-host--fill": fillHost(),
-        "sidebar-panel-host--mobile-reader": mobileReader(),
-      }}
+      class={["sidebar-panel-host--fill", { "sidebar-panel-host--mobile-reader": mobileReader() }]}
       ref={markdownBlocksRef(markdownPresented)}
       onClick={(event) => props.onClick(event)}
       onKeyDown={(event) => props.onKeydown(event)}
@@ -278,7 +279,18 @@ export function SidebarPanel(props: SidebarPanelProps) {
             attachment={props.fileView?.fileAttachment}
           />
         </Show>
-        <div class={["sidebar-content", { "sidebar-file-mobile__body": mobileMedia() }]}>
+        <div
+          class={["sidebar-content", { "sidebar-file-mobile__body": mobileMedia() }]}
+          data-flush={
+            !props.error &&
+            (props.content?.kind === "attachment" ||
+              props.content?.kind === "canvas" ||
+              props.content?.kind === "mcp-app" ||
+              (props.content?.kind === "mcp-app-preview" && Boolean(props.content.view)))
+              ? ""
+              : undefined
+          }
+        >
           <Show
             when={!props.error}
             fallback={
@@ -466,7 +478,7 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       )}
                     </Show>
                     <Show when={props.content?.rawText?.trim()}>
-                      <div style={{ "margin-top": "12px" }}>
+                      <div style={{ margin: kind === "canvas" ? "12px 16px" : "12px 0 0" }}>
                         <RawButton onClick={props.onViewRawText} />
                       </div>
                     </Show>

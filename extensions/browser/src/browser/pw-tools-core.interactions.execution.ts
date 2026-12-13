@@ -5,6 +5,7 @@ import type { BrowserBatchAbort, BrowserBatchActionResult } from "./client-actio
 import type { BrowserActRequest } from "./client-actions.types.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
+import { filterObservedBrowserState } from "./pw-observation-policy.js";
 import { pageTargetInfo } from "./pw-session-connection.js";
 import {
   beginActionDownloadCaptureOnPage,
@@ -49,6 +50,7 @@ async function executeSingleAction(
   const effectiveTargetId = action.targetId ?? opts.targetId;
   const interaction = {
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: effectiveTargetId,
     ...interactionNavigationPolicy(opts),
     signal: opts.signal,
@@ -91,6 +93,7 @@ async function executeSingleAction(
     case "resize":
       return await resizeViewportViaPlaywright({
         cdpUrl: opts.cdpUrl,
+        cdpPolicy: opts.cdpPolicy,
         targetId: effectiveTargetId,
         width: action.width,
         height: action.height,
@@ -110,6 +113,7 @@ async function executeSingleAction(
     case "close":
       return await closePageViaPlaywright({
         cdpUrl: opts.cdpUrl,
+        cdpPolicy: opts.cdpPolicy,
         targetId: effectiveTargetId,
         assertCurrent: opts.assertCurrent,
       });
@@ -198,8 +202,8 @@ export async function runActionExecution<T extends Record<string, unknown>>(
   const navigationPolicy = interactionNavigationPolicy(opts);
   const page = await getPageForTargetId({
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
-    ssrfPolicy: opts.ssrfPolicy,
   });
   const withOperationTarget = async <P extends Record<string, unknown>>(payload: P) => {
     const targetId = (await pageTargetInfo(page).catch(() => null))?.targetId;
@@ -234,6 +238,7 @@ export async function runActionExecution<T extends Record<string, unknown>>(
   });
   const execution = {
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
     ...navigationPolicy,
     signal: dialogAbort.signal,
@@ -262,7 +267,10 @@ export async function runActionExecution<T extends Record<string, unknown>>(
     if (isBrowserObservedDialogBlockedError(failure)) {
       return await withOperationTarget({
         blockedByDialog: true as const,
-        browserState: failure.browserState,
+        browserState: await filterObservedBrowserState(failure.browserState, {
+          ...navigationPolicy,
+          signal: opts.signal,
+        }),
       });
     }
     if (

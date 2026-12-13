@@ -4,10 +4,12 @@ import type {
   WorkerExecApprovalParams,
   WorkerExecApprovalResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
+import { createExecAutoReviewId } from "../../agents/bash-tools.exec-auto-review-state.js";
 import { resolveExecReviewerDefaults } from "../../agents/bash-tools.exec-support.js";
 import { buildExecAutoReviewTranscript } from "../../agents/exec-auto-review-transcript.js";
 import { createModelExecAutoReviewer } from "../../agents/exec-auto-reviewer.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
+import { publishExecReview } from "../../agents/tool-attempt-events.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
@@ -23,9 +25,10 @@ import {
   getWorkerTurnExecApproval,
   assertWorkerTurnInputAdmitted,
 } from "./placement-turn-claim-events.js";
+import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type {
+  WorkerApprovalTurnSource,
   WorkerExecApprovalOwner,
-  WorkerExecApprovalTurnSource,
 } from "./worker-exec-approval-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 
@@ -39,7 +42,7 @@ export function createWorkerExecApprovalOwner(params: {
   agentId: string;
   signal: AbortSignal;
   transcript: () => ExecAutoReviewTranscript;
-  turnSource?: WorkerExecApprovalTurnSource;
+  turnSource?: WorkerApprovalTurnSource;
 }): WorkerExecApprovalOwner {
   const pending = new Map<string, { binding: string; toolCallId: string }>();
   params.signal.addEventListener("abort", () => pending.clear(), { once: true });
@@ -169,12 +172,7 @@ export function prepareWorkerExecApproval(params: {
     signal,
     transcript: () =>
       buildExecAutoReviewTranscript({ messages: manager.buildSessionContext().messages }),
-    turnSource: {
-      turnSourceChannel: turn.messageChannel ?? turn.messageProvider,
-      turnSourceTo: turn.currentMessagingTarget ?? turn.currentChannelId,
-      turnSourceAccountId: turn.agentAccountId,
-      turnSourceThreadId: turn.currentThreadTs,
-    },
+    turnSource: workerApprovalTurnSource(turn),
   });
 }
 
@@ -208,7 +206,7 @@ export function createWorkerExecApprovalRpc(
         !identity.turnClaim ||
         !options.placementStore?.isWorkerTurnToolAuthorized(identity.turnClaim, "exec")
       ) {
-        throw new Error("Worker exec approval authority changed. Start a new turn.");
+        throw new Error("Worker exec approval ended with its turn. Start a new turn.");
       }
       source.receiptAuthority();
       assertWorkerTurnInputAdmitted(identity);
@@ -236,7 +234,7 @@ export function createWorkerExecApprovalRpc(
             call: async <T>(
               method: "exec.approval.request" | "exec.approval.waitDecision",
               params: Record<string, unknown>,
-              turnSource: WorkerExecApprovalTurnSource | undefined,
+              turnSource: WorkerApprovalTurnSource | undefined,
             ) => {
               assertCurrent();
               if (!options.resolveGatewayContext?.()) {
@@ -274,6 +272,15 @@ export function createWorkerExecApprovalRpc(
       ),
     );
     assertCurrent();
+    if (request.operation === "review" && result.operation === "review") {
+      publishExecReview(
+        identity,
+        request.toolCallId,
+        request.reviewId ?? createExecAutoReviewId(request.toolCallId, false),
+        request.review.reason,
+        result.decision.decision,
+      );
+    }
     return { ok: true as const, result };
   };
 }

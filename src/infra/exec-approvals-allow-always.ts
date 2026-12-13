@@ -5,6 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
+import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
 import type {
   AllowAlwaysPersistenceDecision,
   AllowAlwaysPersistenceReason,
@@ -254,12 +255,16 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
 
 export async function resolveAllowAlwaysPersistenceDecision(
   params: Parameters<typeof resolveAllowAlwaysPatternCoverage>[0] & {
+    agentId?: string | null;
     commandText?: string | null;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
     preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
   },
 ): Promise<AllowAlwaysPersistenceDecision> {
+  if (params.agentId === "default") {
+    return { kind: "one-shot", reasons: ["prompt-only"] };
+  }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);
   const reasons = new Set<AllowAlwaysPersistenceReason>(planPersistence.reasons);
   if (params.runtimePayload === true) {
@@ -318,6 +323,9 @@ export function applyAllowAlwaysDecision(params: {
   }
   if (!params.agentId) {
     throw new Error("Exec allowlist update requires an explicit agent id.");
+  }
+  if (params.agentId === "default") {
+    throw new Error(LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR);
   }
   const generatedPatterns = new Set(
     entries

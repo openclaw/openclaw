@@ -22,7 +22,11 @@ export type WebFetchProviderToolDefinition = {
   parameters: TSchema;
   execute: (
     args: Record<string, unknown>,
-    context?: { signal?: AbortSignal },
+    context?: {
+      signal?: AbortSignal;
+      /** Return extracted source up to this limit for host-owned wrapping and saved output. */
+      sourceMaxChars?: number;
+    },
   ) => Promise<Record<string, unknown>>;
 };
 

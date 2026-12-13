@@ -462,6 +462,7 @@ export function loadPluginManifest(
       channels,
     ),
     providers,
+    providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
     providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
     capabilityCatalogEntry:
@@ -521,6 +522,7 @@ export function loadPluginManifest(
     rootDir,
     controlUi: raw.controlUi,
     channels,
+    pluginId: id,
     rejectHardlinks,
     rootRealPath,
   });
@@ -536,7 +538,7 @@ export function loadPluginManifest(
     return fail("invalid plugin manifest agentSkillsDir: must be one folder name");
   }
 
-  const themesResult = normalizeManifestThemes(raw.themes, id, file.contents.toString("utf8"));
+  const themesResult = normalizeManifestThemes(raw.themes, id, file.contents);
   if (!themesResult.ok) {
     return fail(`invalid plugin manifest themes: ${themesResult.error}`);
   }

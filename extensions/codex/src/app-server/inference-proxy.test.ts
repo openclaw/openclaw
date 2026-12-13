@@ -9,11 +9,13 @@ import {
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
+import { withCacheRoute } from "./inference-cache-route.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { isTerminalResponse } from "./inference-dispatch.js";
 import { createCodexInferenceProxy, type CodexInferenceProxy } from "./inference-proxy.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const transport = vi.hoisted(() => {
   const wsAgents: unknown[] = [];
@@ -23,6 +25,7 @@ const transport = vi.hoisted(() => {
     resolve: vi.fn(),
     upstream: "",
     dials: [] as string[],
+    wsHeaders: [] as unknown[],
     wsAgents,
   };
 });
@@ -47,6 +50,7 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (original) => {
         if (value.startsWith("wss:")) {
           transport.dials.push(value);
           transport.wsAgents.push(options?.agent);
+          transport.wsHeaders.push(options?.headers);
           super(transport.upstream, options);
         } else {
           super(url, options);
@@ -66,6 +70,7 @@ beforeEach(() => {
     lookup: undefined,
   });
   transport.wsAgents.length = 0;
+  transport.wsHeaders.length = 0;
   transport.dials = [];
 });
 afterEach(async () => {
@@ -351,6 +356,129 @@ it.each(["HTTP", "WebSocket"] as const)(
   },
 );
 
+it("routes a thread URL's cache key per account from the startup prewarm handshake", async () => {
+  const final = '{"type":"response.completed","response":{"id":"synthetic"}}';
+  transport.fetch.mockImplementation(async () => ({
+    response: new Response(final),
+    release: async () => {},
+  }));
+  const forwarded = await upstreamFixture(final);
+  const proxy = await createCodexInferenceProxy({
+    upstream: new URL("https://chatgpt.com/backend-api/codex"),
+    preserveCodexBackendRoutes: true,
+    assertCurrent: () => {},
+  });
+  proxies.push(proxy);
+  const controller = new AbortController();
+  const cron = withCacheRoute(proxy.baseUrl, "openclaw-cron-job");
+  // Codex gates its ChatGPT backend features on this suffix; the cache route never displaces it.
+  expect(cron.endsWith("/backend-api/codex")).toBe(true);
+  const turn = async (threadId: string) => ({
+    model: "synthetic",
+    input: [],
+    client_metadata: {
+      "x-codex-turn-metadata": JSON.stringify({
+        thread_id: threadId,
+        request_kind: "turn",
+        [CODEX_INFERENCE_GENERATION_KEY]: (
+          await proxy.context.register({
+            threadId,
+            text: "",
+            signal: controller.signal,
+            assertCurrent: () => {},
+          })
+        ).generation,
+      }),
+    },
+  });
+  const nativeHeaders = (threadId: string, account: string) => ({
+    "session-id": threadId,
+    "thread-id": threadId,
+    ...(account ? { "chatgpt-account-id": account } : {}),
+  });
+  // Native startup prewarm dials before the run registers anything; its socket carries the turn.
+  const socket = new WebSocket(cron.replace("http:", "ws:") + "/responses", {
+    headers: nativeHeaders("cron-run-1", "account-a"),
+  });
+  cleanups.push(() => socket.terminate());
+  await once(socket, "open");
+  const first = (transport.wsHeaders[0] as Record<string, string>)["session-id"];
+  expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(transport.dials[0]).toMatch(/^wss:\/\/chatgpt\.com\/backend-api\/codex\/responses$/);
+  const answered = once(socket, "message");
+  socket.send(JSON.stringify({ ...(await turn("cron-run-1")), type: "response.create" }));
+  expect(String((await answered)[0])).toBe(final);
+  expect([transport.dials.length, forwarded.length]).toEqual([1, 1]);
+
+  const routedHttp = async (baseUrl: string, threadId: string, account = "account-a") => {
+    const headers = { "content-type": "application/json", ...nativeHeaders(threadId, account) };
+    const result = await post(baseUrl + "/responses", await turn(threadId), headers);
+    expect(result.status).toBe(200);
+    return transport.fetch.mock.lastCall?.[0].init.headers["session-id"];
+  };
+  // The next run of the same job lands on the first run's cache route.
+  expect(await routedHttp(cron, "cron-run-2")).toBe(first);
+  // Another account, or another agent's key, never shares it; keyless and unscoped stay native.
+  expect(await routedHttp(cron, "cron-run-2", "account-b")).not.toBe(first);
+  const otherAgent = withCacheRoute(proxy.baseUrl, "openclaw-cron-job-agent-b");
+  expect(await routedHttp(otherAgent, "cron-run-3")).not.toBe(first);
+  expect(await routedHttp(proxy.baseUrl, "chat")).toBe("chat");
+  expect(await routedHttp(cron, "cron-run-2", "")).toBe("cron-run-2");
+  expect(transport.fetch.mock.lastCall?.[0].url).toMatch(
+    /^https:\/\/chatgpt\.com\/backend-api\/codex\/responses$/,
+  );
+  controller.abort();
+});
+
+it("keeps an upstream path that itself starts with a cache-shaped segment", async () => {
+  transport.fetch.mockImplementation(async () => ({
+    response: new Response("{}"),
+    release: async () => {},
+  }));
+  const own = `/c-${"0".repeat(32)}`;
+  const proxy = await createCodexInferenceProxy({
+    upstream: new URL(`https://api.openai.com${own}`),
+    assertCurrent: () => {},
+  });
+  proxies.push(proxy);
+  const controller = new AbortController();
+  const send = async (baseUrl: string, threadId: string) => {
+    const { generation } = await proxy.context.register({
+      threadId,
+      text: "",
+      signal: controller.signal,
+      assertCurrent: () => {},
+    });
+    const metadata = { thread_id: threadId, request_kind: "turn" };
+    const body = {
+      model: "synthetic",
+      input: [],
+      client_metadata: {
+        "x-codex-turn-metadata": JSON.stringify({
+          ...metadata,
+          [CODEX_INFERENCE_GENERATION_KEY]: generation,
+        }),
+      },
+    };
+    const headers = {
+      "content-type": "application/json",
+      "session-id": threadId,
+      "chatgpt-account-id": "account-a",
+    };
+    expect((await post(baseUrl + "/responses", body, headers)).status).toBe(200);
+    const sent = transport.fetch.mock.lastCall?.[0];
+    return [sent?.url, sent?.init.headers["session-id"]];
+  };
+  expect(await send(proxy.baseUrl, "plain")).toEqual([
+    `https://api.openai.com${own}/responses`,
+    "plain",
+  ]);
+  const [url, routed] = await send(withCacheRoute(proxy.baseUrl, "job"), "keyed");
+  expect(url).toBe(`https://api.openai.com${own}/responses`);
+  expect(routed).not.toBe("keyed");
+  controller.abort();
+});
+
 describe("private inference HTTP relay", () => {
   it("resolves host OAuth only for admitted Responses requests and refreshes once after 401", async () => {
     const resolve = vi.fn(async (forceRefresh: boolean) => ({
@@ -376,7 +504,9 @@ describe("private inference HTTP relay", () => {
     for (const path of ["/models", "/responses/compact", "/responses?other=1"]) {
       expect((await post(proxy.baseUrl + path, body)).status).toBe(502);
     }
-    const catalog = await fetch(proxy.baseUrl + "/models?client_version=0.169.0");
+    const catalog = await fetch(
+      `${proxy.baseUrl}/models?client_version=${CODEX_APP_SERVER_VERSION}`,
+    );
     expect(catalog.status).toBe(502);
     await catalog.text();
     expect(transport.fetch).not.toHaveBeenCalled();
@@ -494,21 +624,29 @@ describe("private inference WebSocket relay", () => {
     const parse = vi.spyOn(JSON, "parse");
     try {
       for (const type of ["response.output_text.delta", "response.function_call_arguments.delta"]) {
-        expect(isTerminalResponse(Buffer.from(JSON.stringify({ type, delta: "synthetic" })))).toBe(
-          false,
-        );
+        const frame = Buffer.from(JSON.stringify({ type, delta: "synthetic 🦞" }));
+        const decode = vi.spyOn(frame, "toString");
+        expect(isTerminalResponse(frame)).toBe(false);
+        expect(decode).not.toHaveBeenCalled();
       }
       expect(parse).not.toHaveBeenCalled();
       for (const [wire, terminal] of [
         ['{"type":"response.completed","response":{"id":"synthetic"}}', true],
         ['{"type":"response.failed"}', true],
         ['{"type":"response.incomplete"}', true],
+        [
+          `{"metadata":"${"response.function_call_arguments.delta ".repeat(128)}","type":"response.incomplete"}`,
+          true,
+        ],
         ['{"type":"response.completed"}', false],
         ['{"type":"response.completed","response":{"id":1}}', false],
         ['{"type":"response.failed"', false],
         ['{"type":"response.failed","type":"response.output_text.delta"}', false],
         ['{"nested":{"type":"response.failed"}}', false],
         ['{"type":"delta","delta":"response.failed"}', false],
+        ['{"type":"response.completed.extra","response":{"id":"synthetic"}}', false],
+        ['{"type":"response.f"}', false],
+        ['{"type":"response.', false],
         ['{"ty\\u0070e":"response.fa\\u0069led"}', true],
         ['{"type":"response.completed","response":{"id":"\\u0061"}}', true],
       ] as const) {

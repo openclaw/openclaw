@@ -401,7 +401,8 @@ async function catalogEvidence(
     !sourceProjection &&
     facts.some(
       (fact) =>
-        fact.kind === "viewDefinition" ||
+        (fact.kind === "viewDefinition" &&
+          !descriptor.postgresDerivedViews?.includes(fact.table)) ||
         (fact.kind === "triggerDefinition" &&
           // Derived search tables carry only their generated maintenance triggers.
           !descriptor.postgresDerivedTables?.includes(fact.table) &&
@@ -446,6 +447,9 @@ async function catalogEvidence(
   return facts;
 }
 
+const postgresSchemaMetaSql =
+  "CREATE TABLE openclaw_schema_meta (store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL)";
+
 async function referenceCatalog(
   endpoint: Extract<Endpoint, { engine: "postgres" }>,
   descriptor: PortDescriptor,
@@ -462,6 +466,8 @@ async function referenceCatalog(
       descriptor.preData +
         "\n;\n" +
         descriptor.postData +
+        "\n;\n" +
+        postgresSchemaMetaSql +
         "\n;\n" +
         (descriptor.postgresPostData?.(reference.namespace) ?? ""),
     );
@@ -664,27 +670,44 @@ export async function materializeDatabasePort(params: {
       assertCurrent();
       await projection.rebuild(destination);
     }
+    // The destination keeps the source's reader floor; a port never raises it.
+    const minReader = Math.min(
+      descriptor.version,
+      (await descriptor.readMinReader?.(source)) ?? descriptor.version,
+    );
     if (destination.engine === "postgres") {
       assertCurrent();
-      await destination.db.query(
-        descriptor.postData +
-          "\n;\n" +
-          (descriptor.postgresPostData?.(destination.namespace) ?? ""),
-      );
+      await destination.db.query(descriptor.postData);
+      await destination.db.query(postgresSchemaMetaSql);
+      if (minReader < descriptor.version) {
+        await destination.db.query("ALTER TABLE openclaw_schema_meta ADD COLUMN min_reader BIGINT");
+        await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3,$4)", [
+          descriptor.id,
+          descriptor.version,
+          params.storeId,
+          minReader,
+        ]);
+      } else {
+        await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
+          descriptor.id,
+          descriptor.version,
+          params.storeId,
+        ]);
+      }
+      // Internal metadata participates in clone ACL replay in this same transaction.
+      const postgresPostData = descriptor.postgresPostData?.(destination.namespace);
+      if (postgresPostData) {
+        await destination.db.query(postgresPostData);
+      }
       assertPostgresCatalog(await catalogEvidence(destination, descriptor), definitions.base);
-      await destination.db.query(
-        "CREATE TABLE openclaw_schema_meta (store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL)",
-      );
-      await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
-        descriptor.id,
-        descriptor.version,
-        params.storeId,
-      ]);
     } else {
       for (const trigger of descriptor.triggers ?? []) {
         destination.db.exec(trigger.sql);
       }
       writeSqliteUserVersion(destination.db, descriptor.version);
+      if (minReader < descriptor.version) {
+        descriptor.writeSqliteMinReader?.(destination.db, minReader);
+      }
       assertSqliteIntegrity(destination.db, "Port SQLite destination");
     }
     const verified = {

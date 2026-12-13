@@ -29,7 +29,7 @@ function selection(listTabs: () => Promise<BrowserTab[]>) {
   const ops = createProfileSelectionOps({
     profile,
     runtime: { profile, running: null, lastTargetId: null },
-    getCdpControlPolicy: () => undefined,
+    getCdpControlPolicy: () => ({}),
     listTabs,
     openTab: async () => tab,
   });

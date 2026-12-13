@@ -1,8 +1,9 @@
 import type { WorkboardChange } from "@openclaw/workboard-contract";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, WorkboardReadAccess } from "../../api/gateway.ts";
 import { WORKBOARD_DRAFT_DEFAULTS } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
-import { WORKBOARD_STATUSES, type WorkboardUiState } from "./types.ts";
+import type { WorkboardReadRetry } from "./read-retry.ts";
+import { WORKBOARD_STATUSES, type WorkboardRefreshSource, type WorkboardUiState } from "./types.ts";
 
 export type WorkboardHost = object;
 
@@ -14,34 +15,43 @@ export type WorkboardClientContext = {
 type WorkboardLiveRefreshEntry = {
   client: GatewayBrowserClient | null;
   refresh?: () => Promise<boolean>;
+  readRefused?: () => boolean;
   shouldDefer?: () => boolean;
 };
 
 type WorkboardRuntime = {
-  listeners?: Set<() => void>;
+  listeners?: Set<(deletedBoardId?: string) => void>;
   state?: WorkboardUiState;
   cardsRevision?: WorkboardChange | null;
+  /** Optional exact card presented in addition to the paged window. */
+  outsideWindowCardId?: string;
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
+  readAccess?: WorkboardReadAccess;
+  refusedClient?: GatewayBrowserClient;
   loadError?: string;
+  loadSource?: WorkboardRefreshSource;
   liveLastChange?: WorkboardChange;
   liveRefreshPending?: boolean;
   liveRefreshPromise?: Promise<void>;
-  liveRefreshRetryTimer?: ReturnType<typeof setTimeout>;
+  liveRefreshRetry?: WorkboardReadRetry;
   liveRefreshEntry?: WorkboardLiveRefreshEntry;
 };
 
 const workboardRuntimes = new WeakMap<WorkboardHost, WorkboardRuntime>();
-export function subscribeWorkboard(host: WorkboardHost, listener: () => void) {
+export function subscribeWorkboard(
+  host: WorkboardHost,
+  listener: (deletedBoardId?: string) => void,
+) {
   const runtime = getWorkboardRuntime(host);
   const listeners = (runtime.listeners ??= new Set());
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-export function notifyWorkboard(host: WorkboardHost) {
+export function notifyWorkboard(host: WorkboardHost, deletedBoardId?: string) {
   for (const listener of getWorkboardRuntime(host).listeners ?? []) {
-    listener();
+    listener(deletedBoardId);
   }
 }
 
@@ -63,13 +73,18 @@ export function invalidateWorkboardLoads(host: WorkboardHost) {
   delete runtime.loadClient;
 }
 
+export function syncWorkboardReadAccess(host: WorkboardHost, access: WorkboardReadAccess): void {
+  const runtime = getWorkboardRuntime(host);
+  if (runtime.readAccess !== access) {
+    runtime.readAccess = access;
+    delete runtime.refusedClient;
+  }
+}
+
 export function stopWorkboardLiveRefresh(host: WorkboardHost): void {
   const runtime = getWorkboardRuntime(host);
   const loadInFlight = Boolean(runtime.loadPromise);
-  if (runtime.liveRefreshRetryTimer) {
-    clearTimeout(runtime.liveRefreshRetryTimer);
-    delete runtime.liveRefreshRetryTimer;
-  }
+  runtime.liveRefreshRetry?.reset();
   delete runtime.liveRefreshEntry;
   delete runtime.liveRefreshPromise;
   delete runtime.liveLastChange;
@@ -91,6 +106,7 @@ export function resetWorkboardConnectionState(host: WorkboardHost) {
     // Keep cached cards visible across disconnects, but require a canonical
     // reload before accepting writes against data that may now be stale.
     state.mutationReadiness = "canonical_reload_required";
+    state.inlinePreviews.clear();
     state.loaded = false;
     state.loadAttempted = false;
   }
@@ -105,6 +121,8 @@ function createDefaultState(): WorkboardUiState {
     mutationReadiness: "ready",
     error: null,
     cards: [],
+    inlinePreviews: new Map(),
+    pendingDrops: new Map(),
     nextCursor: null,
     boards: [],
     statuses: WORKBOARD_STATUSES,
@@ -132,6 +150,7 @@ function createDefaultState(): WorkboardUiState {
     detailTab: "overview",
     detailCommentBody: "",
     detailCommentDrafts: new Map(),
+    pendingArchives: new Map(),
     busyCardIds: new Set(),
     selectedCardIds: new Set(),
     bulkDialog: null,

@@ -1,14 +1,25 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
-import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { withinTest } from "../../../test/helpers/promise.js";
+import {
+  createCronRegressionState,
+  noopLogger,
+} from "../../../test/helpers/cron/service-regression-fixtures.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
@@ -23,35 +34,66 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
-import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
+import {
+  TEST_SCHEDULED_OCCURRENCE,
+  TEST_SCHEDULED_TURN,
+} from "../../cron/scheduled-occurrence.test-support.js";
+import { CronService } from "../../cron/service.js";
+import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { runCronSessionTurn } from "../../cron/session-run.js";
+import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
+import {
+  setOpenClawIdMemberAccountLookup,
+  setOpenClawIdTunnelPrincipalLookup,
+} from "../../gateway/openclaw-id/tunnel-principal.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { peekSystemEventEntries, resetSystemEventsForTest } from "../../infra/system-events.js";
+import {
+  peekDeliverableSystemEventEntries,
+  peekSystemEventEntries,
+  resetSystemEventsForTest,
+} from "../../infra/system-events.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
+import * as eventContext from "./session-event-context.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
-import { configureEventState, startEmbeddedTurn } from "./session-event.test-support.js";
+import {
+  configureEventState,
+  runEventFixture,
+  startEmbeddedTurn,
+} from "./session-event.test-support.js";
 import * as sessionUpdates from "./session-updates.js";
 
 // mock-isolation: Only model decisions are synthetic; tool, controller and storage owners stay real.
@@ -120,6 +162,226 @@ it("records operation-only Stop for a staged event before execution", async ({ s
   );
 });
 
+it("keeps a stopped event input in preparation through committed staging", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("session-event-staging-stop", onTestFinished, async (state) => {
+    await configureEventState(state);
+    const scope = { agentId: "main", sessionKey: "agent:main:event-staging-stop" };
+    const sessionId = "event-staging-stop";
+    await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+    const expectedTarget = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+    const storePath = expectDefined(expectedTarget.storePath, "event store");
+    const target = captureSessionTarget({
+      ...scope,
+      storeScope: storePath,
+      incarnation: sessionId,
+    });
+    const rows = () => listSessionPendingInputs({ ...scope, sessionId, storePath });
+    const committed = createDeferred();
+    const release = createDeferred();
+    const stage = eventContext.stageSessionEventInput;
+    using stageSpy = vi.spyOn(eventContext, "stageSessionEventInput");
+    stageSpy.mockImplementationOnce(async (recorder, ...args) => {
+      await stage(recorder, ...args);
+      committed.resolve();
+      await release.promise;
+    });
+    // An occupied turn leaves the event's physical source selectable before queue publication.
+    const active = createReplyOperation({ ...scope, sessionId, target, resetTriggered: false });
+    const receipt = enqueueSessionEventForHost("Stop during staging", {
+      ...scope,
+      expectedTarget,
+      source: "restart",
+      deliver: false,
+      abortSignal: signal,
+    });
+    let sourceSettlement: Promise<void> | undefined;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(committed.promise, receipt.settled, "input never staged"),
+        signal,
+      );
+      const { queuedInputs } = captureSessionControllerStop({ targets: [target] });
+      const input = expectDefined(queuedInputs[0], "preparing event source");
+      sourceSettlement = input.settlement.promise;
+      const stop = createAgentRunDirectAbortError("user-stop");
+      expect(abortSessionControllerInput(input, stop)).toBe(true);
+      await withinTest(receipt.settled, signal);
+      expect(await rows()).toMatchObject({ items: [{ state: "queued" }] });
+      release.resolve();
+      await withinTest(sourceSettlement, signal);
+      expect(await rows()).toMatchObject({
+        items: [{ state: "cancelled", endCause: "user-stop" }],
+      });
+    } finally {
+      release.resolve();
+      active.complete();
+      await Promise.allSettled([receipt.settled, sourceSettlement, active.ownerSettlement]);
+    }
+  }));
+
+it.for(["resume", "cancel", "membership removal"] as const)(
+  "lets a conversational turn pass a parked automation before %s",
+  async (action, { signal }) => {
+    await withOpenClawTestState(
+      { label: "session-event-provider-wait", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:provider-wait" };
+        const stopWaiting = new AbortController();
+        const parked = createDeferred();
+        const release = createDeferred();
+        let allowed = false;
+        const prompts: string[] = [];
+        model.mockReset().mockImplementation(async (params) => {
+          prompts.push(params.prompt);
+          await admitModelTurn(params);
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const scheduledText = "Run the scheduled report on the selected provider";
+        const job: CronStoredJob = makeCronJob({
+          sessionTarget: `session:${scope.sessionKey}`,
+          agentId: scope.agentId,
+        });
+        let cron: CronService | undefined;
+        let memberActive = true;
+        let scheduled: ReturnType<typeof runCronSessionTurn> | undefined;
+        try {
+          const config = completionConfig(state.workspaceDir);
+          const context = createContext([], () => config);
+          const member =
+            action === "membership removal" ? memberSourceCase("removed member") : undefined;
+          if (member) {
+            config.gateway = { ...member.cfg.gateway, openclawId: { enabled: true } };
+          }
+          await configureEventState(state, config);
+          await replaceSessionEntry(scope, {
+            sessionId: "provider-wait",
+            lifecycleRevision: "original",
+            ...(member ? { sandbox: "required" as const } : {}),
+            permissionMode: "full",
+            updatedAt: Date.now(),
+          });
+          if (member) {
+            const { profileId, openclawIdPrincipal: principal } =
+              member.operatorSource.source.snapshot;
+            if (principal?.kind !== "member") {
+              throw new Error("Expected a scheduled member");
+            }
+            linkOpenClawIdUserProfile(
+              { profileId, accountId: principal.accountId, email: null },
+              {},
+            );
+            setOpenClawIdMemberAccountLookup((id) => memberActive && id === principal.accountId);
+            setOpenClawIdTunnelPrincipalLookup(() => (memberActive ? principal : undefined));
+            job.operatorSource = member.operatorSource;
+            job.operatorSource.executionRevision = resolveCronOperatorExecutionRevision(job);
+            job.state.nextRunAtMs = Date.now() + 60_000;
+            const storePath = path.join(state.stateDir, "parked-cron.json");
+            await writeCronStoreSnapshot({ storePath, jobs: [job] });
+            cron = new CronService({
+              storePath,
+              cronEnabled: true,
+              defaultAgentId: scope.agentId,
+              scheduler: createTestGatewayScheduler(),
+              log: noopLogger,
+              enqueueSystemEvent() {},
+              runIsolatedAgentJob: async () => ({ status: "ok" }),
+            });
+            context.cron = cron;
+            context.resolveGatewayContext = () => context;
+            await cron.start();
+          }
+          const runScheduled = createScheduledGatewayRunner(member ? () => context : undefined);
+          scheduled = runScheduled(() =>
+            runCronSessionTurn({
+              ...TEST_SCHEDULED_TURN,
+              ...scope,
+              cfg: config,
+              job,
+              text: scheduledText,
+              deliveryAttemptFence: member
+                ? { beforeAttempt: async () => {}, assertCurrent() {} }
+                : null,
+              abortSignal: AbortSignal.any([signal, stopWaiting.signal]),
+              providerRunSlot: {
+                tryStart: () => allowed,
+                wait: async (provider, parkedSignal) => {
+                  expect(provider).toBe("mock-openai");
+                  parked.resolve();
+                  await withinTest(release.promise, parkedSignal);
+                },
+              },
+            }),
+          );
+          await withinTest(
+            awaitGateBeforeSettlement(parked.promise, scheduled, "automation never parked"),
+            signal,
+          );
+          expect(peekDeliverableSystemEventEntries(scope.sessionKey)).toEqual([]);
+          const other = enqueueSessionEventForHost("Unrelated conversation turn", {
+            ...scope,
+            source: "task",
+            expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+            abortSignal: signal,
+            deliver: false,
+          });
+          await expect(withinTest(other.settled, signal)).resolves.toMatchObject({
+            status: "completed",
+          });
+          expect(prompts).toHaveLength(1);
+          expect(prompts[0]).not.toContain(scheduledText);
+          if (action === "cancel") {
+            stopWaiting.abort();
+            await expect(withinTest(scheduled, signal)).resolves.toMatchObject({
+              status: "error",
+              executionStarted: false,
+            });
+            expect(prompts).toHaveLength(1);
+            expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
+          } else if (member) {
+            memberActive = false;
+            allowed = true;
+            release.resolve();
+            await expect(withinTest(scheduled, signal)).resolves.toMatchObject({
+              status: "error",
+              executionStarted: false,
+              errorClassification: { kind: "permanent" },
+              error: expect.stringContaining(
+                "operator authority that created this automation was refused",
+              ),
+            });
+            expect(prompts).toHaveLength(1);
+            expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
+          } else {
+            allowed = true;
+            release.resolve();
+            await expect(withinTest(scheduled, signal)).resolves.toMatchObject({
+              status: "ok",
+              executionStarted: true,
+            });
+            expect(prompts).toHaveLength(2);
+            expect(prompts[1]).toContain(scheduledText);
+          }
+        } finally {
+          allowed = true;
+          release.resolve();
+          await scheduled?.catch(() => {});
+          if (action === "membership removal") {
+            setOpenClawIdMemberAccountLookup(undefined);
+            setOpenClawIdTunnelPrincipalLookup(undefined);
+            cron?.stop();
+            await cron?.waitForIdle();
+          }
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
+
 // Queue/readmission is covered by session-event-config-readmission.test.ts's
 // queued Gmail and scheduled destination cases; result settlement is admission-independent.
 it.for([
@@ -128,6 +390,7 @@ it.for([
   { result: "failed" },
   { result: "thrown" },
   { result: "progress", notification: "none" },
+  { result: "progress", notification: "stale" },
   { result: "progress", notification: "conversation" },
   { result: "no_change", notification: "conversation" },
   { result: "progress", notification: "unavailable" },
@@ -149,7 +412,8 @@ it.for([
     const conversationOnly = notification === "conversation" || nativeOnly || otherConversation;
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
-    const deliveryFails = unavailable || nativeOnly || otherConversation;
+    const stale = notification === "stale";
+    const deliveryFails = stale || unavailable || nativeOnly || otherConversation;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
     const result = progress ? { outcome: "progress", summary } : { outcome: "no_change" };
@@ -213,6 +477,9 @@ it.for([
                 ? "agent:main:primary"
                 : "agent:main:automation-result",
         };
+        if (stale) {
+          scope.sessionKey = "agent:main:main";
+        }
         const sessionId = "automation-result-session";
         const route = { channel: "telegram", to: "-100001", accountId: "default" };
         await replaceSessionEntry(scope, {
@@ -268,6 +535,13 @@ it.for([
           }),
           sourceConversation: alias ? undefined : source,
         };
+        if (stale) {
+          const started = Date.now();
+          const due = started - 4 * 60 * 60_000;
+          job.sessionTarget = "main";
+          job.schedule = { kind: "at", at: new Date(due).toISOString() };
+          job.state = { runningAtMs: started, nextRunAtMs: due };
+        }
         let automationRunId: string | undefined;
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
@@ -369,7 +643,11 @@ it.for([
               summary,
               delivered: !notificationDisabled && !deliveryFails,
             });
-            expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            if (stale) {
+              expect(outcome.deliveryError).toContain("started 240m late");
+            } else {
+              expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            }
             expect(
               resolveAdmittedCronCompletionStatus(
                 job,
@@ -419,6 +697,79 @@ it.for([
   },
 );
 
+it.for(["nested", "direct", "unrelated"] as const)(
+  "records %s failure without expanding private causes or chat text",
+  async (source, { signal }) => {
+    await withOpenClawTestState(
+      { label: "automation-account-refusal", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const cfg = completionConfig(state.workspaceDir);
+        setRuntimeConfigSnapshot(cfg);
+        await state.writeConfig(cfg);
+        openOpenClawStateDatabase();
+        const scope = { agentId: "main", sessionKey: "agent:main:automation-account-refusal" };
+        const sessionId = "automation-account-refusal-session";
+        await replaceSessionEntry(scope, {
+          sessionId,
+          updatedAt: Date.now(),
+          permissionMode: "full",
+        });
+        const accountRefusal = new OperatorRefusalError("automation-account-missing", {
+          action: "run this automation",
+        });
+        const refusal =
+          source === "unrelated"
+            ? new Error("Synthetic outer failure", {
+                cause: new Error("Synthetic private nested detail"),
+              })
+            : source === "nested"
+              ? new Error("Synthetic wrapper", { cause: accountRefusal })
+              : accountRefusal;
+        model.mockReset().mockImplementation(async (params) => {
+          await admitModelTurn(params);
+          throw refusal;
+        });
+        try {
+          const outcome = await runGatewayCronSessionEvent(
+            {
+              occurrence: TEST_SCHEDULED_OCCURRENCE,
+              job: makeCronJob({
+                id: "account-refusal-job",
+                agentId: "main",
+                sessionTarget: `session:${scope.sessionKey}`,
+                delivery: { mode: "none" },
+                payload: { kind: "agentTurn", message: "Supervise the synthetic work." },
+              }),
+              text: "Supervise the synthetic work.",
+              admissionSource: "operator-schedule",
+              deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+              abortSignal: signal,
+              assertCurrent() {},
+            },
+            createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
+          );
+          expect(outcome.status).toBe("error");
+          expect(outcome.error).toContain(
+            source === "unrelated" ? refusal.message : accountRefusal.message,
+          );
+          expect(outcome.error).not.toContain("Synthetic private nested detail");
+          if (source !== "unrelated") {
+            expect(outcome.diagnostics?.summary).toContain(accountRefusal.message);
+          }
+          const transcript = JSON.stringify(
+            (await loadTranscriptEvents({ ...scope, sessionId })).map(readTranscriptEventMessage),
+          );
+          expect(transcript).not.toContain(accountRefusal.message);
+          expect(model).toHaveBeenCalledOnce();
+        } finally {
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
+
 it.for([
   "user",
   "caller",
@@ -459,7 +810,7 @@ it.for([
           } else if (reason === "user") {
             owner.abortByUser();
           } else if (reason === "auth-revoked") {
-            owner.abort(createChatAbortSignalReason("auth-revoked"));
+            owner.abort(createChatAbortSignalReason("auth-revoked", "rpc"));
           } else {
             owner.abort(
               reason === "timeout"
@@ -535,7 +886,10 @@ it.for([
             expect(job.state.nextRunAtMs).toBe(endedAt + (reason === "restart" ? 2_000 : 30_000));
             expect(job.state.autoDisabled).toBeUndefined();
           }
-          expect(deferredNotifications).toHaveLength(reason === "auth-revoked" ? 1 : 0);
+          // Only a sign-in failure tells the agent session of a job with no alert route.
+          expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
+            reason === "auth-revoked" ? ["auto-disabled"] : [],
+          );
         } finally {
           await drainGlobalSingletonLifecycleState("restart");
           resetSystemEventsForTest();

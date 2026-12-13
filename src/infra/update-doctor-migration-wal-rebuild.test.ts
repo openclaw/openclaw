@@ -15,7 +15,7 @@ import {
 } from "./update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "./update-doctor-result.js";
 
-// Outside read-only opens rebuild a retained WAL index without committing (#197083).
+// Outside read-only opens rebuild a retained WAL index without committing.
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
@@ -166,7 +166,7 @@ it("keeps a rebuilt WAL index attributable across repeated Doctor admissions", a
 it("waits for a short-lived outside reader to close before taking migration exclusion", async () => {
   const { pathname, env } = fixture("source.sqlite", "INSERT INTO retained VALUES (7);");
   const generations = readUpdateDatabaseGenerations([pathname]);
-  // A monitoring-style reader that is still open when exclusion starts, then closes (#197083, #201085).
+  // A monitoring-style reader that is still open when exclusion starts, then closes.
   const exclusionStarted = new Int32Array(new SharedArrayBuffer(4));
   const reader = new Worker(
     `

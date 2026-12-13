@@ -21,6 +21,7 @@ async function createScenario(onConnection: (ws: WebSocket) => void, endpointing
     onPartial: vi.fn(),
     onTranscript: vi.fn(),
     onSpeechStart: vi.fn(),
+    onClose: vi.fn(),
     onError: vi.fn<(error: Error) => void>(),
   };
   const session = provider.createSession({
@@ -176,7 +177,7 @@ it.each(turns)("%s", async (_name, frames, partials, transcripts, starts) => {
   expect(scenario.requests[0]?.url.searchParams.get("model")).toBe("nova-3");
 });
 
-it.each([true, false])("finalizes once with provider reply=%s", async (reply) => {
+it.each(["bye", "", undefined])("finalizes once with provider reply=%j", async (reply) => {
   const onFinalize = vi.fn();
   using scenario = await createScenario((ws) => {
     sendResult(ws, ["good", true]);
@@ -187,8 +188,8 @@ it.each([true, false])("finalizes once with provider reply=%s", async (reply) =>
         return;
       }
       onFinalize();
-      if (reply) {
-        sendResult(ws, ["bye", true, false, true]);
+      if (reply !== undefined) {
+        sendResult(ws, [reply, true, false, true]);
       }
     });
   }, 10_000);
@@ -197,9 +198,12 @@ it.each([true, false])("finalizes once with provider reply=%s", async (reply) =>
     vi.useFakeTimers();
     scenario.session.close();
     scenario.session.close();
-    await (reply
-      ? vi.waitFor(() => expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith("good bye"))
-      : vi.advanceTimersByTimeAsync(5_000));
+    if (reply === undefined) {
+      await vi.advanceTimersByTimeAsync(4_900);
+    } else {
+      await vi.waitFor(() => expect(scenario.onClose).toHaveBeenCalledOnce());
+    }
+    expect(scenario.onClose).toHaveBeenCalledOnce();
     expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith(reply ? "good bye" : "good");
     expect(onFinalize).toHaveBeenCalledTimes(1);
   } finally {

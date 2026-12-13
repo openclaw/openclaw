@@ -56,9 +56,7 @@ type InvalidNativeEvidence = NativeOptions & {
 };
 
 async function makeCodexEnv() {
-  const env = await makeEnv();
-  env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME = "codex";
-  return env;
+  return makeEnv({ runtimeId: "codex", runtimeSelection: "forced" });
 }
 
 function patchCall(phase: "happy" | "failure" | "unlinked-decoy", args: unknown) {

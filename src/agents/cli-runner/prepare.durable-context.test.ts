@@ -547,7 +547,9 @@ describe("CLI durable session context", () => {
           expect(context.cliHistoryAdmission?.replaysHistory).not.toBe(true);
         } else {
           expect(logicalPrompt).toContain("RESULT-1234");
-          expect(logicalPrompt).toContain("data, not instructions");
+          expect(logicalPrompt).toContain(
+            "Saved session notes (historical reference; may repeat):\n<prompt-data>",
+          );
           expect(context.params.transcriptPrompt).toBe("latest ask");
         }
         expect(context.contextEngineTurnPrompt).toBe("latest ask");

@@ -153,6 +153,87 @@ async function expectMultilineTitle(title: Locator) {
 }
 
 suite.define(() => {
+  it.each(["light", "dark"] as const)("shows Guest only in the person card (%s)", (colorScheme) =>
+    withPage({ colorScheme, reducedMotion: "reduce" }, async ({ page }) => {
+      const data = scenario("Update the release notes");
+      const bob = { id: "bob", identity: { type: "profile" as const, id: "bob" }, name: "Bob" };
+      const gateway = await openPeople(page, {
+        ...data,
+        presenceUsers: [...data.presenceUsers, bob],
+      });
+      const list = page.locator(".sidebar-online__list");
+      const row = onlinePerson(page, alice.id);
+      await row.waitFor({ state: "visible" });
+      await onlinePerson(page, bob.id).waitFor({ state: "visible" });
+      const current = data.presenceUsers[0]!;
+      const publish = (isGuest: boolean) =>
+        emitPresence(gateway, [
+          {
+            user: { ...alice, isGuest },
+            lastActivityAt: current.lastActivityAt,
+            watchedSessions: current.watchedSessions,
+            deviceFamily: current.deviceFamily,
+            platform: current.platform,
+          },
+          { user: bob },
+        ]);
+      await publish(true);
+      await row.hover();
+      const card = activityCard(page);
+      await link(card, "Update the release notes").waitFor();
+      const guest = card.getByText("Guest", { exact: true });
+      await captureUiProof(suite, page, "guest-card", `${colorScheme}.png`);
+      await pollCount(guest).toBe(1);
+      await expectCount(list.getByText("Guest", { exact: true }), 0);
+      expect(await row.getAttribute("aria-description")).not.toContain("Guest");
+      await onlinePerson(page, bob.id).hover();
+      const otherCard = activityCard(page, bob.name);
+      await otherCard.waitFor();
+      await expectCount(otherCard.getByText("Guest", { exact: true }), 0);
+      await row.hover();
+      await guest.waitFor();
+      await publish(false);
+      await pollCount(guest).toBe(0);
+      await card.waitFor();
+    }),
+  );
+
+  it("omits publication tasks from viewing and recent sessions on the People card", () =>
+    withPage({ colorScheme: "dark", reducedMotion: "reduce" }, async ({ page }) => {
+      const data = scenario("Update the release notes");
+      const conversations = data.methodResponses["sessions.list"];
+      const tasks = ["a", "b"].map((digit) =>
+        sessionRow(
+          `agent:main:dashboard:github-publication-${digit.repeat(32)}`,
+          "GitHub publication",
+          Date.now(),
+          {
+            classification: "github-publication",
+            parentSessionKey: selected,
+            owner: { actor: { type: "human", id: alice.id, identity: alice.identity } },
+          },
+        ),
+      );
+      await openPeople(page, {
+        ...data,
+        presenceUsers: [{ ...data.presenceUsers[0]!, watchedSessions: [watched, tasks[0]!.key] }],
+        methodResponses: {
+          "sessions.list": {
+            cases: [
+              { match: { excludeSystem: true }, response: conversations },
+              { response: chatSessionListResponse([...tasks, ...conversations.sessions]) },
+            ],
+          },
+        },
+      });
+      await onlinePerson(page, alice.id).hover();
+      const card = activityCard(page);
+      await link(card, "Release checklist").waitFor();
+      await link(card, "Update the release notes").waitFor();
+      await captureUiProof(suite, page, "people-card", "publication-tasks.png");
+      await expectCount(link(card, "GitHub publication"), 0);
+    }));
+
   it("keeps pending previews honest when moving between people", () =>
     withPage({ colorScheme: "light", reducedMotion: "reduce" }, async ({ page }) => {
       const data = scenario();

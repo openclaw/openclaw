@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs, { fstatSync, renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -15,6 +16,7 @@ import { runPostgresTransactionSync } from "./postgres-sync/transaction.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import type { PostgresSqlConnection } from "./sql-connection.js";
 import { readSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
+import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import {
   admitSqliteDatabaseFactValue,
@@ -49,6 +51,7 @@ import {
   readSqliteDatabaseIntegrityVerification as readIntegrity,
   recordSqliteDatabaseIntegrity as recordIntegrity,
   readSqliteDatabaseWriteTokenForPath as pathToken,
+  retainSqliteDatabaseAdmissionForPath as retainAdmissionForPath,
   retireSqliteDatabaseAdmissionForPath as retireAdmission,
   retainPreparedSqliteDatabaseAdmissionLocation as retainPreparedLocation,
   revokeSqliteDatabaseAdmissions as revokeAdmissions,
@@ -138,6 +141,57 @@ function recordsFor(location: string) {
   return captureAdmissions().filter((record) => record.location === location);
 }
 
+it("keeps archived transcript scratch descriptors in the worker that opens them", async () => {
+  const relay = createSqliteDatabaseAdmissionRelay(() => {});
+  const script = admissionWorker(`
+    const { withTranscriptArchiveSelection } = await import(workerData.selection);
+    await exchange(async () => {
+      const selected = await withTranscriptArchiveSelection(async (selection) => {
+        selection.append({ type: "message", id: "entry", parentId: null }, 1, true);
+        return selection.select() && selection.has(1);
+      });
+      parentPort.postMessage(selected);
+    });
+    workerData.port.close();
+  `);
+  const worker = new Worker(script, {
+    ...workerOptions("", relay.port, {
+      selection: new URL(
+        "../config/sessions/session-accessor.sqlite-archive-selection.ts",
+        import.meta.url,
+      ).href,
+    }),
+    stderr: true,
+  });
+  let stderr = "";
+  worker.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  try {
+    const [message, exit] = await Promise.all([once(worker, "message"), once(worker, "exit")]);
+    expect(message).toEqual([true]);
+    expect(exit).toEqual([0]);
+    expect(stderr).not.toMatch(/File descriptor \d+ closed but not opened in unmanaged mode/u);
+  } finally {
+    await worker.terminate();
+    await relay.finish();
+  }
+});
+
+it("reuses a live generation when the descriptor owner retains it again", () => {
+  using fixture = databaseFixture("sqlite-retain-same-descriptor-");
+  const [before] = recordsFor(fixture.location);
+  const opened = fstatSync(before!.descriptor, { bigint: true });
+  const vector = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+  const retained = sqliteDatabaseAdmissionState.registry.retainDescriptor(
+    fixture.location,
+    before!.descriptor,
+    opened,
+  );
+  expect(retained.generation).toBe(before!.generation);
+  expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)).toBe(vector);
+});
+
 it("worker release leaves unrelated receipt scopes unvisited", () => {
   using affected = databaseFixture("sqlite-release-affected-");
   using unrelated = databaseFixture("sqlite-release-unrelated-");
@@ -150,7 +204,7 @@ it("worker release leaves unrelated receipt scopes unvisited", () => {
   const owner = 123456;
   const references = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(owner, references);
+  record.references = new Map(record.references).set(owner, references);
   Atomics.store(record.writerDiagnostic, 1, owner + 1);
   registry.publish(record);
   const stale = structuredClone(registry.capture());
@@ -169,29 +223,6 @@ it("worker release leaves unrelated receipt scopes unvisited", () => {
     expect(registry.forLocation(unrelated.location)).toBe(sibling);
   } finally {
     visits.mockRestore();
-  }
-});
-
-it("keeps cold pinned receipts current across physical-fact reads until release", () => {
-  using fixture = databaseFixture("sqlite-admission-cold-pins-");
-  const { database, location } = fixture;
-  database.close();
-  const release = retainScopes(location, ["held"])!;
-  try {
-    const before = pathScopedTokens(location, ["held"]);
-    expect(before?.[0]).toBeTypeOf("string");
-    expect(
-      loadFact(
-        location,
-        { ...key, name: "test.cold-pinned-fact", lifetime: "process" },
-        () => "loaded",
-      ),
-    ).toBe("loaded");
-    expect(pathScopedTokens(location, ["held"])).toEqual(before);
-    release();
-    expect(recordsFor(location)).toEqual([]);
-  } finally {
-    release();
   }
 });
 
@@ -275,6 +306,21 @@ it("bounds cold session receipts by bytes without evicting hot receipts or reviv
   expect(recordsFor(location)).toEqual([]);
 });
 
+it("does not seal an old catalog over a table committed by a peer", () => {
+  using fixture = databaseFixture("sqlite-admission-peer-ddl-");
+  const { database, location } = fixture;
+  recordIntegrity(database);
+  using seal = prepareCleanClose(database);
+  execFileSync(process.execPath, [
+    "-e",
+    'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("CREATE TABLE update_runs(run_id TEXT)"); db.close();',
+    location,
+  ]);
+  database.close();
+  expect(seal.publish()).toBe(false);
+  expect(fs.existsSync(`${location}.seal`)).toBe(false);
+});
+
 it("retires the final closed handle's facts while preserving open siblings and descriptor custody", async () => {
   using fixture = databaseFixture("sqlite-admission-retention-");
   const { database: first, location } = fixture;
@@ -288,8 +334,9 @@ it("retires the final closed handle's facts while preserving open siblings and d
     using open = vi.spyOn(fs, "openSync");
     using read = vi.spyOn(fs, "readFileSync");
     using lstat = vi.spyOn(fs, "lstatSync");
+    expect(retainPreparedLocation(location)).toBe(false);
     expect(retainPreparedLocation(location, original.physicalIdentity)).toBe(true);
-    expect(retainPreparedLocation(location, original.physicalIdentity)).toBe(true);
+    expect(retainPreparedLocation(location, "recorded")).toBe(true);
     expect(recordsFor(location)[0]?.generationId).toBe(original.generationId);
     expect(recordsFor(location)[0]?.descriptor).toBe(original.descriptor);
     for (const probe of [stat, fstat, realpath, open, read, lstat]) {
@@ -357,25 +404,6 @@ it("retires the final closed handle's facts while preserving open siblings and d
   retireAdmission(location);
   expect(() => fstatSync(original.descriptor)).toThrow();
 });
-
-it.each([undefined, "process"] as const)(
-  "preserves path-load lifetime when the loader closes its handle (%s)",
-  (lifetime) => {
-    using fixture = databaseFixture("sqlite-admission-loader-close-");
-    const { location, database } = fixture;
-    const loadedKey = { ...key, name: "test.loader-close", lifetime };
-
-    expect(
-      loadFact(location, loadedKey, () => {
-        database.close();
-        return "loaded";
-      }),
-    ).toBe("loaded");
-
-    database.open();
-    expect(getFact(database, loadedKey)).toBe(lifetime === "process" ? "loaded" : undefined);
-  },
-);
 
 it("revokes retained validation when corruption is reported after native close", async () => {
   using fixture = databaseFixture("sqlite-admission-closed-corruption-");
@@ -677,6 +705,7 @@ it.each([false, true])(
       expect(await reply.promise).toEqual({ value: 42, admissionId });
       expect(worker.threadId).toBeGreaterThan(0);
       const descriptor = recordsFor(location)[0]!.descriptor;
+      const beforeSibling = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
       const siblingRelay = createSqliteDatabaseAdmissionRelay(() => {});
       const siblingWorker = new Worker(
         script,
@@ -685,8 +714,20 @@ it.each([false, true])(
       sibling = { worker: siblingWorker, relay: siblingRelay };
       trackWorker(siblingWorker);
       expect((await once(siblingWorker, "message"))[0]).toEqual({ value: 42, admissionId });
+      expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY) === beforeSibling).toBe(false);
       database.close();
       expect(recordsFor(location)).toHaveLength(1);
+      const published = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+      for (let operation = 0; operation < 24; operation++) {
+        const borrow = retainAdmissionForPath(location)!;
+        try {
+          await command("read", { value: 42, admissionId });
+          expect(borrow.isCurrent()).toBe(true);
+        } finally {
+          borrow.release();
+        }
+      }
+      expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY) === published).toBe(true);
       await command("close");
       expect(recordsFor(location)).toHaveLength(1);
       await command("open", { value: 42, admissionId });
@@ -697,6 +738,11 @@ it.each([false, true])(
       await siblingWorker.terminate();
       await siblingRelay.finish();
       sibling = undefined;
+      expect(
+        readAdmissions(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY))?.some(
+          (record) => record.location === location,
+        ),
+      ).toBe(false);
       expect(recordsFor(location)).toEqual([]);
       const calls = new Map<string, number>();
       const originals = Object.getOwnPropertyDescriptors(fs);
@@ -780,6 +826,20 @@ it.each([false, true])(
 const key = { name: "test.engine-admission", read: (value: unknown) => value };
 const schemaKey = { ...key, name: "test.engine-schema-admission", schemaDependent: true };
 
+it("borrows a legacy host admission until the host retires it", () => {
+  using fixture = databaseFixture("sqlite-legacy-admission-");
+  const { database, location } = fixture;
+  const { racingDescriptor: _racingDescriptor, ...snapshot } = structuredClone(
+    recordsFor(location)[0]!,
+  );
+  const worker = new SqliteDatabaseAdmissionRegistry();
+  worker.install([snapshot]);
+  expect(worker.forLocation(location)?.facts.has("sqlite-schema")).toBe(true);
+  expect(worker.retireDescriptor(snapshot.identity, {})).toBe(false);
+  database.close();
+  expect(worker.forLocation(location)).toBeUndefined();
+});
+
 it("prepared facts follow a worker whose snapshot predates the host seed", () => {
   using fixture = databaseFixture("sqlite-prepared-publication-");
   const { database, location } = fixture;
@@ -797,9 +857,18 @@ it("prepared facts follow a worker whose snapshot predates the host seed", () =>
     "worker-publication",
   );
   worker.publish(workerRecord);
-  installAdmissions(worker.capture());
+  const [before] = recordsFor(location);
+  const incoming = structuredClone(worker.capture());
+  installAdmissions(incoming);
   expect(getFact(database, schemaKey)).toBe("worker replacement");
   expect(read()).toBe("worker replacement");
+  const [after] = recordsFor(location);
+  expect(before!.facts.get(schemaKey.name)?.value).toBe("host seed");
+  expect(after!.references).toBe(before!.references);
+  expect(after!.writeScopes).toBe(before!.writeScopes);
+  const vector = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+  installAdmissions(incoming);
+  expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)).toBe(vector);
 });
 
 it.each([

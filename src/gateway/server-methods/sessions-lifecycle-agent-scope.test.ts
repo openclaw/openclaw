@@ -181,9 +181,9 @@ it.each([
     expect(operation.result?.kind).toBe("completed");
   } finally {
     operation.complete();
-    clearSessionQueues(queueKeys, foreign.run.controllerInput?.mailbox.owner.target);
+    clearSessionQueues(queueKeys, "reset", foreign.run.controllerInput?.mailbox.owner.target);
     if (owned?.run.controllerInput?.mailbox.owner.target) {
-      clearSessionQueues(queueKeys, owned.run.controllerInput.mailbox.owner.target);
+      clearSessionQueues(queueKeys, "reset", owned.run.controllerInput.mailbox.owner.target);
     }
   }
 });

@@ -1,14 +1,16 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
-import { stripCompactionReplayCheckpointInPlace } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { bindCacheTtlProjectionPrefixes } from "../../config/sessions/session-cache-ttl-prefix.js";
 import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
+import {
+  cloneTranscriptView,
+  freezeTranscriptEvents,
+} from "../../config/sessions/transcript-snapshot.js";
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
@@ -370,11 +372,14 @@ export function reuseResidentSessionEntryStrings(
 export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
+  restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
 ): SessionContext {
   if (residentEntries) {
+    // Only the detached model reader supplies resident entries for string reuse.
     reuseResidentSessionEntryStrings(branch, residentEntries);
+    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
   }
-  return buildCoreSessionContext(projectSessionModelContextEntries(branch));
+  return restore(projectSessionModelContextEntries(branch));
 }
 
 export function buildSessionContext(
@@ -460,7 +465,6 @@ export function normalizeLoadedFileEntry(entry: FileEntry): FileEntry {
     typeof message.content === "string"
   ) {
     message.content = [{ type: "text", text: message.content }];
-    stripCompactionReplayCheckpointInPlace(message);
   } else if (message.role === "toolResult" && isRecord(message.content)) {
     message.content = [message.content];
   }

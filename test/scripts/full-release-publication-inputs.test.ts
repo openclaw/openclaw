@@ -20,7 +20,7 @@ describe("publication dispatch frozen lane inputs", () => {
           ? {
               trusted_workflow_json: publicationDispatchEnvelope(
                 null,
-                { validationPurpose: "diagnostic", publicationSelection: null },
+                { validationPurpose: "main-qualification", publicationSelection: null },
                 { qualification_baselines_json: raw },
               ),
             }
@@ -56,7 +56,7 @@ describe("publication dispatch frozen lane inputs", () => {
       extension_test_exclude_patterns_json: "[]",
       qualification_baselines_json: JSON.stringify(baselines),
     };
-    const intent = { validationPurpose: "diagnostic", publicationSelection: null };
+    const intent = { validationPurpose: "main-qualification", publicationSelection: null };
     expect(
       decodePublicationDispatchEnvelope(publicationDispatchEnvelope(identity, intent, inputs)),
     ).toEqual({ trustedWorkflow: identity, ...intent, laneInputs: inputs });
@@ -71,7 +71,7 @@ describe("publication dispatch frozen lane inputs", () => {
     expect(() =>
       publicationDispatchEnvelope(
         null,
-        { validationPurpose: "diagnostic", publicationSelection: null },
+        { validationPurpose: "main-qualification", publicationSelection: null },
         { qualification_baselines_json: JSON.stringify(value) },
       ),
     ).toThrow();

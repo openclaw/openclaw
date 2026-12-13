@@ -19,6 +19,7 @@ import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { appendShellProfilePath, resolveShellConfigRoot } from "../infra/shell-profile.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
+import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
 import type { GatewayServiceInstallArgs } from "./service-types.js";
@@ -50,9 +51,9 @@ async function publish(
   if (!isPathInside(physicalRoot, physical)) {
     throw new Error("terminal integration path is linked outside its configured directory");
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.mkdir(path.dirname(physical), { recursive: true });
   await replaceFileAtomic({
-    filePath: file,
+    filePath: physical,
     content,
     mode,
     dirMode: "preserve",
@@ -105,14 +106,19 @@ export async function installGatewayTerminalCli(params: {
     const entrypoint = layout?.entrypoint;
     const packageRoot = layout?.packageRoot;
     const runtime = command.programArguments[0] ?? "";
+    const releaseLauncher = index === undefined ? undefined : command.programArguments[index];
+    const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+    const usesReleaseLauncher =
+      releaseLauncher !== undefined && (await isManagedReleaseLauncher(releaseLauncher, env));
+    const packageEntrypoint = usesReleaseLauncher ? layout?.entrypointReal : entrypoint;
     const packaged =
       index !== undefined &&
       index > 0 &&
       (isNodeRuntime(runtime) || isBunRuntime(runtime)) &&
       packageRoot &&
-      entrypoint &&
+      packageEntrypoint &&
       ["openclaw.mjs", "dist/index.js", "dist/index.mjs", "dist/entry.js"].some(
-        (name) => path.join(packageRoot, name) === entrypoint,
+        (name) => path.join(packageRoot, name) === packageEntrypoint,
       );
     if (
       index === undefined ||
@@ -127,7 +133,10 @@ export async function installGatewayTerminalCli(params: {
     const home = resolveRequiredHomeDir(env);
     const profile = normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default";
     const state = resolveProfileStateDir(profile, env, () => home);
-    const prefix = [...command.programArguments.slice(0, index), entrypoint];
+    const prefix = [
+      ...command.programArguments.slice(0, index),
+      usesReleaseLauncher ? releaseLauncher : entrypoint,
+    ];
     const contextual = prefix.map(quoteCliArg).join(" ") + " --profile " + profile;
     if (
       path.resolve(resolveStateDir(env)) !== state ||
@@ -147,8 +156,16 @@ export async function installGatewayTerminalCli(params: {
       warn("Keeping existing terminal CLI at " + launcher + "; this Gateway: " + contextual);
       return;
     }
+    // One-off runners put their evictable copy on PATH only while they run.
+    const searchPath: string[] = [];
+    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+      if (dir && isDisposableInstallPath(await fs.realpath(dir).catch(() => path.resolve(dir)))) {
+        continue;
+      }
+      searchPath.push(dir);
+    }
     const selected = await resolveExecutablePathAsync("openclaw", {
-      env: { ...env, PATH: env.PATH ?? "" },
+      env: { ...env, PATH: searchPath.join(path.delimiter) },
       useCache: false,
     });
     const selectedOther =

@@ -290,7 +290,11 @@ export async function handleDynamicToolCallWithTimeout(
       operationReleased = true;
       params.signal.removeEventListener("abort", abortFromRun);
       if (!controller.signal.aborted) {
-        controller.abort(new Error("OpenClaw dynamic tool call finished."));
+        const stackTraceLimit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 0;
+        const reason = new Error("OpenClaw dynamic tool call finished.");
+        Error.stackTraceLimit = stackTraceLimit;
+        controller.abort(reason);
       }
     };
     // The same signal stays live only through host-owned tracked admission work.
@@ -423,17 +427,15 @@ export function resolveDynamicToolCallTimeoutMs(params: {
         );
   }
   const args = isJsonObject(params.call.arguments) ? params.call.arguments : undefined;
-  if (params.call.tool === "node_exec") {
-    const executionTimeoutMs = params.toolBridge?.availableTools
-      .find((tool) => tool.name === params.call.tool)
-      ?.getExecutionTimeoutMs?.(params.call.arguments);
-    if (executionTimeoutMs !== undefined) {
-      // Foreground node execution owns its command and transport budgets.
-      return addSafeTimeoutDelayGraceMs(
-        executionTimeoutMs,
-        CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-      );
-    }
+  const executionTimeoutMs = params.toolBridge?.availableTools
+    .find((tool) => tool.name === params.call.tool)
+    ?.getExecutionTimeoutMs?.(params.call.arguments);
+  if (executionTimeoutMs !== undefined) {
+    // The tool owns its operation budget, including any operator approval wait.
+    return addSafeTimeoutDelayGraceMs(
+      executionTimeoutMs,
+      CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
   }
   if (
     params.call.tool === "openclaw" ||
@@ -456,6 +458,15 @@ export function resolveDynamicToolCallTimeoutMs(params: {
   }
   if (params.call.tool === "computer") {
     return clampDynamicToolTimeoutMs(readComputerToolTimeoutMs(params.call.arguments));
+  }
+  // The browser tool's `timeoutMs` is its own navigation or action wait, and its
+  // request adds transport slack. The watchdog must let that wait return its result.
+  const browserTimeoutMs =
+    params.call.tool === "browser" ? readPositiveFiniteTimeoutMs(args?.timeoutMs) : undefined;
+  if (browserTimeoutMs !== undefined) {
+    return clampDynamicToolTimeoutMs(
+      browserTimeoutMs + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
   }
   // The message tool's `timeoutMs` is a Gateway transport budget. Its outer
   // watchdog must also cover bounded same-key reconciliation after that timer.

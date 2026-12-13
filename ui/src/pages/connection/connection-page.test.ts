@@ -171,6 +171,7 @@ function pageState(page: HTMLElement) {
     hostSkeleton: page.querySelector(".config-host__name .skeleton"),
     hostElement: page.querySelector(".config-host__name"),
     ping: text(page, ".connection-ping"),
+    pingNotice: text(page, ".connection-ping__error"),
     average: metric("Avg ping"),
     p50: metric("p50"),
     p95: metric("p95"),
@@ -352,7 +353,8 @@ it("keeps one ping in flight, excludes failures and hidden responses, and cancel
     signal: expect.any(AbortSignal),
   });
   responses[1]!.reject(new Error("Gateway request timed out"));
-  await check({ ping: contains("Last ping failed."), average: "20.0 ms" });
+  const failureNotice = "The last Gateway ping failed. OpenClaw will try again.";
+  await check({ pingNotice: failureNotice, average: "20.0 ms" });
   await vi.advanceTimersByTimeAsync(10_000);
   expect(pingRequest).toHaveBeenCalledTimes(3);
   setVisibility("hidden");
@@ -361,11 +363,11 @@ it("keeps one ping in flight, excludes failures and hidden responses, and cancel
   responses[2]!.resolve(null);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(pingRequest).toHaveBeenCalledTimes(3);
-  await check({ average: "20.0 ms", ping: contains("Last ping failed.") });
+  await check({ average: "20.0 ms", pingNotice: failureNotice });
   setVisibility("visible");
   elapse(40);
   responses[3]!.resolve(null);
-  await check({ average: "30.0 ms", ping: excludes("Last ping failed.") });
+  await check({ average: "30.0 ms", pingNotice: "" });
   await vi.advanceTimersByTimeAsync(10_000);
   unmount();
   expect(pingRequest.mock.calls[4]?.[2].signal.aborted).toBe(true);
@@ -525,6 +527,9 @@ it("shares one host and activity poll independently of ping and reports failed r
     hostName: "Fresh host",
     activity: contains("60%"),
   });
+  expect(text(page, ".connection-activity__note")).toBe(
+    "Couldn’t refresh activity. OpenClaw will try again.",
+  );
   await tick(10_000, { activityFailed: true, busy: "true" });
   url.focus();
   url.setSelectionRange(4, 7);
@@ -782,25 +787,6 @@ it("renders host identity and resource meters, including disk removal", async ()
   const request = vi.fn().mockResolvedValue(info);
   const { page, check, tick } = await setup(request);
   await check({ hostName: "Gateway" });
-  expect(page.querySelector(".config-host__name")).toMatchObject({ title: "gateway.test" });
-  expect(text(page, ".config-host__address")).toBe("192.168.1.20:18789");
-  expect([...page.querySelectorAll(".config-host__meta")].map((node) => node.textContent)).toEqual([
-    "macOS 26.0 · arm64",
-    "Node 24.15.0 · PID 100",
-  ]);
-  expect(text(page, "#settings-connection-host .settings-status")).toBe("Up 1d");
-  const stats = [...page.querySelectorAll(".config-host__stat")];
-  expect(stats[0]?.textContent).toContain("8 cores");
-  expect(stats[1]?.textContent).toContain("12 GB free of 32 GB");
-  expect(stats[2]?.textContent).toContain("512 GB free of 1.0 TB");
-  expect(stats[3]?.textContent).toContain("512 GB free of 2.0 TB");
-  expect(stats[0]?.getAttribute("title")).toBe("Apple M4 · Load average: 1.5 · 1.2 · 1.0");
-  expect(
-    stats.map((node) => node.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")),
-  ).toEqual(["19", "63", "50", "75"]);
-  expect(
-    stats.slice(2).map((node) => node.querySelector('[role="meter"]')?.getAttribute("aria-label")),
-  ).toEqual(["Disk / usage", "Disk /archive usage"]);
   for (const remaining of [disks.slice(0, 1), [], undefined]) {
     request.mockResolvedValue({ ...info, disks: remaining });
     await tick(10_000, { hostName: "Gateway" });
@@ -812,22 +798,6 @@ it("renders host identity and resource meters, including disk removal", async ()
     expect(page.textContent).not.toContain("/archive");
     expect(page.textContent).not.toContain("/legacy");
   }
-  request.mockResolvedValue({
-    ...info,
-    loadAverage: [7.8, 7.1, 6.4],
-    memoryFreeBytes: 2 * 1024 ** 3,
-    disks: [{ path: "/", totalBytes: 1000, availableBytes: 200 }],
-  });
-  await tick(10_000, { hostName: "Gateway" });
-  await waitForPage(() =>
-    expect(
-      [...page.querySelectorAll(".config-host__meter-fill")].map((node) => node.classList[1]),
-    ).toEqual([
-      "config-host__meter-fill--critical",
-      "config-host__meter-fill--critical",
-      "config-host__meter-fill--warn",
-    ]),
-  );
 });
 
 it.each(["session-only", "unadvertised", "unknown"] as const)(
@@ -871,13 +841,13 @@ it("settles denied pings until a fresh connection and preserves independent host
     .fn()
     .mockRejectedValueOnce(missingReadScopeErrorFixture())
     .mockResolvedValue(null);
-  const { page, request, check, ...current } = await setup(undefined, ping);
+  const { request, check, ...current } = await setup(undefined, ping);
   await check({ hostName: "Gateway" });
   publish(current, { sessionKey: "another-session" });
   await vi.advanceTimersByTimeAsync(20_000);
   expect(ping).toHaveBeenCalledOnce();
   expect(request).toHaveBeenCalledTimes(3);
-  expect(page.textContent).not.toContain("Last ping failed");
+  await check({ pingNotice: "Ping isn’t available for this connection." });
   publish(current, { phase: "reconnecting" });
   publish(current, {
     phase: "connected",

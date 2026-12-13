@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -11,19 +10,14 @@ import {
   appendTranscriptMessage,
   listSessionPendingInputs,
   loadTranscriptEvents,
-  readSessionSubmittedInput,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import * as pendingInputs from "../../config/sessions/session-accessor.pending-inputs.js";
-import { listLiveSessionPendingInputs } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
-import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
-import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   createUserTurnTranscriptRecorder,
@@ -34,9 +28,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
 } from "../../state/openclaw-agent-db.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
-import { runMemoryFlushIfNeeded, runSessionCompactionIfNeeded } from "./agent-runner-memory.js";
-import { runReplyAgent } from "./agent-runner-run.js";
-import { createFollowupRunner } from "./followup-runner.js";
+import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import {
   admitFollowupRunLifecycle,
@@ -46,14 +38,12 @@ import {
 } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
-import { createReplyParams } from "./test-helpers.js";
 import { createTypingController } from "./typing.js";
 
 vi.mock("./agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
 // mock-isolation: Exercise real input custody with controlled maintenance failures, without loading provider compaction.
 vi.mock("./agent-runner-memory.js", () => ({
   runMemoryFlushIfNeeded: vi.fn(),
-  runSessionCompactionIfNeeded: vi.fn(),
 }));
 
 const fault = useSqliteWorkerFault([
@@ -81,12 +71,11 @@ describe("followup queue durable input consumption", () => {
     sessionKey = `agent:main:queue-pending-${++caseSequence}`;
     vi.mocked(executeAgentTurn).mockReset();
     vi.mocked(runMemoryFlushIfNeeded).mockReset();
-    vi.mocked(runSessionCompactionIfNeeded).mockReset();
     await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
   });
 
   afterEach(async () => {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     for (const recorder of recorders.splice(0)) {
       recorder.finishPendingInput?.("interrupted", "failed");
     }
@@ -127,119 +116,6 @@ describe("followup queue durable input consumption", () => {
     assert(recorder?.withPendingInput, "queued turn is missing its transcript owner");
     return await recorder.withPendingInput(() => recorder.persistApproved());
   };
-
-  it.each(["queued followup", "ordinary reply"] as const)(
-    "retains unstaged channel input across failed maintenance and restart (%s)",
-    async (entrypoint) => {
-      const text = "Original channel request: ünicode 🦞\nKeep this exact input.";
-      const idempotencyKey = "channel-maintenance:user";
-      const recorder = createUserTurnTranscriptRecorder({
-        input: { text, idempotencyKey },
-        target: { ...scope(), sessionEntry: undefined },
-        updateMode: "none",
-      });
-      recorders.push(recorder);
-      const onAdopted = vi.fn(() => {});
-      const observed: { operation?: ReplyOperation } = {};
-      const queued: FollowupRun = {
-        ...createQueueTestRun({ prompt: text, messageId: "channel-maintenance" }),
-        transcriptPrompt: text,
-        originatingChannel: "telegram",
-        userTurnTranscriptRecorder: recorder,
-        turnAdoptionLifecycle: { admission: "cancel-only", onAdopted },
-        run: {
-          ...createQueueTestRun({ prompt: "" }).run,
-          agentId: "main",
-          sessionKey,
-          sessionId,
-          messageProvider: "telegram",
-          workspaceDir: fixture.sessionsDir(),
-          config: { session: { store: fixture.storePath() } },
-          onOperationAdmitted: (operation) => {
-            observed.operation = operation;
-          },
-        },
-      };
-      const sessionEntry = { sessionId, updatedAt: 1 };
-      const typing = createTypingController({});
-      const defaults = {
-        typing,
-        typingMode: "never" as const,
-        sessionEntry,
-        sessionStore: { [sessionKey]: sessionEntry },
-        sessionKey,
-        storePath: fixture.storePath(),
-        defaultModel: "gpt-test",
-      };
-      const failure = new Error("stop after observing maintenance input custody");
-      const maintenanceInputs: Awaited<ReturnType<typeof listSessionPendingInputs>>[] = [];
-      vi.mocked(runMemoryFlushIfNeeded).mockImplementation(async (params) => {
-        maintenanceInputs.push(await listSessionPendingInputs(scope()));
-        return { sessionEntry: params.sessionEntry, outcome: "skipped" };
-      });
-      vi.mocked(runSessionCompactionIfNeeded).mockImplementation(async (params) => {
-        maintenanceInputs.push(await listSessionPendingInputs(scope()));
-        await params.beforeCompaction?.(sessionEntry);
-        throw failure;
-      });
-      expect((await listSessionPendingInputs(scope())).total).toBe(0);
-      try {
-        const run =
-          entrypoint === "queued followup"
-            ? createFollowupRunner(defaults)(queued)
-            : runReplyAgent(
-                createReplyParams(queued, {
-                  ...defaults,
-                  transcriptCommandBody: text,
-                  opts: { turnAdoptionLifecycle: queued.turnAdoptionLifecycle },
-                  sessionCtx: {
-                    Provider: "telegram",
-                    MessageSid: "channel-maintenance",
-                    SessionKey: sessionKey,
-                  },
-                }),
-              );
-        if (entrypoint === "queued followup") {
-          await expect(run).resolves.toBeUndefined();
-          const result = observed.operation?.result;
-          assert(result?.kind === "failed", "Queued failure must be recorded on its operation");
-          expect(result.code).toBe("run_failed");
-          expect(result.cause).toBe(failure);
-        } else {
-          await expect(run).rejects.toBe(failure);
-        }
-        expect(executeAgentTurn).not.toHaveBeenCalled();
-        expect(onAdopted).not.toHaveBeenCalled();
-        expect(maintenanceInputs).toHaveLength(2);
-        for (const pending of maintenanceInputs) {
-          expect(
-            pending,
-            `${entrypoint}: maintenance checkpoint retains staged source`,
-          ).toMatchObject({
-            total: 1,
-            items: [{ state: "queued", message: { role: "user", content: text, idempotencyKey } }],
-          });
-        }
-        expect(() => recorder.withPendingInput?.(() => "stale execution")).toThrow(
-          "ownership ended",
-        );
-        const retained = await listSessionPendingInputs(scope());
-        expect(retained).toMatchObject({ total: 1, items: [{ state: "cancelled" }] });
-        rotateAgentEventLifecycleGeneration();
-        await closeOpenClawAgentDatabasesAsync();
-        closeOpenClawAgentDatabasesForTest();
-        expect(await listSessionPendingInputs(scope())).toEqual(retained);
-        expect(await readSessionSubmittedInput(scope(), idempotencyKey)).toMatchObject({
-          role: "user",
-          content: text,
-          idempotencyKey,
-        });
-        expect(await loadTranscriptEvents(scope())).toEqual([]);
-      } finally {
-        typing.cleanup();
-      }
-    },
-  );
 
   const enqueue = (...runs: FollowupRun[]) => {
     for (const run of runs) {
@@ -400,138 +276,6 @@ describe("followup queue durable input consumption", () => {
     }
   });
 
-  it("relinquishes queued custody during an authority outage and the existing drain runs it once", async ({
-    signal,
-  }) => {
-    const runId = "queued-authority-outage";
-    const text = "Keep this accepted follow-up through the policy outage.";
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text, idempotencyKey: `${runId}:user` },
-      target: { ...scope(), sessionEntry: undefined, config },
-      updateMode: "none",
-    });
-    recorders.push(recorder);
-    let unavailable = false;
-    const outage = new GatewayOperatorAccessUnavailableError();
-    const queued = createQueueTestRun(
-      {
-        prompt: text,
-        messageId: runId,
-        userTurnTranscriptRecorder: recorder,
-        turnAdoptionLifecycle: { admission: "cancel-only", onAdopted: async () => {} },
-        operatorAuthority: createAdmittedRunOperatorAuthority({
-          profileId: "queued-requester",
-          scopes: ["operator.write"],
-          assertCurrent: () => {
-            if (unavailable) {
-              throw outage;
-            }
-          },
-        }),
-      },
-      { agentId: "main", sessionKey, sessionId, config, workspaceDir: fixture.sessionsDir() },
-    );
-    const stage = pendingInputs.stageSessionPendingInput;
-    using staging = vi.spyOn(pendingInputs, "stageSessionPendingInput");
-    staging.mockImplementationOnce(async (inputScope, options) => {
-      let committedReceipt: pendingInputs.SessionPendingInputReceipt | undefined;
-      const observeSettlement = (receipt: pendingInputs.SessionPendingInputReceipt) => {
-        const waitForSettlement = receipt.settled;
-        assert(waitForSettlement, "Expected the real pending-input receipt settlement");
-        const settlement = vi.spyOn(receipt, "settled");
-        settlement.mockImplementation(async () => {
-          await waitForSettlement();
-          if (
-            !unavailable ||
-            observedOutage ||
-            listLiveSessionPendingInputs(databasePath, resolved.sessionKey, sessionId).some(
-              (input) => input.inputId === receipt.inputId,
-            )
-          ) {
-            return;
-          }
-          observedOutage = true;
-          firstAttempt.resolve();
-        });
-        restoreSettlements.push(() => settlement.mockRestore());
-      };
-      const receipt = await stage(inputScope, {
-        ...options,
-        onCommitted: (committed) => {
-          committedReceipt = committed;
-          observeSettlement(committed);
-          options.onCommitted?.(committed);
-        },
-      });
-      assert(receipt, "Expected the staged pending-input receipt");
-      if (receipt !== committedReceipt) {
-        observeSettlement(receipt);
-      }
-      unavailable = true;
-      return receipt;
-    });
-    const resolved = await prepareSqliteScope(scope());
-    assert(resolved.path, "Expected the durable queue database");
-    const databasePath = resolved.path;
-    vi.mocked(runMemoryFlushIfNeeded).mockImplementation(async (params) => ({
-      sessionEntry: params.sessionEntry,
-      outcome: "skipped",
-    }));
-    vi.mocked(runSessionCompactionIfNeeded).mockImplementation(
-      async (params) => params.sessionEntry,
-    );
-    vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
-      await persistQueuedRun(params.followupRun);
-      return { runId, outcome: { kind: "rejected", payload: { text: "done" } } };
-    });
-    const typing = createTypingController({});
-    const sessionEntry = { sessionId, updatedAt: 1 };
-    const runner = createFollowupRunner({
-      typing,
-      typingMode: "never",
-      sessionEntry,
-      sessionStore: { [sessionKey]: sessionEntry },
-      sessionKey,
-      storePath: fixture.storePath(),
-      defaultModel: "gpt-test",
-    });
-    const firstAttempt = createDeferred();
-    let observedOutage = false;
-    const restoreSettlements: Array<() => void> = [];
-    enqueue(queued);
-    try {
-      scheduleFollowupDrain(sessionKey, runner);
-      await withinTest(firstAttempt.promise, signal);
-      expect(executeAgentTurn).not.toHaveBeenCalled();
-      expect(await pending()).toMatchObject({
-        total: 1,
-        items: [{ state: "queued", message: { content: text } }],
-      });
-      expect(listLiveSessionPendingInputs(databasePath, resolved.sessionKey, sessionId)).toEqual(
-        [],
-      );
-      expect((await readSessionQueuedInputPage(scope())).rows).toMatchObject([
-        { state: "queued", end_cause: null },
-      ]);
-      unavailable = false;
-      await withinTest(queued.controllerInput!.settlement.promise, signal);
-      await queued.controllerInput!.claim?.settlement.promise;
-      expect(executeAgentTurn).toHaveBeenCalledOnce();
-      const messages = await loadMessages();
-      expect(messages).toMatchObject([
-        { message: { content: text, idempotencyKey: `${runId}:user` } },
-      ]);
-      expect(messages).toHaveLength(1);
-      expect((await pending()).items).toEqual([]);
-    } finally {
-      unavailable = false;
-      for (const restore of restoreSettlements) {
-        restore();
-      }
-      typing.cleanup();
-    }
-  });
-
   it("preserves the committed prefix when a native batch falls back after a later source write fails", async () => {
     const [first, second] = await pair();
     await persistQueuedRun(first.run);
@@ -673,7 +417,7 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
-  it("retains elided overflow sources until their summary commits", async () => {
+  it("retains every overflow source until the combined turn commits", async () => {
     const sources = await Promise.all(["first", "second", "third"].map(createStagedRun));
     const settings = { mode: "followup", debounceMs: 0, cap: 1, dropPolicy: "summarize" } as const;
     for (const source of sources) {
@@ -704,14 +448,17 @@ describe("followup queue durable input consumption", () => {
     expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
     expect(failures).toEqual([]);
     expect(calls).toHaveLength(2);
-    expect(calls[0]?.prompt).toBe(
-      "[Queue overflow] Dropped 2 messages due to cap.\nSummary:\n- second approved",
+    // Each overflowed source reaches the model with its approved text, not a summary line.
+    expect(calls[0]?.prompt).toMatch(
+      /^\[Queued messages while agent was busy\]\n\n---\nQueued #1[^\n]*\nfirst approved\n\n---\nQueued #2[^\n]*\nsecond approved$/,
     );
-    // Context pairs with the shown line; the elided line's source adds no unmatched context.
-    expect(calls[0]?.currentInboundContext).toEqual({ text: "second runtime context" });
+    expect(calls[0]?.prompt).not.toContain("private summary");
+    expect(calls[0]?.currentInboundContext?.text).toMatch(
+      /first runtime context[\s\S]*second runtime context/,
+    );
     expect(pendingRunIds).toEqual([["third"], []]);
     expect(await loadMessages()).toMatchObject([
-      { message: { content: calls[0]?.prompt } },
+      { message: { content: expect.stringMatching(/first approved[\s\S]*second approved/) } },
       { message: { content: "third approved" } },
     ]);
     expectWrites(...sources);

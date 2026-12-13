@@ -33,6 +33,7 @@ import {
 import {
   createUpdateStateResultPath,
   readUpdateStateResult,
+  UPDATE_STATE_STDOUT_BYTES,
 } from "./update-candidate-state.result.js";
 import {
   readUpdateStateDatabaseSizes,
@@ -122,6 +123,9 @@ export async function runUpdateStateInspectionWorker(params: {
             ? undefined
             : JSON.stringify({
                 ...params.input,
+                ...(params.input.mode === "discover"
+                  ? { preserveSourceArtifacts: params.input.preserveSourceArtifacts ?? false }
+                  : {}),
                 resultPath,
                 ...(params.root === undefined &&
                 path.basename(params.stagingRoot).startsWith(SQLITE_SNAPSHOT_PREFIX)
@@ -147,7 +151,10 @@ export async function runUpdateStateInspectionWorker(params: {
           },
           killGraceMs: 500,
           killProcessTree: true,
-          maxOutputBytes: { stdout: params.maxOutputBytes ?? 1024 * 1024, stderr: 20_000 },
+          maxOutputBytes: {
+            stdout: params.maxOutputBytes ?? UPDATE_STATE_STDOUT_BYTES,
+            stderr: 20_000,
+          },
           outputCapture: { stdout: "head", stderr: "discard" },
           terminateOnOutputLimit: { stdout: true },
           onOutputChunk: inspection.onOutputChunk,
@@ -237,6 +244,7 @@ type UpdateDatabaseGenerationReadOptions = {
   signal?: AbortSignal;
   acquisition?: UpdateRecoveryCaptureAcquisition;
   retryAdvice?: boolean;
+  verifiedDatabases?: Map<string, string>;
   pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
 };
 
@@ -276,6 +284,23 @@ async function inspectUpdateDatabaseGenerations(
   const inspection = withStateInspectionCleanup(stagingRoot, async () => {
     const worker = { nodeRunner: process.execPath, sourceEnv, stagingRoot, timeoutMs, signal };
     const inventorySchema = z.record(z.string(), z.nullable(z.string().regex(/^[a-f0-9]{64}$/u)));
+    const carried = paired ? options.verifiedDatabases : undefined;
+    // Explicit roots can select another release. A path alias that does not match just hashes fresh.
+    const local =
+      carried &&
+      (root === undefined ||
+        resolveRuntimeWorkerUrl({ ...runtimeProcessEntrypoints.updateCandidateState, root })
+          .href === resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateCandidateState).href);
+    const seeds: Record<string, string> = {};
+    if (carried) {
+      for (const pathname of paths) {
+        const seed = carried.get(pathname);
+        if (local && seed !== undefined) {
+          seeds[pathname] = seed;
+        }
+        carried.delete(pathname);
+      }
+    }
     const generations = parseUpdateStateInspectionWorker(
       await runUpdateStateInspectionWorker({
         ...worker,
@@ -286,6 +311,7 @@ async function inspectUpdateDatabaseGenerations(
         input: {
           mode: engine === "sqlite" ? "sqlite-generations" : "database-generations",
           generationFormat: paired ? "paired" : "committed",
+          ...(local ? { verifiedDatabases: seeds } : {}),
           paths,
           ...(options.pluginOwners ? { pluginOwners: options.pluginOwners } : {}),
           stateDir: resolveStateDir(sourceEnv),
@@ -301,12 +327,14 @@ async function inspectUpdateDatabaseGenerations(
             physical: inventorySchema,
             emptyReaderAlternates: z.record(z.string(), z.string()),
             rebuiltIndexAlternates: z.record(z.string(), z.string()),
+            verifiedDatabases: z.record(z.string(), z.string()).optional(),
           })
         : inventorySchema.transform((committed) => ({
             committed,
             physical: committed,
             emptyReaderAlternates: {},
             rebuiltIndexAlternates: {},
+            verifiedDatabases: undefined,
           })),
     );
     if (
@@ -318,7 +346,16 @@ async function inspectUpdateDatabaseGenerations(
     ) {
       throw new Error("Database generation worker did not return the supplied inventory.");
     }
-    return generations;
+    const { verifiedDatabases, ...pair } = generations;
+    if (local && carried && verifiedDatabases) {
+      for (const pathname of paths) {
+        const digest = verifiedDatabases[pathname];
+        if (digest !== undefined) {
+          carried.set(pathname, digest);
+        }
+      }
+    }
+    return pair;
   });
   return retainSnapshotWork(inspection, () => controller.abort());
 }

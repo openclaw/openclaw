@@ -116,6 +116,8 @@ describe("gateway method registry", () => {
     expect(registry.getScope("config.get")).toBe(READ_SCOPE);
     expect(registry.getScope("aux.approvals")).toBe("operator.approvals");
     expect(registry.isControlPlaneWrite("templates.add.apply")).toBe(true);
+    expect(registry.getScope("templates.add.status")).toBe(ADMIN_SCOPE);
+    expect(registry.isControlPlaneWrite("templates.add.status")).toBe(false);
     expect(registry.listMethods()).toContain("config.openFile");
     expect(registry.listAdvertisedMethods()).not.toContain("config.openFile");
     for (const descriptor of coreDescriptors) {

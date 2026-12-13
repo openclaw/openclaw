@@ -8,6 +8,7 @@ import type {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
 import type { DeviceTokenBinding } from "./device-token-binding.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 
 /** The signed-in account the Gateway's verified sign-in reports. */
@@ -17,6 +18,8 @@ export type OpenClawIdAccount = {
   name: string | null;
   /** ID token expiry, seconds since the epoch. */
   exp: number;
+  /** Whether the issuer marked `email` verified (`email_verified: true`). */
+  emailVerified?: boolean;
 };
 
 /** Everything the Gateway keeps about its claw. */
@@ -50,11 +53,29 @@ export type StoredClaw = {
   member_browser_requests?: Record<string, MemberBrowserRequestState>;
   /** Accepted kit-use evidence; retained after kit, browser, and member removal. */
   member_recovery_uses?: MemberRecoveryUse[];
+  /**
+   * Unlinks this computer signed that Discovery has not confirmed yet (pending-unlink.ts sends
+   * them when Discovery is reachable). They belong to earlier claw ids, not to `claw_id`.
+   */
+  pending_unlinks?: Array<{
+    statement: SignedStatement<"ClawUnlink">;
+    /** The unlinked claw's address, for status. */
+    hostname: string;
+    /** The Discovery that held the unlinked claw. */
+    discovery_url: string;
+    /** Discovery's refusal code when it refused the unlink for good; it is not sent again. */
+    refused?: string;
+  }>;
   /** Discovery publication state (a mirror; never authority). */
   discovery: {
     owner_account_id: string | null;
     published_binding_seq: number;
     published_snapshot_seq: number;
+    /**
+     * True from linking until a registration is first sent, so Discovery cannot hold the claw and
+     * unlinking it is local only. Absent on records linked before this was kept: unknown.
+     */
+    registration_unsent?: boolean;
     /** A publication was requested and has not succeeded yet (publication-retry.ts). */
     publish_pending?: boolean;
     /** issued_at of the last snapshot Discovery accepted (freshness/v1 re-signs it hourly). */
@@ -88,7 +109,13 @@ export type InviteReport = {
   resolution?: "approved" | "denied" | "expired";
   resolved_at?: number;
   /** Owner-selected local profile; never part of a signed cap or Discovery publication. */
-  existingProfile?: { id: string; displayName: string | null; fallbackReason?: string };
+  existingProfile?: {
+    id: string;
+    displayName: string | null;
+    fallbackReason?: string;
+    /** The Gateway created this unlinked profile for the invite. */
+    placeholder?: true;
+  };
 };
 
 /** Refuses recovery if an awaited lookup belongs to a root or binding that has since changed. */
@@ -102,6 +129,23 @@ export function assertSameClawIdentity(
   ) {
     throw new Error("claw identity changed during registration recovery");
   }
+}
+
+/** A claw record with no authority, binding or Discovery progress yet. */
+export function emptyRecord(clawId: string): StoredClaw {
+  return {
+    v: 1,
+    claw_id: clawId,
+    hostname: null,
+    authority: null,
+    binding: null,
+    discovery: {
+      owner_account_id: null,
+      published_binding_seq: 0,
+      published_snapshot_seq: 0,
+      mailbox_cursor: null,
+    },
+  };
 }
 
 /** Refuses oversized opaque metadata without truncating account identities or mailbox cursors. */
@@ -280,6 +324,35 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
 export async function writeStoredClaw(
   record: StoredClaw,
   assertCurrent?: () => void,
+  roles: readonly PreparedMemberRole[] = [],
+  onCommitted?: () => void,
 ): Promise<void> {
-  await openStore().replace(new Map(Object.entries(clawStoreRows(record))), assertCurrent);
+  const store = openStore();
+  const entries = new Map(Object.entries(clawStoreRows(record)));
+  if (!roles.length) {
+    await store.replace(entries, assertCurrent);
+    onCommitted?.();
+    return;
+  }
+  const { setCanonicalUserProfileRolesWithCoreState } =
+    await import("../../state/user-profile-writes.js");
+  // A merged profile can hold several member accounts. Settle its actual
+  // committed role transition once, even when import prepared both.
+  const publications = new Map(roles.map((role) => [role.assignment.profileId, role]));
+  await setCanonicalUserProfileRolesWithCoreState(
+    store.prepare(entries),
+    roles.map((role) => role.assignment),
+    {
+      onCommitted,
+      assertCurrent: () => {
+        assertCurrent?.();
+        for (const role of roles) {
+          role.assertCurrent();
+        }
+      },
+      onRoleCommitted: (change) => {
+        publications.get(change.profileId)?.onRoleCommitted(change);
+      },
+    },
+  );
 }

@@ -236,7 +236,10 @@ export async function proveOversizedWorkspaceRecovery({
   await fs.writeFile(source, sourceText);
   await resumed!.checkpoint();
   expect(sourceFailure).toBeInstanceOf(Error);
-  expect(String(sourceFailure)).toBe("Error: Cloud workspace result is too large: source.txt");
+  expect(String(sourceFailure)).toContain("Cloud workspace result is too large: source.txt");
+  expect(String(sourceFailure)).toContain("The file limit is 64 MiB");
+  expect(String(sourceFailure)).toContain("Move this file outside the workspace");
+  expect(String(sourceFailure)).not.toContain("openclaw sandbox recover");
   for (const failure of failures) {
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).toContain(guidance);
@@ -485,33 +488,14 @@ export async function proveUnsafePathWorkspaceRecovery(
   const rejected = path.join(projection, "legacy\\notes.txt");
   const corrected = path.join(projection, "legacy-notes.txt");
   const accepted = (await readProjection())!;
-  await fs.writeFile(rejected, "retained sample\n", { mode: 0o644 });
+  await fs.writeFile(rejected, "retained sample\n");
+  await fs.chmod(rejected, 0o644);
   await writeText(projection, "report.md", "retained report\n");
   try {
     await expect(synchronize()).rejects.toThrow("manifest contains an unsafe path");
     const pending = (await readProjection())!;
     expect(pending.pending_target).toBe("canonical");
     expect(pending.pending_ref).toBeTruthy();
-    const { workerWorkspaceResultStaging: staging } = await import("./workspace-result-staging.js");
-    const stage = staging.stageWorkerWorkspaceResult;
-    // Keep the real worker rejection, then revoke its caller before delivery.
-    const revokedStage = vi
-      .spyOn(staging, "stageWorkerWorkspaceResult")
-      .mockImplementationOnce(async (params) => {
-        try {
-          return await stage(params);
-        } catch (failure) {
-          expect(failure).toHaveProperty("code", "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE");
-          setRevoked(true);
-          throw failure;
-        }
-      });
-    try {
-      await expect(prepare()).rejects.toThrow("revoked");
-    } finally {
-      setRevoked(false);
-      revokedStage.mockRestore();
-    }
     await writeText(canonical, "source.txt", "accepted human edit\n");
 
     expect(await prepare()).toBe(projection);

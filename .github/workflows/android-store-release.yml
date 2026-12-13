@@ -241,3 +241,39 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 30
+
+  notify:
+    name: Notify scheduled store release result
+    needs: [qualify, release]
+    if: >-
+      always() &&
+      github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'schedule' && github.event.schedule == '0 11 * * 1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: android-store-release
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out trusted notification script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: /scripts/github/mobile-store-release-notify.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Notify scheduled store release result
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISCORD_MOBILE_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_MOBILE_RELEASE_WEBHOOK_URL }}
+          RELEASE_QUALIFICATION_RESULT: ${{ needs.qualify.result }}
+          RELEASE_UPLOAD_RESULT: ${{ needs.release.result }}
+        run: node scripts/github/mobile-store-release-notify.mjs

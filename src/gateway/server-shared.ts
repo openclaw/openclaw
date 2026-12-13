@@ -15,6 +15,8 @@ export type DedupeEntry = {
   requestIdentity?: string;
   /** The request crossed its effect owner's acceptance boundary. */
   effectAccepted?: true;
+  /** The live request will release this entry on exit; TTL starts at settlement. */
+  retainUntilSettled?: true;
   /** Retain source privacy for diagnostic replay after the live session binding is gone. */
   incognito?: true;
   payload?: unknown;

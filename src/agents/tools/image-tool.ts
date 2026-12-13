@@ -163,21 +163,27 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
-  const providerVisionFromConfig = resolveProviderVisionModelFromConfig({
-    cfg: params.cfg,
-    provider: primary.provider,
-  });
-  const primaryModelId = providerVisionFromConfig
-    ? providerVisionFromConfig.slice(providerVisionFromConfig.indexOf("/") + 1)
-    : resolveDefaultMediaModel({
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        providerId: primary.provider,
-        capability: "image",
-        includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
-      });
-  const primaryCandidates =
-    providerVisionFromConfig || primaryModelId
+  // No configured model contributes no primary-provider candidates.
+  const providerVisionFromConfig =
+    primary &&
+    resolveProviderVisionModelFromConfig({
+      cfg: params.cfg,
+      provider: primary.provider,
+    });
+  const primaryModelId = !primary
+    ? undefined
+    : providerVisionFromConfig
+      ? providerVisionFromConfig.slice(providerVisionFromConfig.indexOf("/") + 1)
+      : resolveDefaultMediaModel({
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          providerId: primary.provider,
+          capability: "image",
+          includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
+        });
+  const primaryCandidates = !primary
+    ? []
+    : providerVisionFromConfig || primaryModelId
       ? [
           primary.provider === "openai"
             ? resolveImplicitOpenAiImageCandidate(primaryModelId ?? "")
@@ -219,11 +225,12 @@ function resolveImageModelConfigForTool(params: {
   const defaultPrimaryIsImplicit = !resolveAgentModelPrimaryValue(
     params.cfg?.agents?.defaults?.model,
   );
-  const primaryAliasCandidates = defaultPrimaryIsImplicit
-    ? autoCandidates.filter((candidate) =>
-        isExecutionAliasCandidateForProvider(candidate, primary.provider),
-      )
-    : [];
+  const primaryAliasCandidates =
+    defaultPrimaryIsImplicit && primary
+      ? autoCandidates.filter((candidate) =>
+          isExecutionAliasCandidateForProvider(candidate, primary.provider),
+        )
+      : [];
   const remainingAutoCandidates =
     primaryAliasCandidates.length === 0
       ? autoCandidates
@@ -250,6 +257,7 @@ export function createImageTool(options?: {
   sandbox?: MediaToolSandbox;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   agentChannel?: string | null;
   agentAccountId?: string | null;
   currentChannelId?: string | null;
@@ -305,7 +313,6 @@ export function createImageTool(options?: {
           : suppliedSignal;
         const assertCurrent = () => {
           capturedOperator.assertInvocationCurrent?.();
-          operatorAuthority?.assertCurrent();
           signal?.throwIfAborted();
         };
         assertCurrent();
@@ -424,6 +431,7 @@ export function createImageTool(options?: {
             workspaceDir: options?.workspaceDir,
             cwd: options?.cwd,
             fsPolicy: options?.fsPolicy,
+            mediaHostReadAllowed: options?.mediaHostReadAllowed,
             sandbox: sandboxConfig,
           });
           const resolvedImage = resolvedPath ?? normalizedRef;
@@ -529,7 +537,15 @@ export function createImageTool(options?: {
           preparedModelRuntime: options?.preparedModelRuntime,
         });
 
-        return buildTextToolResult(result, buildMediaReferenceDetails(loadedImages, "image"));
+        const output = buildTextToolResult(
+          result,
+          buildMediaReferenceDetails(loadedImages, "image"),
+        );
+        output.content.push({
+          type: "text",
+          text: `Image model: ${result.provider}/${result.model}`,
+        });
+        return output;
       }),
   };
 }

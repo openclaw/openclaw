@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   createClaudeCliProcessOwner,
   type ClaudeCliProcessContext,
@@ -12,9 +13,11 @@ const MAX_LINE_CHARS = 8 * 1024 * 1024;
 // Leave room for process exit and Windows taskkill completion inside the host's 5s close budget.
 const CLOSE_GRACE_MS = 500;
 const KILL_GRACE_MS = 1_000;
+const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
+  drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
@@ -57,6 +60,7 @@ export async function createClaudeCliTransport(params: {
   // A child can fail before its caller reaches initialize().
   void ready.catch(() => {});
   let closed = false;
+  let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
   let forcedExit = false;
   let hasExited = false;
@@ -183,7 +187,7 @@ export async function createClaudeCliTransport(params: {
         throw error;
       });
     }
-    if (closed || shutdownStarted) {
+    if (closed || shutdownStarted || afterReply) {
       return Promise.reject(new Error("Claude CLI control channel is closed."));
     }
     return new Promise((resolve, reject) => {
@@ -224,7 +228,7 @@ export async function createClaudeCliTransport(params: {
           error: "OpenClaw could not handle this Claude control request.",
         });
       }
-      if (!closed) {
+      if (!closed && !afterReply) {
         await send({ type: "control_response", response: response() });
       }
     } finally {
@@ -234,7 +238,7 @@ export async function createClaudeCliTransport(params: {
     }
   };
   const acceptLine = async (line: string) => {
-    if (inputFailure || !line.trim()) {
+    if (closed || inputFailure || !line.trim()) {
       return;
     }
     let message: unknown;
@@ -245,6 +249,10 @@ export async function createClaudeCliTransport(params: {
       return;
     }
     if (!isRecord(message)) {
+      return;
+    }
+    if (afterReply) {
+      await afterReply(message);
       return;
     }
     if (message.type === "control_response") {
@@ -292,7 +300,7 @@ export async function createClaudeCliTransport(params: {
       await acceptLine(pending);
     }
     await exited;
-    if (!closed) {
+    if (!closed && !afterReply) {
       throw inputFailure ? await inputFailure : processExitError();
     }
   };
@@ -307,6 +315,57 @@ export async function createClaudeCliTransport(params: {
   void reading.catch(fail);
   return {
     close,
+    async drainReplyUsage(emit) {
+      const result = createDeferred<unknown>();
+      afterReply = async (frame) => {
+        if (frame.parent_tool_use_id != null) {
+          return;
+        }
+        if (frame.type === "result") {
+          if (!isRecord(frame.origin) || frame.origin.kind !== "task-notification") {
+            result.resolve(frame.usage);
+          }
+          return;
+        }
+        const event =
+          frame.type === "stream_event" && isRecord(frame.event) ? frame.event : undefined;
+        const message =
+          frame.type === "assistant"
+            ? frame.message
+            : event?.type === "message_start"
+              ? event.message
+              : undefined;
+        if (isRecord(message)) {
+          const header = { id: message.id, model: message.model, usage: message.usage };
+          await emit(
+            event
+              ? { type: "stream_event", event: { type: "message_start", message: header } }
+              : { type: "assistant", message: header },
+          );
+        } else if (event?.type === "message_delta" && isRecord(event.usage)) {
+          await emit({
+            type: "stream_event",
+            event: { type: "message_delta", usage: event.usage },
+          });
+        }
+      };
+      abortRequests();
+      // EOF flushes the active query without submitting more input. On Windows retain
+      // the root for tree termination in close(), even when native has no result.
+      if (process.platform !== "win32") {
+        child.stdin?.end();
+      }
+      try {
+        return await raceWithTimeout(
+          Promise.race([result.promise, reading]),
+          REPLY_USAGE_GRACE_MS,
+          () => undefined,
+          { signal: params.currentContext()?.abortSignal },
+        );
+      } finally {
+        close();
+      }
+    },
     waitForExit: async () => {
       const extinct = Promise.all([
         child.wait().catch(() => undefined),

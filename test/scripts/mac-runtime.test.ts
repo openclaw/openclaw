@@ -1461,7 +1461,7 @@ esac
       source scripts/install-cli.sh
       PREFIX=${quote(prefix)}
       OPENCLAW_VERSION=/fixture/openclaw.tgz
-      is_gateway_daemon_loaded() { echo loaded >> ${quote(calls)}; return 0; }
+      gateway_service_refresh_scope() { echo inspected >> ${quote(calls)}; return 0; }
       refresh_gateway_service_if_loaded() { echo refresh >> ${quote(calls)}; }
       install_openclaw
       test -f "$(node_dir)/lib/node_modules/openclaw/dist/entry.js"

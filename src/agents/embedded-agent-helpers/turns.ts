@@ -2,16 +2,15 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasRuntimeContextMarker } from "../../llm/types.js";
+import { readSessionForkSource } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { isStoppedPartialMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
 import { extractToolCallsFromAssistant, extractToolResultId } from "../tool-call-id.js";
 import type { TranscriptPolicy } from "../transcript-policy.types.js";
 import { isAnthropicApi } from "./anthropic-api.js";
-
-/** Projection-only: a prompt update sent as user text is a sent turn that later turns never merge into. */
-export const PROJECTED_PROMPT_UPDATE = Symbol("openclaw.projectedPromptUpdate");
 
 const SIGNED_THINKING_PROVIDERS = new Set(["anthropic", "amazon-bedrock", "anthropic-vertex"]);
 
@@ -37,15 +36,9 @@ export function shouldAllowProviderOwnedThinkingReplay(params: {
   );
 }
 
-/**
- * Bedrock Converse still requires strict role alternation, so only the direct
- * Messages API keeps consecutive turns separate under append-only replay.
- */
-export function shouldMergeConsecutiveTurns(
-  policy: Pick<TranscriptPolicy, "appendOnlyRuntimeContext">,
-  modelApi?: string | null,
-): boolean {
-  return !(policy.appendOnlyRuntimeContext && modelApi === "anthropic-messages");
+/** Bedrock Converse requires strict alternation; direct Messages preserves sent turns. */
+export function shouldMergeConsecutiveTurns(modelApi?: string | null): boolean {
+  return modelApi !== "anthropic-messages";
 }
 
 type AssistantContent = Extract<AgentMessage, { role: "assistant" }>["content"];
@@ -310,12 +303,9 @@ function validateAnthropicTurnsWithAdapter<T, B>(
 }
 
 /** Shared decision owner for payload arrays and payload-free replay facts. */
-export function validateReplayTurnsWithAdapter<T, B>(
+function validateReplayTurnsWithAdapter<T, B>(
   messages: T[],
-  policy: Pick<
-    TranscriptPolicy,
-    "validateGeminiTurns" | "validateAnthropicTurns" | "appendOnlyRuntimeContext"
-  >,
+  policy: Pick<TranscriptPolicy, "validateGeminiTurns" | "validateAnthropicTurns">,
   modelApi: string | null | undefined,
   adapter: ReplayTurnAdapter<T, B>,
   preserveUserTurns?: boolean,
@@ -325,7 +315,7 @@ export function validateReplayTurnsWithAdapter<T, B>(
     : messages;
   return policy.validateAnthropicTurns
     ? validateAnthropicTurnsWithAdapter(gemini, adapter, {
-        mergeConsecutiveTurns: shouldMergeConsecutiveTurns(policy, modelApi),
+        mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
         mergeConsecutiveUserTurns: !preserveUserTurns,
       })
     : gemini;
@@ -339,6 +329,13 @@ function mergeConsecutiveAssistantTurns(
     ...(Array.isArray(previous.content) ? previous.content : []),
     ...(Array.isArray(current.content) ? current.content : []),
   ];
+  // A stopped partial has no billed usage, terminal state or provider identity of its own.
+  if (isStoppedPartialMessage(current)) {
+    return { ...previous, content: mergedContent };
+  }
+  if (isStoppedPartialMessage(previous)) {
+    return { ...current, content: mergedContent };
+  }
   return {
     ...previous,
     content: mergedContent,
@@ -429,14 +426,17 @@ const agentMessageReplayTurnAdapter: ReplayTurnAdapter<AgentMessage, ReplayConte
     previous.role === "user" && current.role === "user"
       ? mergeConsecutiveUserTurns(previous, current)
       : current,
-  // Carriers, operator updates and synthetic context own their authority, cache and media facts.
+  // Context and fork questions keep their own boundaries instead of rewriting cached input.
   canMergeUser: (message) => {
+    if (message.role !== "user") {
+      return false;
+    }
+    const userMessage: PersistedUserTurnMessage = message;
     return (
-      message.role === "user" &&
       !hasRuntimeContextMarker(message) &&
       !message.operatorMessage &&
       !message.synthetic &&
-      !(PROJECTED_PROMPT_UPDATE in message)
+      !readSessionForkSource(userMessage.provenance)
     );
   },
 };

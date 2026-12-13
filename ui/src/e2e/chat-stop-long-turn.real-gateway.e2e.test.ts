@@ -25,13 +25,13 @@ const prompt = "Walk through every fixture step, then wait for my instruction.";
 // Two transcript rows per step put the opening prompt outside the 80-row history tail.
 const toolSteps = 42;
 
-function execCall(step: number) {
+function execCall(step: number, command: string) {
   const item = {
     type: "function_call",
     id: `fc_step_${step}`,
     call_id: `call_step_${step}`,
     name: "exec",
-    arguments: JSON.stringify({ command: `echo fixture-step-${step}`, host: "gateway" }),
+    arguments: JSON.stringify({ command, host: "gateway", awaitResults: step === 0 }),
   };
   return [
     { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
@@ -62,6 +62,7 @@ function execCall(step: number) {
 
 /** Only the model is scripted: each step runs a real exec, then the last request stays pending. */
 async function startLongTurnProvider() {
+  const firstRow = createDeferred();
   const pending = createDeferred();
   const failure = createDeferred<never>();
   void failure.promise.catch(() => {});
@@ -71,6 +72,11 @@ async function startLongTurnProvider() {
     createListener: () =>
       createServer((request, response) => {
         void (async () => {
+          if (request.method === "GET" && request.url === "/first-step") {
+            await firstRow.promise;
+            response.end("fixture-step-0");
+            return;
+          }
           if (request.method !== "POST" || request.url !== "/v1/responses") {
             request.resume();
             response.writeHead(404).end();
@@ -81,7 +87,11 @@ async function startLongTurnProvider() {
           await once(request, "end");
           const step = requests++;
           if (step < toolSteps) {
-            writeOpenAiResponsesSse(response, execCall(step));
+            const command =
+              step === 0
+                ? `node -e "fetch('http://127.0.0.1:${port}/first-step').then(r=>r.text()).then(console.log)"`
+                : `echo fixture-step-${step}`;
+            writeOpenAiResponsesSse(response, execCall(step, command));
             return;
           }
           response.writeHead(200, { "content-type": "text/event-stream" });
@@ -93,11 +103,14 @@ async function startLongTurnProvider() {
         });
       }),
   });
+  const port: number = reserved.claim.port;
   return {
-    port: reserved.claim.port,
+    port,
+    firstRow,
     wait: (signal: AbortSignal) =>
       withinTest(Promise.race([pending.promise, failure.promise]), signal),
     async stop() {
+      firstRow.resolve();
       await runQaGatewayFixture(
         async () => {
           reserved.listener.closeAllConnections();
@@ -154,8 +167,21 @@ suite.define(() => {
             const { pane, composer, send, stop } = chatControls(page);
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
+            // The first command stays active while the browser withholds optional tool details.
+            await page.route(
+              /[/]chat-(?:message-activity-(?:view|operation)|tool-(?:cards|card-row)[.]solid)-[^/]+[.]js$/,
+              async (route) => {
+                await provider.firstRow.promise;
+                await route.continue();
+              },
+            );
             await composer.fill(prompt);
             await send.click();
+            try {
+              await pane.getByRole("button", { name: /Running node -e/ }).waitFor();
+            } finally {
+              provider.firstRow.resolve();
+            }
             await provider.wait(signal);
             const opening = pane.getByText(prompt, { exact: true });
             await opening.waitFor();

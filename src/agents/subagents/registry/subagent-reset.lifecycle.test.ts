@@ -490,7 +490,7 @@ it.each(["sessionId", "lifecycleRevision"] as const)(
       expect(read(parentKey)?.[field]).toBe("replacement");
       expect(getFollowupQueueDepth(parentKey)).toBe(1);
     } finally {
-      clearSessionQueues([parentKey]);
+      clearSessionQueues([parentKey], "reset");
       unregisterInternalHook("command:reset", replaceParent);
     }
   },

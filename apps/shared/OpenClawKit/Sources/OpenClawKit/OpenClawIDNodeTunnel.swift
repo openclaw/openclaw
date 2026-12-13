@@ -238,7 +238,7 @@ public actor OpenClawIDNodeTunnel {
     private func verifyRemoval() async -> Bool {
         do {
             _ = try await self.verifiedKey()
-        } catch OpenClawIDNodeEnrollmentError.notAdmitted {
+        } catch let error as OpenClawIDNodeEnrollmentError where error == .notAdmitted || error == .ownerReset {
             self.removed = true
             await self.shutdown()
             return true

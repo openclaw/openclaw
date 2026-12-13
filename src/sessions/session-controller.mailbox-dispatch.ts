@@ -203,7 +203,7 @@ async function prepareSessionControllerMailboxSelection(
     }
     for (const source of selection.sources) {
       source.controllerInput?.abortSignal.throwIfAborted();
-      source.controllerInput?.sourceAdapter?.authority?.assertCurrent();
+      source.controllerInput?.sourceAdapter?.authority?.assertCurrent?.();
     }
     currentSelection = current;
   };
@@ -288,7 +288,7 @@ function claimSessionControllerMailboxSelection(
     input.claim = claim;
     logSessionControllerSourceClaim(input, "selected");
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
   if (first.ready) {
     first.ready(claim);
   } else if (first.task) {

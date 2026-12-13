@@ -202,6 +202,7 @@ it("derived backlinks deduplicate passages, reflect edits, exclude unavailable r
     ontology: null,
     sources: [],
     issues: [],
+    verifiedOccurrenceExcerpts: new Map(),
     checkedAt: "",
   };
   const c = connections(data, { id: "a" });

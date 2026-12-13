@@ -46,7 +46,7 @@ final class AgentWorkspacePaginationUITests: XCTestCase {
         let paths = try XCTUnwrap(initial.reads.first?.paths)
         XCTAssertEqual(paths.count, 250)
         XCTAssertEqual(Set(paths), Set((1...250).map { String(format: "File %03d.txt", $0) }))
-        let failure = app.staticTexts["Could not load this folder."]
+        let failure = app.staticTexts["Couldn’t load this folder"]
         let summary = app.buttons["Summary.md"]
 
         for attempt in 1...2 {

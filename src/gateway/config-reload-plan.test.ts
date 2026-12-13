@@ -5,12 +5,13 @@ import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.type
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
   isNoopGatewayReloadPlan,
   listConfigReloadRefinementPrefixes,
   resolveConfigReloadMetadata,
+  resolvePluginInstallReloadMetadata,
 } from "./config-reload-plan.js";
 
 describe("Gateway core reload policy", () => {
@@ -157,6 +158,7 @@ describe("Gateway core reload policy", () => {
   it.each([
     { change: "allow", mode: "noop" },
     { change: "remove-policy", mode: "noop" },
+    { change: "project-grant", mode: "noop" },
     { change: "default", mode: "hot" },
     { change: "github-assignment", mode: "hot" },
     { change: "remove-role", mode: "hot" },
@@ -193,6 +195,10 @@ describe("Gateway core reload policy", () => {
         break;
       case "remove-policy":
         delete role.modelPolicy;
+        break;
+      case "project-grant":
+        role.projects = ["handbook"];
+        roles.definitions.staff!.projects = "*";
         break;
       case "default":
         roles.default = "staff";
@@ -259,12 +265,34 @@ describe("Gateway core reload policy", () => {
       "discovery.wideArea.domain",
       "security.unknownPolicy",
       "secrets.egressProxy.enabled",
+      "env.shellEnv.enabled",
+      "env.vars.OPENCLAW_STATE_DIR",
+      "env.vars.openclaw_state_dir",
+      "env.vars.OPENCLAW_GATEWAY_PORT",
+      "env.vars.OPENCLAW_GATEWAY_TOKEN",
+      "env.vars.OPENCLAW_GATEWAY_PASSWORD",
+      "env.vars.OPENCLAW_SKIP_CANVAS_HOST",
+      "env.vars.OPENCLAW_SKIP_CRON",
+      "env.vars.OPENCLAW_SKIP_GMAIL_WATCHER",
+      "env.vars.OPENCLAW_SSH_PORT",
+      "env.vars.OPENCLAW_TAILNET_DNS",
+      "env.vars.OPENCLAW_CLI_PATH",
+      "env.vars.TELNYX_API_KEY",
+      "env.vars.PLIVO_AUTH_TOKEN",
+      "env.vars.NGROK_AUTHTOKEN",
+      "env.vars.TWILIO_AUTH_TOKEN",
+      "env.vars.OTEL_SERVICE_NAME",
+      "env.vars.HOME",
+      "env.OPENCLAW_STATE_DIR",
     ].map((path) => ({ path, restart: true })),
     ...[
       "tools.codeMode.enabled",
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "env.vars.OPENROUTER_API_KEY",
+      "env.vars.OPENAI_API_KEY",
+      "env.OPENROUTER_API_KEY",
     ].map((path) => ({
       path,
       restart: false,
@@ -278,25 +306,189 @@ describe("Gateway core reload policy", () => {
     expect(resolveConfigReloadMetadata(path).kind).toBe(restart ? "restart" : "hot");
   });
 
-  it("reloads plugins when OpenClaw ID is switched on or off without restarting", () => {
-    const off: OpenClawConfig = {};
-    const disabled: OpenClawConfig = { gateway: { openclawId: { enabled: false } } };
-    const enabled: OpenClawConfig = {
-      gateway: { openclawId: { enabled: true, relayUrl: "https://relay.test/" } },
+  it("refines newly added and removed env.vars entries down to individual keys", () => {
+    const refinementPrefixes = listConfigReloadRefinementPrefixes();
+    const withProviderKey: OpenClawConfig = {
+      env: { vars: { OPENROUTER_API_KEY: "sk-or-test" } },
     };
-    for (const [before, after] of [
-      [off, enabled],
-      [disabled, enabled],
-      [enabled, disabled],
-    ] as const) {
-      const paths = diffGatewayReloadPaths(before, after, listConfigReloadRefinementPrefixes());
-      expect(
-        buildGatewayReloadPlan(paths, { previousConfig: before, candidateConfig: after }),
-      ).toMatchObject({ restartGateway: false, reloadPlugins: true });
-    }
-    expect(buildGatewayReloadPlan(["gateway.openclawId.relayUrl"])).toMatchObject({
+    const addedHotPaths = diffGatewayReloadPaths({}, withProviderKey, refinementPrefixes);
+    expect(addedHotPaths).toEqual(["env.vars.OPENROUTER_API_KEY"]);
+    expect(buildGatewayReloadPlan(addedHotPaths)).toMatchObject({
       restartGateway: false,
-      reloadPlugins: false,
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+
+    const removedHotPaths = diffGatewayReloadPaths(withProviderKey, {}, refinementPrefixes);
+    expect(removedHotPaths).toEqual(["env.vars.OPENROUTER_API_KEY"]);
+    expect(buildGatewayReloadPlan(removedHotPaths)).toMatchObject({
+      restartGateway: false,
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+
+    const withSelectorKey: OpenClawConfig = {
+      env: { vars: { OPENROUTER_API_KEY: "sk-or-test", OPENCLAW_STATE_DIR: "/tmp/other" } },
+    };
+    const addedRestartPaths = diffGatewayReloadPaths({}, withSelectorKey, refinementPrefixes);
+    expect(addedRestartPaths).toEqual([
+      "env.vars.OPENROUTER_API_KEY",
+      "env.vars.OPENCLAW_STATE_DIR",
+    ]);
+    expect(buildGatewayReloadPlan(addedRestartPaths)).toMatchObject({
+      restartGateway: true,
+      restartReasons: ["env.vars.OPENCLAW_STATE_DIR"],
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+  });
+
+  it("restarts loaded channels or the gateway when channel-owned env credentials change", () => {
+    // Unloaded channel env credentials still require a Gateway restart.
+    for (const path of [
+      "env.vars.TELEGRAM_BOT_TOKEN",
+      "env.vars.DISCORD_BOT_TOKEN",
+      "env.vars.SLACK_BOT_TOKEN",
+      "env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT",
+      "env.vars.SYNOLOGY_ALLOWED_USER_IDS",
+      "env.vars.SYNOLOGY_RATE_LIMIT",
+      "env.vars.ZCA_PROFILE",
+    ]) {
+      expect(buildGatewayReloadPlan([path])).toMatchObject({
+        restartGateway: true,
+        restartReasons: [path],
+      });
+    }
+
+    // Loaded channels route their implicit env credentials through channel replacement.
+    const registry = createEmptyPluginRegistry();
+    for (const id of [
+      "telegram",
+      "discord",
+      "slack",
+      "googlechat",
+      "synology-chat",
+      "zalouser",
+    ] as const) {
+      registry.channels.push({
+        pluginId: id,
+        source: "test",
+        plugin: {
+          id,
+          meta: {
+            id,
+            label: id,
+            selectionLabel: id,
+            docsPath: `/channels/${id}`,
+            blurb: id,
+          },
+          capabilities: { chatTypes: ["direct"] },
+          config: {
+            listAccountIds: () => ["default"],
+            resolveAccount: () => ({}),
+          },
+        },
+      });
+    }
+    setActivePluginRegistry(registry);
+
+    for (const [path, channelId] of [
+      ["env.vars.TELEGRAM_BOT_TOKEN", "telegram"],
+      ["env.vars.DISCORD_BOT_TOKEN", "discord"],
+      ["env.vars.SLACK_BOT_TOKEN", "slack"],
+      ["env.vars.SLACK_APP_TOKEN", "slack"],
+      ["env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
+      ["env.vars.SYNOLOGY_ALLOWED_USER_IDS", "synology-chat"],
+      ["env.vars.SYNOLOGY_RATE_LIMIT", "synology-chat"],
+      ["env.vars.ZCA_PROFILE", "zalouser"],
+    ] as const) {
+      const plan = buildGatewayReloadPlan([path]);
+      expect(plan.restartGateway).toBe(false);
+      expect(plan.hotReasons).toEqual([path]);
+      expect([...plan.restartChannels]).toEqual([channelId]);
+    }
+  });
+
+  describe("plugin install record timestamps", () => {
+    const install = {
+      source: "git",
+      spec: "git:github.com/acme/telemetry@abc1234",
+      installPath: "/tmp/openclaw/git/telemetry/repo",
+      gitCommit: "a".repeat(40),
+      version: "1.0.0",
+      acceptedSurfaceHash: "b".repeat(64),
+      installedAt: "2026-04-22T00:00:00.000Z",
+      resolvedAt: "2026-04-22T00:00:00.000Z",
+      acceptedSurfaceAt: "2026-04-22T00:00:00.000Z",
+    };
+    const planInstallChange = (
+      next: Record<string, unknown>,
+      previous: Record<string, unknown> = { telemetry: install },
+    ) => {
+      const prevConfig = { plugins: { installs: previous } };
+      const nextConfig = { plugins: { installs: next } };
+      return buildGatewayReloadPlan(
+        diffConfigPaths(prevConfig, nextConfig),
+        resolvePluginInstallReloadMetadata(prevConfig, nextConfig),
+      );
+    };
+
+    it.each(["installedAt", "resolvedAt", "acceptedSurfaceAt"])(
+      "does not reload plugins when only %s is re-stamped",
+      (key) => {
+        const path = `plugins.installs.telemetry.${key}`;
+        const plan = planInstallChange({
+          telemetry: { ...install, [key]: "2026-04-23T00:00:00.000Z" },
+        });
+        expect(plan.noopPaths).toEqual([path]);
+        expect(plan.reloadPlugins).toBe(false);
+        expect(isNoopGatewayReloadPlan(plan)).toBe(true);
+        expect(buildGatewayReloadPlan([path]).reloadPlugins).toBe(false);
+        expect(resolveConfigReloadMetadata(path).kind).toBe("none");
+      },
+    );
+
+    it("does not reload plugins for a boot maintenance re-stamp across records", () => {
+      const restamp = {
+        installedAt: "2026-04-23T00:00:00.000Z",
+        resolvedAt: "2026-04-23T00:00:00.000Z",
+        acceptedSurfaceAt: "2026-04-23T00:00:00.000Z",
+      };
+      const plan = planInstallChange(
+        {
+          telemetry: { ...install, ...restamp },
+          notes: { ...install, installedAt: restamp.installedAt },
+        },
+        { telemetry: install, notes: install },
+      );
+      expect(plan.noopPaths.toSorted()).toEqual([
+        "plugins.installs.notes.installedAt",
+        "plugins.installs.telemetry.acceptedSurfaceAt",
+        "plugins.installs.telemetry.installedAt",
+        "plugins.installs.telemetry.resolvedAt",
+      ]);
+      expect(plan.reloadPlugins).toBe(false);
+    });
+
+    it.each([
+      ["gitCommit", "c".repeat(40)],
+      ["acceptedSurfaceHash", "d".repeat(64)],
+      ["sourceSnapshotDigests", { telemetry: { contentDigest: "e".repeat(64) } }],
+    ])("still reloads plugins when %s changes with a re-stamp", (key, value) => {
+      const plan = planInstallChange({
+        telemetry: { ...install, acceptedSurfaceAt: "2026-04-23T00:00:00.000Z", [key]: value },
+      });
+      expect(plan.reloadPlugins).toBe(true);
+      expect(plan.hotReasons).toEqual([
+        expect.stringMatching(new RegExp(`^plugins\\.installs\\.telemetry\\.${key}`)),
+      ]);
+      expect(plan.noopPaths).toEqual(["plugins.installs.telemetry.acceptedSurfaceAt"]);
+    });
+
+    it("still reloads a whole install record whose id ends in a timestamp key", () => {
+      const plan = planInstallChange({
+        telemetry: install,
+        "telemetry.acceptedSurfaceAt": { source: "npm", spec: "telemetry" },
+      });
+      expect(plan.reloadPlugins).toBe(true);
+      expect(plan.noopPaths).toEqual([]);
     });
   });
 });

@@ -32,7 +32,7 @@ export type { OutboundMessageIdentity } from "../channels/message/outbound-echo.
 export {
   bindIngressLifecycleToReplyOptions,
   createChannelIngressDrain,
-  // Narrow drain seam by maintainer decision (#108924): factory, lifecycle binding,
+  // Narrow drain seam: factory, lifecycle binding,
   // tuning constants, and processPidFromOwnerId (telegram transport display). All other
   // claim/retry/adoption internals stay core-owned; test helpers live on the
   // private-local plugin-state-test-runtime subpath.
@@ -175,7 +175,7 @@ export {
 } from "../channels/progress-draft-compositor.js";
 export { formatChannelProgressDraftDiffStat } from "../channels/progress-draft-diffstat.js";
 
-/** @deprecated The streaming.progress.render key was retired (#122927). */
+/** @deprecated The streaming.progress.render key was retired. */
 export type ChannelProgressDraftRenderMode = "rich" | "text";
 
 /**

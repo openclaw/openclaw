@@ -1,18 +1,29 @@
 import { dynamic } from "@solidjs/web";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createFooterControlRef } from "../../../app/shell-layout-traits-solid.tsx";
-import { McpAppCatalog } from "../../../components/mcp-app-catalog.tsx";
-import { McpAppResources } from "../../../components/mcp-app-resources.tsx";
 import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-welcome-slot.tsx";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
+import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
+import {
+  composerInputHasFocus,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
+import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
+import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
+import { handleNavigationClick } from "../../../lib/navigation-click.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
 import "../../../styles/chat/composer-surface.css";
 import "../../../styles/chat/composer-mobile.css";
-import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
+import type {
+  BindComposerActionMenu,
+  ComposerMenuAction,
+} from "../../../plugins/control-ui-actions.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import "../../../styles/chat/composer-context-strip.css";
 import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
@@ -21,9 +32,13 @@ import { ChatAttachmentInputs } from "./chat-attachment-inputs.tsx";
 import { AttachmentPreview, AttachmentReadStatus } from "./chat-attachments.tsx";
 import { ComposerContent } from "./chat-composer-content.tsx";
 import { ContextNotice } from "./chat-composer-context.tsx";
-import { renderChatPrimaryActionsSolid as ChatPrimaryActions } from "./chat-composer-controls.tsx";
+import {
+  microphonePickerWithTalk,
+  renderChatPrimaryActionsSolid as ChatPrimaryActions,
+} from "./chat-composer-controls.tsx";
 import "../../../styles/chat/emoji-menu.css";
 import "../../../styles/chat/mention-menu.css";
+import { ChatComposerDisabledBanner } from "./chat-composer-disabled-banner.tsx";
 import { focusComposerFromChrome, paneDomId } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import { createComposerMobileInteraction } from "./chat-composer-mobile-interaction.tsx";
@@ -43,8 +58,11 @@ import { ChatVoiceStatus, ComposerDictationStatus } from "./chat-voice-activity.
 
 type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 
-const DisabledBanner = lazy(() => import("./chat-composer-disabled-banner.tsx"), {
-  export: "ChatComposerDisabledBanner",
+const McpAppCatalog = lazy(() => import("../../../components/mcp-app-catalog.tsx"), {
+  export: "McpAppCatalog",
+});
+const WorktreeRestoreNotice = lazy(() => import("./chat-worktree-restore-notice.tsx"), {
+  export: "ChatWorktreeRestoreNotice",
 });
 const SlashMenu = lazy(() => import("./chat-composer-slash-menu.tsx"), { export: "SlashMenu" });
 const SkillMenu = lazy(() => import("./chat-composer-skill-menu.tsx"), { export: "SkillMenu" });
@@ -57,9 +75,6 @@ const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
 const ChatGoal = lazy(() => import("./chat-composer-goal.tsx"), { export: "ChatGoal" });
-const ChatGoalRecoveryNotice = lazy(() => import("./chat-composer-goal.tsx"), {
-  export: "ChatGoalRecoveryNotice",
-});
 const GoalComposerMode = lazy(() => import("./chat-composer-goal-mode-view.tsx"), {
   export: "GoalComposerMode",
 });
@@ -74,6 +89,7 @@ export function renderChatComposerView(
   state: ChatComposerState,
 ) {
   const footerControl = createFooterControlRef();
+  let restoreFocusFor: string | undefined;
   const ComposerTextarea = (view: ComposerTextareaProps) =>
     renderComposerTextarea(context, props, state, view);
   const inputHandle = createChatAttachmentInputHandle();
@@ -87,6 +103,13 @@ export function renderChatComposerView(
       () => shell,
       () => placeholderElement,
     );
+  const [readPluginActions, setReadPluginActions] =
+    createSignal<() => readonly ComposerMenuAction[]>();
+  const bindActionMenu: BindComposerActionMenu = (read) => {
+    setReadPluginActions(() => read);
+    return () => setReadPluginActions(undefined);
+  };
+  const [threadCatalog, setThreadCatalog] = createSignal<ReturnType<typeof createMcpAppCatalog>>();
   const [capabilityOpen, setCapabilityOpen] = createSignal(false);
   const capabilityAvailable = createMemo(() => Boolean(props.capabilityMenu));
   const [capabilityView, setCapabilityView] = createSignal<ChatComposerPlusMenuView>(
@@ -96,14 +119,15 @@ export function renderChatComposerView(
     },
   );
 
-  const resumeRecovery = createMemo(() => {
-    const recovery = props.goalRecovery;
-    return recovery?.action === "resume" &&
-      !recovery.retired &&
-      recovery.goalId === props.selectedSession?.goal?.id
-      ? recovery
-      : undefined;
-  });
+  const mobileMicrophoneOptions = createMemo(() =>
+    props.mobileComposer && context().canCompose && !props.suggestionComposer
+      ? microphonePickerWithTalk(context().runControlsProps)
+      : undefined,
+  );
+
+  const resuming = () =>
+    props.goalPending?.action === "resume" &&
+    props.goalPending.goalId === props.selectedSession?.goal?.id;
   const composerLeadControl = (
     <Show when={props.permissionPicker}>{(picker) => <ChatPermissionPicker {...picker()} />}</Show>
   );
@@ -127,22 +151,36 @@ export function renderChatComposerView(
   const disabledBanner = (
     <Show when={props.disabledBanner?.presentation !== "hidden" ? props.disabledBanner : undefined}>
       {(banner) => (
-        <ChatLazyBoundary>
-          <DisabledBanner
-            banner={banner()}
-            showAbortableUi={context().showAbortableUi}
-            runControls={context().runControlsProps}
-          />
-        </ChatLazyBoundary>
+        <ChatComposerDisabledBanner
+          banner={banner()}
+          showAbortableUi={context().showAbortableUi}
+          runControls={context().runControlsProps}
+        />
       )}
     </Show>
   );
   // The built-in composer can show plugin tasks; a replacement composer cannot.
   onSettled(() => presentComposerTasks(state));
   const application = useOptionalApplication();
+  const gateway = application?.gateway && projectGateway(application.gateway);
+  // Once discovery is advertised, the catalog owns refresh and reconnect for this composer.
+  const loadCatalog = createMemo(
+    (loaded = false) =>
+      loaded ||
+      (gateway !== undefined &&
+        isGatewayMethodAdvertised(gateway.read().snapshot, "mcp.app.discover") === true),
+  );
   const memberWelcome = createMemberWelcomeSlot(() => application);
+  const removedWorkspace = createMemo(() =>
+    props.selectedSession?.worktreeState && props.selectedSession.worktreeState !== "ready"
+      ? props.selectedSession.worktree?.id
+      : undefined,
+  );
   const showComposerInput = createMemo(
-    () => !memberWelcome.active() && props.disabledBanner?.kind !== "composer-replacement",
+    () =>
+      !memberWelcome.active() &&
+      !removedWorkspace() &&
+      props.disabledBanner?.kind !== "composer-replacement",
   );
   const disabledReasonId = () => paneDomId(props.paneId, "disabled-reason");
   const composerAlerts = createMemo(() =>
@@ -167,7 +205,16 @@ export function renderChatComposerView(
       </>
     ) : undefined,
   );
-  const composerError = () => context().mentionError || context().interaction.error();
+  const dictationRecoveryOffered = () => context().dictation?.recoveredInsertOffered === true;
+  const composerError = () => {
+    const error = context().interaction.error();
+    return (
+      context().mentionError ||
+      (dictationRecoveryOffered() && error === t("chat.composer.dictationDisconnected")
+        ? null
+        : error)
+    );
+  };
   const predictionAnnouncement = () => {
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
@@ -176,6 +223,7 @@ export function renderChatComposerView(
     props.disabledReason
       ? {
           text: props.disabledReason,
+          expandable: props.disabledReasonExpandable,
           tone: props.disabledReasonTone ?? ("danger" as const),
           icon: props.disabledReasonBusy ? (
             <span class="btn__spinner" aria-hidden="true" />
@@ -186,47 +234,100 @@ export function renderChatComposerView(
           ),
         }
       : composerError()
-        ? { text: composerError(), tone: "danger" as const, icon: <Icon name="alertTriangle" /> }
+        ? {
+            text: composerError(),
+            tone: "danger" as const,
+            icon: <Icon name="alertTriangle" />,
+            dismissible: !context().mentionError,
+          }
         : null,
   );
-  const composerStatus = createMemo(() => {
-    if (!showComposerInput()) {
-      return undefined;
-    }
-    const status = primaryComposerStatus();
-    return status ? (
-      <div class="agent-chat__composer-status" data-tone={status.tone}>
-        <div
-          id={props.disabledReason ? disabledReasonId() : undefined}
-          class="agent-chat__composer-status-band"
-          role={status.tone === "danger" ? "alert" : "status"}
-          aria-live="polite"
-          aria-busy={props.disabledReasonBusy ? "true" : "false"}
-        >
-          <span class="agent-chat__composer-status-icon" aria-hidden="true">
-            {status.icon}
-          </span>
-          <span class="agent-chat__composer-status-text">{status.text}</span>
-          <Show when={props.disabledReason ? props.disabledReasonAction : undefined}>
-            {(action) => (
-              <a
-                class="btn btn--sm"
-                href={action().href}
-                onClick={(event: MouseEvent) => {
-                  if (shouldHandleNavigationClick(event)) {
-                    event.preventDefault();
-                    action().onNavigate();
-                  }
-                }}
-              >
-                {action().label}
-              </a>
-            )}
-          </Show>
-        </div>
-      </div>
-    ) : undefined;
+  // Keep the same branch while a status is visible, including its focused controls.
+  const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
+    equals: (previous, next) => Boolean(previous) === Boolean(next),
   });
+  const composerStatus = (
+    <Show when={composerStatusEntry()} keyed>
+      {(initialStatus) => {
+        // Solid can rerun the outgoing bindings after the live status clears.
+        const status = () => primaryComposerStatus() ?? initialStatus;
+        const [expanded, setExpanded] = createSignal<boolean | undefined>(undefined);
+        let text: HTMLSpanElement;
+        createLayoutMeasurement(
+          () => (status().expandable && !expanded() ? status().text : null),
+          () => {
+            const next = text.scrollWidth > text.clientWidth + 1;
+            return () => setExpanded(next ? false : undefined);
+          },
+          { targets: (reason) => (reason ? [text] : []), fonts: true },
+        );
+        const expandable = () => status().expandable && expanded() !== undefined;
+        return (
+          <div class="agent-chat__composer-status" data-tone={status().tone}>
+            <div
+              id={props.disabledReason ? disabledReasonId() : undefined}
+              class={[
+                "agent-chat__composer-status-band",
+                {
+                  "agent-chat__composer-status-band--wrap":
+                    status().dismissible || (expandable() && expanded()),
+                },
+              ]}
+              role={status().tone === "danger" ? "alert" : "status"}
+              aria-live="polite"
+              aria-busy={props.disabledReasonBusy ? "true" : "false"}
+              onMouseDown={(event) => expandable() && event.preventDefault()}
+              onClick={() => expandable() && setExpanded(!expanded())}
+            >
+              <span class="agent-chat__composer-status-icon" aria-hidden="true">
+                {status().icon}
+              </span>
+              <span class="agent-chat__composer-status-text" ref={(element) => (text = element)}>
+                {status().text}
+              </span>
+              <Show when={expandable()}>
+                <button
+                  type="button"
+                  class="chat-inline-disclosure"
+                  aria-expanded={expanded() ? "true" : "false"}
+                  aria-label={t(expanded() ? "chat.messages.showLess" : "chat.messages.showMore")}
+                >
+                  <span
+                    class="chat-workspace-conflict-notice__chevron"
+                    style={{ transform: expanded() ? "none" : "rotate(180deg)" }}
+                    aria-hidden="true"
+                  >
+                    <Icon name="chevronUp" />
+                  </span>
+                </button>
+              </Show>
+              <Show when={status().dismissible}>
+                <IconButton
+                  size={28}
+                  class="agent-chat__composer-status-dismiss"
+                  icon="x"
+                  label={t("chat.composer.dismissVoiceInputError")}
+                  tooltip={false}
+                  onClick={() => context().interaction.setError(null)}
+                />
+              </Show>
+              <Show when={props.disabledReason ? props.disabledReasonAction : undefined}>
+                {(action) => (
+                  <a
+                    class="btn btn--sm"
+                    href={action().href}
+                    onClick={(event) => handleNavigationClick(event, action().onNavigate)}
+                  >
+                    {action().label}
+                  </a>
+                )}
+              </Show>
+            </div>
+          </div>
+        );
+      }}
+    </Show>
+  );
   const fallbackStatus = createMemo(() => renderFallbackIndicatorSolid(props.fallbackStatus));
   return (
     <div
@@ -251,7 +352,39 @@ export function renderChatComposerView(
             keyHints={!props.mobileComposer}
           />
           <div class="agent-chat__composer-notices">
-            {props.notices} {composerStatus()} {composerAlerts()} {fallbackStatus()}
+            {props.notices} {composerStatus}
+            <Show when={showComposerInput() && dictationRecoveryOffered()}>
+              <div
+                class="agent-chat__composer-status agent-chat__composer-status-band agent-chat__composer-status-band--wrap"
+                data-tone="info"
+                onMouseDown={(event) => {
+                  if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <span class="agent-chat__composer-status-text" role="status">
+                  {t("chat.composer.dictationRecovered")}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={!context().dictation?.canInsertRecovered}
+                  onClick={() => context().dictation?.insertRecovered()}
+                >
+                  {t("chat.composer.dictationInsertRecovered")}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={!context().dictation?.canInsertRecovered}
+                  onClick={() => context().dictation?.dismissRecovered()}
+                >
+                  {t("common.dismiss")}
+                </button>
+              </div>
+            </Show>
+            {composerAlerts()} {fallbackStatus()}
             <Show when={context().cancellationCaveat}>
               {(caveat) => (
                 <div
@@ -270,20 +403,14 @@ export function renderChatComposerView(
           <Show when={!props.mobileComposer}>
             <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />
           </Show>
-          <Show when={!resumeRecovery() && props.goalRecovery}>
-            {(recovery) => (
-              <ChatLazyBoundary>
-                <ChatGoalRecoveryNotice recovery={recovery()} connected={props.connected} />
-              </ChatLazyBoundary>
-            )}
-          </Show>
           <Show when={!props.mobileActivityPills?.goal && props.selectedSession?.goal}>
             {(goal) => (
               <div class="agent-chat__goal-float">
                 <ChatLazyBoundary>
                   <ChatGoal
                     goal={goal()}
-                    resumeRecovery={resumeRecovery()}
+                    sessionId={props.currentSessionId ?? undefined}
+                    resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}
                     connected={props.connected}
                     expanded={context().state.presentation.goalExpandedId === goal().id}
@@ -292,7 +419,7 @@ export function renderChatComposerView(
                       props.canSend &&
                       !props.submitDisabledReason &&
                       Boolean(props.currentSessionId) &&
-                      !props.goalRecovery
+                      !props.goalPending
                     }
                     onGoalAction={props.onGoalAction}
                     onGoalEdit={
@@ -411,16 +538,23 @@ export function renderChatComposerView(
               </ChatLazyBoundary>
             ) : undefined}
             <div class="agent-chat__composer-lede">
-              {props.sessionAdmitted === false ? undefined : (
-                <>
+              <regions.ComposerInviteAccess composer={props} context={context()} />
+              <Show when={props.sessionAdmitted !== false && loadCatalog()}>
+                <ChatLazyBoundary>
                   <McpAppCatalog
                     surface="thread"
                     sessionKey={props.sessionKey}
                     agentId={props.currentAgentId}
+                    bindResourceCatalog={(catalog) => {
+                      // A direct app workspace already owns its resource entrypoint.
+                      if (!shell?.closest(".mcp-app-workspace")) {
+                        setThreadCatalog(catalog);
+                      }
+                      return () => setThreadCatalog(undefined);
+                    }}
                   />
-                  <McpAppResources sessionKey={props.sessionKey} agentId={props.currentAgentId} />
-                </>
-              )}
+                </ChatLazyBoundary>
+              </Show>
               <Show when={context().goalComposer.active}>
                 <ChatLazyBoundary>
                   <GoalComposerMode composer={context().goalComposer} />
@@ -438,6 +572,7 @@ export function renderChatComposerView(
               )}
               <AttachmentPreview {...props} readRevision={context().attachmentReadRevision} />
               <AttachmentReadStatus
+                videoStatus={context().runControlsProps.videoPreparationStatus?.message}
                 pendingReads={
                   props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0
                 }
@@ -445,7 +580,7 @@ export function renderChatComposerView(
               <ChatAttachmentInputs
                 {...props}
                 inputHandle={inputHandle}
-                disabled={!context().canCompose}
+                disabled={!context().canCompose || props.suggestionComposer}
                 cameraActive={props.cameraActive !== false}
               />
               {props.realtimeTalkVideoStream ? (
@@ -485,14 +620,18 @@ export function renderChatComposerView(
                 data-prediction={context().predictionText ? "true" : undefined}
               >
                 <Show when={context().draftKey} keyed>
-                  {(scopeKey) => (
-                    <ComposerTextarea
-                      scopeKey={scopeKey}
-                      announcementId={slashMenuAnnouncementId()}
-                      disabledReasonId={disabledReasonId()}
-                      placeholder={placeholder()}
-                    />
-                  )}
+                  {(scopeKey) => {
+                    state.restoreComposerFocus ||= restoreFocusFor === scopeKey;
+                    restoreFocusFor = undefined;
+                    return (
+                      <ComposerTextarea
+                        scopeKey={scopeKey}
+                        announcementId={slashMenuAnnouncementId()}
+                        disabledReasonId={disabledReasonId()}
+                        placeholder={placeholder()}
+                      />
+                    );
+                  }}
                 </Show>
                 <span
                   class="agent-chat__composer-placeholder"
@@ -556,14 +695,17 @@ export function renderChatComposerView(
               </div>
             </div>
 
-            <regions.ComposerWorkspaceNotice {...props} />
-            <div class="agent-chat__composer-footer">
+            <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
               <div class="agent-chat__composer-lead agent-chat__composer-meta">
                 <ChatComposerPlusMenu
                   menu={{
                     attachments: props,
+                    pluginActions: readPluginActions()?.(),
                     inputHandle,
+                    resourceCatalog:
+                      props.composerPresented === false ? undefined : threadCatalog(),
                     capabilityMenu: props.capabilityMenu,
+                    microphoneOptions: mobileMicrophoneOptions(),
                     disabled: !context().canCompose || props.suggestionComposer === true,
                     open: capabilityOpen(),
                     view: capabilityView(),
@@ -579,8 +721,9 @@ export function renderChatComposerView(
                 />
                 <ChatComposerPluginContributions
                   kind="composer-toolbar"
+                  bindActionMenu={props.mobileComposer ? bindActionMenu : undefined}
                   composer={props}
-                  presented={props.pluginActionsPresented ?? true}
+                  presented={props.composerPresented ?? true}
                 />
                 {composerLeadControl}
               </div>
@@ -627,9 +770,16 @@ export function renderChatComposerView(
       ) : memberWelcome.active() ? (
         memberWelcome.step()
       ) : (
-        <regions.ComposerWorkspaceNotice {...props}>
-          {props.disabledBanner?.kind === "composer-replacement" ? disabledBanner : undefined}
-        </regions.ComposerWorkspaceNotice>
+        <Show when={removedWorkspace()} keyed fallback={disabledBanner}>
+          <ChatLazyBoundary>
+            <WorktreeRestoreNotice
+              {...props}
+              onRestore={() => {
+                restoreFocusFor = context().draftKey;
+              }}
+            />
+          </ChatLazyBoundary>
+        </Show>
       )}
     </div>
   );

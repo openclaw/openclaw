@@ -146,8 +146,12 @@ export const workerTurnTerminalReplyCases: Array<{
   { name: "empty final answer", content: [] },
 ];
 
-export const readLaunchToolNames: WorkerTurnTunnelHandle["readLaunchToolNames"] = async () =>
-  CORE_WORKER_LAUNCH_TOOL_NAMES;
+export const readLaunchCapabilities: WorkerTurnTunnelHandle["readLaunchCapabilities"] =
+  async () => ({
+    toolNames: CORE_WORKER_LAUNCH_TOOL_NAMES,
+    localMcp: false,
+    requesterProcessStop: true,
+  });
 
 export const measureLaunchTurn: WorkerTurnTunnelHandle["measureLaunchTurn"] = (plan, claim) =>
   measureNodeWorkerLaunchBytes("fixture-node", {
@@ -172,7 +176,7 @@ export function createWorkerTurnTunnel<
       resume: vi.fn(async () => {}),
     })),
     measureLaunchTurn,
-    readLaunchToolNames,
+    readLaunchCapabilities,
     syncWorkspace: vi.fn(async () => {
       throw new Error("unexpected workspace sync");
     }),
@@ -249,7 +253,6 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     fallbackEntry: entry,
     skipMaintenance: true,
   });
-  await SessionManager.openAsync(sessionTarget);
   sessionFile = SESSION_KEY;
 }
 
@@ -559,11 +562,16 @@ export function unusedEnvironments(): WorkerTurnEnvironmentService {
   };
 }
 
-export function turn(runId = "run-worker-turn", executionIdentity = false) {
+export function turn(
+  runId = "run-worker-turn",
+  options: { executionIdentity?: boolean; extraPlugins?: readonly string[] } = {},
+) {
   const config = {
-    ...(executionIdentity
+    ...(options.executionIdentity
       ? { logging: { audit: { enabled: true, executionIdentity: true } } }
       : {}),
+    // Launch the real model runtime without cold-loading unrelated bundled plugins.
+    plugins: { allow: ["openai", ...(options.extraPlugins ?? [])], slots: { memory: "none" } },
     models: {
       providers: {
         openai: {

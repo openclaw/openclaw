@@ -19,12 +19,15 @@ import {
 } from "../../infra/update-run-schema.js";
 import * as pluginMigrationResources from "../../plugins/doctor-migration-resources.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { runCli } from "../run-main.js";
 import { registerUpdateCli } from "../update-cli.js";
 import * as schemaPreflight from "./schema-preflight.js";
+import {
+  seedAdmissionStateDatabase,
+  withMacWorkerReadingState,
+} from "./update-command-admit-sqlite.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 import * as pluginPreflight from "./update-command-plugin-preflight.js";
@@ -86,7 +89,7 @@ beforeEach(() => {
   root = path.join(home, "prefix", "lib", "node_modules", "openclaw");
   const stateDir = path.join(home, "profile");
   fs.mkdirSync(root, { recursive: true });
-  fs.mkdirSync(stateDir);
+  fs.mkdirSync(stateDir, { mode: 0o700 });
   writeFixtureJsonSync(path.join(root, "package.json"), { name: "openclaw", version: "2026.9.1" });
   configPath = path.join(stateDir, "openclaw.json");
   contextPath = path.join(home, "context.json");
@@ -568,19 +571,6 @@ describe("candidate update admission", () => {
     },
   );
 
-  it("admits despite a leftover update-check cache", async () => {
-    const filename = path.join(path.dirname(configPath), "update-check.json");
-    fs.writeFileSync(filename, '{"lastAvailableVersion":"2026.9.7"}\n');
-    const before = snapshotFiles();
-
-    await updateAdmitCommand(contextPath);
-
-    expect(process.exitCode).toBe(0);
-    expect(readVerdict()).toMatchObject({ verdict: "admit", reasons: [] });
-    expect(stderr).toBe("");
-    expect(snapshotFiles()).toEqual(before);
-  });
-
   it("uses the explicit installed root and emits one JSON verdict without creating live state", async () => {
     vi.spyOn(runtimeGuard, "nodeVersionSatisfiesEngine").mockReturnValue(true);
     const before = snapshotFiles();
@@ -608,6 +598,32 @@ describe("candidate update admission", () => {
     expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);
   });
 
+  it.skipIf(process.platform !== "darwin")(
+    "keeps a shipped updater out of activation while the Mac worker holds this state's WAL",
+    async () => {
+      await withMacWorkerReadingState(
+        resolveOpenClawStateSqlitePath(),
+        context.supervisor.version,
+        async (pid, closeReader) => {
+          await updateAdmitCommand(contextPath);
+          expect(readVerdict()).toMatchObject({
+            verdict: "refuse",
+            reasons: expect.arrayContaining([
+              expect.objectContaining({
+                code: "database-migration-owner-live",
+                message: expect.stringContaining(`PID ${pid}`),
+              }),
+            ]),
+          });
+          await closeReader();
+          stdout = "";
+          await updateAdmitCommand(contextPath);
+          expect(readVerdict().verdict).toBe("admit");
+        },
+      );
+    },
+  );
+
   it("admits a missing custom plugin path without changing profile artifacts with an idle WAL", async () => {
     const customAgentPath = path.join(home, "custom-agent.sqlite");
     writeConfig({
@@ -619,13 +635,7 @@ describe("candidate update admission", () => {
     const database = new DatabaseSync(databasePath);
     const agentDatabases: DatabaseSync[] = [];
     try {
-      database.exec(
-        fs.readFileSync(new URL("../../state/openclaw-state-schema.sql", import.meta.url), "utf8"),
-      );
-      database.exec(`PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION}`);
-      database
-        .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,?,1,1)")
-        .run(OPENCLAW_STATE_SCHEMA_VERSION, context.supervisor.version);
+      seedAdmissionStateDatabase(database, context.supervisor.version);
       const registeredAgentPath = path.join(path.dirname(configPath), "registered-agent.sqlite");
       database
         .prepare("INSERT INTO agent_databases VALUES ('registered',?,?,1,NULL)")

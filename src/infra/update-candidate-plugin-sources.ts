@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { configuredPackEntryId } from "../plugins/config-policy.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/config-state.js";
 import type { PluginCandidate } from "../plugins/discovery.js";
 import { resolvePluginDoctorContractArtifact } from "../plugins/doctor-contract-artifact.js";
@@ -65,7 +66,8 @@ export function resolveUpdateCandidatePluginSourceEntries(
     }
     const manifest = loadPluginManifest(candidate.rootDir);
     const pluginId =
-      candidate.effectivePluginId ?? (manifest.ok ? manifest.manifest.id : candidate.idHint);
+      configuredPackEntryId(candidate, plugins) ??
+      (manifest.ok ? manifest.manifest.id : candidate.idHint);
     const enabled = resolveEffectiveEnableState({
       id: pluginId,
       origin: candidate.origin,

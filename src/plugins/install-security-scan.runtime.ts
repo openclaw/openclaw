@@ -396,8 +396,9 @@ function resolvePolicySource(params: {
       case "openclaw-bundled":
         return { kind: "bundled", authority: "openclaw", mutable: false, network: false };
       case "openclaw-managed":
+        return { kind: "managed", authority: "user", mutable: true, network: false };
       case "openclaw-extra":
-        return { kind: "managed", authority: "openclaw", mutable: false, network: false };
+        return { kind: "local-path", authority: "user", mutable: true, network: false };
       default:
         return { kind: "workspace", authority: "user", mutable: true, network: false };
     }
@@ -862,4 +863,3 @@ export async function evaluateSkillInstallPolicyRuntime(params: {
     skipHook: shouldBypassOpenClawInstallFriction({ source: params.source }),
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

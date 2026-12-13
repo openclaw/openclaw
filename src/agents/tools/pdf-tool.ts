@@ -3,6 +3,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
@@ -112,6 +113,7 @@ export function createPdfTool(options?: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   activeModel?: PdfToolActiveModel;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
@@ -179,7 +181,6 @@ export function createPdfTool(options?: {
       const authStore = await prepareToolAuthProfileStore(options);
       signal?.throwIfAborted();
       assertResourcesOpen?.();
-      operatorAuthority?.assertCurrent();
       pdfModelConfig = resolveInitialModelConfig(authStore);
     }
     if (!pdfModelConfig) {
@@ -202,6 +203,8 @@ export function createPdfTool(options?: {
       resolvedInput: string;
       rewrittenFrom?: string;
     }> = [];
+    // A downloaded PDF is web content: its analysis taints the turn like web_fetch.
+    let loadedRemotePdf = false;
 
     for (const pdfRaw of pdfInputs) {
       // Stop before starting the next sequential download when the run was
@@ -228,6 +231,7 @@ export function createPdfTool(options?: {
         workspaceDir: options?.workspaceDir,
         cwd: options?.cwd,
         fsPolicy: options?.fsPolicy,
+        mediaHostReadAllowed: options?.mediaHostReadAllowed,
         sandbox: sandboxConfig,
       });
       if (resolvedPath === null) {
@@ -260,6 +264,7 @@ export function createPdfTool(options?: {
         resolvedInput: resolvedPath,
         ...(rewrittenFrom ? { rewrittenFrom } : {}),
       });
+      loadedRemotePdf ||= isHttpUrl;
     }
 
     let extractionCache: PdfExtractedContent[] | undefined;
@@ -362,8 +367,8 @@ export function createPdfTool(options?: {
         modelOverride,
         operatorAuthority,
         abortSignal: signal,
-        run: async (provider, modelId) => {
-          let modelForAuthorization: ModelRef | undefined;
+        run: async (provider, modelId, configuredDefault) => {
+          let modelForAuthorization: (ModelRef & { configuredDefault: boolean }) | undefined;
           let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
           let modelSignal = signal;
           const assertModelCurrent = () => {
@@ -384,8 +389,11 @@ export function createPdfTool(options?: {
                 modelForAuthorization.model !== logicalRef?.model
               ) {
                 modelExecution?.release();
-                modelForAuthorization = logicalRef;
-                const execution = bindOperatorModelExecution(operatorAuthority, logicalRef);
+                modelForAuthorization = logicalRef && { ...logicalRef, configuredDefault };
+                const execution = bindOperatorModelExecution(
+                  operatorAuthority,
+                  modelForAuthorization,
+                );
                 modelExecution = execution;
                 if (execution) {
                   onAcquired({
@@ -507,6 +515,7 @@ export function createPdfTool(options?: {
             effectiveExtractions,
             explicitSelectionLimit,
             model,
+            loadedRemotePdf,
           );
           // A run cancelled mid-dispatch must not buy another provider call.
           assertModelCurrent();
@@ -549,7 +558,13 @@ export function createPdfTool(options?: {
       const pdfDetails = buildMediaReferenceDetails(loadedPdfs, "pdf");
 
       const text = [...truncationNotices, result.text].join("\n");
-      return buildTextToolResult({ ...result, text }, { native: result.native, ...pdfDetails });
+      const toolResult = buildTextToolResult(
+        { ...result, text },
+        { native: result.native, ...pdfDetails },
+      );
+      return loadedRemotePdf
+        ? attachInternalToolResultContentSource(toolResult, "network")
+        : toolResult;
     };
     return await (runtimeLease ? runtimeLease.run(analyze) : analyze());
   };
@@ -585,7 +600,6 @@ export function createPdfTool(options?: {
             : operatorAuthority.signal
           : signal;
         capturedOperator.assertInvocationCurrent?.();
-        operatorAuthority?.assertCurrent();
         const suppliedClaim = options?.preparedModelRuntime
           ? acquirePreparedModelRuntimeSnapshotInvocation(options.preparedModelRuntime)
           : undefined;
@@ -601,7 +615,6 @@ export function createPdfTool(options?: {
             },
             () => {
               capturedOperator.assertInvocationCurrent?.();
-              operatorAuthority?.assertCurrent();
               suppliedClaim?.assertOpen();
               executionSignal?.throwIfAborted();
             },

@@ -126,15 +126,18 @@ const KIE_VIDEO_FAMILIES: readonly ModelFamily[] = [
 ];
 
 const DEFAULT_KIE_VIDEO_MODEL = "kling-2.6/text-to-video";
+// An id outside the family table goes out with the generic Market body; Kie answers.
+const GENERIC_INPUT: ModelInput = { maxPromptLength: Number.POSITIVE_INFINITY };
 
 function findKieVideoFamily(model: string): ModelFamily {
-  const family = KIE_VIDEO_FAMILIES.find(
-    (entry) => entry.textModel === model || entry.imageModel === model,
+  return (
+    KIE_VIDEO_FAMILIES.find((entry) => entry.textModel === model || entry.imageModel === model) ?? {
+      textModel: model,
+      imageModel: model,
+      text: GENERIC_INPUT,
+      image: { ...GENERIC_INPUT, imageField: "image_urls" },
+    }
   );
-  if (!family) {
-    throw new Error(`Kie AI video generation does not support model ${model}.`);
-  }
-  return family;
 }
 
 function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {

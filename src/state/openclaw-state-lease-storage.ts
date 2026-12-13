@@ -322,7 +322,7 @@ export async function releaseOpenClawStateLeaseBestEffort(
       const now = performance.now();
       const lockContention = isSqliteLockError(error);
       // A writer's transaction settles within the busy timeout every shared-state writer
-      // waits for; giving up sooner reports finished work as failed (#197083).
+      // waits for; giving up sooner reports finished work as failed.
       const deadline =
         startedAt +
         (lockContention ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS : LEASE_CONTENTION_RETRY_TIMEOUT_MS);

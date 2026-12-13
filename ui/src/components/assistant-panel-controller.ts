@@ -6,11 +6,12 @@ import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveSessionTitleText } from "../lib/session-display.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,
 } from "../lib/sessions/navigation-handoff.ts";
-import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
+import { findUiSessionRow, sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
   normalizeAgentId,
@@ -46,6 +47,8 @@ export type AssistantPanelProps = {
   custodianAvailable: boolean;
   homeAvailable: boolean;
   custodianSuppressed: boolean;
+  /** First-use setup ran on this page; only an explicit action opens the dock. */
+  firstUse: boolean;
   pageSessionKey: string;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
@@ -74,7 +77,12 @@ export function createAssistantPanel(
   let builtInDestination: "home" | "custodian" = "custodian";
   let pendingPrimaryPane: { pane: ChatPaneElement } | null = null;
   let publishedSessionKey: string | null = null;
+  let publishedHomeOpen = false;
   let handledMinimizeRequestId = 0;
+  // Explicit opens and closes release the first-use hold; the saved choice returns on the next page.
+  let firstUseHold: "none" | "held" | "released" = "none";
+  const sidebarDefaults = { width: 400, minWidth: 360, maxWidth: 480, persist: persistTarget };
+  const sidebars = { home: { ...sidebarDefaults }, custodian: { ...sidebarDefaults } };
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -87,6 +95,7 @@ export function createAssistantPanel(
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
+    rightSidebar: () => (typeof destination === "string" ? sidebars[destination] : undefined),
     isAvailable: available,
     notify,
   });
@@ -113,6 +122,12 @@ export function createAssistantPanel(
         }
         destination = saved?.destination === "home" ? "home" : "custodian";
         builtInDestination = destination;
+        const restoreWidth = (width: unknown) =>
+          typeof width === "number" && Number.isFinite(width)
+            ? Math.min(sidebarDefaults.maxWidth, Math.max(sidebarDefaults.minWidth, width))
+            : sidebarDefaults.width;
+        sidebars.home.width = restoreWidth(saved?.homeWidth);
+        sidebars.custodian.width = restoreWidth(saved?.askWidth);
       }
       const context = getContext();
       if (sources?.context !== context) {
@@ -125,6 +140,9 @@ export function createAssistantPanel(
           hello: context.gateway.snapshot.hello,
         };
       }
+      if (props.firstUse && firstUseHold === "none") {
+        firstUseHold = "held";
+      }
       dockLayout.setSuppressed(restoreSuppressed());
       if (
         props.minimizeRequestId > 0 &&
@@ -133,7 +151,11 @@ export function createAssistantPanel(
         props.store
       ) {
         handledMinimizeRequestId = props.minimizeRequestId;
-        if (typeof destination === "string" && props.store.hasRealUserTurn()) {
+        if (
+          firstUseHold !== "held" &&
+          typeof destination === "string" &&
+          props.store.hasRealUserTurn()
+        ) {
           openDestination("custodian");
         }
       }
@@ -150,7 +172,7 @@ export function createAssistantPanel(
       if (mounted) {
         subscribeSources();
       }
-      publishSessionKey();
+      publishDockState();
     } finally {
       refreshing = false;
     }
@@ -169,6 +191,11 @@ export function createAssistantPanel(
     sourceStops = [
       context?.assistantDock?.attach(owner),
       context ? subscribePluginHelp(context, refresh) : undefined,
+      context?.sessions?.subscribe(() => {
+        if (isHomeOpen()) {
+          notify();
+        }
+      }),
       ...[store, context?.agentSelection, context?.agents, context?.theme, context?.gateway].map(
         (source) => source?.subscribe(refresh),
       ),
@@ -276,7 +303,14 @@ export function createAssistantPanel(
       return;
     }
     try {
-      getSafeLocalStorage()?.setItem(targetStorageKey(), JSON.stringify({ destination }));
+      getSafeLocalStorage()?.setItem(
+        targetStorageKey(),
+        JSON.stringify({
+          destination,
+          homeWidth: sidebars.home.width,
+          askWidth: sidebars.custodian.width,
+        }),
+      );
     } catch {
       // Storage can be unavailable; the current panel selection still takes effect.
     }
@@ -358,6 +392,7 @@ export function createAssistantPanel(
     // Home follows the visible Settings context; automatic diagnostic restores yield to it.
     return (
       suppressed() ||
+      firstUseHold === "held" ||
       (destination === "custodian" &&
         isSettingsTakeover(
           props.pageRouteId,
@@ -375,7 +410,11 @@ export function createAssistantPanel(
     if (typeof destination === "string") {
       builtInDestination = destination;
     }
-    openDestination({ params: structuredClone(params), activation });
+    const { context, label } = params;
+    openDestination({
+      params: structuredClone({ ...params, context: context && { title: label, ...context } }),
+      activation,
+    });
   }
 
   function closeSession(activation?: object): void {
@@ -391,10 +430,16 @@ export function createAssistantPanel(
       : null;
   }
 
-  function publishSessionKey(): void {
+  function isHomeOpen(): boolean {
+    return dockLayout.open && available() && !suppressed() && destination === "home";
+  }
+
+  function publishDockState(): void {
     const key = openSessionKey();
-    if (key !== publishedSessionKey) {
+    const home = isHomeOpen();
+    if (key !== publishedSessionKey || home !== publishedHomeOpen) {
       publishedSessionKey = key;
+      publishedHomeOpen = home;
       getContext()?.assistantDock?.notify();
     }
   }
@@ -410,28 +455,49 @@ export function createAssistantPanel(
         claimInput("page");
         if (destination === "home") {
           openHomePage();
+        } else if (typeof destination !== "string" && destination.params.context) {
+          const pane = props.getPrimaryChatPane?.(props.pageSessionKey);
+          if (pane) {
+            pane.workContextAttachment = destination.params.context;
+          }
         }
       }
     }
-    publishSessionKey();
+    publishDockState();
     refresh();
+  }
+
+  function homePage() {
+    const context = getContext();
+    if (!context) {
+      return undefined;
+    }
+    const { sessionKey, agentId } = homeTarget();
+    const row = findUiSessionRow(context, sessionKey, agentId);
+    return {
+      sessionKey,
+      agentId,
+      title: resolveSessionTitleText(sessionKey, row),
+      ...sessionNavigationTarget({
+        context,
+        face: "chat",
+        sessionKey,
+        agentId,
+        row: row ?? null,
+        focusComposer: true,
+      }),
+    };
   }
 
   function openHomePage(): void {
     const context = getContext();
-    if (!context) {
+    const target = homePage();
+    if (!context || !target) {
       return;
     }
-    const { sessionKey, agentId } = homeTarget();
+    const { sessionKey, agentId } = target;
     const { pageRouteId, pageSessionKey } = props;
     const { client, hello } = context.gateway.snapshot;
-    const target = sessionNavigationTarget({
-      context,
-      face: "chat",
-      sessionKey,
-      agentId,
-      focusComposer: true,
-    });
     // Full-page Home is explicit selection, even when its URL already owns an unbound split.
     runSessionNavigationIntent(element, {
       face: "chat",
@@ -457,6 +523,9 @@ export function createAssistantPanel(
   }
 
   function setOpen(open: boolean): void {
+    if (firstUseHold === "held") {
+      firstUseHold = "released";
+    }
     if (open && destination === "home") {
       homeStarted = true;
     }
@@ -468,7 +537,7 @@ export function createAssistantPanel(
       // operator's built-in Home/Ask choice and its persisted value stay untouched.
       destination = builtInDestination;
     }
-    publishSessionKey();
+    publishDockState();
     refresh();
   }
 
@@ -491,12 +560,9 @@ export function createAssistantPanel(
       return;
     }
     const detail = asNullableRecord(event instanceof CustomEvent ? event.detail : null);
-    const dock = detail?.dock;
-    if (dock === "right" || dock === "bottom") {
-      dockLayout.setDock(dock, false);
-    }
     if (detail?.open === false) {
-      if (destination === requestedDestination) {
+      // A held dock is already closed; an automatic close keeps the saved choice.
+      if (destination === requestedDestination && firstUseHold !== "held") {
         setOpen(false);
       }
     } else if (destination !== requestedDestination || detail?.open === true) {
@@ -520,12 +586,16 @@ export function createAssistantPanel(
     get openSessionKey() {
       return openSessionKey();
     },
+    get homeOpen() {
+      return isHomeOpen();
+    },
     dockLayout,
     availableFor,
     claimInput,
     openSession,
     closeSession,
     openDestination,
+    homePage,
     openHomePage,
     setOpen,
     toggle,

@@ -35,7 +35,6 @@ const TOOLING_MODULE_PATHS = [
   "scripts/lib/actions-artifact-archive.mjs",
   "scripts/lib/bounded-response.mjs",
   "scripts/lib/canonical-json.mjs",
-  "scripts/lib/ci-node-test-evidence.mjs",
   "scripts/lib/full-release-child-request.mjs",
   "scripts/lib/npm-publish-plan.mjs",
   "scripts/lib/plain-gh.mjs",
@@ -268,7 +267,6 @@ function verifyRemoteTooling(
   if (
     !inventoryOnly &&
     "intent" in params &&
-    params.intent !== "diagnostic" &&
     params.intent !== "main-qualification" &&
     !protectedMatch
   ) {
@@ -754,10 +752,8 @@ function requiredOption(args: string[], name: string) {
 function main() {
   const args = process.argv.slice(2);
   const intent = requiredOption(args, "--intent") as ReleasePlanIntent;
-  if (!["publish", "diagnostic", "postpublish-confidence", "main-qualification"].includes(intent)) {
-    throw new Error(
-      "--intent must be publish, diagnostic, postpublish-confidence, or main-qualification",
-    );
+  if (!["publish", "postpublish-confidence", "main-qualification"].includes(intent)) {
+    throw new Error("--intent must be publish, postpublish-confidence, or main-qualification");
   }
   const source = {
     candidateSha: requiredOption(args, "--candidate-sha"),

@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { recoverInstalledPluginConfigIds } from "../../commands/doctor/shared/installed-plugin-id-recovery.js";
 import { seedRecoveryOwner } from "../../commands/doctor/shared/installed-plugin-id-recovery.test-support.js";
@@ -20,6 +22,7 @@ import { UpdateRequesterRevokedError } from "../../infra/update-requester-author
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { resolvePluginInstallTransactionRequest } from "../../plugins/install-transaction.js";
+import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import * as registryRefresh from "../../plugins/registry-refresh.js";
@@ -30,10 +33,13 @@ import {
   settleUpdatePluginCohort,
 } from "../../plugins/update-cohort-recovery.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
+import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { maintainPlugins } from "../../update/plugins.js";
+import { CliPluginInvocationResources } from "../plugin-invocation-resources.js";
 
 const mocks = vi.hoisted(() => ({ convergence: vi.fn() }));
 vi.mock("../../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
@@ -247,8 +253,9 @@ it.each([
     failure: new CommandProcessCleanupError(),
   },
   { outcome: "fails", shape: "no cohort", cohort: false },
+  { outcome: "commits", shape: "Windows boot EOF", cohort: false },
 ])(
-  "$outcome when convergence throws after replacing a package with $shape",
+  "$outcome after replacing a package with $shape",
   async ({
     outcome,
     rollbackFails = false,
@@ -285,6 +292,8 @@ it.each([
       });
       const installedVersion = async () =>
         JSON.parse(await fs.readFile(`${installPath}/package.json`, "utf8")).version;
+      const input = outcome === "commits" ? new PassThrough() : undefined;
+      const nextRecords = { owed: { ...records.owed, version: "2.0.0" } };
       const replaced: { deferred?: boolean; version?: string } = {};
       mocks.convergence.mockImplementationOnce(async (owner) => {
         const sink = resolvePluginInstallTransactionRequest(owner)?.transactionSink;
@@ -317,8 +326,38 @@ it.each([
               : transaction,
           );
         }
+        if (input) {
+          expect(replaced.version).toBe("2.0.0");
+          expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+          const eof = once(input, "end");
+          input.end();
+          await eof;
+          expect(resolveCommandProcessSignal()?.aborted).toBe(true);
+          return {
+            ...convergenceResult(owner.cfg),
+            changes: ["Installed owed 2.0.0"],
+            installRecords: nextRecords,
+          };
+        }
         throw failure;
       });
+      if (input) {
+        const invocation = new CliPluginInvocationResources();
+        try {
+          await invocation.run(() =>
+            maintainPlugins(
+              { channel: "stable", timeoutMs: 1_000, acceptCapabilities: false },
+              input,
+            ),
+          );
+          expect(await installedVersion()).toBe("2.0.0");
+          expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(nextRecords);
+        } finally {
+          input.destroy();
+          await invocation.release();
+        }
+        return;
+      }
       const update = updatePluginsAfterCoreUpdate({
         ...prepared,
         configChanged,
@@ -728,6 +767,57 @@ it.each([1, 5])("bounds publication retries after %s late writes", async (writes
     },
   );
 });
+
+it.each(["records only", "records and config", "unchanged"] as const)(
+  "runs the original-state copy before plugin records publish, never without a change (%s)",
+  async (shape) => {
+    await withOpenClawTestState({ label: "updater-plugin-copy-first" }, async (state) => {
+      const config: OpenClawConfig = { plugins: { enabled: false } };
+      const prepared = await prepareUpdate(state, config);
+      const preparedWrite = await readConfigFileSnapshotForWrite();
+      const records = { next: { source: "archive" as const } };
+      mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
+        ...convergenceResult(cfg),
+        ...(shape === "unchanged"
+          ? {}
+          : { changes: ["Installed fixture next."], installRecords: records }),
+        // A config delta takes the combined writer, which commits the index first.
+        ...(shape === "records and config"
+          ? {
+              config: { ...cfg, plugins: { ...cfg.plugins, entries: { next: { enabled: true } } } },
+              configChanges: ["Enabled fixture next."],
+            }
+          : {}),
+      }));
+      // What a copy taken at this moment would hold: the index as it was before publication.
+      const indexAtCopy: unknown[] = [];
+      const result = await updatePluginsAfterCoreUpdate({
+        ...prepared,
+        configChanged: false,
+        configWriteOptions: preparedWrite.writeOptions,
+        beforeRecordPublication: async () => {
+          indexAtCopy.push(
+            await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
+          );
+        },
+      });
+      expect(indexAtCopy.slice(0, 1)).toEqual(shape === "unchanged" ? [] : [{}]);
+      const persisted = await readPersistedInstalledPluginIndexInstallRecordsAsync({
+        env: state.env,
+      });
+      expect(persisted).toEqual(shape === "unchanged" ? {} : records);
+      expect(result.reloadTargets).toEqual(
+        shape === "unchanged"
+          ? undefined
+          : [{ pluginId: "next", installHash: hashStableJson(persisted?.next) }],
+      );
+      if (shape === "records and config") {
+        const saved = (await readConfigFileSnapshot()).sourceConfig;
+        expect(saved.plugins?.entries?.next?.enabled).toBe(true);
+      }
+    });
+  },
+);
 
 it("prints each skipped plugin and its reason after the update counts", async () => {
   await withOpenClawTestState({ label: "updater-plugin-skip-reasons" }, async (state) => {

@@ -7,7 +7,6 @@ const RUN_FIELDS = [
   "chatPendingInputs",
   "chatRunId",
   "chatRunUsageById",
-  "chatRunSessionAbortable",
   "chatStream",
   "chatStreamStartedAt",
   "chatStreamSegments",

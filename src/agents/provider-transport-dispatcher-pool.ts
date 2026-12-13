@@ -14,6 +14,7 @@ export function fetchWithProviderHttpGuard(
 ): Promise<GuardedFetchResult> {
   return fetchWithSsrFGuard({
     ...options,
+    outboundHttpFamily: options.outboundHttpFamily ?? "provider",
     dispatcherPool: getProviderTransportDispatcherPool(),
   });
 }

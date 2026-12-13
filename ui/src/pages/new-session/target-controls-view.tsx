@@ -42,12 +42,14 @@ export function AgentSelect(props: {
   params: AgentSelectOptions;
   ref?: (node: HTMLSpanElement) => void;
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
+  interactionRef?: AgentSelectElement["interactionRef"];
 }) {
   return (
     <span class="new-session-page__select new-session-page__select--agent" ref={props.ref}>
       <openclaw-agent-select
         ref={(element) => {
           element.focusTargetsRef = props.focusTargetsRef;
+          element.interactionRef = props.interactionRef;
         }}
         prop:variant={props.params.variant ?? "compact"}
         prop:identityTargetsRef={props.params.identityTargetsRef}
@@ -125,7 +127,6 @@ export function NewSessionPlaceControls(props: {
   let terminal: HTMLElement | undefined;
   let where: PopoverHandle | undefined;
   let workspace: HTMLDivElement | undefined;
-  let deviceFolder: HTMLLabelElement | undefined;
   onSettled(() => {
     props.ref?.(() =>
       [
@@ -134,27 +135,25 @@ export function NewSessionPlaceControls(props: {
         where?.overlay.trigger?.parentElement ?? undefined,
         where?.overlay.surface,
         workspace,
-        deviceFolder,
       ].filter((element): element is HTMLElement => element?.isConnected === true),
     );
   });
   const folderValue = liveValue(() => props.params.place.folder);
-  const deviceFolderValue = liveValue(() => props.params.place.deviceFolder?.path ?? "");
   const view = createMemo(() => {
     const { context, data, gateway, place } = props.params;
     const browser = place.browser;
     const nativeTerminal = catalog.isTarget(data);
     const cloudProfiles = nativeTerminal ? [] : gateway.cloudProfiles;
-    const projects = nativeTerminal ? [] : browser.projects;
     const workspacePath = place.workspacePath();
-    const recents = nativeTerminal
-      ? []
-      : browser.resolveProjectRecents({
-          sessions: context?.sessions.state.result?.sessions ?? [],
-          workspace: workspacePath,
-          workspaceRoots: place.knownWorkspaceRoots(),
-          isAdmin: place.isAdmin(),
-        });
+    const recents =
+      nativeTerminal || browser.projectQuery.trim()
+        ? []
+        : browser.resolveProjectRecents({
+            sessions: context?.sessions.state.result?.sessions ?? [],
+            workspace: workspacePath,
+            workspaceRoots: place.knownWorkspaceRoots(),
+            isAdmin: place.isAdmin(),
+          });
     const whereState = resolveWhereChip(draftWhereChipParams(place, gateway, cloudProfiles));
     const agentRoster = context?.agents.state;
     const projectLabelPending = Boolean(
@@ -170,9 +169,8 @@ export function NewSessionPlaceControls(props: {
     const projectState = resolveProjectChip({
       folder: place.deviceFolder?.path ?? place.folder,
       workspace: workspacePath,
-      projectId: browser.projectId,
+      selectedProject: nativeTerminal ? undefined : browser.listedProject,
       selectedRemoteProject: browser.remoteProject,
-      projects,
       recents,
       projectQuery: browser.projectQuery,
       freshWorkspace: place.freshWorkspace,
@@ -262,29 +260,6 @@ export function NewSessionPlaceControls(props: {
               )
             ) : undefined}
           </div>
-          {props.params.place.deviceFolder ? (
-            <label
-              class="new-session-page__select new-session-page__menu-field new-session-page__device-folder"
-              ref={(element) => {
-                deviceFolder = element;
-              }}
-            >
-              <span>{t("newSession.deviceFolderPath")}</span>
-              <input
-                aria-label={t("newSession.deviceFolderPath")}
-                placeholder={t("newSession.deviceFolderPathPlaceholder")}
-                ref={deviceFolderValue}
-                disabled={props.params.submitting || props.params.pendingPlacement}
-                onInput={(event) =>
-                  props.params.place.setDeviceFolderPath(event.currentTarget.value)
-                }
-              />
-              <span class="muted">
-                {props.params.place.deviceFolderRuntimeUnsupportedReason ??
-                  t("newSession.deviceFolderDescription")}
-              </span>
-            </label>
-          ) : undefined}
         </>
       )}{" "}
     </>

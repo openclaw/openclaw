@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serialize } from "node:v8";
 import { getChildLogger } from "../logging/logger.js";
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../state/openclaw-agent-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
@@ -16,6 +17,7 @@ import {
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { resolveRuntimeWorkerGenerationUrl } from "./runtime-worker-generation.js";
 import { prepareSqliteDatabaseAdmissionAsync } from "./sqlite-database-admission.js";
+import { publishSqliteWalCheckpointObservation } from "./sqlite-wal-checkpoint.js";
 import type {
   PreparedSqliteWorkerOpen,
   SqliteWorkerStoreOptions,
@@ -24,9 +26,10 @@ import type {
   SqliteWorkerOpenCustody,
   StoreClient,
 } from "./sqlite-worker-broker.types.js";
-import { SqliteWorkerError } from "./sqlite-worker-contract.js";
+import { SqliteWorkerError, type SqliteWorkerWalCheckpoint } from "./sqlite-worker-contract.js";
 import { readDatabasePathIdentity, type DatabasePathIdentity } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
+import { readSqliteWorkerRequestCustody } from "./sqlite-worker-request-custody.js";
 import {
   captureSqliteWorkerStateContext,
   type SqliteWorkerStateContext,
@@ -129,6 +132,10 @@ export function captureSqliteWorkerOpen(
   assertCurrent?: () => void,
   custody: SqliteWorkerOpenCustody = {},
 ): PreparedSqliteWorkerOpen {
+  validateSqliteWorkerModuleUrl(options.moduleUrl);
+  const capturedModule = pluginInstanceInvocation
+    .getStore()
+    ?.instance.resolveModuleSource?.(fileURLToPath(options.moduleUrl));
   const { createAdmission, preparation, retireIdle, ...native } = custody;
   const inCaller = AsyncLocalStorage.snapshot();
   const ownedAdmission = options.admission;
@@ -186,7 +193,7 @@ export function captureSqliteWorkerOpen(
           },
         }
       : {}),
-    moduleUrl: new URL(options.moduleUrl),
+    moduleUrl: capturedModule ? pathToFileURL(capturedModule) : new URL(options.moduleUrl),
     databasePath,
     input: serialize(options.input),
     existingOnly: options.existingOnly === true,
@@ -201,7 +208,6 @@ function validateSqliteWorkerModuleUrl(moduleUrl: URL): void {
 }
 
 export async function prepareSqliteWorkerDatabaseAdmission(options: PreparedSqliteWorkerOpen) {
-  validateSqliteWorkerModuleUrl(options.moduleUrl);
   const databasePath = path.resolve(options.databasePath);
   const inputHash = createHash("sha256").update(options.input).digest("hex");
   const identity = await prepareSqliteDatabaseAdmissionAsync({
@@ -420,6 +426,47 @@ export function prepareSqliteWorkerActorContext(
     return delivered;
   }
   return undefined;
+}
+
+/** A matched reply retains original actor custody; a maintenance fact grants no access. */
+export function publishSqliteWorkerWalCheckpoint(
+  job: Pick<Job, "request" | "assertCurrent" | "custody">,
+  actors: ReadonlySet<Pick<Actor, "id" | "identity">>,
+  walCheckpoint: SqliteWorkerWalCheckpoint | undefined,
+): void {
+  if (!walCheckpoint) {
+    return;
+  }
+  const authority = job.request.executionAuthority;
+  for (const actor of actors) {
+    if (actor.id !== job.request.actor) {
+      continue;
+    }
+    if (
+      walCheckpoint.identity.key !== actor.identity.key ||
+      walCheckpoint.identity.birthtime !== actor.identity.birthtime ||
+      walCheckpoint.identity.canonicalPath !== actor.identity.canonicalPath ||
+      (authority &&
+        (walCheckpoint.identity.key !== `file:${authority.physicalIdentity}` ||
+          walCheckpoint.identity.birthtime !== authority.birthtime ||
+          walCheckpoint.incarnation !== authority.incarnation))
+    ) {
+      return;
+    }
+    try {
+      // Ordinary host-admitted commands need not carry the optional fast-grant authority.
+      job.assertCurrent?.();
+      if (readSqliteWorkerRequestCustody(job.custody.descriptor)) {
+        publishSqliteWalCheckpointObservation(
+          walCheckpoint.identity.canonicalPath,
+          walCheckpoint.checkpoint,
+        );
+      }
+    } catch {
+      // A stale maintenance fact cannot affect another native owner's work or result.
+    }
+    return;
+  }
 }
 
 /** The captured opening and companion locators own the exact file-creation allowlist. */

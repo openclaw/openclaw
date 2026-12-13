@@ -23,7 +23,11 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
-import { getFinishedSession, waitForExecScope } from "./bash-process-registry.js";
+import {
+  getFinishedSession,
+  processSessionInstanceId,
+  waitForExecScope,
+} from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import * as supervisorExit from "./bash-tools.exec-runtime.test-support.js";
 import { createExecTool, createProcessTool } from "./bash-tools.js";
@@ -93,7 +97,7 @@ vi.mock("../process/supervisor/index.js", async () => {
     getProcessSupervisor: () => ({
       spawn: async (input: Partial<Extract<SpawnInput, { mode: "child" }>>) => {
         const exitGate = takeHeldSupervisorExit();
-        const command = input.argv?.at(-1) ?? "";
+        const command = input.env?.OPENCLAW_EXEC_SCRIPT ?? input.argv?.at(-1) ?? "";
         const output = commandOutput(command, input.env);
         const exitCode = splitCommands(command).includes("exit 1") ? 1 : 0;
         const stagedOutput = command.includes("after")
@@ -192,6 +196,39 @@ afterEach(async () => {
   await waitForExecScope(scopeKey);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it("lets read-only process observe but never control an owner's existing command", async () => {
+  const observer = createProcessTool({ scopeKey, readOnly: true });
+  const completedId = await heldExit(async () => {
+    const id = await startBackground(
+      createTool({ notifyOnExit: false }),
+      shellEcho("owner output"),
+    );
+    expect((await observer.execute("list", { action: "list" })).details).toMatchObject({
+      sessions: [{ sessionId: id }],
+    });
+    for (const action of [
+      "write",
+      "send-keys",
+      "paste",
+      "submit",
+      "kill",
+      "clear",
+      "remove",
+    ] as const) {
+      expect(
+        text(await observer.execute(action, { action, sessionId: id, data: "echo injected\n" })),
+      ).toContain("can only list, poll, or log");
+    }
+    expect(text(await observer.execute("log", { action: "log", sessionId: id }))).toContain(
+      "owner output",
+    );
+    return id;
+  });
+  expect(
+    (await observer.execute("poll", { action: "poll", sessionId: completedId })).details,
+  ).toMatchObject({ status: "completed" });
 });
 
 it("yields a pollable process and releases foreground callbacks", async () => {
@@ -335,6 +372,7 @@ describe("background completion notifications", () => {
     });
     expect(result.details).toMatchObject({ status: "running" });
     await waitForExecScope(scopeKey);
+    await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
     const receipt = expectDefined(receipts[0], "completion receipt");
     await expect(receipt.accepted).resolves.toEqual({ ok: true });
     expect(peekSystemEventEntries(sessionKey)).toContainEqual(
@@ -369,15 +407,16 @@ describe("background completion notifications", () => {
       }),
       isWin ? "$null" : ":",
     );
-    expect(getFinishedSession(id)).toMatchObject({ id, terminalStatus: "completed", exitCode: 0 });
-    expect(receipts).toHaveLength(emits ? 1 : 0);
+    const finished = expectDefined(getFinishedSession(id), "finished process");
+    expect(finished).toMatchObject({ id, terminalStatus: "completed", exitCode: 0 });
+    await vi.waitFor(() => expect(receipts).toHaveLength(emits ? 1 : 0), { timeout: 5_000 });
     if (emits) {
       const receipt = expectDefined(receipts[0], "completion receipt");
       await expect(receipt.accepted).resolves.toEqual({ ok: true });
       expect(peekSystemEventEntries(sessionKey)).toContainEqual(
         expect.objectContaining({
           id: receipt.id,
-          contextKey: `exec:${id}`,
+          contextKey: `exec:${processSessionInstanceId(finished)}`,
           deliveryContext: chat
             ? {
                 channel: "telegram",

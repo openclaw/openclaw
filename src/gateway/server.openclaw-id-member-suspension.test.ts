@@ -11,6 +11,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
+import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { linkCanonicalOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -107,7 +108,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
       const pending = JSON.stringify(input.slice(lastOutput + 1));
       const reply = () =>
         writeOpenAiResponsesText(response, { text: "Done.", messageId: "r", responseId: "r" });
-      for (const marker of ["QUEUED_FOLLOWUP", "STEERED_INPUT", "CRON_RUN_MARKER"]) {
+      for (const marker of ["QUEUED_FOLLOWUP", "CRON_RUN_MARKER"]) {
         if (pending.includes(marker)) {
           mark(marker);
         }
@@ -174,6 +175,15 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     admin: { origin: "http://admin.test", account: "acct-admin" },
   } as const;
   const ownerDeviceOrigin = "http://owner-device.test";
+  const deviceIdentityForOrigin = (origin: string) =>
+    loadOrCreateDeviceIdentity({
+      path: state.path(
+        "device-identities",
+        new URL(origin).hostname,
+        "client",
+        "credentials.sqlite",
+      ),
+    });
   const peers = new Map<string, ReturnType<typeof formatIrohEndpointKey>>();
   for (const person of Object.values(people)) {
     peers.set(person.origin, formatIrohEndpointKey((await generateEd25519Signer()).publicKey));
@@ -261,6 +271,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
       url: `ws://127.0.0.1:${port}`,
       token,
       origin: `http://127.0.0.1:${port}`,
+      deviceIdentity: deviceIdentityForOrigin(`http://127.0.0.1:${port}`),
       clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
       mode: GATEWAY_CLIENT_MODES.WEBCHAT,
       platform: "web",
@@ -276,6 +287,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
       const client = await connectGatewayClient({
         url: `ws://127.0.0.1:${port}`,
         origin,
+        deviceIdentity: deviceIdentityForOrigin(origin),
         timeoutMs: 6000,
         clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
         mode: GATEWAY_CLIENT_MODES.WEBCHAT,
@@ -352,9 +364,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     report.queuedFollowup = await send(member.client, s1, "QUEUED_FOLLOWUP later", {
       queueMode: "followup",
     });
-    report.steeredInput = await send(member.client, s1, "STEERED_INPUT now", {
-      queueMode: "steer",
-    });
     const s2 = await create();
     report.spawnTurn = await send(member.client, s2, "PLEASE_SPAWN a helper");
     report.childStarted = await until(() => holds.has("CHILD_HOLD"));
@@ -415,22 +424,19 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         ),
       };
     }
-    if (cutOff === "openclaw-id-remove") {
+    if (cutOff !== "control") {
+      expect(report.cut).toMatchObject({ ok: true });
       await until(() => holds.get("HOLD_TURN")?.aborted === true, 3000);
     }
+    report.inFlightTurnAborted = holds.get("HOLD_TURN")?.aborted ?? "never started";
     for (const hold of holds.values()) {
       hold.release();
     }
     await sleep(4000);
-    report.inFlightTurnAborted = holds.get("HOLD_TURN")?.aborted ?? "never started";
     report.childRunAborted = holds.get("CHILD_HOLD")?.aborted ?? "never started";
     const after = (marker: string) =>
       seen.some((entry) => entry.marker === marker && entry.at >= cutAt);
     report.queuedFollowupRanAfterCut = after("QUEUED_FOLLOWUP");
-    report.steeredInputRanAfterCut = after("STEERED_INPUT");
-    report.steeredInputRanBeforeCut = seen.some(
-      (entry) => entry.marker === "STEERED_INPUT" && entry.at < cutAt,
-    );
     if (job) {
       report.cronAfterCut = await settle(
         owner.request("cron.run", { id: job.id, mode: "force" }),
@@ -478,19 +484,18 @@ it.for<CutOff>([
   expect(report).toMatchObject({
     cronJobCreated: true,
     holdStarted: true,
+    queuedFollowup: "accepted",
     childStarted: true,
     adminConnectionUntouched: true,
     ownerDeviceProfileIsPerson: true,
   });
   const cut = cutOff !== "control";
-  // Role changes close the tunnel; membership removal also explicitly stops its run.
   expect(report.memberConnectionClosed).toBe(
     cutOff === "openclaw-id-remove" ? 1008 : cut ? 4001 : "still open",
   );
-  expect(report.inFlightTurnAborted).toBe(cutOff === "openclaw-id-remove");
-  // B1-B3: queued/steered input, subagent child and the member's automation.
+  expect(report.inFlightTurnAborted).toBe(cut);
+  // Queued follow-ups and scheduled automation runs re-admit when they start.
   expect(report.queuedFollowupRanAfterCut).toBe(!cut);
-  expect(report.steeredInputRanAfterCut).toBe(!cut);
   // The independently admitted child keeps its own authority in every case.
   expect(report.childRunAborted).toBe(false);
   expect(report.cronTurnReachedModelAfterCut).toBe(!cut);

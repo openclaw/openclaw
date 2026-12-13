@@ -240,7 +240,6 @@ describe("release readiness contract", () => {
         publish_openclaw_npm: "true",
         publish_docker_only: "false",
         release_evidence_mode: "full-release-validation",
-        wait_for_clawhub: "true",
       });
     },
   );
@@ -280,7 +279,7 @@ describe("release readiness contract", () => {
     ["extra registry", (value) => Object.assign(value.plugins, { other: descriptor("npm") })],
     [
       "missing normalized inputs",
-      (value) => Reflect.deleteProperty(value.inputs, "wait_for_clawhub"),
+      (value) => Reflect.deleteProperty(value.inputs, "publish_openclaw_npm"),
     ],
     ["channel drift", (value) => void (value.inputs.npm_dist_tag = "latest")],
     ["npm producer", (value) => void (value.plugins.npm.workflowSha = "d".repeat(40))],
@@ -631,7 +630,6 @@ describe("release readiness executable handoff", () => {
         PARENT_WORKFLOW_FULL_REF: TOOLING.fullRef,
         RELEASE_TAG: "v2026.9.2-beta.1",
         PUBLISH_OPENCLAW_NPM: lane === "core" ? "true" : "false",
-        WAIT_FOR_CLAWHUB: lane === "clawhub" ? "true" : "false",
         CLAWHUB_PLAN_PATH: plan,
         CLAWHUB_ONLY: lane === "clawhub" ? "true" : "false",
         FIXTURE_FAILED_MANIFEST: failure === "manifest" ? "clawhub" : "",
@@ -983,6 +981,9 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
         tagName: process.env.FIXTURE_RELEASE_TAG,
         isDraft: state.isDraft, isPrerelease: state.isPrerelease }));
     } else if (args[0] === 'release' && args[1] === 'view' &&
+      args[2] === process.env.FIXTURE_RELEASE_TAG && option('--json') === 'isDraft' && option('--jq') === '.isDraft') {
+      console.log(state.isDraft);
+    } else if (args[0] === 'release' && args[1] === 'view' &&
       args[2] === process.env.FIXTURE_RELEASE_TAG && option('--json') === 'isDraft,isPrerelease') {
       console.log(JSON.stringify({ isDraft: state.isDraft, isPrerelease: state.isPrerelease }));
     } else {
@@ -1059,7 +1060,10 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
         ),
       );
       const job = workflow.jobs[owner === "button" ? "finalize" : "finalize_github_release"];
-      const step = job.steps.find((entry: { run?: string }) => entry.run);
+      const step = job.steps.find(
+        (entry: { run?: string; env?: { RELEASE_TAG?: string } }) =>
+          entry.run && entry.env?.RELEASE_TAG,
+      );
       // Bash 5.3 can block on these JSON here-strings on macOS.
       return spawnSync(process.platform === "darwin" ? "/bin/bash" : "bash", ["-c", step.run], {
         cwd: dirname(fixture.scripts),
@@ -1633,7 +1637,9 @@ async function preparationFixture(
     fixture.root,
     "bin/git",
     `#!${process.execPath}
-    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['show', '${SOURCE_SHA}:package.json'])) process.exit(99);
+    const args = JSON.stringify(process.argv.slice(2));
+    if (args === JSON.stringify(['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', 'origin', '${SOURCE_SHA}'])) process.exit(0);
+    if (args !== JSON.stringify(['show', '${SOURCE_SHA}:package.json'])) process.exit(99);
     console.log(JSON.stringify({ version: ${JSON.stringify(selectedInputs.tag.slice(1))} }));
   `,
   );
@@ -2273,10 +2279,14 @@ process.exitCode = 1;
       expect(workflow.jobs.publish.outputs.npm_dist_tag).toBe(
         "${{ steps.dispatch.outputs.npm_dist_tag }}",
       );
-      const activate = workflow.jobs.finalize.steps.find((step: { run?: string }) => step.run);
+      const activate = workflow.jobs.finalize.steps.find(
+        (step: { name?: string }) => step.name === "Publish the verified draft",
+      );
       expect(activate.env.RELEASE_NPM_DIST_TAG).toBe("${{ needs.publish.outputs.npm_dist_tag }}");
       if (resumeRunId) {
-        const verify = workflow.jobs.verify.steps.find((step: { run?: string }) => step.run);
+        const verify = workflow.jobs.verify.steps.find((step: { run?: string }) =>
+          step.run?.includes("openclaw-release-ready.mjs verify"),
+        );
         const verified = spawnSync("bash", ["-c", verify.run], {
           cwd: dirname(fixture.scripts),
           env: { ...fixture.env, RELEASE_REQUEST: JSON.stringify(request) },
@@ -2326,6 +2336,7 @@ process.exitCode = 1;
 
   it.each([
     ["button", "v2026.9.2-beta.1", "beta", true, false],
+    ["button", "v2026.9.2", "beta", false, false],
     ["button", "v2026.9.2", "latest", false, true],
     ["parent", "v2026.9.2-beta.1", "beta", true, false],
     ["parent", "v2026.9.2", "beta", false, false],
@@ -2351,15 +2362,34 @@ process.exitCode = 1;
         const calls = fixture.trace().map((entry) => entry.args as string[]);
         const writeIndex = calls.findIndex((args) => args[0] === "release" && args[1] === "edit");
         const runIds = latest ? ["700", "900"] : ["700"];
-        expect(calls[writeIndex - runIds.length - 1]).toEqual([
-          "api",
-          `repos/${REPOSITORY}/git/ref/tags/${TOOLING.ref}`,
-          "--method",
-          "GET",
+        const draftLookup =
+          channel === "beta"
+            ? [
+                [
+                  "release",
+                  "view",
+                  tag,
+                  "--repo",
+                  REPOSITORY,
+                  "--json",
+                  "isDraft",
+                  "--jq",
+                  ".isDraft",
+                ],
+              ]
+            : [];
+        expect(
+          calls.slice(writeIndex - runIds.length - draftLookup.length - 1, writeIndex),
+        ).toEqual([
+          ["api", `repos/${REPOSITORY}/git/ref/tags/${TOOLING.ref}`, "--method", "GET"],
+          ...runIds.map((id) => [
+            "api",
+            `repos/${REPOSITORY}/actions/runs/${id}`,
+            "--method",
+            "GET",
+          ]),
+          ...draftLookup,
         ]);
-        expect(calls.slice(writeIndex - runIds.length, writeIndex)).toEqual(
-          runIds.map((id) => ["api", `repos/${REPOSITORY}/actions/runs/${id}`, "--method", "GET"]),
-        );
       }
     },
   );

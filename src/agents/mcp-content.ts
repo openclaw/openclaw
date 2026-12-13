@@ -3,6 +3,7 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMcpStructuredContentMirrorMatcher } from "./mcp-structured-mirror.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
@@ -24,8 +25,15 @@ export function setMcpCodeModeGuestResultFromAgentResult(
 ): AgentToolResult<unknown> {
   return setMcpCodeModeGuestResult(result, {
     content: result.content,
-    isError: isToolResultError(result),
+    isError: readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
   });
+}
+
+/** Reads the owned guest snapshot without consuming it, so middleware can scrub it in place. */
+export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {
+  return mcpCodeModeGuestResults.has(result)
+    ? toToolSearchJsonSafe(mcpCodeModeGuestResults.get(result))
+    : undefined;
 }
 
 export function transferMcpCodeModeGuestResult(
@@ -49,6 +57,37 @@ export function consumeMcpCodeModeGuestResult(result: AgentToolResult<unknown>):
     delete safe._meta;
   }
   return safe;
+}
+
+export function projectMcpJsonAgentToolResult(params: {
+  serverName: string;
+  operation: string;
+  value: unknown;
+}): AgentToolResult<unknown> {
+  const publicValue = toToolSearchJsonSafe(
+    params.operation === "resources_list" && Array.isArray(params.value)
+      ? { resources: params.value }
+      : params.operation === "prompts_list" && Array.isArray(params.value)
+        ? { prompts: params.value }
+        : params.value,
+  );
+  if (isRecord(publicValue)) {
+    delete publicValue._meta;
+  }
+  const result: AgentToolResult<unknown> = {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(publicValue),
+      },
+    ],
+    details: {
+      mcpServer: params.serverName,
+      mcpOperation: params.operation,
+      untrustedMcpOutput: true,
+    },
+  };
+  return setMcpCodeModeGuestResult(result, publicValue);
 }
 
 function stringifyMcpContent(value: unknown): string {

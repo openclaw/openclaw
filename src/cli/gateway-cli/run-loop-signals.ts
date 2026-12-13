@@ -91,7 +91,7 @@ export function createGatewayRunSignals(params: {
   const enqueueSignal = (
     readIntent: boolean,
     handle: (intent: GatewayRestartIntent | null, acceptedAtMs: number) => void,
-    failed: (error: unknown, acceptedAtMs: number) => void,
+    failed: (error: unknown, acceptedAtMs: number, timedOut: boolean) => void,
   ) => {
     const iteration = params.getIteration();
     const acceptedAtMs = performance.now();
@@ -159,7 +159,7 @@ export function createGatewayRunSignals(params: {
       { ref: false },
     ).catch((error: unknown) => {
       if (isCurrent()) {
-        failed(error, acceptedAtMs);
+        failed(error, acceptedAtMs, controller.signal.aborted);
       }
     });
     signalSettlement = settled;
@@ -237,25 +237,27 @@ export function createGatewayRunSignals(params: {
       },
     );
   });
-  const onSigint = AsyncLocalStorage.bind(() => {
+  const onStopSignal = AsyncLocalStorage.bind((signal: "SIGINT" | "SIGHUP") => {
     if (!signalsActive || params.isTerminal()) {
       return;
     }
-    observeSignal("SIGINT");
+    observeSignal(signal);
     if (params.isForcedExitStarted()) {
-      request("stop", "SIGINT");
+      request("stop", signal);
       return;
     }
     enqueueSignal(
       false,
       (_intent, acceptedAtMs) =>
-        request("stop", "SIGINT", undefined, undefined, undefined, { acceptedAtMs }),
+        request("stop", signal, undefined, undefined, undefined, { acceptedAtMs }),
       (error, acceptedAtMs) => {
-        gatewayLog.error(`failed to handle SIGINT: ${formatErrorMessage(error)}`);
-        request("stop", "SIGINT", undefined, undefined, undefined, { acceptedAtMs });
+        gatewayLog.error(`failed to handle ${signal}: ${formatErrorMessage(error)}`);
+        request("stop", signal, undefined, undefined, undefined, { acceptedAtMs });
       },
     );
   });
+  const onSigint = () => onStopSignal("SIGINT");
+  const onSighup = () => onStopSignal("SIGHUP");
   const restartSignalFailed = (err: unknown, releaseToken = true) => {
     gatewayLog.error(`SIGUSR2 handler failed: ${formatErrorMessage(err)}`);
     if (!releaseToken) {
@@ -338,15 +340,19 @@ export function createGatewayRunSignals(params: {
           { acceptedAtMs, deferRestartDrain },
         );
       };
-      enqueueSignal(true, handleRestart, (error, acceptedAtMs) => {
-        if (!authorized) {
+      enqueueSignal(true, handleRestart, (error, acceptedAtMs, timedOut) => {
+        if (!authorized && !timedOut) {
           restartSignalFailed(error, false);
           return;
         }
         gatewayLog.warn(
-          `Restart intent could not be read; continuing the authorized local restart: ${formatErrorMessage(error)}`,
+          `Handling SIGUSR2 without stored restart intent: ${formatErrorMessage(error)}`,
         );
-        handleRestart(null, acceptedAtMs);
+        try {
+          handleRestart(null, acceptedAtMs);
+        } catch (err) {
+          restartSignalFailed(err, false);
+        }
       });
     } catch (err) {
       restartSignalFailed(err);
@@ -355,6 +361,7 @@ export function createGatewayRunSignals(params: {
 
   process.on("SIGTERM", onSigterm);
   process.on("SIGINT", onSigint);
+  process.on("SIGHUP", onSighup);
   // SIGUSR1 belongs to Node's on-demand inspector; never register a listener for it.
   process.on("SIGUSR2", onRestartSignal);
   const retire = () => {
@@ -377,6 +384,7 @@ export function createGatewayRunSignals(params: {
       retire();
       process.removeListener("SIGTERM", onSigterm);
       process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGHUP", onSighup);
       process.removeListener("SIGUSR2", onRestartSignal);
     },
   };
