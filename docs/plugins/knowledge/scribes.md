@@ -515,9 +515,13 @@ See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
 ## States
 
-Choose **Stop** on the **Learn from Memory** card to cancel an active import,
-even if the session history can’t load. If the assistant takes too long to
-reply, **Stop** appears in the **Waiting for a reply** notice. If the import
+Choose **Stop** on the **Learn from Memory** card to cancel an import.
+If only one import is active, **Stop** works even when session history
+can’t load. If several imports are active, the card shows **Stop** only
+when session history identifies which import is running.
+
+If the assistant takes too long to reply, **Stop** appears in the
+**Waiting for a reply** notice. If the import
 already reported a result, the card keeps that result. If you stop a running
 import before it reports a result, the card shows **Stopped**.
 
