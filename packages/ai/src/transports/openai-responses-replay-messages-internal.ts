@@ -631,7 +631,7 @@ function convertResponsesMessagesWithStyle(
       output = cloneResponsesInputForPayloadHook(output);
     }
     if (msg.role === "assistant") {
-      if (completed && msg.stopReason === "stop") {
+      if (completed && msg.stopReason === "stop" && msg.endTurn !== false) {
         const source = JSON.stringify([
           msg.provider,
           msg.api,

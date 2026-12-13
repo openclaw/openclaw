@@ -30,6 +30,7 @@ import { createDeferred, withTestTimeout } from "../../../../test/helpers/promis
 import { Agent } from "../../../agent-core/src/agent.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { encodeTextSignatureV1 } from "../utils/text-signature.js";
 import { requestBody } from "./openai-responses-prompt-observer.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 import {
@@ -375,6 +376,9 @@ describe("native OpenAI Responses SSE continuation", () => {
     "completed",
     "no deadline",
     "fixed reply before return",
+    "fixed reply with nonterminal final item",
+    "fixed reply with terminal final item",
+    "fixed reply made nonterminal by adapter",
     "fixed reply removed from request",
     "fixed reply truncated",
     "fixed reply followed by truncation",
@@ -625,17 +629,22 @@ describe("native OpenAI Responses SSE continuation", () => {
           content: [{ type: "text", text: "Fixed-effort reply." }],
         });
       }
+      const markedFinal = scenario.endsWith(" final item");
+      const textSignature = markedFinal
+        ? encodeTextSignatureV1("msg_fixed", "final_answer")
+        : redactsAmbiguous || scenario === "fixed reply with different response identity"
+          ? "msg_fixed"
+          : undefined;
       messages.push({
         ...fixed,
         responseId: "fixed",
         stopReason: scenario === "fixed reply truncated" ? "length" : "stop",
+        ...(markedFinal ? { endTurn: scenario === "fixed reply with terminal final item" } : {}),
         content: [
           {
             type: "text",
             text: "Fixed-effort reply.",
-            ...(redactsAmbiguous || scenario === "fixed reply with different response identity"
-              ? { textSignature: "msg_fixed" }
-              : {}),
+            ...(textSignature ? { textSignature } : {}),
           },
         ],
       });
@@ -733,6 +742,9 @@ describe("native OpenAI Responses SSE continuation", () => {
         (item) => item.role === "assistant" && item.responseId === "fixed",
       );
       if (fixed?.role === "assistant") {
+        if (scenario === "fixed reply made nonterminal by adapter") {
+          fixed.endTurn = false;
+        }
         if (scenario === "fixed reply truncated by adapter") {
           fixed.stopReason = "length";
         }
@@ -1003,6 +1015,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "already retained",
       "yield and failed wakes",
       "fixed reply before return",
+      "fixed reply with terminal final item",
       "fixed reply rebuilt unchanged",
       "fixed reply with final policy redacting user",
       "fixed reply with final policy redacting assistant",
@@ -1031,6 +1044,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario === "fixed reply removed from request" ||
         scenario === "fixed reply removed by adapter" ||
         scenario === "fixed reply edited by adapter" ||
+        scenario === "fixed reply made nonterminal by adapter" ||
         scenario === "fixed reply with different response identity" ||
         scenario === "fixed reply with changed timing identity" ||
         scenario === "fixed reply truncated by adapter"
@@ -1053,6 +1067,9 @@ describe("native OpenAI Responses SSE continuation", () => {
     const input = body.input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
+    }
+    if (scenario === "fixed reply with terminal final item") {
+      expect(input.at(-3)).toMatchObject({ role: "assistant", phase: "final_answer" });
     }
     if (scenario === "fixed reply with overridden reasoning") {
       expect(body).not.toHaveProperty("reasoning");
