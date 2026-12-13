@@ -322,6 +322,15 @@ describe("publish model catalog", () => {
     expect(row.thinkingLevelMap.low).toBe("low");
   });
 
+  it.each([[true], [null], [[]], ["fixture"]])(
+    "rejects a malformed installedThinking declaration (%j)",
+    async (installedThinking) => {
+      await expect(
+        assembleFixtureBundle(fixtureManifests({}, { installedThinking })),
+      ).rejects.toThrow("Invalid installedThinking declaration");
+    },
+  );
+
   it("omits empty static catalogs owned by runtime discovery", async () => {
     const bundle = await assembleFixtureBundle(
       fixtureManifests({ "claude-cli": { models: [] } }, {}, false),

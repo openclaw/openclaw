@@ -49,7 +49,7 @@ type ModelCatalogManifestInput = {
     providers?: string[];
     modelCatalog?: {
       providers?: Record<string, unknown>;
-      installedThinking?: Record<string, string[]>;
+      installedThinking?: unknown;
       modelsDev?: Record<string, unknown>;
       suppressions?: Array<{ provider?: string; model?: string; when?: unknown }>;
     };
@@ -411,10 +411,17 @@ export async function assembleModelCatalogBundle(options: {
   // A hosted profile can reach readers whose installed transport ignores its effort.
   // Leave the profile unowned and mask generic effort choices. A plugin that owns
   // the profile restores its whole map in mergeRemoteModelWithTrustedTransport.
-  for (const { manifest } of options.manifests) {
-    for (const [providerId, ids] of Object.entries(
-      manifest.modelCatalog?.installedThinking ?? {},
-    )) {
+  for (const { manifest, manifestPath } of options.manifests) {
+    const installedThinking = manifest.modelCatalog?.installedThinking;
+    if (installedThinking === undefined) {
+      continue;
+    }
+    if (!isRecord(installedThinking)) {
+      throw new Error(
+        "Invalid installedThinking declaration in " + manifestPath + ": expected an object",
+      );
+    }
+    for (const [providerId, ids] of Object.entries(installedThinking)) {
       if (
         !Object.hasOwn(manifest.modelCatalog?.providers ?? {}, providerId) ||
         !Array.isArray(ids)
