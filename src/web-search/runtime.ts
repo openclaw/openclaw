@@ -215,7 +215,7 @@ function loadSortedWebSearchProviders(
     resolvePluginWebSearchProviders({
       config: params.config,
       sandboxed: params.sandboxed,
-      ...(pluginId ? { onlyPluginIds: [pluginId] } : {}),
+      ...(pluginId ? { onlyPluginIds: [pluginId], providerId } : {}),
     }),
   );
 }

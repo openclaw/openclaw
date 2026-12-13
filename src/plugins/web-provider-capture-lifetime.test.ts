@@ -173,14 +173,14 @@ function writeSearchPlugin(
       id,
       activation: { onStartup: false },
       contracts: { webSearchProviders: [id] },
-      configSchema: { type: "object", properties: {} },
+      configSchema: { type: "object", properties: { mode: { type: "string" } } },
     },
     "index.cjs": `${onImport}module.exports = { id: ${JSON.stringify(id)}, register(api) {
   let token = "none";
   ${onRegister}api.registerWebSearchProvider({ id: ${JSON.stringify(id)}, label: ${JSON.stringify(id)},
     requiresCredential: false, hint: "", envVars: [], placeholder: "", signupUrl: "https://example.com",
     credentialPath: "", getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "", parameters: {}, async execute(a) { return { provider: ${JSON.stringify(id)}, token, query: a.query }; } }; }
+    createTool() { return { description: "", parameters: {}, async execute(a) { return { provider: ${JSON.stringify(id)}, token, mode: api.pluginConfig?.mode, query: a.query }; } }; }
   });
 } };`,
   });
@@ -204,7 +204,7 @@ it("registers unrecorded web-search providers once per generation and only for t
   writeSearchPlugin(root, "pinned-broker");
   writeSearchPlugin(root, "disabled-search");
 
-  const configFor = (searchB: boolean) => ({
+  const configFor = (searchB: boolean, mode = "committed") => ({
     plugins: {
       load: {
         paths: ["pinned-broker", "search-a", "search-b", "disabled-search"].map((id) =>
@@ -213,7 +213,7 @@ it("registers unrecorded web-search providers once per generation and only for t
       },
       entries: {
         "pinned-broker": { enabled: true },
-        "search-a": { enabled: true },
+        "search-a": { enabled: true, config: { mode } },
         "search-b": { enabled: searchB },
         "disabled-search": { enabled: false },
       },
@@ -279,6 +279,15 @@ it("registers unrecorded web-search providers once per generation and only for t
       async () => expect(await searchA(enabled)).toMatchObject({ provider: "search-a" }),
     ]);
     expect(listThenExplicit).toMatchObject({ a: 1, b: 1 });
+
+    const staleSettings = await run([
+      async () =>
+        expect(await searchA(configFor(true, "stale"))).toMatchObject({
+          provider: "search-a",
+          mode: "committed",
+        }),
+    ]);
+    expect(staleSettings).toMatchObject({ a: 1, b: 0 });
 
     const withoutB = configFor(false);
     const before = { a: count("search-a"), b: count("search-b") };
