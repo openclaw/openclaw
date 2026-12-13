@@ -14,7 +14,6 @@ export type DarwinProcess = {
   state: string;
   owner: ProcessSnapshot["owner"];
   startedAt: string;
-  /** Kernel birth identity for live observations; durable registrations use startedAt. */
   startTimeMicros?: number;
 };
 type DarwinCensusProcess = Omit<DarwinProcess, "startedAt" | "startTimeMicros">;
@@ -68,8 +67,6 @@ const states = {
 
 function hasReadableTopology(row: ProcessSnapshot): row is DarwinSnapshot {
   if (row.parentPid === undefined || row.processGroupId === undefined || row.state === undefined) {
-    // A PID can disappear during enumeration. Only current kernel absence lets
-    // us omit an incomplete row; inaccessible live topology still fails closed.
     if (readProcessIdentity(row.pid) === null) {
       return false;
     }
@@ -96,8 +93,6 @@ function startIdentity(identity: ProcessSnapshot["identity"]): string {
   if (!Number.isFinite(date.getTime()) || identity.startTimeMicros <= 0) {
     throw new DarwinProcessInspectionError("unavailable");
   }
-  // Match normalized LC_ALL=C TZ=UTC ps lstart: Codex persists these identities
-  // across upgrades and Node/Bun switches. Fingerprints guard second-level reuse.
   const [day, dayOfMonth, month, year, time] = date.toUTCString().split(" ");
   return `${day!.slice(0, -1)} ${month} ${Number(dayOfMonth)} ${time} ${year}`;
 }
@@ -116,7 +111,6 @@ function census(deadline: number, pids?: readonly number[]): DarwinSnapshot[] {
   }
 }
 
-/** Complete census, or selected identities. Missing PIDs are omitted; inspection errors throw. */
 export async function readDarwinProcessSnapshot(
   deadline: number,
   pids?: readonly number[],
@@ -137,7 +131,6 @@ export async function readDarwinProcessSnapshot(
   return rows;
 }
 
-/** Inspect a complete lineage without requiring start-time access to unrelated users. */
 export async function readDarwinProcessTree(
   deadline: number,
   roots: readonly number[],
@@ -157,8 +150,6 @@ export async function readDarwinProcessTree(
     }
   }
   selected.add(process.pid);
-  // Unrelated users may deny birth identities. Only the selected lineage needs
-  // them; missing relevant identity must never be treated as disappearance.
   const result = tree
     .filter(({ process: row }) => selected.has(row.pid))
     .map(({ process: row, identity }) =>
@@ -168,7 +159,6 @@ export async function readDarwinProcessTree(
   return result;
 }
 
-/** Synchronous census for the process-group cleanup worker, without spawning ps. */
 export function* readDarwinProcessCensus(timeoutMs: number): Generator<DarwinCensusProcess> {
   const deadline = performance.now() + timeoutMs;
   const rows = census(deadline).map(topology);
@@ -198,7 +188,6 @@ function requireSameSpawnedProcess(child: SpawnedProcess, deadline: number): voi
   }
 }
 
-// proc-safe reports native I/O failures as operation-failed with the OS errno in the message.
 function isNativeEio(cause: unknown): boolean {
   return (
     cause instanceof Error &&
@@ -208,7 +197,6 @@ function isNativeEio(cause: unknown): boolean {
   );
 }
 
-/** Read argv only. Pass the observed child at startup to wait for argv across exec. */
 export async function readDarwinProcessCommandLine(
   target: number | SpawnedProcess,
   deadline: number,
