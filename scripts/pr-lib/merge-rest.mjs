@@ -163,6 +163,50 @@ function readHeadOwnership(repo, pr, head) {
   };
 }
 
+function readEnforcedDeletionProtection(headRepo, branchName, branchPath) {
+  const pages = read(
+    headRepo,
+    `/rules/branches/${encodeURIComponent(branchName)}?per_page=100`,
+    true,
+  );
+  requireEvidence(
+    Array.isArray(pages) && pages.every(Array.isArray),
+    "retention rules unavailable",
+  );
+  const deletionRules = pages.flat().filter((rule) => rule?.type === "deletion");
+  if (deletionRules.length) {
+    // Bound scope: repository rulesets only. Unknown inherited/bypass authority refuses.
+    const rule = deletionRules.find(
+      (entry) =>
+        entry.ruleset_source_type === "Repository" &&
+        entry.ruleset_source === headRepo.nameWithOwner &&
+        positiveInteger(entry.ruleset_id),
+    );
+    requireEvidence(rule, "retention deletion ruleset authority unsupported");
+    const policy = read(headRepo, `/rulesets/${rule.ruleset_id}`);
+    requireEvidence(
+      policy.id === rule.ruleset_id &&
+        policy.source === headRepo.nameWithOwner &&
+        policy.source_type === "Repository" &&
+        policy.target === "branch" &&
+        policy.enforcement === "active" &&
+        policy.current_user_can_bypass === "never" &&
+        Array.isArray(policy.bypass_actors) &&
+        policy.bypass_actors.length === 0 &&
+        Array.isArray(policy.rules) &&
+        policy.rules.some((entry) => entry.type === "deletion"),
+      "retention deletion ruleset enforcement or bypass authority uncertain",
+    );
+    return { kind: "ruleset", ruleset: rule.ruleset_id };
+  }
+  const policy = read(headRepo, `${branchPath}/protection`);
+  requireEvidence(
+    policy.allow_deletions?.enabled === false && policy.enforce_admins?.enabled === true,
+    "retention requires enforced no-deletion branch protection",
+  );
+  return { kind: "classic" };
+}
+
 function readRetentionEvidence(repo, pr, head, mode) {
   const { remote, ownership, headRepo, branchName, metadata } = readHeadOwnership(repo, pr, head);
   const branchPath = `/branches/${encodeURIComponent(branchName)}`;
@@ -177,78 +221,41 @@ function readRetentionEvidence(repo, pr, head, mode) {
   }
   const omittedForkSetting =
     ownership === "fork" && !Object.hasOwn(metadata, "delete_branch_on_merge");
-  let protection = { kind: "auto-delete-disabled" };
+  if (metadata.delete_branch_on_merge === false) {
+    return { ...remote, protection: { kind: "auto-delete-disabled" } };
+  }
+  requireEvidence(
+    metadata.delete_branch_on_merge === true || omittedForkSetting,
+    "retention auto-deletion policy unavailable",
+  );
   const permissions = metadata.permissions;
   const writerCannotPush =
     permissions?.push === false && permissions.admin === false && permissions.maintain === false;
-  if (
-    omittedForkSetting &&
-    (branch.protected === false ||
-      (mode === "retention-sync" && branch.protected === true && writerCannotPush))
-  ) {
+  const canUseWriter = omittedForkSetting && writerCannotPush;
+  if (branch.protected === true) {
+    if (mode !== "retention-sync" || !canUseWriter) {
+      try {
+        const protection = readEnforcedDeletionProtection(headRepo, branchName, branchPath);
+        return { ...remote, protection };
+      } catch (error) {
+        if (mode !== "retention-select" || !canUseWriter) {
+          throw error;
+        }
+      }
+    }
+  } else {
     requireEvidence(
-      writerCannotPush,
-      "cannot verify the merge writer has no write access to the fork",
-    );
-    const writer = writerLogin(repo.host);
-    requireEvidence(
-      /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/.test(writer),
-      "invalid retention writer",
-    );
-    protection = { kind: "fork-writer-no-push", writer };
-  } else if (metadata.delete_branch_on_merge !== false) {
-    requireEvidence(
-      metadata.delete_branch_on_merge === true || omittedForkSetting,
-      "retention auto-deletion policy unavailable",
-    );
-    requireEvidence(
-      branch.protected === true,
+      omittedForkSetting && branch.protected === false,
       "retention requires effective head-branch deletion protection",
     );
-    const pages = read(
-      headRepo,
-      `/rules/branches/${encodeURIComponent(branchName)}?per_page=100`,
-      true,
-    );
-    requireEvidence(
-      Array.isArray(pages) && pages.every(Array.isArray),
-      "retention rules unavailable",
-    );
-    const deletionRules = pages.flat().filter((rule) => rule?.type === "deletion");
-    if (deletionRules.length) {
-      // Bound scope: repository rulesets only. Unknown inherited/bypass authority refuses.
-      const rule = deletionRules.find(
-        (entry) =>
-          entry.ruleset_source_type === "Repository" &&
-          entry.ruleset_source === headRepo.nameWithOwner &&
-          positiveInteger(entry.ruleset_id),
-      );
-      requireEvidence(rule, "retention deletion ruleset authority unsupported");
-      const policy = read(headRepo, `/rulesets/${rule.ruleset_id}`);
-      requireEvidence(
-        policy.id === rule.ruleset_id &&
-          policy.source === headRepo.nameWithOwner &&
-          policy.source_type === "Repository" &&
-          policy.target === "branch" &&
-          policy.enforcement === "active" &&
-          policy.current_user_can_bypass === "never" &&
-          Array.isArray(policy.bypass_actors) &&
-          policy.bypass_actors.length === 0 &&
-          Array.isArray(policy.rules) &&
-          policy.rules.some((entry) => entry.type === "deletion"),
-        "retention deletion ruleset enforcement or bypass authority uncertain",
-      );
-      protection = { kind: "ruleset", ruleset: rule.ruleset_id };
-    } else {
-      const policy = read(headRepo, `${branchPath}/protection`);
-      requireEvidence(
-        policy.allow_deletions?.enabled === false && policy.enforce_admins?.enabled === true,
-        "retention requires enforced no-deletion branch protection",
-      );
-      protection = { kind: "classic" };
-    }
   }
-  return { ...remote, protection };
+  requireEvidence(canUseWriter, "cannot verify the merge writer has no write access to the fork");
+  const writer = writerLogin(repo.host);
+  requireEvidence(
+    /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/.test(writer),
+    "invalid retention writer",
+  );
+  return { ...remote, protection: { kind: "fork-writer-no-push", writer } };
 }
 
 function request(repo, endpoint, paginate = false, raw = false) {
@@ -1038,7 +1045,11 @@ async function main([
   expectedObservation,
   ...extra
 ]) {
-  if (["retention", "retention-sync", "retained-fork", "head-ownership"].includes(mode)) {
+  if (
+    ["retention", "retention-select", "retention-sync", "retained-fork", "head-ownership"].includes(
+      mode,
+    )
+  ) {
     requireEvidence(
       /^[1-9][0-9]*$/.test(prValue ?? "") &&
         OID.test(head ?? "") &&

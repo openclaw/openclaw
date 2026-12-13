@@ -368,6 +368,7 @@ export function createMergeOutcomeFixtureHarness() {
       cleanup: "",
       cleanupHead: "",
       operator: "fixture-operator",
+      writerLoginUnavailable: false,
     };
     const statePath = join(root, "server.json");
     const clockPath = join(root, "clock");
@@ -660,8 +661,13 @@ else if(args.includes("graphql")&&args.some(arg=>arg.includes("reviewThreads("))
   if(s.priorCi.mutateEvidence) fs.appendFileSync(s.priorCi.evidencePath," ");
 }
 else if(args[0]==="api"&&args.includes("user")) {
-  if(route==="direct"&&JSON.stringify(args)===JSON.stringify(["api","--hostname","github.com","user","--include"])) out("HTTP/2.0 200 OK\\n\\n"+JSON.stringify({login:s.operator}));
-  else out("relay-reader");
+  if(route==="direct"&&JSON.stringify(args)===JSON.stringify(["api","--hostname","github.com","user","--include"])) {
+    if(s.writerLoginUnavailable) {
+      out('HTTP/2.0 403 Forbidden\\n\\n{"message":"Resource not accessible by integration"}');
+      fail("gh: Resource not accessible by integration (HTTP 403)");
+    }
+    out("HTTP/2.0 200 OK\\n\\n"+JSON.stringify({login:s.operator}));
+  } else out("relay-reader");
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123")) {
   if(s.repoAuthorityUnavailable) fail("repository metadata unavailable");

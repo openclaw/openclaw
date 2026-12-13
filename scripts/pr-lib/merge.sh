@@ -798,25 +798,13 @@ merge_run() {
   elif [ "$retain_resources" = true ] && jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null; then
     local entry_head
     entry_head=$(jq -er .headRefOid <<< "$MERGE_ENTRY_OBSERVATION") || return 1
-    retention_fork_proof=$(merge_rest retention-sync "$pr" "$entry_head") || return 1
+    retention_fork_proof=$(merge_rest retention-select "$pr" "$entry_head") || return 1
     merge_outcome_matches_acquired_head "$retention_fork_proof" || {
       merge_outcome_stop "retention no longer matches the acquired PR head repository or ref"; return 1;
     }
     if jq -e '.protection.kind == "fork-writer-no-push"' <<< "$retention_fork_proof" >/dev/null; then
-      local alternative
-      if alternative=$(merge_rest retention "$pr" "$entry_head" 2>/dev/null); then
-        if jq -e --argjson pinned "$retention_fork_proof" '
-          del(.protection) == ($pinned | del(.protection)) and (.protection.kind | IN("classic","ruleset"))
-        ' <<< "$alternative" >/dev/null; then
-          retention_fork_proof="$alternative"
-        elif [ "$alternative" != "$retention_fork_proof" ]; then
-          merge_outcome_stop "retained fork or its deletion proof changed during transport selection"; return 1
-        fi
-      fi
-      if jq -e '.protection.kind == "fork-writer-no-push"' <<< "$retention_fork_proof" >/dev/null; then
-        MERGE_RETENTION_SYNC_REQUIRED=true
-        MERGE_TRANSPORT=graphql
-      fi
+      MERGE_RETENTION_SYNC_REQUIRED=true
+      MERGE_TRANSPORT=graphql
     fi
   fi
   review_artifact_preflight "$pr" prepared || return 1

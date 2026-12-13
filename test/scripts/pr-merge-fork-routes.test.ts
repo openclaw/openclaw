@@ -408,6 +408,8 @@ describePosix("default fork landing", () => {
 });
 
 describePosix("hosted fork retention transport", () => {
+  const writerLogin = ["direct", "api", "--hostname", "github.com", "user", "--include"];
+
   function hostedFork() {
     const result = forkFixture({
       permissions: { admin: false, maintain: false, push: false },
@@ -453,14 +455,7 @@ describePosix("hosted fork retention transport", () => {
     expect(observation).toBeGreaterThan(preview);
     const finalObservation = admission.findLastIndex((call) => call.includes(landingSnapshotQuery));
     expect(finalObservation).toBeGreaterThan(observation);
-    expect(admission.slice(finalObservation + 1)).toContainEqual([
-      "direct",
-      "api",
-      "--hostname",
-      "github.com",
-      "user",
-      "--include",
-    ]);
+    expect(admission.slice(finalObservation + 1)).toContainEqual(writerLogin);
     expect(
       admission.some(
         (call) =>
@@ -474,6 +469,11 @@ describePosix("hosted fork retention transport", () => {
   });
 
   it.each([
+    {
+      fault: "unavailable direct writer login",
+      changes: { writerLoginUnavailable: true },
+      observed: { calls: expect.arrayContaining([writerLogin]) },
+    },
     {
       fault: "quota at checks",
       changes: { quotaAt: "checks" },
@@ -527,7 +527,12 @@ describePosix("hosted fork retention transport", () => {
 
   it("retains actor-independent protection with one pinned REST request when GraphQL preview is unavailable", () => {
     const { f, assertNoDeletion } = hostedFork();
-    configureMerge(f, { retentionProtected: true, unavailable: true, asyncMergeStatus: "" });
+    configureMerge(f, {
+      retentionProtected: true,
+      writerLoginUnavailable: true,
+      unavailable: true,
+      asyncMergeStatus: "",
+    });
     expectExit(f.retain());
     expect(f.record()).toMatchObject({
       version: 2,
@@ -554,12 +559,17 @@ describePosix("hosted fork retention transport", () => {
       ),
     ).toHaveLength(1);
     expect(state.calls.flat().some((arg) => arg.includes("viewerMergeBodyText"))).toBe(false);
+    expect(state.calls).not.toContainEqual(writerLogin);
     assertNoDeletion();
   });
 
   it("retains actor-independent protection through GraphQL when REST policy is unsupported", () => {
     const { f, assertNoDeletion } = hostedFork();
-    configureMerge(f, { retentionProtected: true, restPolicy: "unsupported" });
+    configureMerge(f, {
+      retentionProtected: true,
+      writerLoginUnavailable: true,
+      restPolicy: "unsupported",
+    });
     expectExit(f.retain());
     expect(f.record()).toMatchObject({
       version: 2,
@@ -571,6 +581,7 @@ describePosix("hosted fork retention transport", () => {
     const state = f.state();
     expectGraphqlSquash(f, state.mergeBody);
     expect(state).toMatchObject({ mutations: 1, posts: 1, asyncPolls: 0, restMergePayload: null });
+    expect(state.calls).not.toContainEqual(writerLogin);
     assertNoDeletion();
   });
 });
