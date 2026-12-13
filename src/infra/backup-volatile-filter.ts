@@ -85,7 +85,12 @@ function relativePathParts(filePosix: string, root: string): string[] {
  * `<user-data>/<profileDir>/<cache>` position is matched; see the note above on why
  * the same names at the user-data root stay archived.
  */
-function isChromiumCacheRoot(userDataParts: readonly string[]): boolean {
+function isChromiumCacheBackupPathAt(filePosix: string, stateDirPosix: string): boolean {
+  const browserParts = relativePathParts(filePosix, path.posix.join(stateDirPosix, "browser"));
+  if (browserParts[1] !== "user-data") {
+    return false;
+  }
+  const userDataParts = browserParts.slice(2);
   return (
     userDataParts.length >= 2 && CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(userDataParts[1] ?? "")
   );
@@ -95,6 +100,22 @@ type VolatileFilterPlan = {
   /** Canonical state directories the filter should treat as volatile anchors. */
   stateDirs: string[];
 };
+
+/**
+ * Reports whether a path belongs to a pruned Chromium disk-cache tree. Callers that
+ * protect an owner nested inside one use this to keep the tree traversable instead of
+ * dropping the owner along with its pruned ancestor.
+ */
+export function isChromiumCacheBackupPath(absolutePath: string, plan: VolatileFilterPlan): boolean {
+  if (!absolutePath) {
+    return false;
+  }
+  const filePosix = normalizePosix(absolutePath);
+  return plan.stateDirs.some(
+    (stateDir) =>
+      Boolean(stateDir) && isChromiumCacheBackupPathAt(filePosix, normalizePosix(stateDir)),
+  );
+}
 
 export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterPlan): boolean {
   if (!absolutePath) {
@@ -124,7 +145,7 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
     }
     // Matching the cache root itself, not just its children, lets both the tar walker
     // and SQLite discovery skip the directory unopened instead of enumerating it.
-    if (browserParts[1] === "user-data" && isChromiumCacheRoot(browserParts.slice(2))) {
+    if (isChromiumCacheBackupPathAt(filePosix, stateDirPosix)) {
       return true;
     }
 

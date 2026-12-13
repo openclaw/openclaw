@@ -6,7 +6,11 @@ import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
 import type { ReportBackupProgress } from "../infra/backup-progress.js";
-import { isTransientBackupPath, isVolatileBackupPath } from "../infra/backup-volatile-filter.js";
+import {
+  isChromiumCacheBackupPath,
+  isTransientBackupPath,
+  isVolatileBackupPath,
+} from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
 import { isUpdateCapturePath } from "../infra/update-capture-paths.js";
@@ -349,11 +353,19 @@ function createBackupPathPolicy({
     const ownedPath = protectedPaths.some((protectedPath) =>
       isPathInside(protectedPath, candidate),
     );
+    // A protected owner may live inside a Chromium cache root — an operator can point
+    // a workspace there. Skipping the ancestor would drop the owner with it, so this
+    // one volatile family stays traversable when it contains a protected path. Every
+    // other volatile rule keeps pruning ancestors so unrelated staged paths (`.tmp`
+    // config captures, for example) are not resurrected.
+    const ancestorOfChromiumCacheOwner =
+      isChromiumCacheBackupPath(candidate, volatilePlan) &&
+      protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath));
     return (
       (candidate !== stateDir &&
-        !protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath)) &&
+        !ancestorOfChromiumCacheOwner &&
         isTransientBackupPath(candidate)) ||
-      (!ownedPath && isVolatileBackupPath(candidate, volatilePlan))
+      (!ownedPath && !ancestorOfChromiumCacheOwner && isVolatileBackupPath(candidate, volatilePlan))
     );
   };
 

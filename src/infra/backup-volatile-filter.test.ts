@@ -1,11 +1,29 @@
 import path from "node:path";
 import { expect, it } from "vitest";
-import { isTransientSqliteBackupPath, isVolatileBackupPath } from "./backup-volatile-filter.js";
+import {
+  isChromiumCacheBackupPath,
+  isTransientSqliteBackupPath,
+  isVolatileBackupPath,
+} from "./backup-volatile-filter.js";
 
 const stateDir = "/opt/openclaw/state";
 const plan = { stateDirs: [stateDir] };
 const expectVolatile = (relative: string, expected: boolean, root = stateDir) =>
   expect(isVolatileBackupPath(`${root}/${relative}`, { stateDirs: [root] })).toBe(expected);
+
+it.each([
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache/project/notes.txt`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
+  // Only the managed-profile position counts; a cache-shaped profile root and a
+  // deeper cache-named directory are ordinary archived data.
+  [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Extensions/abc/Cache/file`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, false],
+  [`${stateDir}/agents/main/notes.txt`, false],
+])("recognizes %s as inside a pruned Chromium cache tree=%s", (p, expected) => {
+  expect(isChromiumCacheBackupPath(p, plan)).toBe(expected);
+});
 
 it.each([
   [`${stateDir}/ipc/gateway.sock`, true],

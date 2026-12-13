@@ -737,6 +737,61 @@ describe("createBackupArchive", () => {
     );
   });
 
+  it("keeps a workspace that lives inside a pruned Chromium cache root", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-workspace-in-cache-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await fs.mkdir(outputDir, { recursive: true });
+        // An operator can point agents.defaults.workspace anywhere, including below a
+        // cache root. Pruning the ancestor must not make the workspace unreachable.
+        const workspaceDir = state.statePath("browser/openclaw/user-data/Default/Cache/project");
+        await fs.mkdir(workspaceDir, { recursive: true });
+        await fs.writeFile(path.join(workspaceDir, "notes.txt"), "workspace notes\n");
+        await state.writeConfig({
+          agents: { defaults: { workspace: workspaceDir } },
+        });
+        // Sibling cache entries are still volatile and must stay out of the archive.
+        await state.writeText("browser/openclaw/user-data/Default/Cache/f000.dat", "cache\n");
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: true,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        expectArchivePath(
+          entries,
+          "/state/browser/openclaw/user-data/Default/Cache/project/notes.txt",
+          true,
+        );
+        expectArchivePath(
+          entries,
+          "/state/browser/openclaw/user-data/Default/Cache/f000.dat",
+          false,
+        );
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const notesEntry = expectDefined(
+          entries.find((entry) => entry.endsWith("/Cache/project/notes.txt")),
+          "workspace notes",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, notesEntry), "utf8")).toBe(
+          "workspace notes\n",
+        );
+      },
+    );
+  });
+
   it("prunes Chromium disk caches from a managed browser profile while keeping restorable data", async () => {
     await withOpenClawTestState(
       {
