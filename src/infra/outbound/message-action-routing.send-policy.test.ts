@@ -670,7 +670,8 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
-  // Telegram edits and deletes by chat and message id, whatever topic holds the message.
+  // Telegram edits and deletes by chat and message id, whatever topic holds the message. A binding
+  // can name its topic with a separate thread id or only in its target.
   it.each([
     { action: "edit" as const, messageId: 500 },
     { action: "delete" as const, messageId: "500" },
@@ -686,47 +687,50 @@ describe("runMessageAction core send routing", () => {
         createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
       );
       const outcomes: string[] = [];
-      for (const crossContext of [
-        {},
-        { confineChatTypes: ["group" as const] },
-        { allowWithinProvider: false },
-      ]) {
-        const run = runMessageAction({
-          cfg: {
-            channels: { telegram: { botToken: "123:test" } },
-            tools: { message: { crossContext } },
-          },
-          action: scenario.action,
-          params: {
-            channel: "telegram",
-            target: "-1001234567890:topic:42",
-            messageId: scenario.messageId,
-            message: "edited",
-            emoji: "eyes",
-          },
-          toolContext: {
-            currentChannelProvider: "telegram",
-            currentChannelId: "telegram:-1001234567890:topic:42",
-            currentThreadTs: "42",
-            currentMessageId: "77",
-            currentChatType: "group",
-          },
-          requesterAccountId: "default",
-          dryRun: true,
-        });
-        outcomes.push(
-          await run.then(
-            () => "allowed",
-            (error: unknown) =>
-              error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
-          ),
-        );
+      for (const binding of [{ currentThreadTs: "42" }, {}]) {
+        for (const crossContext of [
+          {},
+          { confineChatTypes: ["group" as const] },
+          { allowWithinProvider: false },
+        ]) {
+          const run = runMessageAction({
+            cfg: {
+              channels: { telegram: { botToken: "123:test" } },
+              tools: { message: { crossContext } },
+            },
+            action: scenario.action,
+            params: {
+              channel: "telegram",
+              target: "-1001234567890:topic:42",
+              messageId: scenario.messageId,
+              message: "edited",
+              emoji: "eyes",
+            },
+            toolContext: {
+              currentChannelProvider: "telegram",
+              currentChannelId: "telegram:-1001234567890:topic:42",
+              ...binding,
+              currentMessageId: "77",
+              currentChatType: "group",
+            },
+            requesterAccountId: "default",
+            dryRun: true,
+          });
+          outcomes.push(
+            await run.then(
+              () => "allowed",
+              (error: unknown) =>
+                error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
+            ),
+          );
+        }
       }
-      expect(outcomes).toEqual([
+      const perBinding = [
         "allowed",
         "message_cross_context_denied",
         "message_cross_context_denied",
-      ]);
+      ];
+      expect(outcomes).toEqual([...perBinding, ...perBinding]);
     },
   );
 

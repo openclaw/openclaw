@@ -137,6 +137,26 @@ function resolveDeliveryThreadId(
 }
 
 /**
+ * Reads the thread a binding names in its target alone (a Telegram `chat:topic:N` binding without
+ * a separate thread id), so a topic-bound source is judged as inside that topic.
+ */
+function resolveBindingThreadId(
+  channel: ChannelId,
+  toolContext: ChannelThreadingToolContext | undefined,
+): string | undefined {
+  for (const binding of [toolContext?.currentChannelId, toolContext?.currentMessagingTarget]) {
+    const rawId = binding?.trim();
+    const threadId = rawId
+      ? resolveSessionConversation({ channel, kind: "group", rawId })?.threadId
+      : undefined;
+    if (threadId) {
+      return threadId;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Judges the thread an action reaches from a source inside a thread, where the target check sees
  * one conversation for every thread in a channel: a send on a channel that keeps threads apart
  * from its targets (no `resolveCurrentChannelId`, as on Slack or Matrix), or a write to a message
@@ -147,7 +167,9 @@ function resolveDeniedThreadPlacement(
   params: Parameters<typeof enforceCrossContextPolicy>[0],
   to: string,
 ): string | undefined {
-  const sourceThread = normalizeOptionalString(params.toolContext?.currentThreadTs);
+  const sourceThread =
+    normalizeOptionalString(params.toolContext?.currentThreadTs) ??
+    resolveBindingThreadId(params.channel, params.toolContext);
   const sourceMessage = normalizeOptionalStringifiedId(params.toolContext?.currentMessageId);
   // A source at the channel level keeps the threads nested in its channel (#213048), including the
   // one a top-level turn opens under its own message. A source inside a thread keeps that thread.
