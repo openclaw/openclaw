@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
@@ -257,13 +258,19 @@ it.each(["pending", "deferred"] as const)(
             dispose();
             throw new Error("old capture cleanup failed");
           };
-          old.disposeAsync = async () => old.dispose();
+          old.disposeAsync = async () => {
+            await setImmediate();
+            old.dispose();
+          };
           fs.writeFileSync(fixture.filename, "updated native bytes");
-          resources.capture(cache, fixture.root);
+          const replacement = resources.capture(cache, fixture.root);
+          resources.keep(replacement.captureRecoverySource());
+          replacement.dispose();
         },
       );
 
-      await settlePluginNativeAdmissions(cache);
+      invalidatePluginCacheMetadata(cache);
+      await Promise.all([settlePluginNativeAdmissions(cache), retirePluginCache(cache)]);
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("old capture cleanup failed"));
       expect(writes).toHaveLength(2);
       expect(writes[1]).not.toBe(writes[0]);

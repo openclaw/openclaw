@@ -548,7 +548,7 @@ function trackScopeRetirement(cache: PluginCache | undefined, promise: Promise<v
 
 function disposeAdmissionState(state: AdmissionState): Promise<void> {
   return (state.disposal ??= (async () => {
-    await Promise.all(state.pending);
+    await Promise.all([...state.pending, ...state.retiring]);
     try {
       await state.inspectionNativeEsm?.dispose?.();
     } finally {
