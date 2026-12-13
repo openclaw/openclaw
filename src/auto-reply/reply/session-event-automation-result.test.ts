@@ -642,9 +642,9 @@ it.for([
             progress && !nativeOnly ? [[{ type: "text", text: summary }]] : [],
           );
           if (notificationDisabled) {
-            const source = asOptionalRecord(facts[0]?.openclawAutomation);
-            const turn = asOptionalRecord(source?.turn);
-            expect(source?.jobId).toBe(job.id);
+            const automation = asOptionalRecord(facts[0]?.openclawAutomation);
+            const turn = asOptionalRecord(automation?.turn);
+            expect(automation?.jobId).toBe(job.id);
             expect(turn?.startedAtMs).toBeLessThanOrEqual(modelAt);
             expect(turn?.endedAtMs).toBeGreaterThanOrEqual(modelAt);
           }
