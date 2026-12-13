@@ -52,7 +52,8 @@ export function createSessionRowModelFactsReader(params: {
   rows: () => Iterable<records.Row>;
   lookup: (query: records.Lookup) => records.Row | undefined;
   dirty: ReadonlySet<string>;
-  onFactsChange: (listener: () => void) => void;
+  rowsForKey: (key: string) => readonly records.Row[];
+  onFactsChange: (listener: (change: records.FactsChange) => void) => void;
   readSourceEntry: (row: records.Row, key: string, prepared: boolean) => records.Row["storedEntry"];
   state: () => Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
@@ -62,8 +63,16 @@ export function createSessionRowModelFactsReader(params: {
   let searchVocabulary:
     | { dependencies: unknown[]; matches: ReturnType<typeof prepareSessionRowModelSearch> }
     | undefined;
-  params.onFactsChange(() => {
-    searchVocabulary = undefined;
+  params.onFactsChange((change) => {
+    if (!searchVocabulary) {
+      return;
+    }
+    if (
+      change.kind === "reset" ||
+      !params.rowsForKey(change.key).every(searchVocabulary.matches.coversRow)
+    ) {
+      searchVocabulary = undefined;
+    }
   });
   const read = (
     query: records.Lookup,
@@ -109,7 +118,7 @@ export function createSessionRowModelFactsReader(params: {
       const dependencies = [
         state.cfg,
         state.modelCatalog,
-        state.rowContext,
+        state.rowContext.subagentRuns.revision,
         readPreparedGatewayModelMetadata(state.cfg),
         registry,
         registry && getProviderRegistryIndex(registry.providers),

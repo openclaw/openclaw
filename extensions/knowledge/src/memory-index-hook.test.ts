@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
 import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
@@ -186,6 +187,39 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-shared");
   vaultId = "vault-own";
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
+});
+
+it("shares a cold registry load without keeping expired prompts or sharing private context", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Private release procedure");
+  const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const load = stores.registry.load.bind(stores.registry);
+  const release = Promise.withResolvers<void>();
+  const snapshots = vi.spyOn(stores.registry, "load").mockRejectedValueOnce(new Error("busy"));
+  const owner = hookContext(f);
+  const asOf = Date.now();
+  await expect(readMemoryIndex(stores, owner, asOf)).rejects.toThrow("busy");
+  snapshots.mockClear().mockImplementation(async () => {
+    await release.promise;
+    return load();
+  });
+  const controller = new AbortController();
+  const expired = readMemoryIndex(
+    stores,
+    { ...owner, hookInvocation: { signal: controller.signal, assertActive() {} } },
+    asOf,
+  ).catch((error: unknown) => error);
+  const live = readMemoryIndex(stores, owner, asOf);
+  const denied = readMemoryIndex(stores, hookContext(f, { memoryAudience: f.conversation }), asOf);
+  const reason = new Error("prompt expired");
+  controller.abort(reason);
+  const beforeRelease = await Promise.race([expired, setImmediate()]);
+  release.resolve();
+  expect(await live).toContain("Private release procedure");
+  expect(await denied).toBe("");
+  expect(snapshots).toHaveBeenCalledOnce();
+  expect(beforeRelease).toBe(reason);
 });
 
 it("a grant revoked while the store opens never releases the pinned private index", async () => {
