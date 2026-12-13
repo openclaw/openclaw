@@ -2,6 +2,7 @@ import { onTestFinished, vi } from "vitest";
 import type { PreparedAgentCredentialModes } from "../../agents/agent-auth-credential-modes.js";
 import { loadAuthProfileStoreWithoutExternalProfiles } from "../../agents/auth-profiles.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
+import type { AgentHarnessV2 } from "../../agents/harness/types.js";
 import { mockRouteResolverFactory } from "../../agents/model-auth-availability.test-support.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -13,6 +14,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -21,6 +23,57 @@ import {
 } from "../server-model-catalog-auth.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+
+export function agentConfig(
+  defaults: NonNullable<OpenClawConfig["agents"]>["defaults"],
+  rest: Omit<OpenClawConfig, "agents"> = {},
+  entries?: NonNullable<OpenClawConfig["agents"]>["entries"],
+): OpenClawConfig {
+  return { ...rest, agents: { defaults, ...(entries ? { entries } : {}) } };
+}
+export function utilityConfig(
+  provider: string,
+  model: string,
+  runtime: string,
+  primary = model,
+): OpenClawConfig {
+  const ref = `${provider}/${model}`;
+  return agentConfig(
+    {
+      model: `${provider}/${primary}`,
+      utilityModel: ref,
+      models: { [ref]: { agentRuntime: { id: runtime } } },
+    },
+    {
+      models: {
+        providers: {
+          [provider]: {
+            api: provider === "openai" ? "openai-responses" : "openai-completions",
+            baseUrl: `https://${provider === "openai" ? "api.openai.com" : "custom.example"}/v1`,
+            apiKey: "synthetic-key",
+            models: [],
+          },
+        },
+      },
+    },
+  );
+}
+
+export function registryFor(id: string, overrides: Partial<AgentHarnessV2> = {}, source = "test") {
+  const harness: AgentHarnessV2 = {
+    id,
+    label: "Native fixture",
+    supports: () => ({ supported: true }),
+    runAttempt: vi.fn(),
+    ...overrides,
+  };
+  const registry = createEmptyPluginRegistry();
+  registry.agentHarnesses.push({ pluginId: harness.id, source, harness });
+  return registry;
+}
+
+export const utilityRegistry = (label: string) =>
+  registryFor("utility-runtime", { label, runIsolatedCompletionV2: vi.fn() }, "runtime");
 
 export function withModelsListState<T>(
   run: Parameters<typeof withOpenClawTestState<T>>[1],

@@ -1,4 +1,7 @@
-import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type {
+  ModelsListParams,
+  ModelsListResult,
+} from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { RuntimeAuthMaterialization } from "../../agents/auth-profiles/runtime-materializations.js";
 import type { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
@@ -48,6 +51,11 @@ export type BuildModelsListResultParams = {
   catalogProjector?: ReturnType<typeof createModelCatalogDecisions>;
   preloadedOnly?: boolean;
   routeResolverFactory?: typeof createOpenAIModelRoutesResolver;
+};
+
+export type PreparedModelsList = {
+  read: () => ModelsListResult;
+  isCurrent: () => boolean;
 };
 
 export type PreparedModelsListRequest = {

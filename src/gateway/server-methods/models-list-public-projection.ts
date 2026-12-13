@@ -18,6 +18,10 @@ import { supportsOpenAIResponsesFastMode } from "../../llm/providers/openai-fast
 import type { ProviderCatalogOutcome } from "../../plugins/provider-catalog.types.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 
+export type StatedRuntimeModelChoice = ModelChoice & {
+  agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
+};
+
 // Private account provenance follows each projected row, not a shared provider/model key.
 // Weak ownership keeps its catalog lifetime without exposing account selection on the wire.
 const pinnedAccountChoices = new WeakSet<ModelChoice>();
