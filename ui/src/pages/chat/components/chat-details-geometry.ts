@@ -57,14 +57,22 @@ export function measureChatDetailsFrame({
     return undefined;
   }
   const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
+  let applyFrameWidth: (() => void) | undefined;
   if (isDesktop && frame) {
-    if (conversationVisible && !mobile && bounds.width === dockingWidth) {
-      frame.style.removeProperty("--chat-details-frame-width");
-    } else {
-      frame.style.setProperty("--chat-details-frame-width", `${dockingWidth}px`);
+    const property = "--chat-details-frame-width";
+    const width =
+      conversationVisible && !mobile && bounds.width === dockingWidth ? "" : `${dockingWidth}px`;
+    if (frame.style.getPropertyValue(property) !== width) {
+      applyFrameWidth = () => {
+        if (width) {
+          frame.style.setProperty(property, width);
+        } else {
+          frame.style.removeProperty(property);
+        }
+      };
     }
   }
-  return { bounds, dockingWidth };
+  return { bounds, dockingWidth, applyFrameWidth };
 }
 
 export function chatDetailsResizeTargets(elements?: ChatDetailsElements) {
@@ -79,7 +87,7 @@ export function chatDetailsResizeTargets(elements?: ChatDetailsElements) {
 
 export function observeChatDetailsDestination(
   pane: HTMLElement | undefined,
-  reposition: (sideTransition: boolean) => void,
+  measure: (sideTransition: boolean) => (() => void) | void,
 ) {
   if (!pane) {
     return () => {};
@@ -94,7 +102,7 @@ export function observeChatDetailsDestination(
     scheduleLayout(observer, () => {
       const transition = sideTransition;
       sideTransition = false;
-      reposition(transition);
+      return measure(transition);
     });
   });
   observer.observe(pane, {
@@ -108,7 +116,7 @@ export function observeChatDetailsDestination(
   };
 }
 
-export function positionChatDetails(
+export function measureChatDetailsPosition(
   panel: HTMLElement,
   bounds: DOMRect,
   isDesktop: boolean,
@@ -158,13 +166,15 @@ export function positionChatDetails(
     width = mobile ? right - minimumLeft : Math.min(DETAILS_WIDTH, right - minimumLeft);
     left = Math.max(minimumLeft, right - width);
   }
-  panel.style.left = `${left}px`;
-  panel.style.top = `${top - (isDesktop && conversationVisible ? bounds.top : 0)}px`;
-  panel.style.width = `${Math.max(0, width)}px`;
-  panel.style.maxHeight = `${Math.max(0, bottom - top)}px`;
-  if (isDesktop) {
-    panel.style.height = "auto";
-  }
+  return () => {
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top - (isDesktop && conversationVisible ? bounds.top : 0)}px`;
+    panel.style.width = `${Math.max(0, width)}px`;
+    panel.style.maxHeight = `${Math.max(0, bottom - top)}px`;
+    if (isDesktop) {
+      panel.style.height = "auto";
+    }
+  };
 }
 
 export function registerChatDetailsElement(
