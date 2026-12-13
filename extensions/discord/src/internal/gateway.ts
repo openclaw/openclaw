@@ -58,17 +58,32 @@ const INVALID_SESSION_MIN_DELAY_MS = 1_000;
 const INVALID_SESSION_JITTER_MS = 4_000;
 const RESUME_FAILURE_THRESHOLD = 3;
 const MAX_RECONNECT_ATTEMPTS = 50;
+// A sequence gap normally clears within the durable append it waits on. Bound the
+// tracker anyway so a stuck append cannot grow memory for the rest of the session.
+const MAX_PENDING_SEQUENCE_COMPLETIONS = 1_024;
+
+type SequencedDispatchCompletion = {
+  sequence: number;
+  settled: boolean;
+  ok: boolean;
+};
 
 export class GatewayPlugin implements GatewayPluginContract {
   readonly id = "gateway";
   protected client?: Client;
   readonly options: GatewayPluginContract["options"];
   public ws: ws.WebSocket | null = null;
+  /** Latest sequence received, sent with heartbeats per the Gateway protocol. */
   public sequence: number | null = null;
   public lastHeartbeatAck = true;
   public emitter = new EventEmitter();
   protected gatewayInfo?: APIGatewayBotInfo;
   public isConnected = false;
+  // Highest contiguous sequence whose events reached custody. RESUME starts here,
+  // so a failed durable message append is replayed instead of skipped.
+  private committedSequence: number | null = null;
+  private pendingSequenceCompletions = new Map<number, SequencedDispatchCompletion>();
+  private resumeCheckpointBlocked = false;
   private sessionId: string | null = null;
   private selfUserId: string | null = null;
   private resumeGatewayUrl: string | null = null;
@@ -127,6 +142,10 @@ export class GatewayPlugin implements GatewayPluginContract {
     if (this.isConnecting) {
       return;
     }
+    // Old-connection completions are abandoned: anything not committed is
+    // re-delivered by the replay this connection is about to request.
+    this.pendingSequenceCompletions.clear();
+    this.resumeCheckpointBlocked = false;
     this.shouldReconnect = true;
     this.lastHeartbeatAck = true;
     this.ws?.close(1000, "Reconnecting");
@@ -312,6 +331,8 @@ export class GatewayPlugin implements GatewayPluginContract {
       return;
     }
     this.lastHeartbeatAck = false;
+    // Discord expects the latest sequence received; custody-pending frames still
+    // count here. Only RESUME is held back to the committed checkpoint.
     this.send({ op: GatewayOpcodes.Heartbeat, d: this.sequence }, true);
   }
 
@@ -362,34 +383,144 @@ export class GatewayPlugin implements GatewayPluginContract {
       this.selfUserId = ready.user.id;
       this.sessionId = ready.session_id ?? null;
       this.resumeGatewayUrl = ready.resume_gateway_url ?? null;
+      // READY starts a new session; nothing from the previous one is resumable.
+      this.resetSequenceCheckpoint();
     }
     if (payload.t === GatewayDispatchEvents.Ready || payload.t === GatewayDispatchEvents.Resumed) {
       this.reconnectAttempts = 0;
       this.consecutiveResumeFailures = 0;
       this.isConnected = true;
     }
-    this.voiceStateCache.apply(payload);
-    if (
-      payload.t === GatewayDispatchEvents.VoiceServerUpdate ||
-      (payload.t === GatewayDispatchEvents.VoiceStateUpdate &&
-        payload.d.user_id === this.selfUserId)
-    ) {
-      const adapter = payload.d.guild_id
-        ? this.client.getPlugin("voice")?.adapters.get(payload.d.guild_id)
-        : undefined;
-      if (payload.t === GatewayDispatchEvents.VoiceServerUpdate) {
-        adapter?.onVoiceServerUpdate(payload.d);
-      } else {
-        adapter?.onVoiceStateUpdate(payload.d);
+    // Reserve the sequence before any handler work so non-message dispatch keeps
+    // its receipt-time checkpoint semantics even if later mapping or voice work fails.
+    const completion = this.trackSequenceCompletion(payload);
+    try {
+      this.voiceStateCache.apply(payload);
+      if (
+        payload.t === GatewayDispatchEvents.VoiceServerUpdate ||
+        (payload.t === GatewayDispatchEvents.VoiceStateUpdate &&
+          payload.d.user_id === this.selfUserId)
+      ) {
+        const adapter = payload.d.guild_id
+          ? this.client.getPlugin("voice")?.adapters.get(payload.d.guild_id)
+          : undefined;
+        if (payload.t === GatewayDispatchEvents.VoiceServerUpdate) {
+          adapter?.onVoiceServerUpdate(payload.d);
+        } else {
+          adapter?.onVoiceStateUpdate(payload.d);
+        }
+      }
+      // MESSAGE_CREATE is the durable-ingress raw-envelope boundary. Its listener
+      // maps structures only after the queue claim; other events retain eager mapping.
+      const data =
+        payload.t === GatewayDispatchEvents.MessageCreate
+          ? payload.d
+          : mapGatewayDispatchData(this.client, payload.t, payload.d);
+      await this.client.dispatchGatewayEvent(payload.t, data);
+    } catch (error) {
+      this.settleSequenceCompletion(completion, false);
+      throw error;
+    }
+    this.settleSequenceCompletion(completion, true);
+  }
+
+  /**
+   * Reserves a slot for a sequenced dispatch before it runs. MESSAGE_CREATE only
+   * completes after durable admission; other dispatch types keep their existing
+   * receipt-time semantics and complete immediately.
+   */
+  private trackSequenceCompletion(
+    payload: GatewayDispatchPayload,
+  ): SequencedDispatchCompletion | undefined {
+    const sequence = payload.s;
+    if (sequence === null || sequence === undefined || !payload.t) {
+      return undefined;
+    }
+    if (this.resumeCheckpointBlocked) {
+      return undefined;
+    }
+    if (this.committedSequence !== null && sequence <= this.committedSequence) {
+      return undefined;
+    }
+    if (this.pendingSequenceCompletions.has(sequence)) {
+      // Duplicate receipt (replay overlap): the existing completion owns this
+      // sequence, so a later frame cannot complete it early.
+      return undefined;
+    }
+    if (this.pendingSequenceCompletions.size >= MAX_PENDING_SEQUENCE_COMPLETIONS) {
+      // The gap is not resolving. Keep the last safe checkpoint and stop
+      // retaining per-sequence state; a resumable reconnect replays from it.
+      this.resumeCheckpointBlocked = true;
+      this.pendingSequenceCompletions.clear();
+      return undefined;
+    }
+    const completesOnReceipt = payload.t !== GatewayDispatchEvents.MessageCreate;
+    const completion: SequencedDispatchCompletion = {
+      sequence,
+      settled: completesOnReceipt,
+      ok: completesOnReceipt,
+    };
+    this.pendingSequenceCompletions.set(sequence, completion);
+    if (completion.settled) {
+      this.advanceCommittedSequence();
+      return undefined;
+    }
+    return completion;
+  }
+
+  private settleSequenceCompletion(
+    completion: SequencedDispatchCompletion | undefined,
+    ok: boolean,
+  ): void {
+    if (!completion || this.pendingSequenceCompletions.get(completion.sequence) !== completion) {
+      // A newer connection abandoned this dispatch; replay owns the sequence now.
+      return;
+    }
+    completion.settled = true;
+    completion.ok = ok;
+    if (!ok) {
+      // Custody was not committed. Hold the checkpoint behind this sequence so a
+      // resumable reconnect replays it; later completions cannot leapfrog it.
+      this.resumeCheckpointBlocked = true;
+      this.pendingSequenceCompletions.clear();
+      return;
+    }
+    this.advanceCommittedSequence();
+  }
+
+  private advanceCommittedSequence(): void {
+    if (this.resumeCheckpointBlocked) {
+      return;
+    }
+    for (;;) {
+      const nextSequence =
+        this.committedSequence === null ? this.lowestPendingSequence() : this.committedSequence + 1;
+      if (nextSequence === undefined) {
+        return;
+      }
+      const completion = this.pendingSequenceCompletions.get(nextSequence);
+      if (!completion?.settled || !completion.ok) {
+        return;
+      }
+      this.committedSequence = nextSequence;
+      this.pendingSequenceCompletions.delete(nextSequence);
+    }
+  }
+
+  private lowestPendingSequence(): number | undefined {
+    let lowest: number | undefined;
+    for (const sequence of this.pendingSequenceCompletions.keys()) {
+      if (lowest === undefined || sequence < lowest) {
+        lowest = sequence;
       }
     }
-    // MESSAGE_CREATE is the durable-ingress raw-envelope boundary. Its listener
-    // maps structures only after the queue claim; other events retain eager mapping.
-    const data =
-      payload.t === GatewayDispatchEvents.MessageCreate
-        ? payload.d
-        : mapGatewayDispatchData(this.client, payload.t, payload.d);
-    await this.client.dispatchGatewayEvent(payload.t, data);
+    return lowest;
+  }
+
+  private resetSequenceCheckpoint(): void {
+    this.committedSequence = null;
+    this.pendingSequenceCompletions.clear();
+    this.resumeCheckpointBlocked = false;
   }
 
   private resetSessionState(): void {
@@ -398,12 +529,13 @@ export class GatewayPlugin implements GatewayPluginContract {
     this.resumeGatewayUrl = null;
     this.sequence = null;
     this.consecutiveResumeFailures = 0;
+    this.resetSequenceCheckpoint();
     this.voiceStateCache.clear();
   }
 
   private getResumeState(): { sessionId: string; sequence: number } | null {
-    return this.sessionId && this.sequence !== null
-      ? { sessionId: this.sessionId, sequence: this.sequence }
+    return this.sessionId && this.committedSequence !== null
+      ? { sessionId: this.sessionId, sequence: this.committedSequence }
       : null;
   }
 

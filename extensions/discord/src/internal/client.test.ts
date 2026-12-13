@@ -280,6 +280,25 @@ describe("Client gateway event queue", () => {
     );
   });
 
+  it("propagates MESSAGE_CREATE listener failures so the gateway can hold its checkpoint", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("durable append failed");
+    const messageListener = {
+      type: "MESSAGE_CREATE" as const,
+      handle: vi.fn(async () => {
+        throw failure;
+      }),
+    };
+    const client = createQueuedClient([messageListener]);
+
+    await expect(client.dispatchGatewayEvent("MESSAGE_CREATE", { id: "m1" })).rejects.toBe(failure);
+
+    expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+      "[EventQueue] Listener Object failed for event MESSAGE_CREATE:",
+      failure,
+    );
+  });
+
   it("rejects when queued listener work exceeds maxQueueSize", async () => {
     const releases: Array<() => void> = [];
     const waiting = listener(

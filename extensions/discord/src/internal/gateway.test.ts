@@ -7,6 +7,7 @@ import {
   PresenceUpdateStatus,
   type GatewaySendPayload,
 } from "discord-api-types/v10";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordVoiceStateUpdateListener } from "../voice/listeners.js";
 import { Client } from "./client.js";
@@ -112,6 +113,9 @@ type GatewayInternals = {
   sessionId: string | null;
   resumeGatewayUrl: string | null;
   sequence: number | null;
+  committedSequence: number | null;
+  pendingSequenceCompletions: Map<number, unknown>;
+  resumeCheckpointBlocked: boolean;
 };
 
 function gatewayInternals(gateway: GatewayPlugin): GatewayInternals {
@@ -141,7 +145,62 @@ function expectClearedSession(gateway: GatewayPlugin) {
     sessionId: null,
     resumeGatewayUrl: null,
     sequence: null,
+    committedSequence: null,
+    resumeCheckpointBlocked: false,
   });
+  expect(gatewayInternals(gateway).pendingSequenceCompletions.size).toBe(0);
+}
+
+// Mock dispatch types are plain strings, matching Client.dispatchGatewayEvent.
+const MESSAGE_CREATE_EVENT: string = GatewayDispatchEvents.MessageCreate;
+
+const messageCreate = (id: string) => ({
+  id,
+  channel_id: "c1",
+  author: { id: "u1", username: "user" },
+});
+const typingStart = { user_id: "u1", channel_id: "c1", timestamp: "2026-01-01T00:00:00Z" };
+
+function sentResumeSequence(socket: FakeSocket): number | undefined {
+  const resume = socket.send.mock.calls.find(
+    ([raw]) => JSON.parse(String(raw)).op === GatewayOpcodes.Resume,
+  );
+  return resume ? (JSON.parse(String(resume[0])) as { d?: { seq?: number } }).d?.seq : undefined;
+}
+
+function lastSentHeartbeatSequence(socket: FakeSocket): number | null | undefined {
+  const heartbeats = socket.send.mock.calls
+    .map(([raw]) => JSON.parse(String(raw)) as { op?: unknown; d?: number | null })
+    .filter((payload) => payload.op === GatewayOpcodes.Heartbeat);
+  return heartbeats.at(-1)?.d;
+}
+
+function openGatewayWithCommittedSession() {
+  const gateway = timedGateway(0.5);
+  const dispatchGatewayEvent = vi.fn(async (_type: string, _data: unknown) => {});
+  const errors = vi.fn();
+  gateway.emitter.on("error", errors);
+  (gateway as unknown as { client: unknown }).client = {
+    options: { token: "token" },
+    dispatchGatewayEvent,
+  };
+  const socket = gateway.openSocket();
+  socket.hello(60_000);
+  socket.dispatch(GatewayDispatchEvents.Ready, ready, 1);
+  // Non-message dispatches keep receipt-time semantics and commit immediately.
+  for (let sequence = 2; sequence <= 9; sequence += 1) {
+    socket.dispatch(GatewayDispatchEvents.TypingStart, typingStart, sequence);
+  }
+  return { gateway, dispatchGatewayEvent, errors, socket };
+}
+
+async function closeAndResume(gateway: TestGatewayPlugin): Promise<FakeSocket> {
+  gateway.sockets.at(-1)?.emit("close", 1006);
+  await vi.advanceTimersByTimeAsync(2_000);
+  const socket = expectDefined(gateway.sockets.at(-1), "resumed Discord gateway socket");
+  socket.emit("open");
+  socket.hello(60_000);
+  return socket;
 }
 
 const ready = {
@@ -180,6 +239,109 @@ describe("GatewayPlugin", () => {
     });
 
     await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledWith(error));
+  });
+
+  it("holds RESUME behind a failed durable message append and replays it once", async () => {
+    const { gateway, dispatchGatewayEvent, errors, socket } = openGatewayWithCommittedSession();
+
+    const heldAppend = createDeferred<void>();
+    const durableRows = new Map<string, number>();
+    let messageAttempts = 0;
+    dispatchGatewayEvent.mockImplementation(async (type: string, data: unknown) => {
+      if (type !== MESSAGE_CREATE_EVENT) {
+        return;
+      }
+      const id = (data as { id: string }).id;
+      // First delivery is held, then rejected: custody was never taken.
+      if (id === "m10" && messageAttempts++ === 0) {
+        await heldAppend.promise;
+      }
+      durableRows.set(id, (durableRows.get(id) ?? 0) + 1);
+    });
+
+    socket.dispatch(GatewayDispatchEvents.MessageCreate, messageCreate("m10"), 10);
+    socket.dispatch(GatewayDispatchEvents.TypingStart, typingStart, 11);
+
+    // The latest frame is 11, but sequence 10 has not reached custody, so the
+    // contiguous checkpoint cannot advance past 9.
+    expect(gateway.sequence).toBe(11);
+
+    heldAppend.reject(new Error("durable append failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+
+    // Resume from the last contiguous committed sequence, not the latest frame,
+    // so Discord replays sequence 10.
+    const resumeSocket = await closeAndResume(gateway);
+    expect(sentResumeSequence(resumeSocket)).toBe(9);
+    expect(gatewayInternals(gateway).committedSequence).toBe(9);
+
+    // Replay re-delivers the missed frames; each snowflake reaches custody once.
+    resumeSocket.dispatch(GatewayDispatchEvents.MessageCreate, messageCreate("m10"), 10);
+    resumeSocket.dispatch(GatewayDispatchEvents.TypingStart, typingStart, 11);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(durableRows).toEqual(new Map([["m10", 1]]));
+    expect(gatewayInternals(gateway).committedSequence).toBe(11);
+    gateway.disconnect();
+  });
+
+  it("advances RESUME across sequenced messages whose custody succeeds", async () => {
+    const { gateway, socket } = openGatewayWithCommittedSession();
+
+    socket.dispatch(GatewayDispatchEvents.MessageCreate, messageCreate("m10"), 10);
+    socket.dispatch(GatewayDispatchEvents.MessageCreate, messageCreate("m11"), 11);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(gatewayInternals(gateway).committedSequence).toBe(11);
+    const resumeSocket = await closeAndResume(gateway);
+    expect(sentResumeSequence(resumeSocket)).toBe(11);
+    gateway.disconnect();
+  });
+
+  it("keeps heartbeats on the latest received sequence while custody is pending", async () => {
+    const { gateway, dispatchGatewayEvent, socket } = openGatewayWithCommittedSession();
+    const heldAppend = createDeferred<void>();
+    dispatchGatewayEvent.mockImplementation(async (type: string) => {
+      if (type === MESSAGE_CREATE_EVENT) {
+        await heldAppend.promise;
+      }
+    });
+
+    socket.dispatch(GatewayDispatchEvents.MessageCreate, messageCreate("m10"), 10);
+    socket.dispatch(GatewayDispatchEvents.TypingStart, typingStart, 11);
+
+    socket.payload(GatewayOpcodes.Heartbeat, null);
+    expect(lastSentHeartbeatSequence(socket)).toBe(11);
+    // Heartbeat state is protocol-correct without moving the RESUME checkpoint.
+    expect(gatewayInternals(gateway).committedSequence).toBe(9);
+
+    heldAppend.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gatewayInternals(gateway).committedSequence).toBe(11);
+    gateway.disconnect();
+  });
+
+  it("resets the checkpoint on a non-resumable close", async () => {
+    const { gateway } = openGatewayWithCommittedSession();
+    expect(gatewayInternals(gateway).committedSequence).toBe(9);
+
+    gateway.sockets.at(-1)?.emit("close", GatewayCloseCodes.InvalidSeq);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expectClearedSession(gateway);
+    const reconnectSocket = expectDefined(
+      gateway.sockets.at(-1),
+      "reconnected Discord gateway socket",
+    );
+    reconnectSocket.emit("open");
+    reconnectSocket.hello(60_000);
+    // The identify limiter spaces a second IDENTIFY behind the first connection's.
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(sentResumeSequence(reconnectSocket)).toBeUndefined();
+    expect(sentGatewayOpcodes(reconnectSocket.send)).toContain(GatewayOpcodes.Identify);
+    gateway.disconnect();
   });
 
   it("reconnects when the socket closes while waiting for identify concurrency", async () => {
