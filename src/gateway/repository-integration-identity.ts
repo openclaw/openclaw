@@ -8,7 +8,6 @@ import type {
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
 type RepositoryCredential = { claim: RepositoryOperation; assertCurrent: () => void };
 
-/** Native lifetimes surround policy; plugins never replace current session/profile owners. */
 export async function withRepositoryIdentity<T>(
   actor: RepositoryActor,
   credential: RepositoryCredential,
