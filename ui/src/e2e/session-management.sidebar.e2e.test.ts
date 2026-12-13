@@ -61,6 +61,72 @@ function sessionActionPresentation(button: Locator) {
 }
 
 suite.define(() => {
+  it.each(["menu", "keyboard", "other session"])(
+    "restores a refused promotion from %s without stealing focus",
+    async (via) => {
+      await withSessionPage(
+        suite,
+        async (page) => {
+          const parent = "agent:main:plan";
+          const child = "agent:main:verify";
+          const sibling = "agent:main:review";
+          const rows = [
+            sessionRow(parent, "Plan", 3, { childSessions: [child, sibling] }),
+            sessionRow(child, "Verify", 2, { spawnedBy: parent, parentSessionKey: parent }),
+            sessionRow(sibling, "Review", 1, { spawnedBy: parent, parentSessionKey: parent }),
+          ];
+          const gateway = await installMockGateway(page, { sessions: rows, sessionKey: child });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, child));
+          const row = (key: string) =>
+            page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+          const nested = (key: string) =>
+            row(key).evaluate((el) => el.classList.contains("sidebar-recent-session--child"));
+          await row(child).waitFor({ state: "visible" });
+          expect(await nested(child)).toBe(true);
+          expect(await nested(sibling)).toBe(true);
+          await gateway.deferNext("sessions.patch", { key: child, sidebarRoot: true });
+          const link = ".sidebar-recent-session__link";
+          const trigger = row(child).locator(via === "menu" ? "[data-sidebar-session-menu]" : link);
+          if (via === "menu") {
+            await trigger.tap();
+          } else {
+            await trigger.focus();
+            await page.keyboard.press("Shift+F10");
+          }
+          const move = page.getByRole("menuitem", { name: "Move to top level" });
+          if (via === "menu") {
+            await move.click();
+          } else {
+            await move.focus();
+            await page.keyboard.press("Enter");
+          }
+          await gateway.waitForRequest("sessions.patch", {
+            match: { key: child, sidebarRoot: true },
+          });
+          await expect.poll(() => nested(child)).toBe(false);
+          expect(await row(child).count()).toBe(1);
+          expect(await row(child).locator("[data-sidebar-session-pin]:enabled").count()).toBe(0);
+          expect(await nested(sibling)).toBe(true);
+          const expected = via === "other session" ? row(sibling).locator(link) : trigger;
+          if (via === "other session") {
+            await expected.focus();
+          }
+          await gateway.rejectDeferred("sessions.patch", {
+            code: "INVALID_REQUEST",
+            message: "Move refused",
+          });
+          await expect.poll(() => nested(child)).toBe(true);
+          await expect
+            .poll(() => expected.evaluate((el) => el === document.activeElement))
+            .toBe(true);
+          expect(await nested(sibling)).toBe(true);
+          expect(await row(parent).count()).toBe(1);
+        },
+        { hasTouch: via === "menu" },
+      );
+    },
+  );
+
   it.each([false, true])("nests spawned sessions (personal pin: %s)", async (pinned) => {
     const baseTime = Date.parse("2026-07-01T16:00:00.000Z");
     const parentKey = "agent:main:release-plan";

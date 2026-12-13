@@ -578,8 +578,8 @@ extension OpenClawChatViewModel {
     func enqueueOutboxCommand(
         id: String = UUID().uuidString,
         text: String,
-        draftInput: String,
-        draftRevision: UInt64,
+        draftInput: String?,
+        draftRevision: UInt64?,
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
@@ -646,10 +646,14 @@ extension OpenClawChatViewModel {
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
         guard await self.validateAttachmentBudgetForSend(draftAttachments, session: session) else { return false }
-        let draftConsumption = await self.composerDraftConsumption(
-            key: draftComposerKey,
-            revision: draftRevision,
-            attachments: draftAttachments)
+        let draftConsumption: OpenClawChatComposerDraftConsumption? = if draftInput != nil {
+            await self.composerDraftConsumption(
+                key: draftComposerKey,
+                revision: draftRevision,
+                attachments: draftAttachments)
+        } else {
+            nil
+        }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
         } else {
@@ -661,17 +665,17 @@ extension OpenClawChatViewModel {
             }
             return false
         }
+        if let draftConsumption {
+            self.noteComposerDraftConsumed(draftConsumption)
+        }
         // Acceptance is durable even if the user switched sessions during the
         // await. The caller must still retire that session's draft/history.
         // Bubble render and flush scheduling stay with the displayed session
         // (shipped behavior predating this path); the stored command delivers
         // on the next flush trigger, e.g. returning here or a health event.
         guard self.isCurrentSession(session) else { return true }
-        if self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
+        if let draftInput, self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
             self.input = ""
-        }
-        if let draftConsumption {
-            self.noteComposerDraftConsumed(draftConsumption)
         }
         let capturedAttachmentIDs = Set(draftAttachments.map(\.id))
         self.attachments.removeAll { capturedAttachmentIDs.contains($0.id) }
@@ -865,13 +869,7 @@ extension OpenClawChatViewModel {
 
     private func observeCanonicalOutboxMessageKeys(in messages: [OpenClawChatMessage]) {
         let keys = Set(messages.compactMap(\.idempotencyKey))
-        for key in keys.sorted() {
-            self.canonicalOutboxMessageKeys.removeAll(where: { $0 == key })
-            self.canonicalOutboxMessageKeys.append(key)
-        }
-        if self.canonicalOutboxMessageKeys.count > 512 {
-            self.canonicalOutboxMessageKeys.removeFirst(self.canonicalOutboxMessageKeys.count - 512)
-        }
+        self.canonicalOutboxMessageKeys.observe(keys)
         self.transcriptCache?.observeCanonicalMessageIdempotencyKeys(keys)
     }
 

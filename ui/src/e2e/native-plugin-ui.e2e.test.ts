@@ -369,7 +369,7 @@ suite.define(() => {
         await button(page, "Pages").click();
         await page
           .locator(".sidebar-pages")
-          .getByRole("link", { name: "ClawHub", exact: true })
+          .getByRole("link", { name: "Customize", exact: true })
           .waitFor();
         await gateway.resolveDeferred("plugins.controlUi.list");
         await bootstrapRequested.promise;
@@ -409,6 +409,43 @@ suite.define(() => {
       } finally {
         bootstrapGate.resolve();
       }
+    });
+  });
+
+  it("activates a native plugin when its asset grant arrives after the first catalog", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      let granted = false;
+      await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
+        if (granted) {
+          return route.fallback();
+        }
+        const response = await route.fetch();
+        return route.fulfill({
+          response,
+          json: { ...(await response.json()), pluginFrameGrants: [] },
+        });
+      });
+      await routePlugin(page);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main", "chat"));
+      const failed = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(failed.params).toMatchObject({
+        reports: [
+          {
+            pluginId,
+            status: "failed",
+            error: `Native plugin asset grant unavailable: ${pluginId}`,
+          },
+        ],
+      });
+      await sidebar(page, "Pages").click();
+      await expectAbsent(page.getByRole("link", { name: "UI fixture", exact: true }));
+      granted = true;
+      await gateway.emitGatewayEvent("config.changed", {});
+      const activated = await gateway.waitForRequest("plugins.controlUi.report", { after: 1 });
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await page.getByRole("link", { name: "UI fixture", exact: true }).click();
+      await heading(page, "one").waitFor();
     });
   });
 
@@ -733,9 +770,12 @@ suite.define(() => {
       await waitForPendingPluginInitializer(page);
       await page.clock.fastForward(15_000);
       await page
-        .getByText("Plugin UI initialization timed out. Check the plugin and reload its UI.", {
-          exact: false,
-        })
+        .getByText(
+          "The plugin’s interface took too long to load. Check the plugin and select Retry.",
+          {
+            exact: false,
+          },
+        )
         .waitFor();
       await expect.poll(() => reload.isEnabled()).toBe(true);
       await returnFromCustomizeUi(page);

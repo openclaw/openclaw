@@ -7,11 +7,11 @@ import {
   embeddedAgentLog,
   runAgentHarnessAfterToolCallHook,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
   readCodeModeNativeCall,
@@ -71,7 +71,6 @@ type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
 type ToolApprovalReviewState = {
   reviews: JsonObject[];
   denied: boolean;
-  /** `null` means more unresolved IDs existed than the bounded set could retain. */
   unresolvedReviewIds: Set<string> | null;
 };
 
@@ -105,7 +104,7 @@ export class CodexToolTranscriptProjection {
   >();
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly threadId: string,
     private readonly turnId: string,
     private readonly progress: CodexToolProgressProjection,
@@ -191,8 +190,6 @@ export class CodexToolTranscriptProjection {
         return;
       }
       const name = call.name;
-      // Native items have independent IDs, so never guess which concurrent
-      // cell owns one. A possible native receipt suppresses fallback synthesis.
       for (const pending of this.codeModeNativeCallsByCallId.values()) {
         if (pending.call.name === name) {
           pending.nativeItemObserved = true;
@@ -351,7 +348,6 @@ export class CodexToolTranscriptProjection {
         });
         return;
       }
-      // Native items own success; unknown formats remain outer exec evidence.
     }
     const result = this.messages.find(
       (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
@@ -373,17 +369,13 @@ export class CodexToolTranscriptProjection {
                 ...(cwd !== undefined ? { cwd } : {}),
               };
             }
-          } catch {
-            // Retain malformed arguments as evidence in the fallback transcript.
-          }
+          } catch {}
         }
         const commandWorkspaceRejected =
           isCommandFallback && NATIVE_COMMAND_WORKSPACE_REJECTION_RE.test(text);
         if (commandWorkspaceRejected) {
           this.progress.recordToolFailure(callId, name);
         }
-        // Calls can fail before a native item exists. Keep the response under
-        // its own call ID, never under a nested code-mode process ID.
         this.recordToolCall({ ...rawCall, name, arguments: args });
         this.recordToolResult({
           id: callId,
@@ -396,8 +388,6 @@ export class CodexToolTranscriptProjection {
         this.namesById.get(callId) === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)
       ) {
-        // Only the upstream's explicit rejection can settle without a native
-        // FileChange status; unknown outcomes must remain failed-closed.
         this.progress.recordToolFailure(callId, "apply_patch");
         this.recordToolResult({
           id: callId,
@@ -408,8 +398,6 @@ export class CodexToolTranscriptProjection {
       }
       return;
     }
-    // Terminal items describe execution; the response arrives separately.
-    // Enrich the pending checkpoint without replacing status, details or identity.
     const replacement = this.createToolResultMessage({
       id: callId,
       name: result.toolName,
@@ -424,15 +412,12 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  // Preparation can outlive finalization; the projector owns recording after its close guard.
   async prepareNativeToolResultDetails(item: CodexThreadItem | undefined): Promise<unknown> {
     const preparedDetails =
       item?.type === "commandExecution" && typeof item.exitCode === "number"
         ? { exitCode: item.exitCode }
         : await this.prepareNativeMcpAppResultDetails(item);
     const approvalReviewState = item ? this.approvalReviewsByCallId.get(item.id) : undefined;
-    // The terminal tool result is the durable owner for its reviews. Live
-    // review events disappear with the run snapshot; details survive history.
     const reviewDetails = approvalReviewState
       ? {
           approvalReviews: approvalReviewState.reviews,
@@ -671,8 +656,6 @@ export class CodexToolTranscriptProjection {
     this.messages.push(message);
     this.options.checkpointMessage?.({
       read: () => message,
-      // A raw model call promises a separate response; nested execution items
-      // have no such response ID and must not block later checkpoints.
       ready: () => !this.pendingRawOutputIds.has(params.id),
     });
   }
@@ -718,8 +701,6 @@ export class CodexToolTranscriptProjection {
     return {
       ...message,
       __openclaw: {
-        // rawResponseItem precedes Codex history normalization/truncation. It is
-        // better evidence than stdout, but not an exact model-request receipt.
         toolOutput: {
           source: response === undefined ? "execution" : "provider-response",
           modelInput: "unverified",

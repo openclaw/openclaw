@@ -1,4 +1,3 @@
-/** Lazy preparation runtimes and session lifecycle helpers for cron runs. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js";
 import { resolveBundledCliBackendAuthPolicy } from "../../agents/cli-runner/cli-backend-auth-policy.js";
@@ -7,6 +6,7 @@ import { bindSessionMcpStoreOwner } from "../../config/sessions/session-mcp-stor
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
+import type { transferredCronAuthContext } from "../owner-transfer-account.js";
 import type { CronIdleAdmissionWait } from "../service/state.js";
 import type {
   CronAgentExecutionPhaseUpdate,
@@ -20,17 +20,14 @@ import type { CronLaneWaitCallback, RunCronAgentTurnResult } from "./run.types.j
 
 export type RunCronAgentTurnParams = {
   manualRun?: boolean;
-  /** The occurrence admitted by the cron service, or by a hook or join-intro caller. */
   occurrence: import("../scheduled-occurrence.js").ScheduledOccurrence;
   waitForIdle?: CronIdleAdmissionWait;
   assertCurrent?: () => void;
   admissionSource?: import("../../agents/admitted-run-context.js").AdmittedRunContext["admissionSource"];
   cfg: OpenClawConfig;
-  /** Gateway-selected cron partition; standalone callers resolve it from config. */
   cronStorePath?: string;
   deps: CliDeps;
   job: CronStoredJob;
-  /** Trusted caller classification; stored jobs default to cron, not their payload or audit ingress. */
   trigger?: "cron" | "event";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   message: string;
@@ -75,7 +72,6 @@ export function createCronSessionRowWriter(params: {
     assertCommitAllowed,
     storeAdmission,
   }) => {
-    // Only the pre-run write requests a witness. Publication waits for the entire write to succeed.
     if (storeAdmission) {
       bindSessionMcpStoreOwner(storeAdmission, undefined);
     }
@@ -132,7 +128,6 @@ export function createCronSessionRowWriter(params: {
     const entry = await applySessionEntryOperation({ storePath, sessionKey, agentId }, operation, {
       fallbackEntry: operation.next,
       replaceEntry: true,
-      // The maintenance owner follows later writes through its receipt subscription.
       skipMaintenance: baseSessionMaintenanceStarted || sessionKey !== agentSessionKey,
       workerGuard: { assertCurrent },
       onCommittedSource: storeAdmission
@@ -151,11 +146,6 @@ export function createCronSessionRowWriter(params: {
   };
 }
 
-/**
- * The shared resolver validates explicit and matching default account selections
- * even without a credential store. Resolution may mutate session state, so it
- * uses the store and key that persistence will write.
- */
 export async function resolveCronAuthSelection(params: {
   agentId: string;
   cfg: OpenClawConfig;
@@ -167,6 +157,7 @@ export async function resolveCronAuthSelection(params: {
   cronSession: MutableCronSession;
   sessionKey: string;
   isNewSession: boolean;
+  transferAuth?: ReturnType<typeof transferredCronAuthContext>;
 }) {
   const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
     params.agentRuntime,
@@ -185,6 +176,7 @@ export async function resolveCronAuthSelection(params: {
     sessionKey: params.sessionKey,
     storePath: params.cronSession.storePath,
     isNewSession: params.isNewSession,
+    ...params.transferAuth,
   });
 }
 

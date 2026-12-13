@@ -1,5 +1,3 @@
-// Subagent announce delivery tests cover the last-mile routing used when child
-// runs report progress or completion back to the requester session.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateAgentParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { formatValidationErrors } from "../../../../packages/gateway-protocol/src/validation-errors.js";
@@ -395,7 +393,7 @@ type DeliveryFixtureParams = Partial<AnnouncementInput> & {
   isActive?: boolean;
   sessionId?: string;
   currentRequesterSessionId?: string | null;
-  requesterAbandonment?: "timeout" | "recovering_timeout";
+  requesterAbandonment?: "timeout";
   requesterEntry?: SessionEntry;
   origin?: AnnouncementInput["directOrigin"];
   requesterOrigin?: AnnouncementInput["directOrigin"];

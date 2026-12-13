@@ -28,14 +28,10 @@ const multimodalSearch = (overrides: Search = {}): Search => ({
 });
 const asConfig = (cfg: OpenClawConfig): OpenClawConfig => ({
   ...cfg,
-  // Provider registries are supplied explicitly below; plugin loading belongs
-  // to its integration tests and would turn these pure config cases into cold scans.
   plugins: cfg.plugins ?? { enabled: false },
 });
 
 function registerBaseMemoryEmbeddingProviders(options?: { includeGemini?: boolean }): void {
-  // Register provider contracts locally so config tests do not depend on the
-  // plugin loader or live embedding backends.
   for (const [id, defaultModel] of [
     ["openai", "text-embedding-3-small"],
     ["ollama", "nomic-embed-text"],
@@ -397,6 +393,7 @@ describe("memory search config", () => {
           " docs ",
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
         ],
+        excludePaths: [" ./memory/dreaming/ ", "  ", "/archive/**"],
       },
       {
         extraPaths: [
@@ -404,6 +401,7 @@ describe("memory search config", () => {
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
           { path: "../team-notes", pattern: "decisions/**/*.md" },
         ],
+        excludePaths: ["memory/dreaming/**", "notes\\old\\"],
       },
     );
     expect(resolved?.extraPaths).toEqual([
@@ -412,6 +410,7 @@ describe("memory search config", () => {
       { path: "../team-notes", pattern: "runbooks/**/*.md" },
       { path: "../team-notes", pattern: "decisions/**/*.md" },
     ]);
+    expect(resolved?.excludePaths).toEqual(["memory/dreaming/**", "archive/**", "notes/old/**"]);
   });
 
   it("normalizes multimodal settings", () => {

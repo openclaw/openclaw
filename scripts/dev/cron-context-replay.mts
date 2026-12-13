@@ -24,7 +24,7 @@ import {
 import {
   assembleScheduledAdmissionFacts,
   parentRowFactsFromEntry,
-  scheduledParentKeyOf,
+  scheduledParentOf,
 } from "../../src/cron/execution-context-admission.js";
 import {
   compareScheduledDecisions,
@@ -432,13 +432,13 @@ async function main() {
         continue;
       }
       const runSessionKey = runSessionKeyFor(job, agentId);
-      const parentKey = scheduledParentKeyOf(job);
+      const parent = scheduledParentOf(job, agentId);
       let parentRow;
-      if (parentKey) {
+      if (parent) {
         const node = agentDbs
-          .get(agentId)
+          .get(parent.agentId)
           ?.prepare("select entry_json, archived_at from session_nodes where session_key = ?")
-          .get(parentKey) as { entry_json: string; archived_at: number | null } | undefined;
+          .get(parent.sessionKey) as { entry_json: string; archived_at: number | null } | undefined;
         const entry = node
           ? {
               ...JSON.parse(node.entry_json),

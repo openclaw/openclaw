@@ -1,4 +1,5 @@
 import path from "node:path";
+import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 
 try {
@@ -8,6 +9,7 @@ try {
   }
   // Native startup messages must not enter the result stream.
   console.log = console.info = (...values: unknown[]) => console.error(...values);
+  ensureOpenClawCliOnPath();
   const { serveWorkspaceSkills } = await import("../skills/runtime/workspace-worker.js");
   await serveWorkspaceSkills({
     workspace: path.resolve(workspace),

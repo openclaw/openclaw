@@ -56,7 +56,6 @@ export async function renderChatModelControls(
     modelControlsUpdates.set(container, (next) => view.update(next));
   }
   if (renderProps.modelPickerOpen) {
-    // The first open compiles the lazy panel under the full CI shard's load.
     await waitForSolid(
       () =>
         expect(container.querySelector(".chat-controls__model-menu[aria-label]")).not.toBeNull(),
@@ -379,7 +378,6 @@ export function getThinkingReasoningValueLabel(container: Element): string {
     "[data-chat-thinking-preview-committed]:not([hidden]), " +
       "[data-chat-thinking-preview-index]:not([hidden])",
   );
-  // The level text precedes the optional Default badge.
   return preview?.firstChild?.textContent?.trim() ?? "";
 }
 
@@ -410,7 +408,6 @@ export function replaceSkillCommands(
   ]);
 }
 
-// Separate user gestures run in separate browser tasks, after Solid has settled.
 export function inputDraft(container: HTMLElement, value: string) {
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
   expect(textarea).toBeInstanceOf(HTMLTextAreaElement);

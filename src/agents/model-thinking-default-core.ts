@@ -16,10 +16,10 @@ import { resolveAgentEntry } from "./agent-scope-config.js";
 import { createBundledStaticCatalogModelResolver } from "./embedded-agent-runner/model.static-catalog.js";
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import { withoutOverriddenThinkingProfile } from "./model-compat-catalog.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
 import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
+import { withoutOverriddenThinkingProfile } from "./model-thinking-compat.js";
 
 type ThinkingDefaultParams = {
   cfg: OpenClawConfig;
@@ -29,17 +29,11 @@ type ThinkingDefaultParams = {
   agentRuntime?: string | null;
   preparedModelProfile?: PreparedCandidateModelProfile;
   agentId?: string;
-  /** Resolve what the agent inherits: skip only its own thinkingDefault. */
   withoutAgentThinkingDefault?: boolean;
   providerPolicySource?: ProviderThinkingPolicySource;
   catalogResolver?: ThinkingCatalogResolver;
 };
 
-/**
- * Catalog for callers that pass none: configured rows, with the selected model's bundled row
- * supplying thinking facts. A listed model keeps every value config states and only gains the
- * facts it omits; an unlisted model gets the bundled row itself.
- */
 export function buildThinkingCatalog(params: {
   cfg: OpenClawConfig;
   provider?: string | null;
@@ -50,8 +44,6 @@ export function buildThinkingCatalog(params: {
   if (!provider || !model) {
     return configured;
   }
-  // Thinking facts describe the model, so a configured endpoint override (a proxy base URL)
-  // does not hide the provider's bundled row here.
   const row = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true })({
     provider,
     modelId: model,
@@ -126,7 +118,6 @@ export function resolveThinkingDefaultCore(params: ThinkingDefaultParams): Think
   });
 }
 
-/** Resolves configured intent and its execution level for the caller-selected runtime. */
 export function resolveThinkingSelectionCore(
   params: ThinkingDefaultParams & { level?: ThinkLevel; agentRuntime: string | null | undefined },
 ) {

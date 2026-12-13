@@ -13,6 +13,14 @@ import XCTest
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
+    @Test func `Pairing can upgrade device access but cannot change a role`() {
+        let limited = GatewaySessionPhase.connected(GatewaySessionInfo(roleAllowsAdmin: false))
+        #expect(limited.applying(.addressResolved("localhost")).connectedInfo?.offersPairingUpgrade == false)
+        #expect(GatewaySessionInfo(roleAllowsAdmin: true).offersPairingUpgrade)
+        #expect(GatewaySessionInfo().offersPairingUpgrade)
+        #expect(!GatewaySessionInfo(hasAdminScope: true).offersPairingUpgrade)
+    }
+
     @Test func `Dashboard settings require an active admin session outside demo and screenshots`() {
         let cases: [(connected: Bool, admin: Bool, demo: Bool, screenshot: Bool, dashboard: Bool)] = [
             (true, true, false, false, true),
@@ -108,8 +116,7 @@ struct SettingsHubTests {
             "https://gateway.example.test.evil.test/steal",
         ]
         for entry in entries.dropFirst() {
-            let trigger = try #require(entry["trigger"] as? [String: String])
-            let pattern = try #require(trigger["url-filter"])
+            let pattern = try #require((entry["trigger"] as? [String: Any])?["url-filter"] as? String)
             let expression = try NSRegularExpression(pattern: pattern)
             let matches: (String) -> Bool = { value in
                 expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
@@ -139,8 +146,7 @@ struct SettingsHubTests {
             "https://gateway.example.test.evil.test/steal",
         ]
         for entry in customEntries.dropFirst() {
-            let trigger = try #require(entry["trigger"] as? [String: String])
-            let pattern = try #require(trigger["url-filter"])
+            let pattern = try #require((entry["trigger"] as? [String: Any])?["url-filter"] as? String)
             let expression = try NSRegularExpression(pattern: pattern)
             let matches: (String) -> Bool = { value in
                 expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
@@ -395,10 +401,20 @@ struct SettingsHubTests {
         let fixture = DashboardDocumentFixture()
         let navigation = try await fixture.load(hasEmbedMarker: false)
         let compatibility = DashboardEmbedCompatibility()
+        let cookie = try #require(HTTPCookie(properties: [
+            .originURL: fixture.url, .path: "/", .name: "CF_Authorization", .value: "fixture",
+        ]))
         let coordinator = AuthenticatedControlUIWebViewCoordinator(
-            url: fixture.url, tls: nil, usesNativeEmbed: true, embedCompatibility: compatibility)
+            url: fixture.url, tls: nil, usesNativeEmbed: true, embedCompatibility: compatibility, accessCookie: cookie)
         defer { AuthenticatedControlUIWebView.dismantleUIView(fixture.webView, coordinator: coordinator) }
 
+        coordinator.webView(fixture.webView, didStartProvisionalNavigation: navigation)
+        coordinator.webView(
+            fixture.webView,
+            didFailProvisionalNavigation: navigation,
+            withError: URLError(.cannotConnectToHost))
+        #expect(compatibility.loadError == .navigation)
+        compatibility.reload()
         coordinator.webView(fixture.webView, didStartProvisionalNavigation: navigation)
         coordinator.webView(fixture.webView, didCommit: navigation)
         coordinator.webView(fixture.webView, didFinish: navigation)
@@ -413,7 +429,10 @@ struct SettingsHubTests {
             fixture.webView,
             didFailProvisionalNavigation: provisionalNavigation,
             withError: URLError(.cannotConnectToHost))
+        #expect(compatibility.loadError == nil)
         #expect(compatibility.needsGatewayUpgrade)
+        coordinator.webViewWebContentProcessDidTerminate(fixture.webView)
+        #expect(compatibility.loadError == .navigation)
     }
 
     @Test func `late embed support and status clear the current settings upgrade warning`() async throws {
@@ -458,7 +477,7 @@ struct SettingsHubTests {
             #expect(body.contains(visibleText))
         } else {
             #expect(text == nil)
-            #expect(fixture.compatibility.httpErrorStatus == response.statusCode)
+            #expect(fixture.compatibility.loadError == .http(response.statusCode))
         }
     }
 }
@@ -665,7 +684,9 @@ final class SettingsHubVisualProofTests: XCTestCase {
         let bodyMarker = "Clawsweeper ingress settings fixture"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-        <body><main>\(bodyMarker)</main></body></html>
+        <body><main class="openclaw-native-embed">\(bodyMarker)</main><script>
+        addEventListener('load', () => window.webkit.messageHandlers.openclawDeviceSettings?.postMessage({type: 'status'}));
+        </script></body></html>
         """
         gateway.httpResponse = { request in
             guard ["/settings", "/focus/dashboard/main/~key/native-proof", "/focus/desktop", "/focus/terminal"]
@@ -772,12 +793,10 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 ("settings-advanced", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([.advanced]))
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("dashboard-page", expectedURL, AnyView(DashboardPageScreen(path: "settings", title: "Settings")
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("session-dashboard", sessionURL, AnyView(SessionDashboardScreen(
                     sessionKey: "agent:main:native-proof", agentId: "main")
@@ -796,10 +815,11 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 proofStage = "loading \(name)"
                 do {
                     try await self.assertIngressDashboardLoaded(
-                        rootView: rootView,
+                        rootView: rootView.environment(gatewayController),
                         expectedURL: pageURL,
                         bodyMarker: bodyMarker,
                         gateway: gateway,
+                        checksSignInGuidance: name == "dashboard-page",
                         attachmentName: "settings-ingress-\(name)",
                         deadline: deadline)
                 } catch {
@@ -845,10 +865,11 @@ final class SettingsHubVisualProofTests: XCTestCase {
 
     @MainActor
     private func assertIngressDashboardLoaded(
-        rootView: AnyView,
+        rootView: some View,
         expectedURL: URL,
         bodyMarker: String,
         gateway: NativeGatewayWebSocketFixture,
+        checksSignInGuidance: Bool,
         attachmentName: String,
         deadline: ContinuousClock.Instant) async throws
     {
@@ -887,6 +908,14 @@ final class SettingsHubVisualProofTests: XCTestCase {
             else {
                 throw URLError(.userAuthenticationRequired)
             }
+            var signInGuidanceVisible: (() -> Bool)?
+            if checksSignInGuidance {
+                let bar = try XCTUnwrap(sequence(first: webView as UIResponder, next: { $0.next })
+                    .compactMap { ($0 as? UINavigationController)?.navigationBar }.first)
+                let displaced = { webView.convert(webView.bounds, to: bar).minY > bar.bounds.maxY + 1 }
+                try await waitForDashboardCondition(until: deadline, displaced)
+                signInGuidanceVisible = displaced
+            }
             let reply = try await webView.callAsyncJavaScript(
                 """
                 const reply = await window.webkit.messageHandlers.OpenClawNativeGatewayAuth.postMessage({
@@ -904,6 +933,16 @@ final class SettingsHubVisualProofTests: XCTestCase {
             XCTAssertEqual(device["nonce"] as? String, "settings-nonce")
             XCTAssertFalse(try XCTUnwrap(device["signature"] as? String).isEmpty)
             try await self.attach(controller.view, named: attachmentName, webView: webView)
+            if let signInGuidanceVisible {
+                XCTAssertFalse(
+                    signInGuidanceVisible(),
+                    "A page that requests native sign-in must regain the banner space")
+                webView.reload()
+                try await waitForDashboardCondition(until: deadline, signInGuidanceVisible)
+                _ = try await webView.evaluateJavaScript(
+                    "window.dispatchEvent(new Event('openclaw:native-gateway-auth-ready'))")
+                try await waitForDashboardCondition(until: deadline) { !signInGuidanceVisible() }
+            }
         } catch {
             try? await self.attach(
                 controller.view,
@@ -1130,8 +1169,16 @@ private final class DashboardDocumentFixture: NSObject, WKNavigationDelegate {
         self.webView.navigationDelegate = self
     }
 
+    isolated deinit { self.webView.removeFromSuperview() }
+
     func load(hasEmbedMarker: Bool) async throws -> WKNavigation {
-        try await withCheckedThrowingContinuation { continuation in
+        // A cold navigation can outlast WebKit's temporary foreground priority for an offscreen view.
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        let window = try #require(windows.first)
+        self.webView.frame = window.bounds
+        window.addSubview(self.webView)
+
+        return try await withCheckedThrowingContinuation { continuation in
             self.loaded = continuation
             let marker = hasEmbedMarker ? "openclaw-native-embed" : "legacy-dashboard"
             self.webView.loadHTMLString(

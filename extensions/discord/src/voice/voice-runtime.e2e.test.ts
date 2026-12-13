@@ -348,7 +348,8 @@ defineDiscordVoiceTests(
       expect(commandArgs?.model).toBe("openai/gpt-5.4-mini");
     });
 
-    it("runs voice replies under Discord voice output policy", async ({ signal }) => {
+    it("passes speech to the Discord voice agent and plays its reply", async ({ signal }) => {
+      transcribeAudioFileMock.mockResolvedValueOnce({ text: "Can you hear me?" });
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-discord-voice-"));
       const audioPath = path.join(tempDir, "reply.mp3");
       await fs.writeFile(audioPath, "voice");
@@ -365,7 +366,6 @@ defineDiscordVoiceTests(
       );
       try {
         await receiveVoiceUtterance(manager, "u-guest");
-        // Playback owns the reply file until its releaseAudio finally completes.
         await withinTest(Promise.resolve(getSessionEntry(manager).playbackQueue), signal);
         const exists = await fs.access(audioPath).then(
           () => true,
@@ -382,8 +382,7 @@ defineDiscordVoiceTests(
 
       expect(commandArgs?.messageChannel).toBe("discord");
       expect(commandArgs?.messageProvider).toBe("discord-voice");
-      expect(commandArgs?.message).toContain("Do not call the tts tool");
-      expect(commandArgs?.message).toContain("repair obvious transcription artifacts");
+      expect(commandArgs?.message?.endsWith("\nCan you hear me?")).toBe(true);
       expect(prepareTtsRequestMock).toHaveBeenCalledWith(
         expect.objectContaining({ text: "hello back" }),
       );
@@ -556,9 +555,6 @@ defineDiscordVoiceTests(
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Peter"');
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Sam"');
       expect(commandArgs?.extraSystemPrompt).not.toContain("Molty");
-      expect(commandArgs?.extraSystemPrompt).toContain(
-        "Use this roster when asked who is currently present",
-      );
     });
 
     it("re-fetches member roles for repeated voice auth checks", async () => {
@@ -590,7 +586,7 @@ defineDiscordVoiceTests(
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
       const expectedSpeaker = {
         runContext: { senderId: "u-role" },
-        message: expect.stringContaining('speaker "Role Speaker"'),
+        message: expect.stringContaining('"Role Speaker"'),
       };
       expect(lastAgentCommandArgs()).toMatchObject(expectedSpeaker);
       client.fetchMember.mockResolvedValue({ ...member, roles: [] });

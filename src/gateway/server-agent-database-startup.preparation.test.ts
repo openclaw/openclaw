@@ -125,9 +125,17 @@ vi.mock("../secrets/runtime.js", () => ({
   refreshActiveSecretsRuntimeSnapshotForConfig: mocks.refreshSecrets,
 }));
 // mock-isolation: Capture startup diagnostics without process logging state.
-vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ info: mocks.info, warn: mocks.warn, error: mocks.warn }),
-}));
+vi.mock("../logging/subsystem.js", async () => {
+  const { createMockSubsystemLogger } = await import("../../test/helpers/mock-subsystem-logger.js");
+  return {
+    createSubsystemLogger: (subsystem: string) =>
+      createMockSubsystemLogger(subsystem, {
+        info: mocks.info,
+        warn: mocks.warn,
+        error: mocks.warn,
+      }),
+  };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -188,7 +196,6 @@ function createFleet(
   mocks.refreshSecrets.mockImplementation(
     async ({ assertCurrent }: { assertCurrent: () => void }) => {
       assertCurrent();
-      // Resolved credentials may rotate while the authored session configuration stays fixed.
       cfg = structuredClone(cfg);
       revision++;
       cfg.gateway!.auth!.token = `synthetic-refresh-${revision}`;
@@ -248,7 +255,6 @@ function createFleet(
         recordAgentDatabaseAdmissions(refusals, { env, source: "startup" });
         const owner = admission.adopt();
         const activate = admission.activate.bind(admission);
-        // Keep the real Gateway migration/publication contract; native open has its own suite.
         vi.spyOn(admission, "activate").mockImplementation((activation) =>
           activate({
             ...activation,
@@ -266,6 +272,7 @@ function createFleet(
         activateGatewayAgentDatabaseStartup({
           admission,
           context,
+          defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
           preparationReady,
           waitForPostReadyWork: () => postReadyWork,
           scheduleSessionFactsBackfill: mocks.scheduleFacts,
@@ -369,7 +376,6 @@ it.for(["borrow", "worker", "rejecting worker", "failed publication"] as const)(
           fleet.inspect(0);
           await withinTest(closing.promise, signal);
           fleet.inspect(1);
-          // Drain the sibling's ready, migration, publication, and disposal continuations.
           await vi.advanceTimersByTimeAsync(0);
           expectAdmission(fleet, "small");
           if (publicationFails) {
@@ -395,7 +401,6 @@ it.for(["borrow", "worker", "rejecting worker", "failed publication"] as const)(
                 "agent-database-inspection-pending",
               );
             }
-            // The close never settles during shutdown; its owner still holds the promise.
             await withinTest(admission.stop(), signal);
             expect(await withinTest(firstPreparation, signal)).toEqual([
               expect.objectContaining({ status: "rejected" }),
@@ -519,7 +524,6 @@ it("admits a small deferred agent while an earlier agent's session migration is 
     await vi.advanceTimersByTimeAsync(60_000);
     expectAdmission(fleet, "small");
     expectAdmission(fleet, "large", "agent-database-inspection-pending");
-    // B's secrets publication replaced the config while A was migrating.
     releaseMigration.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expectAdmission(fleet, "large");

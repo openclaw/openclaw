@@ -157,6 +157,12 @@ it("prepares a healthy custom agent while a sibling database is still opening", 
       expect(handoffDatabase).toHaveBeenCalledOnce();
       expect(handoffDatabase).toHaveBeenCalledWith(expect.objectContaining({ agentId: "healthy" }));
       expect(admission.readAgentDatabaseAdmissionRefusal("slow", state)).toBe(refusal);
+      const warn = vi.fn();
+      await withinTest(
+        runSessionStartupMigration({ cfg, env: state.env, log: { info() {}, warn } }),
+        signal,
+      );
+      expect(warn).not.toHaveBeenCalled();
       expect(
         await migrateLegacyMainSessionKeys({ cfg, env: state.env, mode: "detect" }),
       ).toMatchObject({

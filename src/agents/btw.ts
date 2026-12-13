@@ -39,7 +39,11 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./harness/support.js";
-import type { AgentHarness, AgentHarnessSideQuestionParamsV2 } from "./harness/types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessSideQuestionParamsV2,
+} from "./harness/types.js";
 import { applySecretRefHeaderSentinels, requireApiKey } from "./model-auth.js";
 import {
   isCliRuntimeAliasForProvider,
@@ -59,12 +63,9 @@ import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-comp
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { sanitizeImageBlocks } from "./tool-images.js";
 
-/** Answers a side question using sanitized session context and no tool execution. */
 export async function runBtwSideQuestion(
   paramsInput: RunBtwSideQuestionParams,
 ): Promise<ReplyPayload | undefined> {
-  // Side execution closes independently from the main run. A dedicated ID
-  // prevents caller correlation IDs from replacing the parent's live authority.
   let params = {
     ...paramsInput,
     sessionEntry: { ...paramsInput.sessionEntry },
@@ -94,8 +95,6 @@ export async function runBtwSideQuestion(
     agentId: params.agentId,
     agentDir: params.agentDir,
     workspaceDir: requestedWorkspaceDir,
-    // Gateway-published owners are keyed with this flag, so a gateway-hosted
-    // request that omits it can never match one.
     ...(params.allowGatewaySubagentBinding ? { allowGatewaySubagentBinding: true as const } : {}),
   };
   return await withBtwPreparedRuntime(runtimeInput, async (preparedModelRuntime) => {
@@ -112,9 +111,6 @@ export async function runBtwSideQuestion(
     if (!preparedModelRef) {
       throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
     }
-    // BTW policy, model selection, directories, auth, and catalog must come from one generation.
-    // A reload may have committed while the command waited for its transcript/session lookup.
-    // Rebind every later policy/auth/dispatch read to the generation returned above.
     params = {
       ...params,
       cfg: preparedModelRuntime.config,
@@ -122,12 +118,12 @@ export async function runBtwSideQuestion(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const preparedHarnesses = new Map<string, AgentHarness>();
+    const preparedHarnesses = new Map<string, AgentHarnessImplementation>();
     const prepareHarness = async (
       provider: string,
       modelId: string,
       modelProvider?: AgentHarnessPreparedModelProvider,
-    ): Promise<AgentHarness> => {
+    ): Promise<AgentHarnessImplementation> => {
       const agentHarnessId = isModelSelectionLocked(params.sessionEntry)
         ? params.sessionEntry.agentHarnessId
         : undefined;
@@ -195,7 +191,7 @@ export async function runBtwSideQuestion(
       | { kind: "handled"; payload: ReplyPayload }
       | {
           kind: "openclaw";
-          harness: AgentHarness;
+          harness: AgentHarnessImplementation;
           runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>;
           resolvedAttempt: Awaited<ReturnType<typeof resolveBtwPreparedRuntimeAuth>>;
         };
@@ -215,7 +211,7 @@ export async function runBtwSideQuestion(
         abortSignal: params.opts?.abortSignal,
       }));
     const runHarnessSideQuestion = async (
-      selectedHarness: AgentHarness,
+      selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,
       routeFinalized = false,
     ): Promise<BtwHarnessSideQuestionDispatch> => {
@@ -245,7 +241,6 @@ export async function runBtwSideQuestion(
             firstAuthAttempt.plan.harnessAuthProvider))
           ? firstAuthAttempt.plan
           : undefined;
-      // Native authentication is already owned by the binding, not a host credential route.
       const resolvedAttempt = implicitHarnessAuthPlan
         ? { plan: implicitHarnessAuthPlan, model: runtime.model }
         : await resolveBtwPreparedRuntimeAuth({
@@ -325,14 +320,12 @@ export async function runBtwSideQuestion(
         placement.sandbox ??
         (await resolveSandboxContext({
           config: params.cfg,
-          // An independent policy key keeps its own owner; global execution retains its prepared one.
           agentId:
             !params.sandboxSessionKey || params.sandboxSessionKey === params.sessionKey
               ? sessionAgentId
               : undefined,
           sessionKey: sandboxSessionKey,
           workspaceDir,
-          // The policy key classifies the mode; the session's own row keeps its required sandbox.
           preparedRuntimeStatus: await resolveSandboxRuntimeStatusAsync({
             cfg: params.cfg,
             agentId: sessionAgentId,
@@ -373,7 +366,6 @@ export async function runBtwSideQuestion(
           sessionFork,
           ...hostAttempt
         } = params;
-        // A harness serves a session fork as a side question with every tool call denied.
         const toolCalls = sessionFork ? ("deny" as const) : undefined;
         const host = createAgentHarnessHostCapabilities({
           attempt: {
@@ -590,7 +582,6 @@ export async function runBtwSideQuestion(
         : undefined);
     if (cliProvider) {
       if (params.sessionFork) {
-        // The fork owner runs subscription logins through the CLI backend itself.
         return await params.sessionFork();
       }
       return runCliBtwSideQuestion({
@@ -621,8 +612,6 @@ export async function runBtwSideQuestion(
     const initialOpenClawFallback = preparedOpenClawFallback;
     const runtimeSelectionForHarness =
       initialOpenClawFallback?.runtime ?? (await resolveRuntimeSelection());
-    // Model resolution can canonicalize a legacy provider alias, so reselect against the resolved
-    // provider/model instead of reusing the raw route's selection.
     const runtimeHarness =
       initialOpenClawFallback?.harness ??
       (await prepareHarness(
@@ -642,7 +631,6 @@ export async function runBtwSideQuestion(
       );
     }
     if (params.sessionFork) {
-      // The built-in runtime forks through the one session fork owner, `runSessionFork`.
       return await params.sessionFork();
     }
 

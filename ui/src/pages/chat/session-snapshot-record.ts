@@ -117,10 +117,8 @@ const snapshotSchema = json.object(
     ),
     progressCard: json.optional(json.nullable(json.checked(isProgressCard))),
     deltaCursor: json.optionalText,
-    // Only persisted warm metadata needs its full validator; read admission loads it below.
     historyState: json.optional(json.unknown),
     displayedLeafEntryId: json.optional(json.nullable(json.text)),
-    // Message contents are opaque; only the array boundary needs validation.
     messages: json.checked<unknown[]>(Array.isArray),
     pagination: paginationSchema,
     sessionId: json.nullable(json.text),
@@ -181,7 +179,6 @@ export async function parseSnapshotRecord(
   }
   const historyState = parsed.snapshot.historyState;
   if (historyState !== undefined) {
-    // A repeated dynamic import can yield past dispatch even after prewarm evaluated it.
     const isChatHistoryState =
       prewarmedHistoryStateValidator ?? (await loadChatHistoryStateValidator());
     if (!isChatHistoryState(historyState)) {
@@ -191,8 +188,7 @@ export async function parseSnapshotRecord(
   return { ...parsed, snapshot: { ...parsed.snapshot, historyState } };
 }
 
-// Older caches retained reduced-width image previews as row display thumbnails.
-export const CHAT_SNAPSHOT_PROJECTION_VERSION = 18;
+export const CHAT_SNAPSHOT_PROJECTION_VERSION = 19;
 const CHAT_SNAPSHOT_MESSAGE_LIMIT = 80;
 
 export async function createSnapshotRecord(
@@ -207,7 +203,6 @@ export async function createSnapshotRecord(
     let start = Math.max(0, source.messages.length - CHAT_SNAPSHOT_MESSAGE_LIMIT);
     const order = start > 0 ? chatHistoryTrimOrder(source.messages) : undefined;
     const messages = order ? Array.from(order, (index) => source.messages[index]) : source.messages;
-    // A history entry can project multiple rows; retain its whole sequence group.
     while (start > 0) {
       const seq = readSessionMessageSequence(messages[start]);
       if (seq === null || seq !== readSessionMessageSequence(messages[start - 1])) {
@@ -216,8 +211,6 @@ export async function createSnapshotRecord(
       start--;
     }
     if (start > 0) {
-      // Display rows are not Gateway page boundaries. Reopen the held oldest
-      // source before paging; the original cursor would skip the discarded rows.
       changes.messages = messages.slice(start);
       changes.pagination = trimmedChatHistoryPagination(source.pagination);
     }
@@ -246,7 +239,6 @@ export async function createSnapshotRecord(
     const projected = boundChatThumbnails(
       Object.keys(changes).length ? { ...source, ...changes } : source,
     );
-    // Pairing credentials stay in the live projection, never the browser's disk cache.
     const serialized = JSON.stringify(projected, (_key, value: unknown) => {
       if (value instanceof Blob) {
         return undefined;
@@ -266,8 +258,6 @@ export async function createSnapshotRecord(
       return sanitized;
     });
     snapshot = JSON.parse(serialized);
-    // Structured clone stores bounded thumbnails alongside the JSON projection.
-    // No image decode or object URL creation runs on the snapshot-read path.
     for (const [id, row] of Object.entries(projected.rowDisplay ?? {})) {
       for (const [key, image] of Object.entries(row.images ?? {})) {
         if (image.thumbnail && snapshot.rowDisplay?.[id]?.images?.[key]) {
@@ -275,7 +265,6 @@ export async function createSnapshotRecord(
         }
       }
     }
-    // A receipt cannot certify history changed by the disk display or privacy projection.
     if (historyChanged) {
       delete snapshot.historyState;
     }

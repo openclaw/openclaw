@@ -51,8 +51,6 @@ export function prepareCommandUserTurnTranscript(
     params.opts.suppressPromptPersistence === true ||
     (params.opts.transcriptMessage === "" && !hasTranscriptMedia);
   const recorderTranscriptText = transcriptBody || undefined;
-  // The same requester facts the turn's tool policy resolves against (see
-  // buildCommandAttemptToolContext), so a later fork of this turn can check them again.
   const messageChannel = resolveMessageChannel(
     runContext.messageChannel,
     params.opts.replyChannel ?? params.opts.channel,
@@ -63,6 +61,7 @@ export function prepareCommandUserTurnTranscript(
     messageProvider: params.opts.messageProvider ?? messageChannel,
     agentAccountId: runContext.accountId,
     conversationId: runContext.chatId,
+    messageThreadId: params.opts.threadId,
     groupId: runContext.groupId,
     groupChannel: runContext.groupChannel,
     groupSpace: runContext.groupSpace,

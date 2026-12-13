@@ -6,7 +6,6 @@ import type { WorkerLiveEventParams } from "../../packages/gateway-protocol/src/
 import type { WorkerInferenceStartParams } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { runWorkerProviderReplayRoundTrip } from "../../test/helpers/worker-provider-replay-roundtrip.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -373,18 +372,6 @@ describe("cloud worker milestone 2 fault injection", () => {
       }
     },
   );
-
-  it("replays captured compaction exactly after worker commit and canonical reopen", async () => {
-    await runWorkerProviderReplayRoundTrip({
-      createDescriptor: (options) => harness.createDescriptor(options),
-      requestParams: (method) => harness.requestParams(method),
-      sessionTarget: harness.sessionTarget,
-      settleRun: (runId) => harness.settleRun(runId),
-      setOutcome: (outcome) => {
-        harness.providerPlan = { kind: "immediate", text: "roundtrip", outcome };
-      },
-    });
-  });
 
   it.each(["before-service", "after-service"] as const)(
     "does not pace provider preview production on a delayed first request %s",

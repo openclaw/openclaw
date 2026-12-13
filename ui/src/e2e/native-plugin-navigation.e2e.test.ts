@@ -54,7 +54,7 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
   const pages = sidebar.locator(".sidebar-pages");
   const pluginLink = pages.getByRole("link", { name: "UI fixture", exact: true });
   await expect.poll(() => pluginLink.getAttribute("aria-current")).toBe("page");
-  const builtInLink = pages.getByRole("link", { name: "ClawHub", exact: true });
+  const builtInLink = pages.getByRole("link", { name: "Customize", exact: true });
   // Each choice closes the page menu, so reopen it before reading or choosing in it.
   const openPages = async () => {
     if ((await pagesButton.getAttribute("aria-expanded")) !== "true") {

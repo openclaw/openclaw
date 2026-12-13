@@ -39,7 +39,7 @@ const enCron = {
       scheduleAtInvalid: "Enter a valid date and time.",
       everyAmountInvalid: "Enter a number greater than 0 for the time between runs, such as 30.",
       triggerIntervalTooShort:
-        "Set an interval of at least 30 seconds for condition-triggered automations.",
+        "Set at least 30 seconds between runs when the automation checks a condition first.",
       cronExprRequired: "Enter a cron expression, such as 0 7 * * *.",
       cronExprInvalid:
         "Check the cron expression. For example, 0 7 * * * means every day at 7:00 AM.",
@@ -47,7 +47,8 @@ const enCron = {
       staggerAmountInvalid:
         "To spread out starts, enter a number greater than 0 or leave the field blank.",
       triggerScriptRequired: "Enter a trigger script or turn off “Check a condition first”.",
-      triggerScriptPayloadUnsupported: "Clear the saved condition check before saving this script.",
+      triggerScriptPayloadUnsupported:
+        "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
       triggerScheduleUnsupported:
         "This schedule can’t run a condition check. Choose a repeating schedule or turn off the check.",
       systemTextRequired: "Enter the message to post to the main session.",
@@ -57,7 +58,7 @@ const enCron = {
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
       timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
-      deliveryModeRequired: "Choose an option before saving.",
+      deliveryModeRequired: "Choose where to send results, or select “Don’t send”.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
       webhookUrlInvalid: "OpenClaw can’t read this URL. Check it for typos.",
@@ -77,6 +78,7 @@ const enCron = {
     },
     detail: {
       newTitle: "New automation",
+      editTitle: "Edit automation",
       back: "All automations",
       settingsTab: "Settings",
       edit: "Edit",
@@ -88,6 +90,9 @@ const enCron = {
     },
     actions: {
       runNow: "Run now",
+      enable: "Enable",
+      disable: "Disable",
+      markRead: "Mark as read",
       pauseJob: "Pause: {name}",
       resumeJob: "Resume: {name}",
       clone: "Clone",
@@ -184,7 +189,10 @@ const enCron = {
     form: {
       humanOwner: "Owner",
       humanOwnerHelp:
-        "With automation access, the owner or creator can edit this automation from any chat. Changing the owner pauses it and removes the previous owner’s saved access.",
+        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
+      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+      acceptTransfer: "Accept and use my account",
+      cancelTransfer: "Cancel transfer",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",
@@ -413,6 +421,13 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
+    script: {
+      offerTitle: "Run this automation as a script?",
+      offerBody: "A script made the same choice on every run it could check.",
+      offerSavings: "Saves about {count} tokens per run.",
+      notNow: "Not now",
+      switch: "Switch to script",
+    },
     events: {
       label: "Event",
       server: "MCP server",
@@ -430,8 +445,8 @@ const enCron = {
       noEvents: "This server advertises no supported events.",
       unavailable:
         "MCP Events is unavailable. Enable and configure the plugin to manage this source.",
-      discoveryFailed: "Couldn’t load events. Refresh the catalog before saving.",
-      catalogUnavailable: "Couldn’t load events. Try {action}. Details: {error}",
+      discoveryFailed: "Couldn’t load events. Use “Refresh events and status” before saving.",
+      catalogUnavailable: "Couldn’t load events.",
       catalogMismatch: "The event catalog returned a different server. Refresh and try again.",
       catalogCursor: "The event catalog repeated a page. Check the MCP server and refresh.",
       catalogLimit:
@@ -491,7 +506,6 @@ const enCron = {
       schedulerOff: "Scheduler disabled",
       refreshing: "Refreshing...",
       paused: "Paused",
-      tasksTab: "Automations",
       runHistory: "All runs",
       unread: "Unread",
     },

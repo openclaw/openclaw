@@ -57,7 +57,9 @@ Core logs reset-hook failures once per harness ID per process, including across
 plugin reloads. Later resets still invoke the hook so it can recover.
 
 ACPX automatically migrates sessions from its former `<workspace>/state` default
-to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty. Set
+to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty and the old
+directory contains only recognizable ACPX session records. Mixed directories
+stay in place so other workspace tools can still read their files. Set
 `plugins.entries.acpx.config.stateDir` only to keep a different location; explicit
 values are never relocated. Failed adoption warns and retains the old location
 for the process so an update does not silently hide existing sessions.

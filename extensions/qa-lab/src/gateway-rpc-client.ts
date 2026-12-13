@@ -20,7 +20,12 @@ type QaGatewayRpcRequestOptions = {
 };
 
 type QaGatewayRpcClient = {
-  readonly evidenceIdentity: { protocol: number; version: string; bootSequence?: number } | null;
+  readonly evidenceIdentity: {
+    protocol: number;
+    version: string;
+    buildId?: string;
+    bootSequence?: number;
+  } | null;
   request(method: string, rpcParams?: unknown, opts?: QaGatewayRpcRequestOptions): Promise<unknown>;
   stop(): Promise<void>;
 };
@@ -31,7 +36,6 @@ const QA_GATEWAY_RPC_TIMEOUT_MS = 20_000;
 
 function createQaGatewayConnectionGate() {
   const { promise, resolve, reject } = createDeferred<void>();
-  // A terminal reconnect error can arrive without an active request waiter.
   void promise.catch(() => {});
   return { connected: false, promise, reject, resolve };
 }
@@ -85,12 +89,11 @@ export async function startQaGatewayRpcClient(params: {
     requestTimeoutMs: QA_GATEWAY_RPC_TIMEOUT_MS,
     clientName: "gateway-client",
     deviceIdentity: params.deviceIdentity ?? null,
-    // Ephemeral observers must not persist hello tokens into shared client state.
     ...(params.deviceIdentity ? { sharedStateMode: "read-only" as const } : {}),
     mode: "backend",
     scopes: params.scopes ?? ["operator.admin"],
     onHelloOk: (hello: QaGatewayHello) => {
-      const { bootId, version } = hello.server;
+      const { bootId, version, buildId } = hello.server;
       if (!bootId) {
         bootSequence = undefined;
       } else if (lastBoot && lastBoot !== bootId && bootSequence !== undefined) {
@@ -100,6 +103,7 @@ export async function startQaGatewayRpcClient(params: {
       evidenceIdentity = {
         protocol: hello.protocol,
         version,
+        ...(buildId ? { buildId } : {}),
         ...(bootSequence !== undefined ? { bootSequence } : {}),
       };
       connection.connected = true;
@@ -156,7 +160,6 @@ export async function startQaGatewayRpcClient(params: {
         if (remainingMs <= 0) {
           throw qaGatewayDeadlineError();
         }
-        // A disconnect during dispatch fails this request; never replay a possible mutation.
         return await client.request(method, rpcParams ?? {}, {
           expectFinal: opts?.expectFinal,
           timeoutMs: remainingMs,

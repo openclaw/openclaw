@@ -63,7 +63,6 @@ suite.define(() => {
         if (inferMount) {
           await page.addInitScript(createControlUiMockSameOriginGatewayScript());
           await page.addInitScript(() => {
-            // Init-script order is unspecified: ignore the mock fixture's mount assignment.
             Object.defineProperty(window, "__OPENCLAW_CONTROL_UI_BASE_PATH__", {
               configurable: true,
               get: () => "",
@@ -140,7 +139,6 @@ suite.define(() => {
           .first();
         await link.waitFor();
         expect(await link.getAttribute("href")).toBe(pathname);
-        // The publisher link occupies the card center; its padding opens the plugin.
         await link.click({ position: { x: 16, y: 16 } });
         await heading.waitFor();
         expect(new URL(page.url()).pathname).toBe(pathname);

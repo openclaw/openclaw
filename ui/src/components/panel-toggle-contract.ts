@@ -19,6 +19,7 @@ export type LinkReaderPanelToggleDetail = {
   newTab?: boolean;
   open?: boolean;
   trigger?: HTMLElement;
+  activation?: "keyboard" | "touch";
   agentId?: string;
 };
 
@@ -54,7 +55,6 @@ export type BrowserPanelToggleDetail = {
   newTab?: boolean;
   open?: boolean;
   url?: string;
-  /** User-opened WKWebView tab on the native macOS host. */
   native?: boolean;
 };
 

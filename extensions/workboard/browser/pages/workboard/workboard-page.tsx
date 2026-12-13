@@ -3,6 +3,7 @@ import { render } from "@solidjs/web";
 import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSignal, Match, Show, Switch } from "solid-js";
+import { workboardReadAccess, type WorkboardReadAccess } from "../../api/gateway.ts";
 import { AgentPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
@@ -25,9 +26,11 @@ import {
   shouldDeferWorkboardLiveRefresh,
 } from "../../lib/workboard/loading.ts";
 import {
+  getWorkboardRuntime,
   invalidateWorkboardLoads,
   resetWorkboardConnectionState,
   stopWorkboardLiveRefresh,
+  syncWorkboardReadAccess,
 } from "../../lib/workboard/runtime.ts";
 import { createWorkboardSessionResolver } from "../../lib/workboard/session-resolution.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
@@ -54,14 +57,14 @@ import {
 } from "./view-board-modal.tsx";
 import { getVisibleDetailCard } from "./view-card-details.tsx";
 import {
-  workboardErrorMessage,
+  dispatchSummaryMessage,
   workboardScopeSessionChoices,
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { reconcileSelectionScope } from "./view-selection.tsx";
 import { SessionsBoard } from "./view-sessions-board.tsx";
 import { SessionsScopeHeading } from "./view-sessions-scope.tsx";
-import { WorkboardUnavailableBoard } from "./view-unavailable-board.tsx";
+import { WorkboardUnavailableTarget } from "./view-unavailable-target.tsx";
 import { WorkboardView } from "./view.tsx";
 
 export function createWorkboardPage(
@@ -79,7 +82,10 @@ export function createWorkboardPage(
     type PagePresentation = {
       workboardProps: WorkboardProps & { onRefresh: () => void };
       selectedBoard: (typeof state.boards)[number] | null | undefined;
-      boardUnavailable: boolean;
+      boardAutomation?: AutomationRead["state"];
+      unavailableTarget: "board" | "card" | undefined;
+      cannotRead: boolean;
+      pageError?: string;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
       revision: number;
@@ -87,19 +93,50 @@ export function createWorkboardPage(
     const [presentation, setPresentation] = createSignal<PagePresentation>();
     let revision = 0;
     let queued = false;
+    let access: WorkboardReadAccess = null;
     let connected = false;
     let refreshActive = false;
     let metadataGeneration = 0;
     let navigationGeneration = 0;
     let metadataLoad: Promise<void> | null = null;
-    // Card reloads cannot clear an unresolved agent/session metadata failure.
     let metadataError: string | null = null;
     let observedScope: string | null | undefined;
     let lastLinkedCard: string | undefined;
     let pendingLinkedCard: string | undefined;
+    let linkedCardUnavailable = false;
     const routeBoardId = () =>
       context.props.boardId || context.props.boardFilter || WORKBOARD_ALL_BOARDS_FILTER;
+    const navigateBoard = (boardId?: string, cardId = context.props.cardId ? "" : undefined) =>
+      host.navigation.openPage(workboardPageTarget(boardId, cardId), {
+        replace: true,
+        preserveSearch: true,
+      });
     const state = workboard.state;
+    const runtime = getWorkboardRuntime(workboard);
+    type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
+    const notice = (
+      placement: ControlUiToast["placement"],
+      severity: ControlUiToast["severity"],
+    ) => {
+      let previous: unknown;
+      let active: AbortController | undefined;
+      return (message?: string, key: unknown = message) => {
+        if (Object.is(key, previous)) {
+          return;
+        }
+        previous = key;
+        active?.abort();
+        active = undefined;
+        if (message && context.presented && !disposed && !context.signal.aborted) {
+          active = new AbortController();
+          host.ui.showToast({ message, severity, placement, signal: active.signal });
+        }
+      };
+    };
+    const actionError = notice("action", "error");
+    const arrivalsError = notice("background", "error");
+    const actionResult = notice("action", "info");
+    const boardSaveError = notice("action", "error");
     let roster: typeof host.sessions.rows | undefined;
     let sessions = indexWorkboardSessions([]);
     const publishPresentation = () => {
@@ -129,9 +166,8 @@ export function createWorkboardPage(
       ) {
         return loaded;
       }
-      // Keep failed navigation pending; consume successes once so dismissing stays final.
       pendingLinkedCard = undefined;
-      openLinkedCardDetails(
+      linkedCardUnavailable = !openLinkedCardDetails(
         state,
         linkedCard,
         host.agents.defaultId ?? host.connection.assistantAgentId,
@@ -151,7 +187,6 @@ export function createWorkboardPage(
         }),
       );
     const stop = () => {
-      // A paused page no longer owns shared loads started by session actions.
       if (!refreshActive) {
         return;
       }
@@ -192,21 +227,24 @@ export function createWorkboardPage(
       return load;
     };
     const synchronizeConnection = () => {
-      const nextConnected = host.connection.connected;
-      if (connected === nextConnected) {
+      const nextAccess = workboardReadAccess(host.connection);
+      if (access === nextAccess) {
         return;
       }
-      connected = nextConnected;
-      metadataGeneration += 1;
-      metadataLoad = null;
-      if (connected) {
-        void refreshMetadata();
-      } else {
+      if (access) {
         sessionsBoard.sync(
           state.boards.find((board) => board.id === state.boardFilter),
           false,
         );
         stop();
+      }
+      syncWorkboardReadAccess(workboard, nextAccess);
+      access = nextAccess;
+      connected = Boolean(access);
+      metadataGeneration += 1;
+      metadataLoad = null;
+      if (connected) {
+        void refreshMetadata();
       }
     };
     const update = () => {
@@ -239,13 +277,17 @@ export function createWorkboardPage(
       if (connected && context.presented) {
         refreshActive = true;
         const linkedCard = context.props.cardId || undefined;
-        const newLinkedCard = linkedCard && lastLinkedCard !== linkedCard;
+        const newLinkedCard =
+          linkedCard !== lastLinkedCard && linkedCard !== state.detailCardId
+            ? linkedCard
+            : undefined;
         if (lastLinkedCard !== linkedCard) {
           if (lastLinkedCard === state.detailCardId) {
             state.detailCardId = null;
           }
-          pendingLinkedCard = linkedCard;
+          pendingLinkedCard = newLinkedCard;
           lastLinkedCard = linkedCard;
+          linkedCardUnavailable = false;
         }
         const force = configureWorkboardLiveRefresh({
           host: workboard,
@@ -257,6 +299,8 @@ export function createWorkboardPage(
               sessionsBoard.draggedKey ||
               (selectedBoard?.kind !== "sessions" && shouldDeferWorkboardLiveRefresh(state)),
             ),
+          readRefused:
+            selectedBoard?.kind === "sessions" ? () => sessionsBoard.readRefused : undefined,
           refresh:
             selectedBoard?.kind === "sessions"
               ? sessionsBoard.read
@@ -307,7 +351,33 @@ export function createWorkboardPage(
           ? sessionResolution.error
           : undefined;
       const pageError = [metadataError, sessionError].filter(Boolean).join("\n") || undefined;
-      // Use only the window the host already holds. Session boards bring their own rows.
+      const cardsKnown = state.loaded || state.cards.length > 0;
+      const showsCards = selectedBoard?.kind !== "sessions";
+      const readError = runtime.loadError ?? state.lastRefreshError ?? undefined;
+      const initialError = showsCards && !cardsKnown ? readError : undefined;
+      if (context.presented && showsCards) {
+        const manual = runtime.loadSource === "manual";
+        const mutationError = state.error !== runtime.loadError ? state.error : null;
+        const actionFailure = mutationError ?? (manual && cardsKnown ? readError : undefined);
+        actionError(actionFailure ?? undefined);
+        arrivalsError(
+          [
+            ...new Set([pageError, !manual && cardsKnown ? readError : undefined].filter(Boolean)),
+          ].join("\n") || undefined,
+        );
+        const result = state.bulkResult ?? state.lastDispatchSummary;
+        actionResult(
+          !actionFailure && result
+            ? state.bulkResult
+              ? t("workboard.bulkResult", {
+                  completed: String(state.bulkResult.completed),
+                  total: String(state.bulkResult.total),
+                })
+              : dispatchSummaryMessage(state)
+            : undefined,
+          result ?? undefined,
+        );
+      }
       const nextRoster =
         connected && selectedBoard?.kind !== "sessions" ? host.sessions.rows : undefined;
       if (nextRoster !== roster) {
@@ -318,13 +388,9 @@ export function createWorkboardPage(
         boardDraft = createNewBoardDraft();
         publishPresentation();
       };
-      const onBoardChange = (boardFilter: string) =>
-        host.navigation.openPage(workboardPageTarget(boardFilter), {
-          replace: true,
-          preserveSearch: true,
-        });
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
-        pageError,
+        getRecoveryStorage: () => host.recoveryStorage,
+        initialError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
         detailBoardAutomation: detailJobId ? automations.get(detailJobId)?.state : undefined,
@@ -350,7 +416,7 @@ export function createWorkboardPage(
           sessionResolver.refresh();
           void refreshCards("manual");
         },
-        onBoardFilterChange: onBoardChange,
+        onNavigate: navigateBoard,
         onNewBoard,
         onRequestUpdate: publishPresentation,
       };
@@ -359,10 +425,21 @@ export function createWorkboardPage(
         state.agentFilter,
       );
       reconcileSelectionScope(workboardProps);
+      const cannotRead = host.connection.connected && !connected;
       setPresentation({
         workboardProps,
-        selectedBoard,
-        boardUnavailable: selectedBoard === undefined && workboard.boardsReady,
+        selectedBoard: cannotRead ? undefined : selectedBoard,
+        boardAutomation: selectedBoard?.automationJobId
+          ? automations.get(selectedBoard.automationJobId)?.state
+          : undefined,
+        unavailableTarget:
+          cannotRead || (selectedBoard === undefined && workboard.boardsReady)
+            ? "board"
+            : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
+              ? "card"
+              : undefined,
+        pageError,
+        cannotRead,
         boards: state.boards,
         boardDraft,
         revision: ++revision,
@@ -388,7 +465,6 @@ export function createWorkboardPage(
     };
     function PageHeading() {
       const board = () => presentation()?.selectedBoard;
-      // The open board's read carries the newest saved scope; the board list may lag it.
       const boardScope = () => {
         void presentation()?.revision;
         const selected = board();
@@ -447,14 +523,10 @@ export function createWorkboardPage(
               }}
             />
           </Show>
-          <Show when={board()?.automationJobId}>
-            {(jobId) => (
-              <BoardAutomationHeading
-                automation={automations.get(jobId())?.state}
-                revision={presentation()?.revision}
-              />
-            )}
-          </Show>
+          <BoardAutomationHeading
+            automation={presentation()?.boardAutomation}
+            revision={presentation()?.revision}
+          />
         </div>
       );
     }
@@ -514,8 +586,11 @@ export function createWorkboardPage(
                   />
                 }
               >
-                <Match when={current().boardUnavailable}>
-                  <WorkboardUnavailableBoard
+                <Match when={current().unavailableTarget}>
+                  <WorkboardUnavailableTarget
+                    kind={current().unavailableTarget!}
+                    boardId={current().selectedBoard?.id}
+                    canBrowse={!current().cannotRead}
                     heading={<PageHeading />}
                     navigation={host.navigation}
                     onFocusTarget={onFocusTarget}
@@ -530,29 +605,35 @@ export function createWorkboardPage(
                     revision={current().revision}
                     heading={<PageHeading />}
                     scopeControl={<ScopeControl />}
-                    pageError={current().workboardProps.pageError ?? undefined}
+                    pageError={current().pageError}
                     overlayOpen={Boolean(current().boardDraft)}
                     onNewBoard={() => current().workboardProps.onNewBoard?.()}
                     onEditBoard={() => editBoard(current().selectedBoard!, true)}
-                    onBoardChange={(boardFilter) =>
-                      current().workboardProps.onBoardFilterChange?.(boardFilter)
-                    }
+                    onBoardChange={navigateBoard}
                   />
                 </Match>
               </Switch>
-              {/* Keyed: one draft object lives for one dialog, so closing never reads a cleared draft. */}
-              <Show when={!current().boardUnavailable && current().boardDraft} keyed>
+              {}
+              <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal
                     draft={draft}
+                    automation={
+                      current().selectedBoard?.id === draft.id
+                        ? current().boardAutomation
+                        : undefined
+                    }
                     revision={current().revision}
-                    toastOwner={state}
-                    pageError={workboardErrorMessage(state, current().workboardProps.pageError)}
+                    pageError={
+                      current().selectedBoard?.kind === "sessions" ? current().pageError : undefined
+                    }
+                    onSaveError={boardSaveError}
                     client={liveClient()}
                     sessions={scopeSessionChoices()}
                     canWrite={canWrite()}
                     onChange={publishPresentation}
                     onCancel={() => {
+                      boardSaveError();
                       boardDraft = null;
                       publishPresentation();
                     }}
@@ -581,10 +662,7 @@ export function createWorkboardPage(
                           return;
                         }
                         if (creating) {
-                          host.navigation.openPage(workboardPageTarget(board.id), {
-                            replace: true,
-                            preserveSearch: true,
-                          });
+                          navigateBoard(board.id);
                         } else if (
                           state.boards.find((candidate) => candidate.id === state.boardFilter)
                             ?.kind === "sessions"
@@ -616,10 +694,7 @@ export function createWorkboardPage(
     });
     const unsubscribeState = workboard.subscribe((deletedBoardId) => {
       if (context.presented && deletedBoardId === routeBoardId()) {
-        host.navigation.openPage(
-          workboardPageTarget(state.boards.find((board) => !board.archivedAt)?.id),
-          { replace: true, preserveSearch: true },
-        );
+        navigateBoard(state.boards.find((board) => !board.archivedAt)?.id);
       }
       publishPresentation();
     });
@@ -678,6 +753,10 @@ export function createWorkboardPage(
       },
       dispose() {
         disposed = true;
+        actionError();
+        arrivalsError();
+        actionResult();
+        boardSaveError();
         if (lastLinkedCard && state.detailCardId === lastLinkedCard) {
           state.detailCardId = null;
         }

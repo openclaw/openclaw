@@ -33,7 +33,6 @@ function metricSamples(
 
 type Volume = { path: string; totalBytes?: number; availableBytes?: number };
 
-/** Volumes with the least free space first; the root reading stands in when none are listed. */
 function sortedVolumes(stats: HostMeasurements): Volume[] {
   return (
     stats.disks ?? [
@@ -85,9 +84,6 @@ export function SystemMeasurements(props: {
   controller: Systems;
   summary?: boolean;
   onDetails?: () => void;
-  /** Summary only: further cards in the same row, such as Backups. */
-  cards?: JSX.Element;
-  /** Summary only: the strip shows as one line of headline values. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }) {
@@ -108,7 +104,6 @@ export function SystemMeasurements(props: {
   const history = () =>
     retained().length ? retained() : [{ at: observedAt() ?? 0, stats: stats()! }];
   const volumes = createMemo(() => (stats() ? sortedVolumes(stats()!) : []));
-  // Keyboard focus follows the strip between its chevron and the collapsed line.
   let stripButton: HTMLButtonElement | undefined;
   const setStripButton = (el: HTMLButtonElement) => {
     stripButton = el;
@@ -183,7 +178,6 @@ export function SystemMeasurements(props: {
             <div class="systems-metrics">
               <div class="systems-vitals">
                 <p class="systems-no-telemetry">{noTelemetry()}</p>
-                {props.cards}
               </div>
               <div class="systems-metrics-caption">{collapseToggle()}</div>
             </div>
@@ -243,10 +237,7 @@ export function SystemMeasurements(props: {
                     prop:floorMax={stats()!.memoryTotalBytes}
                   />
                   {props.summary ? (
-                    <>
-                      <VolumeSummary disks={volumes()} />
-                      {props.cards}
-                    </>
+                    <VolumeSummary disks={volumes()} />
                   ) : stats()!.disks === undefined ? (
                     <Disk totalBytes={stats()!.diskTotalBytes} />
                   ) : (

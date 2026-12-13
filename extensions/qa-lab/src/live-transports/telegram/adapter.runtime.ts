@@ -440,7 +440,6 @@ export async function createTelegramQaTransportAdapter(
           : Number(
               forumTopicId ? (credential.forumGroupId ?? credential.groupId) : credential.groupId,
             );
-      // Shared rooms use one observer. TDLib IDs and local-app attestations share that route.
       const routeObserver = input.conversation.kind === "direct" ? observer : 0;
       const routeId = routeKey(routeObserver, chatId, forumTopicId);
       const previous = routes.get(routeId);
@@ -539,8 +538,6 @@ export async function createTelegramQaTransportAdapter(
             messageObserver,
           );
         }
-        // A shared-room reply can quote an ID in another user's private TDLib sequence.
-        // Preserve the reply without claiming a cross-account quote relationship.
         const readyReplies = deferredReplies;
         deferredReplies = [];
         for (const entry of readyReplies) {
@@ -554,7 +551,6 @@ export async function createTelegramQaTransportAdapter(
     resetTransport: async () => {
       resetting = true;
       try {
-        // Settle admitted observer writes before the transport clears its bus state.
         await Promise.all(pendingUpdates);
         ledger.reset();
         resetRoutes();
@@ -582,6 +578,7 @@ export async function createTelegramQaTransportAdapter(
           participantAliases: participants.map((participant) => participant.alias),
           forumTopicId: credential.forumTopicId,
         },
+        readTelegramBotApiMessageWrites: () => activeApiProxy?.messageWriteStatuses(),
         readTelegramMessages: (replyToId?: string) => {
           assertTransportHealthy();
           return ledger.readUpdates(replyToId);

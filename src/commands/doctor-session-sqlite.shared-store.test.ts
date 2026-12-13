@@ -132,8 +132,6 @@ describe("Doctor canonical session SQLite targets", () => {
   it("fences live writers before recovering the physical shared owner", async () => {
     const store = await createHistoricalSharedStore();
     const before = fs.readFileSync(store.sqlitePath);
-    // A real lease not attached to a cached handle survives maintenance's
-    // local handle cleanup, just like another process's active writer.
     const lease = claimOpenClawAgentDatabaseLease({
       agentId: "main",
       path: store.sqlitePath,

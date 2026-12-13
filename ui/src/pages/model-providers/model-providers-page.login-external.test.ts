@@ -195,7 +195,6 @@ describe("Models provider login", () => {
       await waitForSolid(() =>
         expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
       );
-      // The account was saved, but the Gateway restarted and lost the sign-in's terminal result.
       request.mockImplementation(async (method, ...args) => {
         if (method === "wizard.next") {
           throw new GatewayRequestError({
@@ -267,7 +266,6 @@ describe("Models provider login", () => {
       await waitForSolid(() =>
         expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
       );
-      // The terminal reply went to the closed socket; the Gateway answers the next read with it.
       request.mockImplementation(async (method, ...args) =>
         method === "wizard.next" ? row.reply : originalRequest(method, ...args),
       );
@@ -384,9 +382,7 @@ describe("Models provider login", () => {
       await waitForSolid(
         () => {
           expect(page.querySelector(".wizard-sign-in--paste")).not.toBeNull();
-          // Nothing was pasted, so the second read is the automatic one that sees a callback.
           expect(request.mock.calls.filter(([method]) => method === "wizard.next")).toHaveLength(2);
-          // The runner reads once a second.
         },
         { timeout: 3000 },
       );
@@ -414,7 +410,6 @@ describe("Models provider login", () => {
             done: false,
             status: "running",
             step,
-            // The Gateway names the reason only in its reply to the rejected answer.
             ...((params as { answer?: unknown } | undefined)?.answer ? { error: reason } : {}),
           }
         : originalRequest(method),
@@ -432,7 +427,6 @@ describe("Models provider login", () => {
         expect(page.querySelector("[role=alert]")?.textContent, "answer reply").toBe(reason),
       );
       const afterAnswer = reads();
-      // The once-a-second callback read returns the same step without the reason.
       await waitForSolid(() => expect(reads()).toBeGreaterThan(afterAnswer), { timeout: 3000 });
       await waitForSolid(() =>
         expect(page.querySelector("[role=alert]")?.textContent, "after callback read").toBe(reason),

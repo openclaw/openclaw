@@ -224,6 +224,18 @@ describe("registerQrCli", () => {
     vi.unstubAllEnvs();
   });
 
+  it("advertises the running Gateway port in a bind-derived pairing URL", async () => {
+    const { gateway } = createTokenGatewayConfig("192.168.1.10");
+    loadConfig.mockReturnValue({ gateway: { ...gateway, port: 18789 } });
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "");
+    const gatewayLock = await import("../infra/gateway-lock.js");
+    using _ = vi.spyOn(gatewayLock, "readActiveGatewayLockPort").mockResolvedValue(19001);
+
+    await runQr(["--json"]);
+
+    expect(parseLastLoggedQrJson().gatewayUrl).toBe("ws://192.168.1.10:19001");
+  });
+
   it("does not issue a setup code pinned to a certificate the listener does not serve", async () => {
     await withTestDir({ prefix: "openclaw-qr-tls-" }, async (dir) => {
       const server = createServer({ cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM }, (_, res) =>
@@ -260,7 +272,7 @@ describe("registerQrCli", () => {
 
     await runQr(["--no-ascii"]);
 
-    expect(runtimeLog).toHaveBeenCalledWith(
+    expect(runtime.writeStdout).toHaveBeenCalledWith(
       expect.stringContaining(
         `  ${command} devices list\n  ${command} devices approve <requestId>`,
       ),

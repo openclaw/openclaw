@@ -28,10 +28,8 @@ type PolicySelection = Omit<
   "thinkLevel"
 >;
 
-/** Policy publications an accepted occurrence may outlive before it settles as failed. */
 const MAX_CONFIG_READMISSION_ATTEMPTS = 2;
 
-/** One occurrence keeps its original policy while selected model consumers may change. */
 export function captureSessionEventConfigPolicy(
   config: OpenClawConfig,
   agentId: string,
@@ -48,7 +46,6 @@ export function captureSessionEventConfigPolicy(
     get changed() {
       return changed;
     },
-    /** Config gates admission only: a started turn finishes under the config it started with. */
     start() {
       started = true;
     },
@@ -58,7 +55,6 @@ export function captureSessionEventConfigPolicy(
     selectModel(selection: PolicySelection) {
       if (job) {
         matches = captureSessionEventConfigRelevance(captured, agentId, job, selection);
-        // A fallback may consume auth that an earlier provider did not need.
         checkedConfig = config;
         checkedPublication = publication;
       }
@@ -69,7 +65,6 @@ export function captureSessionEventConfigPolicy(
         return;
       }
       if (!matches(current, routeChannels)) {
-        // Only this recorded refusal permits the handoff owner to re-admit unstarted work.
         changed = true;
         throw new SessionWorkStartChangedError(
           "Session event configuration changed; inspect the run before retrying",
@@ -81,10 +76,6 @@ export function captureSessionEventConfigPolicy(
   };
 }
 
-/** Scheduled message actions re-admit their destination policy at each invocation. The
- * turn still owns its creator's channel ceilings and its automatic delivery route.
- * Unscheduled events use the same facts without a creator, so a publication that only
- * changes another agent does not refuse this agent's event. */
 export function captureSessionEventConfigRelevance(
   config: OpenClawConfig,
   agentId: string,
@@ -165,17 +156,13 @@ export function captureSessionEventConfigRelevance(
         update: _update,
         session,
         meta: _meta,
-        // Plugin reloads own their admitted turns: they hand over at a step boundary or
-        // stay pinned to the admitted generation (src/agents/plugin-turn-handover.ts).
         plugins: _plugins,
         ...global
       }: OpenClawConfig,
       profiles: ReadonlySet<string>,
     ) => ({
       ...global,
-      // Housekeeping does not alter the admitted target, permissions, or tools.
       session: { ...session, maintenance: undefined },
-      // OpenClaw's MCP owner revokes exact servers; native runtimes can retain raw config.
       mcp: runtimeOwnsMcpServers ? { ...mcp, servers: undefined } : mcp,
       models: selection
         ? {
@@ -207,13 +194,10 @@ export function captureSessionEventConfigRelevance(
         },
         agent: {
           ...resolveAgentEntry({ agents }, agentId),
-          // Display identity does not change an admitted event's authority.
           identity: undefined,
           modelPolicy: selection ? undefined : resolveAgentEntry({ agents }, agentId)?.modelPolicy,
         },
       },
-      // Only scheduled message invocations re-admit off-route channel policy.
-      // Unscheduled tools retain config, so every channel remains authority-bearing.
       channels: job
         ? {
             defaults: channelConfig?.defaults,
@@ -250,7 +234,6 @@ export function captureSessionEventConfigRelevance(
         );
       }
       if (tokens?.[0] === "agents" && tokens[1] === "entries" && typeof tokens[2] === "string") {
-        // Matches the projection: only this agent's non-display settings.
         return (
           tokens[3] !== "identity" && normalizeAgentId(tokens[2]) === normalizeAgentId(agentId)
         );
@@ -283,8 +266,6 @@ export function captureSessionEventConfigRelevance(
         sourceFacts: projectFacts(source, profiles),
       };
     };
-    // The config owner supplies immutable publication/source pairs, including in-place
-    // republishes. No fingerprint or second mutable config cache belongs to this turn.
     const candidate = captureRuntimeConfig(current);
     return (
       isDeepStrictEqual(

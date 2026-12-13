@@ -46,10 +46,8 @@ function startPool(): PostgresPoolEndpoints {
   if (!isMainThread && recordPostgresPoolSelfRoot()) {
     const event = { threadId, owner: workerScriptName(process.argv[1] ?? "") };
     selfRootDiagnostic.publish(event);
-    // Diagnostics cross thread boundaries even for externally constructed plugin workers.
     const diagnostics = new BroadcastChannel("openclaw.postgres.pool.self-root");
     diagnostics.unref();
-    // Node BroadcastChannel has no targetOrigin argument.
     // oxlint-disable-next-line unicorn/require-post-message-target-origin
     diagnostics.postMessage(event);
     diagnostics.close();
@@ -63,7 +61,6 @@ function startPool(): PostgresPoolEndpoints {
     signal: new SharedArrayBuffer(8),
     peers: [],
   }));
-  // A surviving service publishes peer death even when MAIN cannot run events.
   for (let i = 0; i < services.length; i++) {
     for (let j = i + 1; j < services.length; j++) {
       const { port1, port2 } = new MessageChannel();
@@ -118,7 +115,6 @@ function startPool(): PostgresPoolEndpoints {
       Atomics.notify(signal, 1);
       failedServices.add(index);
     });
-    // A synchronous caller can expire the service while MAIN cannot receive events.
     void Promise.resolve(Atomics.waitAsync(signal, 1, 0).value).then(async () => {
       if (!exited) {
         await worker.terminate();
@@ -129,8 +125,6 @@ function startPool(): PostgresPoolEndpoints {
   state.refresh = () => {
     for (const index of failedServices) {
       failedServices.delete(index);
-      // Only failed clients retire. Replacement hosts inherit the new setup endpoint;
-      // checked-out connections are never moved or replayed.
       const replacement: PoolService = {
         channel: new MessageChannel(),
         signal: new SharedArrayBuffer(8),
@@ -170,7 +164,6 @@ export function getPostgresPool(): PostgresPoolEndpoints {
   return state.endpoints ?? startPool();
 }
 
-/** A child inherits setup endpoints, never a forwarding hop for SQL requests. */
 export function createPostgresPoolEndpoints(
   selection: DatabaseEngineSelection | undefined = getDatabaseEngineSelection(),
 ): PostgresPoolEndpoints | undefined {

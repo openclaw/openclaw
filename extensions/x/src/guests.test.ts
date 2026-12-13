@@ -70,8 +70,9 @@ describe("X guest turns", () => {
     test.api.searchConversation.mockResolvedValue(
       page(
         Array.from({ length: 12 }, (_, index) =>
-          post(String(510 + index), "10", `context ${index}`),
+          post(String(510 + index), "50", `context ${index}`),
         ),
+        [{ id: "50", username: "public_author", protected: false }],
       ),
     );
     await test.run(async () => {
@@ -99,6 +100,58 @@ describe("X guest turns", () => {
       expect(test.replies).toEqual([{ parent: "501", text: "See https://docs.openclaw.ai/" }]);
     });
   });
+
+  it.each([false, true])(
+    "admits guest thread context with protected author %s",
+    async (protectedAuthor) => {
+      const cfg = guestConfig();
+      cfg.channels!.x!.guests!.threadContextMaxPosts = 10;
+      const mention = {
+        ...post("503", "99", "@roboclawbot explain the earlier posts"),
+        referenced_tweets: [{ type: "replied_to" as const, id: "502" }],
+      };
+      const root = post("500", "40", "root-audience-marker");
+      const parent = {
+        ...post("502", "50", "public-parent-marker"),
+        referenced_tweets: [
+          { type: "replied_to" as const, id: "500" },
+          { type: "quoted" as const, id: "501" },
+        ],
+      };
+      const quote = { ...post("501", "40", "quote-audience-marker"), conversation_id: "501" };
+      const users = [
+        { id: "99", username: "visitor", protected: false },
+        { id: "40", username: "root_author", protected: protectedAuthor },
+        { id: "50", username: "public_author", protected: false },
+      ];
+      const test = completedMonitor({
+        cfg,
+        posts: [mention],
+        replyText: "[[x_success]] Public reply control",
+      });
+      test.api.getMentions.mockResolvedValue(page([mention], users));
+      test.api.searchConversation.mockResolvedValue(page([parent, mention], users));
+      test.api.getPosts.mockImplementation(async (ids) =>
+        page(
+          [root, parent, quote, mention].filter((value) => ids.includes(value.id)),
+          users,
+        ),
+      );
+      await test.run(async () => {
+        const body = test.dispatch.mock.calls[0]![0].ctxPayload.BodyForAgent;
+        expect(body).toContain("public-parent-marker");
+        expect(body).toContain("[triggering mention]");
+        expect(test.replies).toEqual([{ parent: "503", text: "Public reply control" }]);
+        if (protectedAuthor) {
+          expect(body).not.toContain("root-audience-marker");
+          expect(body).not.toContain("quote-audience-marker");
+        } else {
+          expect(body).toContain("root-audience-marker");
+          expect(body).toContain("quote-audience-marker");
+        }
+      });
+    },
+  );
 
   it.each([false, true])("preserves maintainer turns with guest mode %s", async (enabled) => {
     const cfg = guestConfig(enabled);

@@ -5,11 +5,11 @@ import {
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveCodexTtsProvenanceTransfer } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   attemptTerminal,
   type AttemptFailureSource,
@@ -54,17 +54,19 @@ export type CodexAppServerToolTelemetry = Partial<
     >;
   } & Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">;
 
-class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<EmbeddedRunAttemptParams> {
+class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRunAttemptParams> {
   terminalReceipt: CodexTurn | undefined;
   turnTainted = false;
 
-  constructor(params: EmbeddedRunAttemptParams, isActive: () => boolean) {
+  constructor(params: CodexRunAttemptParams, isActive: () => boolean) {
     super(params, isActive, { label: "codex app-server" });
   }
 
   get completedAnswer() {
-    const turn = this.terminalReceipt;
-    // Codex 0.153.0 turn/completed carries the last assistant item as a summary.
+    return this.projectCompletedAnswer(this.terminalReceipt);
+  }
+
+  projectCompletedAnswer(turn: CodexTurn | undefined) {
     const answer = turn?.items?.findLast(
       (item) =>
         item.type === "agentMessage" &&
@@ -72,11 +74,22 @@ class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<Embedde
         item.delivery !== "async" &&
         item.text.trim().length > 0,
     );
-    return turn?.status === "completed" && answer ? { turn, answer } : undefined;
+    if (turn?.status !== "completed" || !answer) {
+      return undefined;
+    }
+    const format = this.params.toolBindings?.knowledge_memory_import_report;
+    const text: unknown = typeof format === "function" ? format(answer.text) : undefined;
+    if (typeof text !== "string") {
+      return { turn, answer };
+    }
+    const report = { ...answer, text };
+    return {
+      turn: { ...turn, items: turn.items.map((item) => (item === answer ? report : item)) },
+      answer: report,
+    };
   }
 }
 
-/** Owns per-turn projection state and builds results from the same state. */
 export abstract class CodexTurnProjection {
   readonly transcriptCheckpoint: CodexTranscriptCheckpoint;
   protected readonly asyncDeliveryProjection: CodexAsyncDeliveryProjection;
@@ -96,10 +109,8 @@ export abstract class CodexTurnProjection {
   protected readonly toolTranscriptProjection: CodexToolTranscriptProjection;
   protected completedTurn: CodexTurn | undefined;
   protected readonly projectionController = new AbortController();
-  /** Structured overloads may continue once the exact settled transcript is captured. */
   settledTurnFailureFinalizationAllowed = false;
   protected promptError: unknown;
-  /** Native message behind a host-owned prompt error; a bare completion keeps that error. */
   private hostPromptErrorMessage: string | undefined;
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
@@ -112,7 +123,6 @@ export abstract class CodexTurnProjection {
 
   readonly rawToolName = (callId: string) => this.toolTranscriptProjection.rawToolName(callId);
 
-  /** Materialize terminal native-tool gaps while the durable checkpoint is still open. */
   prepareTerminalToolResultCheckpoint(
     toolTelemetry: CodexAppServerToolTelemetry,
     options?: { readRetainedNativeCommands?: () => ReadonlyMap<string, string> },
@@ -160,7 +170,7 @@ export abstract class CodexTurnProjection {
   }
 
   constructor(
-    protected readonly params: EmbeddedRunAttemptParams,
+    protected readonly params: CodexRunAttemptParams,
     protected readonly threadId: string,
     protected readonly turnId: string,
     protected readonly options: CodexAppServerEventProjectorOptions = {},
@@ -175,7 +185,6 @@ export abstract class CodexTurnProjection {
     );
     this.contextTokens = options.initialContextTokens;
     this.contextTokensSource = options.initialContextTokens === undefined ? undefined : "resolved";
-    // Terminal diagnostics remain observable after ordinary projection is retired.
     this.diagnostics = new CodexProjectionDiagnostics(threadId, turnId, (data) =>
       emitCodexAgentEvent(this.params, { stream: "codex_app_server.diagnostic", data }),
     );
@@ -262,7 +271,6 @@ export abstract class CodexTurnProjection {
   ): EmbeddedRunAttemptResult & { terminalTurnId: string } {
     this.eventProjection.flushPendingGuardianWarning();
     this.prepareTerminalToolResultCheckpoint(toolTelemetry, options);
-    // Finalizing native tools may invoke callbacks; retain this result's terminal snapshot.
     const {
       params: runParams,
       turnId,
@@ -323,8 +331,6 @@ export abstract class CodexTurnProjection {
     const commentaryMessages = this.assistantProjection.collectCommentaryMessages();
     const reasoningText = this.reasoningProjection.reasoningText();
     const planText = this.reasoningProjection.planText();
-    // Timeout recovery may still adopt a completed answer. Mask context freshness
-    // until then, retaining all observed response counts for billing.
     const usage = this.usageProjection.usage;
     const projectedUsage =
       aborted && usage ? { ...usage, contextUsage: { state: "unavailable" } as const } : usage;
@@ -338,7 +344,7 @@ export abstract class CodexTurnProjection {
     };
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length
+      : rawTranscriptTexts.length || (yieldDetected && projectedUsage?.total !== undefined)
         ? this.assistantProjection.createAssistantMessage(
             rawTranscriptTexts.join("\n\n"),
             assistantMessageOptions,
@@ -349,8 +355,6 @@ export abstract class CodexTurnProjection {
       : providerRefusal
         ? lastAssistant
         : this.assistantProjection.createCurrentAttemptAssistantMessage(assistantMessageOptions);
-    // Tool-authored completion belongs to this native turn, not another input's
-    // projected answer. Preserve the same identity even for a tool-only turn.
     if (
       toolTelemetry.messagingToolSourceReplyPayloads?.some(
         (reply) => reply.toolAuthoredForTurnId === turnId,
@@ -365,9 +369,6 @@ export abstract class CodexTurnProjection {
         lastAssistant.turnId = turnId;
       }
     }
-    // Stable turn/item identities deduplicate retries and cross-turn replays
-    // without collapsing identical text from distinct turns. Codex owns history;
-    // this mirror supports OpenClaw history, search, and harness switching.
     const messagesSnapshot = buildCodexMessagesSnapshot({
       runParams,
       turnId,
@@ -493,8 +494,6 @@ export abstract class CodexTurnProjection {
     promptErrorSource: AttemptFailureSource;
   }): void {
     const refusal = readCodexProviderRefusal(params.message, params.codexErrorInfo, params);
-    // Error notifications can precede a richer terminal snapshot for this same turn.
-    // Explicitly changed details also retire a previously valid continuation.
     if (
       !this.providerRefusal ||
       (refusal?.category === "misalignment" &&
@@ -537,7 +536,7 @@ export abstract class CodexTurnProjection {
   }
 
   protected emitAgentEvent(
-    event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+    event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
   ): void {
     if (!this.projectionClosed) {
       emitCodexAgentEvent(this.params, event);

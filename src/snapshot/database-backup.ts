@@ -22,6 +22,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
@@ -173,10 +174,11 @@ export function capturePostgresBackup(
     );
   }
   const { assertCurrent, ...input } = params;
-  return runBackupTask<PostgresExportEnvelope>(
-    { operation: "capture", params: input },
-    assertCurrent,
-  );
+  const capture = () =>
+    runBackupTask<PostgresExportEnvelope>({ operation: "capture", params: input }, assertCurrent);
+  return input.profile === "user-backup" && !input.carrier
+    ? withSessionColdBackupCustody(capture)
+    : capture();
 }
 
 /** Preserve the exact store and validate its captured rows before a migration can rewrite them. */

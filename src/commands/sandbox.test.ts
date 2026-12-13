@@ -31,8 +31,8 @@ const runtimeFields = {
   sessionKey: "test-session",
   imageMatch: true,
   running: true,
-  createdAtMs: 1,
-  lastUsedAtMs: 2,
+  createdAtMs: 0,
+  lastUsedAtMs: 0,
 };
 
 function createContainer(overrides: Partial<SandboxContainerInfo> = {}): SandboxContainerInfo {
@@ -89,8 +89,11 @@ describe("sandboxListCommand", () => {
     async (browser) => {
       const create = browser ? createBrowser : createContainer;
       const selected = browser ? mocks.listSandboxBrowsers : mocks.listSandboxContainers;
+      const now = Date.now();
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now);
       selected.mockResolvedValue([
-        create({ containerName: "running" }),
+        create({ containerName: "running", createdAtMs: now - 3_600_000, lastUsedAtMs: now }),
         create({ containerName: "stopped", imageMatch: false, running: false }),
       ]);
       await list({ browser });
@@ -101,6 +104,10 @@ describe("sandboxListCommand", () => {
         "stopped",
         "Status:  🟢 running",
         "Status:  ⚫ stopped",
+        "Age:     1h",
+        "Idle:    0s",
+        "Age:     unknown",
+        "Idle:    unknown",
         `${browser ? "openclaw/browser" : "openclaw/sandbox"}:latest ✓`,
         `${browser ? "openclaw/browser" : "openclaw/sandbox"}:latest ⚠️  mismatch`,
         "Total: 2 (1 running)",
@@ -161,7 +168,9 @@ describe("sandboxRecreateCommand", () => {
     const containers = [...removed, "test-session"].map((sessionKey) =>
       createContainer({ sessionKey, containerName: sessionKey }),
     );
-    mocks.listSandboxContainers.mockImplementation(async (matches) => containers.filter(matches));
+    mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
+      containers.filter(matches),
+    );
     await recreate({ agent: "work", force: false });
     expect(mocks.removeSandboxContainer.mock.calls).toEqual(removed.map((name) => [name]));
     expectOutput("log", `${removed.length} removed, 0 failed`);

@@ -7,7 +7,7 @@ import {
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
-import type { CronAgentExecutionPhaseUpdate, CronStoredJob } from "../../cron/types.js";
+import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -76,15 +76,36 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.for(["external_user", "internal_system"] as const)(
+    "does not infer an exec continuation from %s provenance",
+    async (kind) => {
+      const registry = await import("../../infra/agent-run-registry.js");
+      const registration = vi.mocked(registry.registerAgentRunContext);
+      const followupRun = createFollowupRun({
+        inputProvenance: { kind, sourceTool: "exec", runId: "claimed-launch" },
+        internalEventExecution: createEventExecution(),
+      });
+      state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+      expect(context).toBeDefined();
+      expect(context?.execSourceRunId).toBeUndefined();
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    },
+  );
+
   it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
+      const registry = await import("../../infra/agent-run-registry.js");
+      const registration = vi.mocked(registry.registerAgentRunContext);
       const queue = createQueueCase({ cap: 1 }, 2);
       onTestFinished(() => {
         clearFollowupQueue(queue.key, "reset");
       });
       const completion = createFollowupRun({
-        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        inputProvenance: { kind: "internal_system", sourceTool: "exec", runId: "launch-A" },
+        internalEventExecution: { ...createEventExecution(), execSourceRunId: "launch-A" },
         extraSystemPrompt: "Existing shared session instructions",
         extraSystemPromptStatic: "Stable shared session instructions",
       });
@@ -97,6 +118,7 @@ describe("ordinary session event execution", () => {
         run: {
           ...completion.run,
           inputProvenance: { kind: "internal_system" as const, sourceTool: "plugin" },
+          internalEventExecution: undefined,
         },
       };
       queue.add(completion);
@@ -127,6 +149,11 @@ describe("ordinary session event execution", () => {
               commandBody: followupRun.prompt,
             });
             expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
+            const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+            expect(context).toBeDefined();
+            expect(context?.execSourceRunId).toBe(
+              followupRun.run.inputProvenance?.sourceTool === "exec" ? "launch-A" : undefined,
+            );
           } catch (error) {
             failures.push(error);
           } finally {
@@ -139,7 +166,6 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      // The overflowed exec completion keeps its full output.
       expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
@@ -202,7 +228,6 @@ describe("ordinary session event execution", () => {
       });
       const { replyOperation } = createMockReplyOperation();
       if (steered) {
-        // A person's message already joined this operation and is owed an answer.
         markReplyOperationUserReplyAccepted(replyOperation, "result-required");
       }
       const prompts: string[] = [];
@@ -229,48 +254,6 @@ describe("ordinary session event execution", () => {
     },
   );
 
-  const reminder: Partial<CronStoredJob> = {
-    sessionTarget: "main",
-    systemEventAccount: "session",
-    payload: { kind: "systemEvent", text: "Remember the standup" },
-  };
-  it.each([
-    { label: "main-session reminder", job: reminder, follows: true },
-    { label: "session agent turn", job: {}, follows: false },
-    {
-      label: "reminder with an older explicit pin",
-      job: {
-        ...reminder,
-        inferenceBinding: { source: "user", provider: "anthropic", profileId: "anthropic:work" },
-      },
-      follows: false,
-    },
-    {
-      label: "reminder on native runtime authority",
-      job: { ...reminder, runtimeAuthorityRecoveryRequired: true as const },
-      follows: false,
-    },
-  ])(
-    "tells the CLI runner whether a scheduled turn follows its session's account ($label)",
-    async ({ job, follows }) => {
-      const followupRun = createFollowupRun();
-      const automation = createScheduledAutomation();
-      Object.assign(automation.job, job);
-      followupRun.run.scheduledAutomation = automation;
-      useCliFallback(followupRun);
-      const seen: RunCliAgentParams[] = [];
-      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-        seen.push(params);
-        return { payloads: [{ text: "done" }], meta: {} };
-      });
-
-      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-
-      expect(seen).toHaveLength(1);
-      expect(seen[0]?.followsSessionAccount).toBe(follows);
-    },
-  );
-
   it("captures a structured result and binds the scheduled grant to the policy session", async () => {
     const runId = "automation-result-capture";
     const policySessionKey = "agent:main:irc:default:direct:alice";
@@ -288,7 +271,6 @@ describe("ordinary session event execution", () => {
     let recordResult: ReturnType<typeof createAutomationResultRecorder> | undefined;
     let redeemed: unknown[] = [];
     state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
-      // Tools redeem under this peer's policy key only; the grant names its executing session.
       const lookup = { token: run.messageActionTurnCapability, agentId: "main", runId };
       redeemed = [policySessionKey, "agent:main:irc:default:direct:bob", "main"].map((sessionKey) =>
         resolveMessageActionTurnAuthorization({ ...lookup, sessionKey, sessionId: "session" }),

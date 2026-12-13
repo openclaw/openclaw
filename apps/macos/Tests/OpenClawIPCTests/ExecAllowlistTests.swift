@@ -591,6 +591,32 @@ struct ExecAllowlistTests {
             resolutions: [tabResolution]) == ["/usr/bin/printf", "left", "right"])
     }
 
+    @Test func `combining marks cannot hide shell syntax from reusable binding`() {
+        func bind(_ payload: String) -> [String]? {
+            let command = ["/bin/sh", "-c", payload]
+            let resolutions = ExecCommandResolution.resolveForAllowlist(
+                command: command,
+                rawCommand: payload,
+                cwd: nil,
+                env: ["PATH": "/usr/bin:/bin"])
+            return ExecCommandResolution.bindForAllowlistExecution(
+                command: command,
+                rawCommand: payload,
+                resolutions: resolutions)
+        }
+
+        // sh reads a quote, a blank, or an operator even when a combining mark
+        // or the LF of a CRLF makes it part of a longer grapheme cluster.
+        #expect(bind("/usr/bin/printf '\u{FE0F}a b'\u{FE0F} c") == ["/usr/bin/printf", "\u{FE0F}a b\u{FE0F}", "c"])
+        #expect(bind("/usr/bin/printf \"\u{FE0F}a b\"\u{FE0F} c") == ["/usr/bin/printf", "\u{FE0F}a b\u{FE0F}", "c"])
+        #expect(bind("/usr/bin/printf a \u{FE0F}b") == ["/usr/bin/printf", "a", "\u{FE0F}b"])
+        #expect(bind("/usr/bin/printf a\\\u{301}b") == ["/usr/bin/printf", "a\u{301}b"])
+        #expect(bind("/usr/bin/printf \u{37E}\u{1FEF}") == ["/usr/bin/printf", "\u{37E}\u{1FEF}"])
+        #expect(bind("/usr/bin/printf $\u{301}HOME") == nil)
+        #expect(bind("/usr/bin/printf a ;\u{301} /usr/bin/true") == nil)
+        #expect(bind("/usr/bin/printf a\r\n/usr/bin/true") == nil)
+    }
+
     @Test func `dynamic shell payloads cannot receive reusable binding`() {
         for payload in [
             "/usr/bin/printf $HOME",
@@ -1128,6 +1154,20 @@ struct ExecAllowlistTests {
         #expect(patterns.map(\.pattern) == ["/usr/bin/printf"])
         #expect(patterns.first?.argPattern == Self.cwdBoundArgPattern(
             ["/usr/bin/printf", "safe_marker"],
+            cwd: FileManager.default.currentDirectoryPath))
+    }
+
+    @Test func `allow always patterns hash the argv sh reads past combining marks`() {
+        let payload = "/usr/bin/printf '\u{FE0F}a b'\u{FE0F} c"
+        let patterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
+            command: ["/bin/sh", "-c", payload],
+            cwd: nil,
+            env: ["PATH": "/usr/bin:/bin"],
+            rawCommand: payload)
+
+        #expect(patterns.map(\.pattern) == ["/usr/bin/printf"])
+        #expect(patterns.first?.argPattern == Self.cwdBoundArgPattern(
+            ["/usr/bin/printf", "\u{FE0F}a b\u{FE0F}", "c"],
             cwd: FileManager.default.currentDirectoryPath))
     }
 

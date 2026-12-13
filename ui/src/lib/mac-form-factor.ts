@@ -1,6 +1,5 @@
 type MacFormFactor = "laptop" | "mini" | "studio" | "pro" | "imac";
 
-// Apple-silicon entries from kyle-seongwoo-jun/apple-device-identifiers (MIT; see apps/macos/Sources/OpenClaw/Resources/DeviceModels/NOTICE.md).
 const APPLE_SILICON_FORM_FACTORS: Record<string, MacFormFactor> = {
   "Mac13,1": "studio",
   "Mac13,2": "studio",
@@ -78,7 +77,6 @@ function resolveMacFormFactor(identifier?: string): MacFormFactor | undefined {
   );
 }
 
-/** Presentation hint for inventories that expose a display name, not a hardware identifier. */
 export function resolveMacFormFactorFromName(name?: string): MacFormFactor | undefined {
   const label = name?.replace(/[_-]+/g, " ");
   if (!label) {

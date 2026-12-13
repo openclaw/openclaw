@@ -23,10 +23,9 @@ export type NodeBootstrapArtifact = Readonly<{
   buildId: string;
   manifestSha256?: string;
   install?: "bundle" | "npm";
-  /** Qualified dependency targets carried by a bundle archive. */
   platforms?: readonly { platform: string; arch: string }[];
   enabledPluginIds: readonly string[];
-  installLock?: TransferArtifact;
+  installLock?: Promise<TransferArtifact | undefined>;
 }>;
 
 export type NodeBootstrapTarget = { platform: string; arch?: string };

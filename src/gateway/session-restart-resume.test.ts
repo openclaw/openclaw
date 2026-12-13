@@ -251,7 +251,6 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
             startup = resumeMarkedSessions(params).then(() => {
               startupFinished = true;
             });
-            // Managed discovery may return after excluding the store; crash discovery joins it.
             await withinTest(Promise.race([waiting.promise, startup]), test.signal);
             expect(resume).not.toHaveBeenCalled();
             if (mode === "slow-crash") {
@@ -657,7 +656,7 @@ it("keeps completed reply roots unmarked while accepted inputs remain durable", 
       assert(queued, "Queued fixture input was not admitted");
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
-      const captured = await captureSessionQueuedInputsForRestart(target);
+      const captured = await captureSessionQueuedInputsForRestart(target, [target]);
       expect(captured.queuedInputIds).toEqual([queued.inputId]);
     } finally {
       queued?.finish("interrupted", "failed");
@@ -907,7 +906,7 @@ it("fails a captured browser-copilot send instead of running without its live bi
     const send = vi.spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess").mockResolvedValue({});
     const context = createContext();
     try {
-      const captured = await captureSessionQueuedInputsForRestart(target);
+      const captured = await captureSessionQueuedInputsForRestart(target, [target]);
       captured.preserve();
       receipt.finish("interrupted", "failed");
       await receipt.settled?.();
@@ -941,6 +940,7 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
       ["legacy", 1, "interrupted", true, undefined],
       ["stale", 7, "interrupted", true, undefined],
       ["done", 1, "done", true, undefined],
+      ["completed-marker", 1, "done", false, undefined],
       ["killed", 1, "killed", true, undefined],
       ["future", -1, "interrupted", true, undefined],
       ["settled", 1, "interrupted", false, undefined],
@@ -951,7 +951,9 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
         updatedAt: Math.floor(performance.timeOrigin) - hoursAgo * 60 * 60 * 1000,
         status,
         abortedLastRun,
-        mainRestartRecovery: { cycleId: name, revision: 1, chargedAttempts: 0, tombstone },
+        ...(name === "completed-marker"
+          ? { lastRunId: "completed-run", resumeAfterRestart: { sourceRunId: "completed-run" } }
+          : { mainRestartRecovery: { cycleId: name, revision: 1, chargedAttempts: 0, tombstone } }),
       };
       database.db
         .prepare(
@@ -1010,11 +1012,21 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
         ["run-failed-before-reply"],
       );
       expect(report.ok && report.value?.content).toContain(MISSING_REQUESTER_REASON);
-      for (const name of ["legacy", "stale", "done", "killed", "future", "settled"]) {
+      for (const name of [
+        "legacy",
+        "stale",
+        "done",
+        "completed-marker",
+        "killed",
+        "future",
+        "settled",
+      ]) {
         const persisted = database.db
           .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
           .get(`agent:main:${name}`);
-        expect(JSON.parse(String(persisted?.entry_json))).not.toHaveProperty("mainRestartRecovery");
+        const entry = JSON.parse(String(persisted?.entry_json));
+        expect(entry).not.toHaveProperty("mainRestartRecovery");
+        expect(entry).not.toHaveProperty("resumeAfterRestart");
       }
       expect(dispatch).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledExactlyOnceWith(
@@ -1029,11 +1041,6 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
     }
   }));
 
-// A supervisor that ends work on purpose (for example an explicit operator stop
-// followed by a new deployment) starts the next Gateway with a new scope token. Work
-// interrupted under the old token must not run again, and the message queued
-// behind it ends instead of being replayed; a restart within the same scope still
-// resumes.
 it.for([
   { live: "run", written: "token-a", startup: "token-a", resumes: true },
   { live: "turn", written: "token-a", startup: "token-a", resumes: true },
@@ -1041,7 +1048,6 @@ it.for([
   { live: "turn", written: "token-a", startup: "token-b", resumes: false },
   { live: "run", written: undefined, startup: "token-b", resumes: false },
   { live: "run", written: "token-a", startup: undefined, resumes: false },
-  // Without a supervisor scope the behavior is unchanged.
   { live: "run", written: undefined, startup: undefined, resumes: true },
   { live: "turn", written: undefined, startup: undefined, resumes: true },
 ] as const)(
@@ -1055,7 +1061,6 @@ it.for([
       replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
       const setScope = (scope: string | undefined) =>
         vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
-      // The live work at shutdown: a claimed agent run, or a session turn.
       const runId = `${name}-run`;
       const claim =
         live === "run"
@@ -1079,8 +1084,6 @@ it.for([
         assertCurrent() {},
       });
       assert(queued, "Queued fixture input was not admitted");
-      // Resume admission receives the saved requester source. Stop there:
-      // reaching it is the resume decision under test.
       const admission = vi
         .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
         .mockRejectedValue(new Error("Stop after observing restart admission"));
@@ -1097,7 +1100,6 @@ it.for([
             ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
             : {}),
         });
-        // The process ends: its run, turn and queued sender are gone.
         if (claim !== undefined) {
           releaseAgentRunContext(runId, claim);
         }
@@ -1122,8 +1124,6 @@ it.for([
         expect(resume).not.toHaveBeenCalled();
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
         expect(dispatch).not.toHaveBeenCalled();
-        // In scope, startup replays the queued input (which fails here without a sender);
-        // out of scope, it ends without a replay attempt.
         expect(
           vi
             .mocked(context.logGateway.warn)

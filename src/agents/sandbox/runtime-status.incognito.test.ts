@@ -20,6 +20,7 @@ import type { AgentHarness } from "../harness/types.js";
 import { resolveSandboxContext } from "./context.js";
 import {
   resolveSandboxRuntimeStatus,
+  readSandboxRuntimeStatusesForDelivery,
   resolvePreparedSandboxRuntimeStatus,
   resolveSandboxRuntimeStatusAsync,
   resolveSandboxRuntimeStatusesForPersistedSessions,
@@ -179,7 +180,6 @@ it("uses canonical classification identity in exact, persisted, and context reso
     }
     expect((await classify("optional")).sandboxed).toBe(false);
     expect(await classify(optional, required)).toMatchObject(requiredStatus);
-    // A policy key never relaxes the run session's own required sandbox.
     expect(await classify(required, optional)).toMatchObject(requiredStatus);
     const [persisted] = await resolveSandboxRuntimeStatusesForPersistedSessions([
       { cfg, agentId: "main", env: state.env, sessionKeys: [optional, required] },
@@ -191,7 +191,16 @@ it("uses canonical classification identity in exact, persisted, and context reso
       { sessionId: "native", updatedAt: 1, sandbox: "required", sandboxMode: "off" },
     );
     expect(await classify(native)).toMatchObject(requiredStatus);
-    // An opted-out session must not start or prepare any sandbox backend.
+    const delivery = await readSandboxRuntimeStatusesForDelivery(
+      [required, optional, native].map((sessionKey) => ({
+        cfg,
+        sessionKey,
+        classificationSessionKey: optional,
+      })),
+      state.env,
+      () => {},
+    );
+    expect(delivery).toMatchObject([requiredStatus, optionalStatus, requiredStatus]);
     await expect(
       resolveSandboxContext({
         config: cfg,

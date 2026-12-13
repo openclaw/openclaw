@@ -16,13 +16,13 @@ import { createRequestGate } from "../server-methods.request-gate.test-support.j
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
+import * as sharingRead from "../session-sharing-target-read.js";
 import { commandsHandlers } from "./commands.js";
 import { withSessionDiscoveryAccess } from "./session-discovery-access.js";
 import { handleSkillsStatus } from "./skills-status.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 const { discovery } = vi.hoisted(() => ({ discovery: vi.fn(async () => {}) }));
-// Library storage, workspace discovery, and exec-policy storage have separate owners.
 // mock-isolation: Discovery authority tests isolate exec-policy storage from the session authorization boundary.
 vi.mock("../../agents/exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -276,17 +276,19 @@ it("uses captured display selections and observes a committed change on the next
 });
 
 it.each(["ready", "rejected", "replaced"] as const)(
-  "keeps the original target across membership preparation (%s)",
+  "keeps the original target across the committed access read (%s)",
   async (outcome) => {
-    await withDiscoveryState(async ({ call, projection }) => {
+    await withDiscoveryState(async ({ call }) => {
       using gate = createRequestGate();
-      const prepare = projection.prepareMembership.bind(projection);
-      vi.spyOn(projection, "prepareMembership").mockImplementationOnce(async () => {
+      const prepare = sharingRead.prepareSessionSharingRead;
+      vi.spyOn(sharingRead, "prepareSessionSharingRead").mockImplementationOnce(async (params) => {
+        const read = await prepare(params);
         await gate.pause();
         if (outcome === "rejected") {
+          read.release();
           throw new Error("membership unavailable");
         }
-        await prepare();
+        return read;
       });
       sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
       discovery.mockClear();
@@ -295,7 +297,7 @@ it.each(["ready", "rejected", "replaced"] as const)(
         awaitGateBeforeSettlement(
           gate.entered,
           pending,
-          "discovery skipped membership preparation",
+          "discovery skipped the committed access read",
         ),
         () => {
           expect(discovery).not.toHaveBeenCalled();
