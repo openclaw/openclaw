@@ -1,5 +1,3 @@
-// Run on baseline and candidate with: node --import ./scripts/tsx.mjs scripts/bench-write-diff.ts
-// Warm-cache write-tool timings, not model latency or fsync durability. Setup/assertions excluded.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";

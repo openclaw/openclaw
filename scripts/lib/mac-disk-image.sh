@@ -1,10 +1,10 @@
 #!/bin/bash
-# Disk image helpers for macOS-only scripts (Bash 3.2).
-#
-# On a busy host `hdiutil attach` can fail with EAGAIN after creating the image's
-# devices but before mounting, so mount-path cleanup misses the attachment.
 
-# Print the whole-disk device of each attachment of image $1.
+
+
+
+
+
 disk_image_devices() {
   /usr/bin/python3 - "$1" <<'PY'
 import os
@@ -32,13 +32,13 @@ for image in plistlib.loads(info.stdout).get("images", []):
 PY
 }
 
-# Detach every attachment of image $1 by device; fail if any stays attached.
+
 detach_disk_image() {
   local image="$1" devices device
   devices="$(disk_image_devices "$image")" || return 1
   [[ -n "$devices" ]] || return 0
   while IFS= read -r device; do
-    # Detaching a device that is already gone fails; the re-query below decides.
+
     hdiutil detach -quiet "$device" >/dev/null 2>&1 || true
   done <<< "$devices"
   devices="$(disk_image_devices "$image")" || return 1

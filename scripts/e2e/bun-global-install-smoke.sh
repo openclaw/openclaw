@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -223,8 +223,8 @@ main() {
     "$XDG_CACHE_HOME" \
     "$OPENCLAW_STATE_DIR"
   export PATH="$BUN_INSTALL/bin:$(dirname "$(command -v node)"):$PATH"
-  # Source-export tarballs bundle AI; publication tarballs resolve it from the
-  # prepared registry. Only bundled bytes need Bun's local dependency override.
+
+
   if [ -n "$AI_PACKAGE_TGZ" ]; then
     node --input-type=module - \
       "$BUN_INSTALL/install/global/package.json" \

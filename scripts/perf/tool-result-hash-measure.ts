@@ -1,17 +1,3 @@
-/**
- * Synthetic owner workload: 48 interleaved sessions, 40 frozen 8 KiB tool results each.
- * Reconcile and project each session repeatedly; replace a result every eight rounds
- * and reset each session every 64 rounds. Run baseline/candidate serially in five
- * alternating pairs. This measures prompt-projection work, not Gateway latency.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-hash-measure.ts \
- *   --mode timing --output .local/toolhash.json
- * Repeat with --mode allocation (includes collected objects). For promotion use
- * --trace-gc-nvp --mode promotion --gc-log .local/toolhash.log and redirect stdout
- * to that log. --owner selects an unchanged snapshot of tool-result-truncation.ts;
- * retain its projection-key/message siblings and resolve their other imports to
- * the same checkout. --operations defaults to 6000, with 480 warmup operations.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";

@@ -1,10 +1,3 @@
-/**
- * Owner-only probe: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/session-source-preparation.ts [--owner /absolute/path/to/owner.ts]
- * [--mode cpu|allocation] [--iterations 10000]
- * Run baseline/candidate alternately in fresh processes; allocation sampling is
- * separate from CPU timing and includes collected objects. No Gateway or real state.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";

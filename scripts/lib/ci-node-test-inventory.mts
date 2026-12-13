@@ -94,8 +94,6 @@ export function listScopedOwnerTestFiles(owner: {
   include: string[];
   exclude: string[];
 }): string[] {
-  // Scoped configs drop unit-fast files, so a lister that keeps them prices
-  // stripes on files the shard never runs and hands Vitest inert patterns.
   const unitFastFiles = new Set(getUnitFastTestFiles());
   const files = listTrackedTestFiles(owner.root).filter((file) =>
     isStripeEligibleTestFile(file, unitFastFiles),
@@ -202,7 +200,6 @@ const EXACT_CONFIG_FILES = new Map<string, string[]>([
 ]);
 const configFileCache = new Map<string, string[]>();
 
-/** Disjoint project inventories retain exact ownership within shared process groups. */
 export function listNodeTestConfigFiles(config: string): string[] | undefined {
   if (config === "test/vitest/vitest.commands.config.ts") {
     return [...getCommandFilesByOwner().values()].flat().toSorted();
@@ -223,7 +220,6 @@ export function listNodeTestConfigFiles(config: string): string[] | undefined {
   return files;
 }
 
-/** Effective measurement ownership; timer/isolated runtime exception checks also use it. */
 export function listNodeTestVolumeConfigFiles(config: string): string[] | undefined {
   if (config === "test/vitest/vitest.unit-fast.config.ts") {
     const excluded = new Set([...getUnitFastTimerTestFiles(), ...getUnitFastIsolatedTestFiles()]);
@@ -271,7 +267,6 @@ export function listNodeTestVolumeConfigFiles(config: string): string[] | undefi
   return listNodeTestConfigFiles(config);
 }
 
-// Filtering coverage does not make a whole-config owner safe to split.
 const WHOLE_CONFIG_FILE_OWNERS = new Map<
   string,
   { listFiles: () => string[]; splitByFile?: false }
@@ -428,8 +423,6 @@ const WHOLE_CONFIG_FILE_OWNERS = new Map<
         listTrackedTestFiles("src/config").filter((file) => !isDatabaseWorkerCoreTestFile(file)),
     },
   ],
-  // isolate:true gives every file a fresh module graph, so file stripes
-  // cannot change behavior.
   ["core-unit-fast-isolated", { listFiles: getUnitFastIsolatedTestFiles }],
 ]);
 
@@ -440,9 +433,6 @@ export function listWholeConfigFiles(shardName: string): string[] | undefined {
   if (!listFiles) {
     return undefined;
   }
-  // Test fixtures deliberately replace the CLI process inventory. The other
-  // owner inventories are immutable for the process lifetime and expensive to
-  // rediscover (git walks plus glob matching) on every candidate plan.
   if (shardName === "agentic-cli-process" || shardName === "agentic-cli") {
     return listFiles();
   }
@@ -462,13 +452,9 @@ export function canSplitWholeConfigGroup(shardName: string): boolean {
   return WHOLE_CONFIG_FILE_OWNERS.get(shardName)?.splitByFile !== false;
 }
 
-/** Git is authoritative: generated fixtures and non-Vitest suffixes still need an owner. */
 export function scheduledTrackedTestFiles(): string[] {
-  // Sparse preflight harnesses import this inventory without the source helpers.
-  // Coverage itself runs in a complete checkout; retain the existing Git owner.
   const { listGitTrackedFiles }: typeof import("../../src/test-utils/repo-files.ts") =
     createRequire(import.meta.url)("../../src/test-utils/repo-files.ts");
-  // Literal pathspec mode disables Git's glob magic; filter the full inventory instead.
   const files = listGitTrackedFiles({
     pathspecs: process.env.GIT_LITERAL_PATHSPECS ? "." : ":(glob)**/*.test.*",
   });
