@@ -498,12 +498,7 @@ export function createHookRunner(
       return undefined;
     }
 
-    const dispatchEvent =
-      (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
-      "messages" in event &&
-      Array.isArray(event.messages)
-        ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
-        : event;
+    let dispatchEvent: HookEvent<K> | undefined;
 
     logger?.debug?.(`[hooks] running ${hookName} (${selectedHooks.length} handlers, sequential)`);
 
@@ -521,6 +516,18 @@ export function createHookRunner(
         policy.assertHandlerBoundaryActive?.();
         readClaimingHookAdmission(ctx)?.assertCurrent?.();
         try {
+          const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
+          if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
+            throw new Error(
+              `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
+            );
+          }
+          dispatchEvent ??=
+            (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
+            "messages" in event &&
+            Array.isArray(event.messages)
+              ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
+              : event;
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
             : policy.isolateEventPerHandler
@@ -549,22 +556,18 @@ export function createHookRunner(
                   projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
                 ),
               );
-            outcome =
-              policy.projectMemoryBudget && current.pluginId === "knowledge"
-                ? await policy.projectMemoryBudget.run(async (remainingMs) => {
-                    if (!remainingMs) {
-                      if (current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID) {
-                        return await withHookTimeout(invoke(true), 1);
-                      }
-                      throw new Error(`timed out after ${PROJECT_MEMORY_BUDGET_MS}ms`);
-                    }
-                    const timeoutMs = Math.min(
-                      remainingMs,
-                      clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
-                    );
-                    return await withHookTimeout(invoke(), timeoutMs);
-                  })
-                : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
+            outcome = budget
+              ? await budget.run(async (remainingMs) => {
+                  if (!remainingMs) {
+                    return await withHookTimeout(invoke(true), 1);
+                  }
+                  const timeoutMs = Math.min(
+                    remainingMs,
+                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                  );
+                  return await withHookTimeout(invoke(), timeoutMs);
+                })
+              : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
