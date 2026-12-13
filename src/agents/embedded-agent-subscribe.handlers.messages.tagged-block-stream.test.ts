@@ -162,10 +162,15 @@ describe("tagged block reply streaming", () => {
 
   it.each(phases)("reconciles a fence marker held across deltas (phase %s)", async (phase) => {
     const stream = createTaggedStream(phase);
-    for (const delta of ["<final>Intro\n", "``", "`js\n", "let x;\n", "```\n", "Outro"]) {
+    // Ordinary text before <final> settles the directive envelope before the split fence.
+    await stream.delta("Outside. <final>Intro\n");
+    await stream.delta("``");
+    expect(stream.ctx.state.partialBlockState.pendingFenceFragment).toBe("``");
+    for (const delta of ["`js\n", "let x;\n", "```\n", "Outro"]) {
       await stream.delta(delta);
     }
     expect(stream.fast.slice(0, 3)).toEqual([false, false, false]);
+    expect(stream.ctx.blockChunker.bufferedText).toBe("Intro\n```js\nlet x;\n```\nOutro");
   });
 
   it.each(phases)("reconciles reply directives split across deltas (phase %s)", async (phase) => {
@@ -306,11 +311,14 @@ describe("tagged block reply streaming", () => {
     "keeps appending after a literal reasoning close inside a code span (phase %s)",
     async (phase) => {
       const stream = createTaggedStream(phase);
-      for (const delta of ["<final>Write `</think>`", " literally", " here"]) {
-        await stream.delta(delta);
-      }
-      // The code span owns the tag, so canonical processing keeps the text before it.
-      expect(stream.fast).toEqual([false, true, true]);
+      const prefix = "<final>Write `</think>`";
+      await stream.delta(prefix);
+      expect(stream.ctx.getPartialReplySourceText()).toBe("");
+      await stream.delta(" literally");
+      expect(stream.ctx.getPartialReplySourceText()).toBe(`${prefix} literally`);
+      await stream.delta(" here");
+      // The first non-backtick settles the span. The next append can extend its literal text.
+      expect(stream.fast).toEqual([false, false, true]);
       expect(stream.ctx.blockChunker.bufferedText).toBe("Write `</think>` literally here");
     },
   );
