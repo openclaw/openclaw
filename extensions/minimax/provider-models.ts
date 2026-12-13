@@ -1,5 +1,9 @@
 import { matchesExactOrPrefix } from "openclaw/plugin-sdk/provider-model-shared";
-import { MINIMAX_M31_MODEL_ID, MINIMAX_M31_PREVIEW_MODEL_ID } from "./thinking.js";
+import {
+  DEEPSEEK_FLASH_MODEL_ID,
+  MINIMAX_M31_MODEL_ID,
+  MINIMAX_M31_PREVIEW_MODEL_ID,
+} from "./thinking.js";
 
 export const MINIMAX_DEFAULT_MODEL_ID = "MiniMax-M3";
 export const MINIMAX_DEFAULT_MODEL_REF = `minimax/${MINIMAX_DEFAULT_MODEL_ID}`;
@@ -7,6 +11,7 @@ export const MINIMAX_DEFAULT_MODEL_REF = `minimax/${MINIMAX_DEFAULT_MODEL_ID}`;
 export const MINIMAX_TEXT_MODEL_ORDER = [
   "MiniMax-M3",
   MINIMAX_M31_MODEL_ID,
+  DEEPSEEK_FLASH_MODEL_ID,
   MINIMAX_M31_PREVIEW_MODEL_ID,
 ] as const;
 
@@ -21,6 +26,16 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
   [MINIMAX_M31_MODEL_ID]: {
     name: "MiniMax M3.1 Flash",
     ...MINIMAX_MULTIMODAL_PROFILE,
+  },
+  [DEEPSEEK_FLASH_MODEL_ID]: {
+    name: "DeepSeek Flash",
+    ...MINIMAX_MULTIMODAL_PROFILE,
+    maxTokens: 393_216,
+    compat: {
+      ...MINIMAX_MULTIMODAL_PROFILE.compat,
+      thinkingLevels: ["off", "low", "medium", "high", "xhigh", "max"],
+      defaultThinkingLevel: "max",
+    },
   },
   [MINIMAX_M31_PREVIEW_MODEL_ID]: {
     name: "MiniMax M3.1 Flash Preview",
