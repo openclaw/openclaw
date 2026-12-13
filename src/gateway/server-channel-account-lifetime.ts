@@ -16,6 +16,7 @@ import { withPluginServiceScheduler } from "../plugins/service-scheduler-binding
 import { createPluginServiceSchedulerRunner } from "../plugins/service-scheduler-context.js";
 import { createPluginServiceScheduler } from "../plugins/service-scheduler.js";
 import type { PluginServiceSchedulerV1 } from "../plugins/service-scheduler.types.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
   ChannelAccountLifecycle,
   ChannelAccountLifetime,
@@ -33,9 +34,14 @@ export function captureChannelAccountRestart(params: {
   channelId: ChannelId;
   accountId: string;
   reason: StartChannelOptions["reason"];
+  resetRestartAttempts?: boolean;
   manager: Pick<
     ChannelAccountLifecycle,
-    "stopChannel" | "startChannel" | "isAccountListed" | "isManuallyStopped"
+    | "stopChannel"
+    | "startChannel"
+    | "isAccountListed"
+    | "isManuallyStopped"
+    | "resetRestartAttempts"
   >;
   log: SubsystemLogger;
 }): ReturnType<ChannelAccountLifecycle["captureAccountRestart"]> {
@@ -57,8 +63,6 @@ export function captureChannelAccountRestart(params: {
     if (!shouldContinue()) {
       return false;
     }
-    // Stop installs its gate synchronously. A deferred recovery may only stop
-    // its captured lifetime, never a replacement installed by another owner.
     if (lifetimeBeforeStop) {
       stopRequested = true;
       await manager.stopChannel(channelId, accountId, { manual: false });
@@ -67,8 +71,6 @@ export function captureChannelAccountRestart(params: {
     if (currentLifetime && currentLifetime !== expectedLifetime) {
       return true;
     }
-    // Our stop may remove the lifetime now or after timed-out work finally exits.
-    // Either absence remains ours to retry; only a replacement ends ownership.
     expectedLifetime = currentLifetime;
     if (!shouldContinue()) {
       return false;
@@ -78,6 +80,9 @@ export function captureChannelAccountRestart(params: {
       !manager.isAccountListed(channelId, accountId)
     ) {
       return true;
+    }
+    if (params.resetRestartAttempts) {
+      manager.resetRestartAttempts(channelId, accountId);
     }
     const outcomes = await manager.startChannel(channelId, accountId, {
       reason,
@@ -103,14 +108,14 @@ export function createChannelAccountLifetime(
   const abort = new AbortController();
   const capabilityLease = createPluginRuntimeCapabilityLease("channel account");
   const instance = getPluginValueInstance(plugin);
-  const { scheduler } = createPluginServiceScheduler(
-    rootScheduler,
-    createPluginServiceSchedulerRunner({
-      registry,
-      record: instance?.owner?.record,
-      instance,
-      lease: capabilityLease,
-    }),
+  const runScheduled = createPluginServiceSchedulerRunner({
+    registry,
+    record: instance?.owner?.record,
+    instance,
+    lease: capabilityLease,
+  });
+  const { scheduler } = createPluginServiceScheduler(rootScheduler, (run) =>
+    runOutsideAsyncWorkScope(() => runScheduled(run)),
   );
   abort.signal.addEventListener("abort", scheduler.beginClose, { once: true });
   return { plugin, abort, capabilityLease, scheduler };
@@ -159,7 +164,6 @@ export async function runChannelAccountStop(params: {
           return;
         }
         const { context, run } = teardown;
-        // The owner cancels transport and flushes admitted delivery before its work can join.
         const cleanup = Promise.resolve().then(() => {
           params.lease.assertActive("account cleanup");
           params.onCleanupStarted();

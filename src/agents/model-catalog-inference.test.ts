@@ -63,6 +63,9 @@ it.each([{ baseUrl: "https://fixture.invalid/routed" }, { api: "openai-completio
   (route) => {
     const result = overlayCatalogMetadata(base, { ...base, ...route, inference: undefined });
     expect(result.inference).toEqual({ chat: false });
+    const dual = { ...base, inference: { ...inference, chat: true } };
+    const routed = overlayCatalogMetadata(dual, { ...dual, ...route, inference: undefined });
+    expect(routed.inference).toBeUndefined();
   },
 );
 

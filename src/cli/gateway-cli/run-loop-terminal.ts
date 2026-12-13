@@ -12,7 +12,6 @@ type HostLifecycle = ReturnType<typeof createGatewayHostLifecycle>;
 type UpdateOwner = GatewayRestartIntent["successorOwner"];
 export type GatewayShutdownFailure = { step: string; error: unknown };
 
-/** Terminal continuation shares the loop's live authority; it owns no copied request state. */
 export function createGatewayRunTerminal(params: {
   runtime: Pick<
     typeof import("./lifecycle.runtime.js"),
@@ -29,6 +28,7 @@ export function createGatewayRunTerminal(params: {
   setTerminalHostedStop: (owner: HostLifecycle | undefined) => void;
   setPendingRestartCompletion: (completion: GatewayBootLifecycleCompletion) => void;
   drainProcessResources: () => Promise<void>;
+  settleResource: (name: string, run: () => void | Promise<void>) => Promise<boolean>;
   finishLoop: (code: number) => void;
   completeBoot: (completion: GatewayBootLifecycleCompletion) => void;
   releaseLockIfHeld: () => Promise<void>;
@@ -57,11 +57,16 @@ export function createGatewayRunTerminal(params: {
       if (params.isForcedExitStarted() || !params.getSignals().pending) {
         break;
       }
-      await measureGatewayCloseStep(
-        "restart.close.terminal-signals",
-        () => params.getSignals().pending,
-      );
+      if (
+        !(await params.settleResource(
+          "restart.close.terminal-signals",
+          () => params.getSignals().pending,
+        ))
+      ) {
+        return false;
+      }
     }
+    return true;
   };
   const finishLoopAfterSignals = async (code: number) => {
     await waitForTerminalSignals();
@@ -77,15 +82,23 @@ export function createGatewayRunTerminal(params: {
       return;
     }
     if (!params.isForcedExitStarted()) {
-      await measureGatewayCloseStep("restart.close.terminal-signals", () =>
-        params.getSignals().drain(),
-      );
+      if (
+        !(await params.settleResource("restart.close.terminal-signals", () =>
+          params.getSignals().drain(),
+        ))
+      ) {
+        finishLoop(code);
+        return;
+      }
     }
     let ownerToCommit = initialOwner;
     let commitOutcome = initialOutcome;
     await params.drainProcessResources();
     for (;;) {
-      await waitForTerminalSignals();
+      if (!(await waitForTerminalSignals())) {
+        finishLoop(code);
+        return;
+      }
       if (hostStopOwner && params.getHost() !== hostStopOwner) {
         return;
       }
@@ -105,16 +118,19 @@ export function createGatewayRunTerminal(params: {
         return;
       }
       const committed =
+        (await eagerLifecycleRuntime.claimManagedServiceUpdateHandoff(owner)) &&
+        sameManagedUpdateOwner(getManagedUpdateOwner(), owner) &&
         sameManagedUpdateOwner(owner, ownerToCommit) &&
-        eagerLifecycleRuntime.claimManagedServiceUpdateHandoff(owner) &&
         (await eagerLifecycleRuntime.commitManagedServiceUpdateHandoff(owner, commitOutcome));
-      await waitForTerminalSignals();
+      if (!(await waitForTerminalSignals())) {
+        finishLoop(code);
+        return;
+      }
       if (
         committed &&
-        sameManagedUpdateOwner(getManagedUpdateOwner(), owner) &&
-        eagerLifecycleRuntime.claimManagedServiceUpdateHandoff(owner)
+        (await eagerLifecycleRuntime.claimManagedServiceUpdateHandoff(owner)) &&
+        sameManagedUpdateOwner(getManagedUpdateOwner(), owner)
       ) {
-        // Keep exact request ownership live through the synchronous terminal decision.
         finishLoop(code);
         return;
       }
@@ -140,7 +156,6 @@ export function createGatewayRunTerminal(params: {
         }
         continue;
       }
-      // Restoring the helper does not make a failed generation reusable.
       if (
         code === 0 &&
         !params.isForcedExitStarted() &&
@@ -169,8 +184,6 @@ export function createGatewayRunTerminal(params: {
         await forceExitAfterStabilityBundle("gateway.stop_close_failed", 1, shutdownFailure);
         return;
       }
-      // This continuation belongs to the run loop, not to the closed kernel or
-      // requesting lane. Native stop starts only after the existing joins.
       const result = await measureGatewayCloseStep("restart.close.hosted-stop", () =>
         owner.finishStop(),
       );

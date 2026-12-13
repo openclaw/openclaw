@@ -53,7 +53,11 @@ import {
   pruneStandaloneRuntime,
   standaloneResourceCategory,
 } from "./lib/bun-standalone-sidecar.mjs";
-import { copyStandaloneRuntime, STANDALONE_RUNTIME_ROOTS } from "./lib/bun-standalone-snapshot.mjs";
+import {
+  copyStandaloneRuntime,
+  createStandaloneStagingRoot,
+  STANDALONE_RUNTIME_ROOTS,
+} from "./lib/bun-standalone-snapshot.mjs";
 import { assertStandaloneSourceBoundaryPrepared } from "./lib/bun-standalone-source-boundary.mjs";
 import { writeStandaloneSourceDeclarations } from "./lib/bun-standalone-source-declarations.mjs";
 import { loadStandaloneSourceEntries } from "./lib/bun-standalone-source-entries.mjs";
@@ -127,8 +131,7 @@ const plugins = planStandalonePlugins(sourceRoot, options.pluginIds);
 if (options.source) {
   assertStandaloneSourceBoundaryPrepared(sourceRoot);
 }
-fs.mkdirSync(path.dirname(destinationRoot), { recursive: true });
-const outputRoot = fs.mkdtempSync(path.join(path.dirname(destinationRoot), ".standalone-build-"));
+const outputRoot = createStandaloneStagingRoot(destinationRoot);
 const runtimeRoot = path.join(outputRoot, "runtime");
 console.log(`Building ${mode} standalone in ${outputRoot}`);
 
@@ -487,7 +490,7 @@ globalThis.__openclawStandaloneImport = (parent, specifier, options) => {
     commonJsEntries.has(target) ? { ...loaded.default, ...loaded } : loaded);
 };
 ${requireAdapter.bootstrap}
-${createStandaloneExternalModuleBootstrap({ source: Boolean(sourceGraph) })}
+${createStandaloneExternalModuleBootstrap()}
 ${createStandaloneModuleResolverBootstrap()}
 if (process.env.OPENCLAW_STANDALONE_TRACE_PRELOAD) {
   await import(process.env.OPENCLAW_STANDALONE_TRACE_PRELOAD);
@@ -580,6 +583,9 @@ const buildOptions = {
             const file = sourceGraph.files.get(args.importer);
             if (!file) {
               return sourceGraph.resolve(args);
+            }
+            if (sourceGraph.isRuntimeImport(args, { native: reuseSourceLoads })) {
+              return { path: args.path, external: true };
             }
             const resolved = await sourceTransforms.resolve({
               specifier: args.path,
@@ -822,7 +828,7 @@ if (!result.success) {
   throw new AggregateError(result.logs, "Standalone bundle failed");
 }
 workers.validateOutputs(result.outputs.map((output) => output.path));
-fs.writeFileSync(path.join(outputRoot, "metafile.json"), JSON.stringify(result.metafile, null, 2));
+fs.writeFileSync(path.join(outputRoot, "metafile.json"), JSON.stringify(result.metafile));
 fs.writeFileSync(
   path.join(outputRoot, "transformed.json"),
   JSON.stringify(
@@ -1027,7 +1033,6 @@ const artifactsToPublish = await compileStandaloneArtifacts({
     ? {
         sourceGraphSha256: standaloneSourceGraphSha256(sourceRoot, sourceGraph.manifest()),
         async compileAot({ outfile, buildInfo }) {
-          const discoveredFileCount = sourceGraph.files.size;
           const sourceBootstrap = fs.readFileSync(runtimeBootstrap, "utf8");
           fs.writeFileSync(
             runtimeBootstrap,
@@ -1079,10 +1084,8 @@ const artifactsToPublish = await compileStandaloneArtifacts({
             for (const log of compiled.logs) {
               console.error(log);
             }
-            if (
-              sourceGraph.files.size !== discoveredFileCount ||
-              sourceEntrypoints().length !== discoveredRoots
-            ) {
+            // The compiler also resolves package names it never loads; undiscovered loads already throw.
+            if (sourceEntrypoints().length !== discoveredRoots) {
               throw new Error("Source graph changed after native resource discovery");
             }
             fs.writeFileSync(

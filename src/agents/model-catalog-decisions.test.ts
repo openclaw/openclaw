@@ -136,7 +136,6 @@ describe("captured model decisions", () => {
   });
 
   beforeEach(() => {
-    // These cases describe prepared auth facts, not credentials from the host shell.
     for (const key of [
       "OPENAI_API_KEY",
       "CODEX_API_KEY",
@@ -252,10 +251,17 @@ describe("captured model decisions", () => {
     vi.useRealTimers();
   });
 
-  it("preserves provider auth for an authenticated non-CLI harness", async () => {
+  it("offers an authenticated non-CLI harness alongside the configured host runtime", async () => {
     const copilotEntry = model("github-copilot", "fixture-model");
     const owner = decisions({
-      cfg: { plugins: { entries: { copilot: { enabled: true } } } },
+      cfg: {
+        plugins: { entries: { copilot: { enabled: true } } },
+        agents: {
+          defaults: {
+            models: { "github-copilot/fixture-model": { agentRuntime: { id: "openclaw" } } },
+          },
+        },
+      },
       agentDir: "/tmp/copilot-agent",
       workspaceDir: "/tmp/copilot-workspace",
       snapshot: catalogSnapshot([copilotEntry]),
@@ -375,10 +381,15 @@ describe("captured model decisions", () => {
       status: "ready",
       listedModelIds,
     });
-    const evaluate = (
+    const accountDecisions = (
       outcomes: readonly Outcome[],
-      id: string,
-      options: { profileIds?: readonly string[]; withApiKey?: boolean; pin?: string } = {},
+      options: {
+        profileIds?: readonly string[];
+        withApiKey?: boolean;
+        pin?: string;
+        accountCatalog?: DecisionParams["accountCatalog"];
+        entries?: ModelCatalogEntry[];
+      } = {},
     ) => {
       mockRouteResolverFactory(
         routeResolverFactory({
@@ -388,7 +399,8 @@ describe("captured model decisions", () => {
       );
       return decisions({
         pinnedProfileId: options.pin,
-        snapshot: catalogSnapshot([], {
+        accountCatalog: options.accountCatalog,
+        snapshot: catalogSnapshot(options.entries, {
           providerOutcomes: outcomes.map((outcome) => ({ provider: "openai", ...outcome })),
         }),
         preparedAuthStore: authStore({
@@ -397,17 +409,80 @@ describe("captured model decisions", () => {
           ),
           ...(options.withApiKey ? { "openai:platform": platformKey } : {}),
         }),
-      }).evaluateEntry({ provider: "openai", id }, undefined, "codex");
+      });
     };
-    // The listing returned gpt-5.5 as a hidden row and did not return gpt-5.4-pro.
+    const evaluate = (
+      outcomes: readonly Outcome[],
+      id: string,
+      options?: Parameters<typeof accountDecisions>[1],
+    ) =>
+      accountDecisions(outcomes, options).evaluateEntry(
+        { provider: "openai", id },
+        undefined,
+        "codex",
+      );
     const ready = listing("openai:chatgpt", "gpt-6-sol", "gpt-5.5");
+
+    it("indexes a ready account listing once across distinct models and decision owners", () => {
+      const ids = Array.from({ length: 64 }, (_, index) => `fixture-${index}`);
+      const listedModelIds = ids.map((id) => id.toUpperCase());
+      const firstId = vi.fn(() => " FIXTURE-0 ");
+      Object.defineProperty(listedModelIds, 0, { get: firstId });
+      for (const profileId of ["openai:work", "openai:personal"]) {
+        const owner = accountDecisions([{ profileId, status: "ready", listedModelIds }], {
+          profileIds: [profileId],
+          pin: profileId,
+        });
+        for (const id of ids) {
+          expectAvailable(
+            owner.evaluateEntry({ provider: "openai", id }, undefined, "codex"),
+            profileId,
+          );
+        }
+      }
+      expect(firstId).toHaveBeenCalledTimes(1);
+    });
+
+    it("replaces cached model decisions when the selected account publishes an empty listing", async () => {
+      const profileId = "openai:chatgpt";
+      const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+      await accountCatalog.acquire({
+        profileId,
+        credential: chatgpt,
+        allowDiscovery: true,
+        load: async () => [{ provider: "openai", profileId, status: "ready", listedModelIds: [] }],
+      });
+      const row = model("openai", "gpt-5.5");
+      const sibling = model("other", "fixture");
+      const owner = accountDecisions([ready], {
+        pin: profileId,
+        entries: [row, sibling],
+        accountCatalog,
+      });
+      const evaluateRow = (catalogRow: ModelCatalogEntry) =>
+        owner.evaluateEntry(catalogRow, undefined, "codex");
+      expectAvailable(evaluateRow(row), profileId);
+      const siblingDecision = evaluateRow(sibling);
+      const initial = await owner.projectCatalog();
+      await owner.prepareSelectedAccountCatalog(() => {}, {});
+      expect(owner.isCurrent()).toBe(true);
+      expect(evaluateRow(row).availability).toBe(false);
+      expect(evaluateRow(sibling)).toBe(siblingDecision);
+      const updated = await owner.projectCatalog();
+      expect(updated).not.toBe(initial);
+      await owner.prepareSelectedAccountCatalog(() => {}, {});
+      expect(await owner.projectCatalog()).toBe(updated);
+    });
 
     it("does not offer an unlisted dual-route model to a ChatGPT-only account", () => {
       const unlisted = evaluate([ready], "gpt-5.4-pro");
       expect(unlisted).toMatchObject({ availability: false });
-      // The account is signed in; a missing-auth reason would render sign-in guidance.
       expect(unlisted.unavailableReason).toBeUndefined();
       expectAvailable(evaluate([ready], "gpt-5.5"), "openai:chatgpt");
+      expectAvailable(
+        evaluate([ready, listing("openai:chatgpt", "gpt-5.4-pro")], "gpt-5.4-pro"),
+        "openai:chatgpt",
+      );
     });
 
     it.each([
@@ -433,14 +508,12 @@ describe("captured model decisions", () => {
     it.each([
       ["it has no observation", [], selectedB],
       ["its listing returns the model", [listing("openai:b", "gpt-5.5-pro")], selectedB],
-      // A third account listing the model does not entitle the selected one.
       [
         "its listing omits the model",
         [listing("openai:b", "gpt-5.5"), listing("openai:c", "gpt-5.5-pro")],
         { availability: false },
       ],
     ])("uses only the selected account's listing when %s", (_label, outcomes, expected) => {
-      // Account A's ready listing omits gpt-5.5-pro and gpt-5.5; account B is selected.
       const others = [listing("openai:a", "gpt-6-sol")];
       const options = { profileIds: ["openai:a", "openai:b"], pin: "openai:b" };
       expect(evaluate([...others, ...outcomes], "gpt-5.5-pro", options)).toMatchObject(expected);
@@ -565,7 +638,6 @@ describe("catalog decisions with prepared CLI auth directories", () => {
         { ...orderStore, order: { anthropic: ["direct"] } },
         state.path("custom-worker"),
       );
-      // New keys bypass the intentional completed-row decision memoization.
       expect(readRow(owner, "after-order-change").evidence).not.toBe("runtime");
       setRuntimeAuthProfileStoreSnapshot(orderStore, state.path("custom-worker"));
       expect(readRow(owner, "after-order-restored")).toMatchObject(runtimeAvailable);
@@ -646,14 +718,14 @@ describe("catalog decisions with prepared CLI auth directories", () => {
           },
         ],
       });
-      const menu = (pinned: boolean) =>
+      const menu = (pinned: boolean, googleRuntime = "google-gemini-cli") =>
         createModelCatalogDecisions({
           cfg: runtimeConfig({
             "anthropic/*": "claude-cli",
             "anthropic/claude-pinned": "claude-cli",
             "anthropic/claude-http": "openclaw",
             "anthropic/claude-typed": undefined,
-            "google/*": "google-gemini-cli",
+            "google/*": googleRuntime,
           }),
           agentId: "main",
           workspaceDir: state.workspaceDir,
@@ -686,19 +758,31 @@ describe("catalog decisions with prepared CLI auth directories", () => {
 
       expect(availability("anthropic", "claude-listed")).toBe(true);
       expect(availability("anthropic", "claude-stale")).toBe(false);
-      // API-only rows stay out of a Claude CLI picker without a sign-in prompt.
       const apiOnly = owner.evaluateEntry({ provider: "anthropic", id: "claude-mythos-5" });
       expect(apiOnly.availability).toBe(false);
       expect(apiOnly.unavailableReason).toBeUndefined();
       expect(availability("anthropic", "claude-pinned")).toBe(true);
       expect(availability("anthropic", "claude-typed")).toBe(true);
-      // An exact override to another runtime stays with ordinary provider auth, not Claude CLI.
       expect(owner.evaluateEntry({ provider: "anthropic", id: "claude-http" }).evidence).not.toBe(
         "runtime",
       );
-      // User-authored wildcards to other CLI backends are unchanged.
-      expect(availability("google", "gemini-unlisted")).toBe(true);
-      // A pinned API-key account, not the Claude CLI login, answers for its own models.
+      const google = { provider: "google", id: "gemini-unlisted" };
+      expect(owner.evaluateEntry(google)).toMatchObject({
+        ...runtimeAvailable,
+        runtimeAuth: { id: "google-gemini-cli", source: "native" },
+      });
+      expect(menu(false, "auto").evaluateEntry(google).availability).toBe(false);
+      const apiAccount = decisions({
+        cfg: runtimeConfig({ "google/*": "google-gemini-cli" }),
+        workspaceDir: state.workspaceDir,
+        snapshot: catalogSnapshot([]),
+        metadataSnapshot: cliMetadata,
+        preparedAuthStore: authStore({ "google:api": apiKey("google") }),
+        preparedRuntimeAuthModes: { "google-gemini-cli": "oauth" },
+        preparedSyntheticAuthComplete: true,
+      }).evaluateEntry(google);
+      expectAvailable(apiAccount, "google:api");
+      expect(apiAccount.runtimeAuth).toBeUndefined();
       const account = menu(true);
       const mythos = { provider: "anthropic", id: "claude-mythos-5" };
       const host = account.evaluateEntry(mythos);

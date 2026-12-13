@@ -1,6 +1,7 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
+import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js";
 import { appendCdpPath } from "./cdp.js";
 import { getChromeMcpModule } from "./chrome-mcp.runtime.js";
@@ -8,12 +9,14 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
+import { noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
   OPEN_TAB_DISCOVERY_POLL_MS,
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { getProfileLifecycle } from "./server-context.lifecycle.js";
 import type {
   BrowserTab,
   BrowserOperationOptions,
@@ -28,7 +31,7 @@ import { resolveBrowserTabOrThrow, resolveTargetIdFromTabs } from "./target-id.j
 type SelectionDeps = {
   profile: ResolvedBrowserProfile;
   runtime: ProfileRuntimeState;
-  getCdpControlPolicy: () => SsrFPolicy | undefined;
+  getCdpControlPolicy: () => SsrFPolicy;
   listTabs: (options?: BrowserOperationOptions) => Promise<BrowserTab[]>;
   openTab: (url: string, options?: BrowserOperationOptions) => Promise<BrowserTab>;
 };
@@ -100,6 +103,7 @@ export function createProfileSelectionOps({
         return;
       }
       if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
+        noteBrowserPageAccess("startedOrOpened");
         openedTab = await openTab("about:blank", options);
       }
     };
@@ -121,7 +125,7 @@ export function createProfileSelectionOps({
     const tabs1 = await readTabs();
     await openWhenConfirmedEmpty(tabs1);
 
-    let listedTabs = await readTabs();
+    let listedTabs = capabilities.usesChromeMcp && tabs1.length > 0 ? tabs1 : await readTabs();
     await openWhenConfirmedEmpty(listedTabs);
     let unfilteredTabs = mergeOpenedTabSnapshot(listedTabs, openedTab);
     let candidates = candidateTabs(unfilteredTabs);
@@ -135,8 +139,8 @@ export function createProfileSelectionOps({
         canResolveSelection(unfilteredTabs) ||
         preservedCanResolveSelection())
     ) {
-      const deadline = Date.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
-      while (Date.now() < deadline) {
+      const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
+      while (performance.now() < deadline) {
         await sleepWithAbort(OPEN_TAB_DISCOVERY_POLL_MS, options?.signal);
         listedTabs = await readTabs();
         await openWhenConfirmedEmpty(listedTabs);
@@ -149,8 +153,6 @@ export function createProfileSelectionOps({
     }
 
     if (!canResolveSelection(candidates)) {
-      // Keep the last useful discovery snapshot across empty or failed relists.
-      // Target-id-only fallback is opt-in because only Playwright-backed callers can use it safely.
       const preservedTabs = mergeOpenedTabSnapshot(lastNonEmptyTabs, openedTab);
       const preservedCandidates = candidateTabs(preservedTabs);
       if (canResolveSelection(preservedCandidates)) {
@@ -167,8 +169,6 @@ export function createProfileSelectionOps({
     }
 
     const stickyTargetId = runtime.lastTargetId ?? undefined;
-    // Sticky selection is an identity promise: a missing target requires a fresh
-    // explicit choice. Without one, prefer page tabs over background targets.
     const chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
       : stickyTargetId
@@ -178,33 +178,31 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
-    runtime.lastTargetId = chosen.targetId;
+    if (
+      !isOperatorOnlyBrowserPageUrl(chosen.url) &&
+      !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
+    ) {
+      runtime.lastTargetId = chosen.targetId;
+    }
     return chosen;
   };
 
-  const resolveTargetIdOrThrow = async (
-    targetId: string,
-    options?: BrowserTabTargetOptions,
-  ): Promise<string> => {
+  const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
-    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId).targetId;
+    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
   };
 
-  // /json/close answers 200 "Target is closing" once Chrome has requested the close,
-  // not once the page is gone, so confirm the target left the list before reporting success.
   const assertTabClosed = async (
     targetId: string,
     options?: BrowserTabTargetOptions,
   ): Promise<void> => {
-    const deadline = Date.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
+    const deadline = performance.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
     for (;;) {
       let stillOpen: boolean;
       try {
         stillOpen = (await listTabs(options)).some((tab) => tab.targetId === targetId);
       } catch (error) {
         options?.signal?.throwIfAborted();
-        // A failed listing (timeout, 429, policy) proves nothing about the tab. Accepted edge:
-        // a browser that exited with its last tab also lands here and reports this error.
         throw new BrowserError(
           `Close was requested but tab ${targetId} may still be open: ` +
             `the tab list could not be read (${formatErrorMessage(error)}). ` +
@@ -216,7 +214,7 @@ export function createProfileSelectionOps({
       if (!stillOpen) {
         return;
       }
-      if (Date.now() >= deadline) {
+      if (performance.now() >= deadline) {
         throw new BrowserError(
           `Browser did not close tab ${targetId}: it is still open after the close request. ` +
             "A page prompt such as a beforeunload dialog may be blocking it; resolve the prompt " +
@@ -251,7 +249,7 @@ export function createProfileSelectionOps({
           run({
             cdpUrl: profile.cdpUrl,
             targetId: resolvedTargetId,
-            ssrfPolicy: getCdpControlPolicy(),
+            cdpPolicy: getCdpControlPolicy(),
             ...(options?.signal ? { signal: options.signal } : {}),
             ...(assertCurrent ? { assertCurrent } : {}),
           });
@@ -278,15 +276,17 @@ export function createProfileSelectionOps({
   };
 
   const focusTab = async (targetId: string, options?: BrowserTabTargetOptions): Promise<void> => {
-    const resolvedTargetId = await resolveTargetIdOrThrow(targetId, options);
-    const focus = await prepareTabOperation("focus", resolvedTargetId, options);
+    const tab = await resolveTabOrThrow(targetId, options);
+    const focus = await prepareTabOperation("focus", tab.targetId, options);
     options?.signal?.throwIfAborted();
     await focus();
-    runtime.lastTargetId = resolvedTargetId;
+    if (!isOperatorOnlyBrowserPageUrl(tab.url)) {
+      runtime.lastTargetId = tab.targetId;
+    }
   };
 
   const closeTab = async (targetId: string, options?: BrowserTabTargetOptions): Promise<string> => {
-    const resolvedTargetId = await resolveTargetIdOrThrow(targetId, options);
+    const resolvedTargetId = (await resolveTabOrThrow(targetId, options)).targetId;
     const close = await prepareTabOperation("close", resolvedTargetId, options);
     options?.signal?.throwIfAborted();
     await dispatchBrowserTabClose(resolvedTargetId, profile.name, () => {
@@ -295,8 +295,6 @@ export function createProfileSelectionOps({
     });
 
     if (runtime.lastTargetId === resolvedTargetId) {
-      // Retire only the closed sticky identity; otherwise an unprovable session
-      // handle can block every later targetless action.
       runtime.lastTargetId = null;
     }
     return resolvedTargetId;

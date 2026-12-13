@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../../infra/runtime-worker-url.js";
 import { DOCKER_SANDBOX_ENGINE as engine, execContainer } from "./container-engine.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
@@ -82,11 +83,28 @@ async function expectMounts(
 }
 
 describe("managed mount plan", () => {
+  it("prepares managed mounts without synchronous filesystem work after runtime initialization", async () => {
+    const { closeSkillsWatchers } = await import("../../skills/runtime/refresh.js");
+    resolveRuntimeWorkerThreadExecArgv(
+      new URL("../../skills/runtime/discovery.worker.ts", import.meta.url),
+    );
+    await closeSkillsWatchers();
+    using exists = vi.spyOn(fs, "existsSync");
+    using stat = vi.spyOn(fs, "statSync");
+    using lstat = vi.spyOn(fs, "lstatSync");
+    using realpath = vi.spyOn(fs, "realpathSync");
+    const plan = await prepare("rw", { workspaceSource: "managed-worktree" });
+    expect(plan.binds).toContain(skillsBind);
+    expect(exists).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(lstat).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
   it("allocates managed skill mount targets as the workspace host owner before engine create", async () => {
     const workspace = path.join(root, "agent");
     fs.mkdirSync(path.join(workspace, ".openclaw"), { mode: 0o750 });
     if (process.platform !== "win32") {
-      // mkdir's mode is filtered by the runner's umask.
       fs.chmodSync(path.join(workspace, ".openclaw"), 0o750);
     }
     fs.writeFileSync(path.join(workspace, ".openclaw/project.json"), "preserved");
@@ -100,6 +118,10 @@ describe("managed mount plan", () => {
       "preserved",
     );
     expect(plan.binds).toContain(skillsBind);
+    fs.rmSync(path.join(workspace, ".openclaw/sandbox-skills"), { recursive: true });
+    const repaired = await prepare("rw", { workspaceSource: "managed-worktree" });
+    expect(repaired.binds).toEqual(plan.binds);
+    expect(fs.statSync(target).isDirectory()).toBe(true);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -158,13 +180,11 @@ describe("managed mount plan", () => {
   it("pins writable ancestors of nested protected skill mounts so they cannot be renamed", async () => {
     const workspace = path.join(root, "agent");
     const plan = await prepare("rw", { workdir: "/srv/work/" });
-    // Ancestors exist on the host before create, owned by the workspace owner.
     for (const ancestor of [".agents", ".openclaw", ".openclaw/sandbox-skills"]) {
       const stat = fs.lstatSync(path.join(workspace, ancestor));
       expect(stat.isDirectory()).toBe(true);
       expect(stat.uid).toBe(fs.statSync(workspace).uid);
     }
-    // Each ancestor is a writable self-bind ordered before the protected mount it pins.
     const index = (spec: string) => plan.binds.indexOf(spec);
     expect(index("/host/agent/.agents:/srv/work/.agents:z")).toBeGreaterThan(-1);
     expect(index("/host/agent/.agents:/srv/work/.agents:z")).toBeLessThan(
@@ -178,7 +198,6 @@ describe("managed mount plan", () => {
     ).toBeLessThan(
       index("/host/materialized skills/skills:/srv/work/.openclaw/sandbox-skills/skills:ro,z"),
     );
-    // Direct children of the workdir are already mountpoints; no extra bind.
     expect(plan.binds.filter((spec) => spec.endsWith(":/srv/work:z"))).toHaveLength(1);
   });
 

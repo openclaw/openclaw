@@ -14,13 +14,17 @@ function heldCompletion() {
 const workRequest = { method: "chat.send" };
 const subscribeRequest = { method: "sessions.messages.subscribe", params: { key: "session" } };
 const independentReads = [
+  "health",
   "chat.history",
   "board.get",
   "sessions.resolve",
   "sessions.list",
+  "sessions.catalog.list",
   "cron.list",
   "push.web.vapidPublicKey",
   "sessions.github.options",
+  "progressCard.get",
+  "controlUi.sessionPullRequests.subscribe",
   "workboard.cards.list",
   "github.preview",
   "sessions.describe",
@@ -187,8 +191,6 @@ describe("Gateway request start fairness", () => {
     const start = (method: string, connId: string, params = {}) =>
       requestStart(100, { method, params }, connId).then(() => events.push(`${connId}:${method}`));
     await startHeld();
-    // The parked preparation wakes the queue, but unrelated lifecycle starts
-    // must reach their handlers before the ordinary backlog resumes.
     const parked = start("sessions.subscribe", "blocked", { limit: 100 });
     const mutation = start("chat.send", "blocked");
     const resume = start("gateway.suspend.resume", "blocked");

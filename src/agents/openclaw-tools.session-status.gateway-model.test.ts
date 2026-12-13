@@ -1,4 +1,3 @@
-// Keep cold handler imports outside the in-process request deadline.
 import "../gateway/server-methods/sessions-mutations.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -35,7 +34,7 @@ import {
 import { registerAgentHarness } from "./harness/registry.js";
 import type { AgentHarness } from "./harness/types.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
-import type { ModelCatalogEntry } from "./model-catalog.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as preparedCatalog from "./prepared-model-catalog.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { createSessionStatusTool } from "./tools/session-status-tool.js";
@@ -365,7 +364,6 @@ it("routes status model changes through the original operator policy and preserv
   };
   configRuntime.setRuntimeConfigSnapshot(cfg);
   vi.mocked(preparedCatalog.loadPublishedPreparedModelCatalog).mockResolvedValue(policyCatalog);
-  // Operator policy uses real preparation; native-runtime cases inject availability failures.
   const actualRuntime = await vi.importActual<typeof import("./model-runtime-choice.js")>(
     "./model-runtime-choice.js",
   );

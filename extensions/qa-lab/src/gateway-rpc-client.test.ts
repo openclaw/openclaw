@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const rpc = vi.hoisted(() => {
-  const hello = { protocol: 3, server: { version: "fixture-version" } };
+  const hello = {
+    protocol: 3,
+    server: { version: "fixture-version", buildId: "fixture-build", bootId: "first" },
+  };
   const request = vi.fn(async () => ({ ok: true }));
   const stop = vi.fn(async () => {});
   const Client = vi.fn(
@@ -46,6 +49,20 @@ function emit(name: "onClose" | "onHelloOk" | "onReconnectPaused", info: unknown
 beforeEach(() => [rpc.Client, rpc.request, rpc.start, rpc.stop].forEach((m) => m.mockReset()));
 afterEach(() => vi.useRealTimers());
 
+it.each([undefined, "fixture-local-password"])(
+  "uses the selected RPC credential (%s)",
+  async (password) => {
+    const client = await startClient({ password });
+    expect(rpc.Client.mock.calls[0]?.[0]).toMatchObject(
+      password === undefined ? { token: "qa-token" } : { password },
+    );
+    expect(rpc.Client.mock.calls[0]?.[0]).not.toHaveProperty(
+      password === undefined ? "password" : "token",
+    );
+    await client.stop();
+  },
+);
+
 it("retains only observed hello identity and clears it across disconnect and stop", async () => {
   const deviceIdentity = { deviceId: "device", publicKeyPem: "public", privateKeyPem: "private" };
   const client = await startClient({ deviceIdentity, scopes: [], logs: () => "" });
@@ -54,11 +71,20 @@ it("retains only observed hello identity and clears it across disconnect and sto
     scopes: [],
     sharedStateMode: "read-only",
   });
-  expect(client.evidenceIdentity).toEqual({ protocol: 3, version: "fixture-version" });
+  expect(client.evidenceIdentity).toEqual({
+    protocol: 3,
+    version: "fixture-version",
+    buildId: "fixture-build",
+    bootSequence: 0,
+  });
   client.evidenceIdentity!.version = "caller-mutation";
   expect(client.evidenceIdentity?.version).toBe("fixture-version");
   emit("onClose");
   expect(client.evidenceIdentity).toBeNull();
+  emit("onHelloOk");
+  expect(client.evidenceIdentity?.bootSequence).toBe(0);
+  emit("onHelloOk", { protocol: 4, server: { version: "new", bootId: "second" } });
+  expect(client.evidenceIdentity?.bootSequence).toBe(1);
   emit("onHelloOk", { protocol: 4, server: { version: "new" }, auth: { token: "secret" } });
   expect(client.evidenceIdentity).toEqual({ protocol: 4, version: "new" });
   await client.stop();

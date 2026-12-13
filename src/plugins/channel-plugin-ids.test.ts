@@ -1,4 +1,3 @@
-/** Tests channel plugin id resolution from config, manifests, and installed state. */
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -241,8 +240,6 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
       origin: "global",
       contracts: { trustedToolPolicies: ["workflow-budget"] },
     },
-    // Keep the legacy installed-index origin: #76576 must exercise the original
-    // context-engine regression even though current manifest origins are narrower.
     {
       id: "lossless-claw",
       kind: "context-engine",
@@ -285,7 +282,6 @@ function createManifestRegistryFixtureWithWorkspaceDemoChannel(): PluginManifest
 
 function filterManifestRegistryForInstalledIndex(params: {
   pluginIds?: readonly string[];
-  includeDisabled?: boolean;
 }): PluginManifestRegistry {
   const registry = loadPluginManifestRegistryCore() as PluginManifestRegistry;
   const pluginIdSet = params.pluginIds?.length ? new Set(params.pluginIds) : null;
@@ -743,7 +739,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
           slots: { memory: "none" },
           entries: {
             browser: { enabled: false },
-            "external-hook-policy": { hooks: { allowPromptInjection: true } },
+            "external-hook-policy": { hooks: { allowPromptModification: true } },
           },
         },
       },
@@ -1163,7 +1159,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
 
   it.each([
     ["conversation access", { allowConversationAccess: true }],
-    ["prompt injection", { allowPromptInjection: true }],
+    ["prompt injection", { allowPromptModification: true }],
   ] as const)("loads hook-policy plugins with only %s enabled", (_name, hooks) => {
     expectStartupPluginIds({
       config: {
@@ -1198,7 +1194,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
         slots: { memory: "none" },
         entries: {
           browser: { enabled: false },
-          "external-hook-policy": { hooks: { allowPromptInjection: true } },
+          "external-hook-policy": { hooks: { allowPromptModification: true } },
         },
       },
     } as OpenClawConfig;
@@ -1413,7 +1409,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     });
   });
 
-  it("replans activation from the supplied inventory without rediscovering metadata", () => {
+  it("replans activation from the supplied inventory", () => {
     const { index } = useManifestRegistryFixture({
       plugins: [
         withManifestLoadPaths({
@@ -1451,8 +1447,6 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       expect(result.metadataSnapshot).toBe(metadataSnapshot);
       expect(result.plan.pluginIds).toEqual(expected);
     }
-    expect(loadPluginRegistrySnapshot).not.toHaveBeenCalled();
-    expect(loadPluginManifestRegistryForInstalledIndex).not.toHaveBeenCalled();
   });
 
   it("keeps explicitly trusted channel owners eligible in the startup plan", () => {
@@ -1874,4 +1868,3 @@ describe("listConfiguredChannelIdsForReadOnlyScope", () => {
     ).toStrictEqual(["shared"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

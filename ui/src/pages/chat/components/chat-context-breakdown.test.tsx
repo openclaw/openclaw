@@ -4,6 +4,10 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { SessionSystemPromptReport } from "../../../../../src/config/sessions/session-system-prompt-report.js";
+import {
+  buildContextBudgetCategories,
+  buildDeferredContextGroups,
+} from "../../../../../src/shared/context-budget-categories.js";
 import { createDeferredCore } from "../../../../../src/shared/deferred.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { sessionContextReportsForGateway } from "../../../lib/session-context-report.ts";
@@ -13,12 +17,9 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import {
-  buildChatContextCategories,
-  buildDeferredContextGroups,
-} from "./chat-context-breakdown-model.ts";
 import { ChatContextBreakdown } from "./chat-context-breakdown.tsx";
 import { ChatContextPanel } from "./chat-context-panel.tsx";
 
@@ -46,6 +47,18 @@ const usage = (key: string, sessionId = key, contextWeight = report) => ({
   sessions: [{ key: `agent:main:${key}`, sessionId, contextWeight }],
 });
 type ContextGateway = ReturnType<typeof createApplicationGateway>["gateway"];
+function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
+  const { gateway, publish } = createApplicationGateway();
+  const client = createTestGatewayClient(request);
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client,
+    hello: gatewayHelloForMethods(["sessions.usage"]),
+  });
+  return { gateway, publish, client };
+}
+
 function mountPage(gateway: ContextGateway, key = "first", empty = false, compact = false) {
   return mountSolid(() => (
     <ChatContextPanel
@@ -75,7 +88,7 @@ const refresh = (gateway: ContextGateway) =>
 const categoryButton = (container: HTMLElement, id: string) =>
   container.querySelector<HTMLButtonElement>(`[data-context-category="${id}"]`)!;
 function expectTokens(value: SessionSystemPromptReport, expected: Array<number | null>) {
-  const categories = buildChatContextCategories(value, 50000);
+  const categories = buildContextBudgetCategories(value, 50000);
   expect(categories.map(({ id, tokens }) => [id, tokens])).toEqual(
     ["messages", "files", "tools", "skills", "system"].map((id, i) => [id, expected[i]]),
   );
@@ -84,7 +97,7 @@ function expectTokens(value: SessionSystemPromptReport, expected: Array<number |
 
 it("subtracts embedded prompt sections once, and leaves unmeasured and inconsistent sizes unknown", () => {
   expectTokens(report, [37000, 4000, 3000, 2000, 4000]);
-  expect(buildChatContextCategories(report, 1000)[0]?.tokens).toBeNull();
+  expect(buildContextBudgetCategories(report, 1000)[0]?.tokens).toBeNull();
   const native = structuredClone(report);
   Object.assign(native.injectedWorkspaceFiles[0]!, {
     path: "/private/AGENTS.md",
@@ -100,9 +113,7 @@ it("keeps total usage when session replacement rejects a report from another inc
   const request = createGatewayRequestMock()
     .mockReturnValueOnce(first.promise)
     .mockResolvedValue(usage("second", "retired"));
-  const { gateway, publish } = createApplicationGateway();
-  const client = createTestGatewayClient(request);
-  publish({ ...gateway.snapshot, phase: "connected", client });
+  const { gateway } = usageGateway(request);
   const [session, setSession] = createSignal<GatewaySessionRow>({
     key: "agent:main:first",
     kind: "direct",
@@ -136,20 +147,80 @@ it("keeps total usage when session replacement rejects a report from another inc
   expect(total.getAttribute("aria-valuetext")).toBe("~80k of 1M tokens");
 });
 
+it("keeps one pending read while the token count moves and shows its breakdown", async () => {
+  const pending = createDeferredCore<ReturnType<typeof usage>>();
+  const request = createGatewayRequestMock()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const [used, setUsed] = createSignal(50000);
+  const view = mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  const signal = (request.mock.calls[0]?.[2] as { signal?: AbortSignal } | undefined)?.signal;
+  for (const next of [60000, 70000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(signal?.aborted).not.toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
+  pending.resolve(usage("first"));
+  await expect
+    .poll(() => {
+      flush();
+      return view.container.querySelectorAll("[data-context-category]").length;
+    })
+    .toBeGreaterThan(0);
+});
+
+it("rereads on reopen when the token count moved and returned while the ring was closed", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const [used, setUsed] = createSignal(50000);
+  const [presented, setPresented] = createSignal(true);
+  mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      presented={presented()}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  setPresented(false);
+  flush();
+  for (const next of [58000, 50000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  setPresented(true);
+  flush();
+  await expect.poll(() => request.mock.calls.length).toBe(2);
+});
+
 it("offers retry after a rejected read and keeps loading until recovery settles", async () => {
   const first = createDeferredCore<ReturnType<typeof usage>>();
   const retry = createDeferredCore<ReturnType<typeof usage>>();
   const request = createGatewayRequestMock(() =>
     request.mock.calls.length === 1 ? first.promise : retry.promise,
   );
-  const { gateway, publish } = createApplicationGateway();
-  publish({ ...gateway.snapshot, phase: "connected", client: createTestGatewayClient(request) });
+  const { gateway } = usageGateway(request);
   const view = mountPage(gateway, "current");
   await expect.poll(() => request.mock.calls.length).toBe(1);
   first.reject(new Error("Context read failed"));
   await expect
     .poll(() => view.container.textContent)
-    .toContain("Couldn't load the context breakdown");
+    .toContain("Couldn’t load the context breakdown. Try again.");
   view.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => request.mock.calls.length).toBe(2);
   expect(view.container.querySelector(".chat-context-page--loading")).not.toBeNull();
@@ -183,7 +254,7 @@ it("groups duplicate filenames by producer origin and keeps deferred schemas out
       { name: "remote", source: "client", schemaChars: null },
     ],
   };
-  const categories = buildChatContextCategories(grouped, 50000);
+  const categories = buildContextBudgetCategories(grouped, 50000);
   const groups = (id: string) => categories.find((category) => category.id === id)?.groups;
   expect(
     groups("files")?.map((group) => [group.kind, group.tokens, group.entries[0]?.key]),
@@ -209,9 +280,7 @@ it("reports only the current manual refresh failure after reconnect", async () =
     .mockResolvedValueOnce(usage("first"))
     .mockReturnValueOnce(stale.promise)
     .mockRejectedValue(denied);
-  const { gateway, publish } = createApplicationGateway();
-  const client = createTestGatewayClient(request);
-  publish({ ...gateway.snapshot, phase: "connected", client });
+  const { gateway, publish, client } = usageGateway(request);
   const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
   const view = mountPage(gateway);
   try {
@@ -239,7 +308,13 @@ it("reports only the current manual refresh failure after reconnect", async () =
 
 function mountContextPage(
   value: SessionSystemPromptReport = report,
-  options: { empty?: boolean; offline?: boolean; missing?: boolean; failure?: boolean } = {},
+  options: {
+    empty?: boolean;
+    offline?: boolean;
+    missing?: boolean;
+    failure?: boolean;
+    restricted?: boolean;
+  } = {},
 ) {
   const request = createGatewayRequestMock().mockResolvedValue({
     sessions: options.missing ? [] : usage("first", "first", value).sessions,
@@ -249,11 +324,19 @@ function mountContextPage(
   }
   const { gateway, publish } = createApplicationGateway();
   if (!options.offline) {
-    publish({ ...gateway.snapshot, phase: "connected", client: createTestGatewayClient(request) });
+    publish({
+      ...gateway.snapshot,
+      phase: "connected",
+      client: createTestGatewayClient(request),
+      hello: gatewayHelloForMethods(
+        ["sessions.usage"],
+        options.restricted ? ["operator.sessions.read"] : undefined,
+      ),
+    });
   }
   const view = mountPage(gateway, "first", options.empty, true);
   flush();
-  const requested = !options.empty && !options.offline;
+  const requested = !options.empty && !options.offline && !options.restricted;
   expect(request).toHaveBeenCalledTimes(requested ? 1 : 0);
   const ready = requested ? refresh(gateway) : Promise.resolve();
   return { ...view, request, gateway, ready };
@@ -309,7 +392,7 @@ it.each([20, 21])(
       skills: {
         promptChars: 8000,
         entries: Array.from({ length: count }, (_, index) => ({
-          name: `skill-${index + 1}`,
+          name: index === 20 ? "skill-21-Jose\u0301" : `skill-${index + 1}`,
           blockChars: 100,
         })),
       },
@@ -336,7 +419,7 @@ it.each([20, 21])(
       const input = section().querySelector<HTMLInputElement>("input")!;
       expect(document.activeElement).toBe(input);
       expect(section().querySelectorAll(".chat-context__entry")).toHaveLength(count);
-      input.value = "skill-21";
+      input.value = "Skill-21-Jos\u00e9";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       flush();
       expect(section().querySelectorAll(".chat-context__entry")).toHaveLength(1);
@@ -349,7 +432,7 @@ it.each([20, 21])(
       const refreshed = refresh(view.gateway);
       expect(skills.getAttribute("aria-expanded")).toBe("true");
       expect(section().querySelector("input")).toBe(input);
-      expect(section().textContent).toContain("skill-21");
+      expect(section().textContent).toContain("skill-21-Jose\u0301");
       expect(view.container.querySelector(".chat-context-page--loading")).toBeNull();
       update.resolve(
         usage("first", "first", {
@@ -357,7 +440,7 @@ it.each([20, 21])(
           generatedAt: 2,
           skills: {
             ...value.skills,
-            entries: [...value.skills.entries, { name: "skill-21-new", blockChars: 200 }],
+            entries: [...value.skills.entries, { name: "skill-21-Jos\u00e9-new", blockChars: 200 }],
           },
         }),
       );
@@ -365,7 +448,7 @@ it.each([20, 21])(
       flush();
       expect(section().querySelectorAll(".chat-context__entry")).toHaveLength(2);
       expect(section().querySelector("input")).toBe(input);
-      expect(input.value).toBe("skill-21");
+      expect(input.value).toBe("Skill-21-Jos\u00e9");
       input.focus();
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       flush();
@@ -379,9 +462,19 @@ it.each([20, 21])(
 
 it.each([
   { options: { empty: true }, message: "Send a message to capture context usage.", retry: false },
-  { options: { offline: true }, message: "Connect to the Gateway", retry: false },
+  { options: { offline: true }, message: "Reconnect to load the context breakdown.", retry: false },
   { options: { missing: true }, message: "No matching context report", retry: false },
-  { options: { failure: true }, message: "Couldn't load the context breakdown", retry: true },
+  {
+    options: { failure: true },
+    message: "Couldn’t load the context breakdown. Try again.",
+    retry: true,
+  },
+  {
+    options: { restricted: true },
+    message:
+      "This connection doesn’t have read access to the context breakdown. Ask the person who manages your access to grant it.",
+    retry: false,
+  },
 ])("shows only the standard empty state for $message", async ({ options, message, retry }) => {
   const view = mountContextPage(report, options);
   try {

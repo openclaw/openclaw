@@ -29,7 +29,6 @@ export type ExecPolicyToolAccess = {
   agentId?: string;
   sessionKey?: string;
   local?: ToolAccessDiagnostics;
-  // "verified" means the Gateway preview was retrieved, not that execution was proven.
   live?:
     | { status: "verified"; diagnostics: ToolAccessDiagnostics }
     | { status: "unverified"; error: string };
@@ -38,6 +37,7 @@ export type ExecPolicyToolAccess = {
 export async function buildExecPolicyToolAccess(
   config: OpenClawConfig,
   options: ExecPolicyShowOptions,
+  signal?: AbortSignal,
 ): Promise<ExecPolicyToolAccess> {
   const requestedAgent = options.agent?.trim();
   const sessionKey = options.session?.trim();
@@ -72,7 +72,7 @@ export async function buildExecPolicyToolAccess(
         "tools.effective",
         options,
         { ...(agentId ? { agentId } : {}), sessionKey },
-        { progress: false, sharedStateMode: "read-only" },
+        { progress: false, sharedStateMode: "read-only", signal },
       );
       if (agentId && result.agentId !== agentId) {
         throw new Error("The Gateway returned tool access for a different agent.");

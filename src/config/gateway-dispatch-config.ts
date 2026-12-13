@@ -15,6 +15,7 @@ const GATEWAY_DISPATCH_SHELL_ENV_EXPECTED_KEYS = [
 
 const GATEWAY_DISPATCH_TOP_LEVEL_KEYS = [
   "agents",
+  "database",
   "env",
   "gateway",
   "plugins",
@@ -22,7 +23,6 @@ const GATEWAY_DISPATCH_TOP_LEVEL_KEYS = [
   "session",
 ] as const;
 
-/** Options for reading the reduced config surface used by Gateway dispatch. */
 type GatewayDispatchConfigReadOptions = {
   configPath?: string;
   env?: NodeJS.ProcessEnv;
@@ -38,11 +38,8 @@ function resolveGatewayDispatchConfig(value: unknown, env: NodeJS.ProcessEnv): O
       projected[key] = value[key];
     }
   }
-  // Substitution owns the fresh nested containers; discarded branches need neither
-  // substitution nor another deep copy after the complete include graph is resolved.
   const { resolvedConfigRaw, resolutionFacts } = resolveConfigForRead(projected, env);
   const config = resolvedConfigRaw as OpenClawConfig;
-  // Process-local main-key aliases resolve to the Gateway's canonical key.
   if (config.session?.mainKey !== undefined) {
     config.session.mainKey = "main";
   }

@@ -124,7 +124,6 @@ describe("worker turn launcher reclaimed placement", () => {
   it("redispatches a reclaimed placement before launching the worker turn", async () => {
     const reclaimed = await seedReclaimedPlacement();
     const runId = "run-reclaimed-worker";
-    // Exercise the sweep's configurable age without advancing the operation watchdog.
     const contextTtlMs = 1;
     const registeredAt = Date.now();
     const admissionAt = registeredAt + contextTtlMs + 1;
@@ -238,7 +237,6 @@ describe("worker turn launcher reclaimed placement", () => {
     const provider = createLauncher({ environments });
     const uninstall = installSessionPlacementAdmissionProvider(provider);
     const local = vi.fn(localResult);
-    // Global capacity is separate from the admitted per-session controller operation.
     setCommandLaneConcurrency(globalLane, 0);
     const pending = queued.enqueue(local);
     const outcome = expect(pending).rejects.toMatchObject({
@@ -320,13 +318,11 @@ describe("worker turn launcher reclaimed placement", () => {
           resumeWorkspaceResolution.resolve();
         }
         const rejection = await pending.catch((error: unknown) => error);
-        // The controller owns cancellation before placement admission and worker preparation.
         expect(isAgentRunRestartAbortReason(rejection)).toBe(true);
         expect(resolveAgentRunErrorLifecycleFields(rejection, queued.params.abortSignal)).toEqual({
           aborted: true,
           stopReason: "restart",
         });
-        // The preparation read remains blocked until after exact claim settlement.
         expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
         resumeWorkspaceResolution.resolve();
         expect(
@@ -344,7 +340,12 @@ describe("worker turn launcher reclaimed placement", () => {
           expect(onLaneWait.mock.calls).toEqual([admitted]);
         }
         expectPlacement(null);
-        expectUncalled(environments.get, environments.startTunnel, runLocal);
+        expectUncalled(
+          environments.ensureRetainedRunning,
+          environments.acquireTurnCredential,
+          environments.startTunnel,
+          runLocal,
+        );
       } finally {
         resumeWorkspaceResolution.resolve();
         uninstallPlacement();

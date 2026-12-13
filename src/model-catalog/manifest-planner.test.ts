@@ -66,6 +66,85 @@ describe("manifest model catalog planner", () => {
     ]);
   });
 
+  it("keeps bundled choices only when the hosted window is unchanged and has no new budget", () => {
+    const contextWindows = [
+      { id: "small", label: "Small", contextWindow: 32_000 },
+      { id: "large", label: "Large", contextWindow: 96_000 },
+    ];
+    const models = ["capped", "changed", "unchanged"].map((id) => ({
+      id,
+      contextWindow: 96_000,
+      contextWindows,
+      contextWindowDefault: "small",
+    }));
+    const { rows } = planRows({
+      registry: catalog("host", { models }),
+      resolveRemoteProvider: () => ({
+        models: [
+          { id: "capped", contextWindow: 96_000, contextTokens: 16_000 },
+          { id: "changed", contextWindow: 64_000 },
+          { id: "unchanged", contextWindow: 96_000 },
+        ],
+      }),
+    });
+    expect(rows.map((row) => row.contextWindowDefault)).toEqual([undefined, undefined, "small"]);
+    expect(rows[2]?.contextWindows).toEqual(contextWindows);
+  });
+
+  it("fills thinking and compat facts a hosted row omits from the bundled row", () => {
+    const rows = planRows({
+      registry: catalog("host", {
+        models: [
+          {
+            id: "new-fact",
+            thinkingLevelMap: { off: null },
+            compat: { supportedReasoningEfforts: ["max"], maxTokensField: "max_tokens" },
+          },
+          { id: "hosted-wins", thinkingLevelMap: { off: null }, compat: { codeMode: "capable" } },
+        ],
+      }),
+      resolveRemoteProvider: () => ({
+        models: [
+          { id: "new-fact", compat: { maxTokensField: "max_completion_tokens" } },
+          {
+            id: "hosted-wins",
+            thinkingLevelMap: { high: "high" },
+            compat: { codeMode: "preferred" },
+          },
+        ],
+      }),
+    }).rows;
+    expect(rows.map(({ id, thinkingLevelMap, compat }) => [id, thinkingLevelMap, compat])).toEqual([
+      ["hosted-wins", { high: "high" }, expect.objectContaining({ codeMode: "preferred" })],
+      [
+        "new-fact",
+        { off: null },
+        expect.objectContaining({
+          supportedReasoningEfforts: ["max"],
+          maxTokensField: "max_completion_tokens",
+        }),
+      ],
+    ]);
+  });
+
+  it("keeps the bundled map of a row that owns its profile over an older hosted map", () => {
+    const rows = planRows({
+      registry: catalog("host", {
+        models: [
+          {
+            id: "owned",
+            thinkingLevelMap: { low: null, high: null, max: "max" },
+            compat: { defaultThinkingLevel: "max" },
+          },
+        ],
+      }),
+      resolveRemoteProvider: () => ({
+        models: [{ id: "owned", thinkingLevelMap: { low: "low", high: "high", max: "max" } }],
+      }),
+    }).rows;
+    expect(rows[0]?.thinkingLevelMap).toEqual({ low: null, high: null, max: "max" });
+  });
+
   it("keeps bundled families under a hosted overlay, which cannot declare one", () => {
     const rows = planRows({
       registry: catalog("host", { models: [{ id: "listed", family: "openai" }, { id: "kept" }] }),
@@ -139,7 +218,7 @@ describe("manifest model catalog planner", () => {
     );
   });
 
-  // #73876: OpenRouter's org slug must resolve to the direct provider.
+  // OpenRouter's org slug must resolve to the direct provider.
   it("normalizes Moonshot aliases and scopes requested merge keys through refreshes", () => {
     const model = { id: "kimi-k2.6" };
     const alias = {

@@ -1,21 +1,24 @@
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
 import type {
   DurableComposerDraft,
   DurableComposerDraftAttachment,
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
+import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = DurableComposerDraft &
+export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> &
+  StoredGoalDraft &
   DurableComposerDraftScope & {
     key: string;
     ownerKey: string;
     updatedAt: number;
     writeId: string;
+    pendingDictationIds?: readonly string[];
   };
 
 function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
@@ -76,7 +79,7 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     (record.replyTarget !== undefined && !isChatReplyTarget(record.replyTarget)) ||
     typeof record.revision !== "number" ||
     !Number.isSafeInteger(record.revision) ||
-    record.revision <= 0 ||
+    record.revision < 0 ||
     !Array.isArray(record.attachments) ||
     !record.attachments.every(isStoredAttachment) ||
     (record.questionDrafts !== undefined &&
@@ -88,6 +91,18 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
         )))
   ) {
     return null;
+  }
+  if (
+    record.attachmentVersion !== undefined &&
+    (typeof record.attachmentVersion !== "string" || !record.attachmentVersion)
+  ) {
+    record.attachmentVersion = undefined;
+  }
+  if (record.permissionMode !== undefined && !isSessionPermissionMode(record.permissionMode)) {
+    record.permissionMode = undefined;
+  }
+  if (!isStringArray(record.pendingDictationIds)) {
+    record.pendingDictationIds = undefined;
   }
   const selection = record.modelSelection;
   if (
@@ -101,14 +116,20 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
       (selection.cyberAccessProgram !== undefined &&
         selection.cyberAccessProgram !== "standard" &&
         selection.cyberAccessProgram !== "daybreak_blue" &&
-        selection.cyberAccessProgram !== "daybreak_red") ||
-      (selection.daybreakAccessProgram !== undefined &&
-        selection.daybreakAccessProgram !== "daybreak_blue" &&
-        selection.daybreakAccessProgram !== "daybreak_red"))
+        selection.cyberAccessProgram !== "daybreak_red"))
   ) {
     record.modelSelection = undefined;
+  } else if (selection) {
+    record.modelSelection = {
+      agentId: selection.agentId,
+      model: selection.model,
+      agentRuntime: selection.agentRuntime,
+      thinkingLevel: selection.thinkingLevel,
+      cyberAccessProgram: selection.cyberAccessProgram,
+    };
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
+  record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;
 }

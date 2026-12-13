@@ -1,4 +1,5 @@
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import type {
   SessionControllerEntry,
   SessionControllerInput,
@@ -11,7 +12,6 @@ import {
 } from "../../sessions/session-controller.wait.js";
 import type { ReplyTurnAdmissionParams } from "./reply-turn-admission.types.js";
 
-/** Observe the captured controller's custody; the admission owner decides wait policy. */
 export function createReplyTurnAdmissionWaiter(
   controller: SessionControllerEntry,
   params: Pick<ReplyTurnAdmissionParams, "sessionKey" | "runId" | "upstreamAbortSignal">,
@@ -23,6 +23,11 @@ export function createReplyTurnAdmissionWaiter(
         | { phase: "successor-barrier"; timeoutMs: number | null | undefined }
       ),
     ) {
+      using _ = observeDiagnosticsTimelinePhases(
+        wait.phase === "followup-barrier"
+          ? "reply.admission.followup_barrier_wait"
+          : "reply.admission.successor_barrier_wait",
+      );
       const logBarrier = createSessionControllerPhaseLogger(wait.phase, {
         sessionKey: params.sessionKey,
         sessionId: wait.sessionId,
@@ -44,8 +49,7 @@ export function createReplyTurnAdmissionWaiter(
       deadline: number | undefined,
       observedInputs?: readonly SessionControllerInput[],
     ): Promise<boolean> {
-      // Raw preparation can own the mailbox before an active operation exists.
-      // Fencing may admit a successor while the old producer retains cleanup custody.
+      using _ = observeDiagnosticsTimelinePhases("reply.admission.inputs_wait");
       const changed = lifecycle(controller).changed.promise;
       const inputs =
         observedInputs ??

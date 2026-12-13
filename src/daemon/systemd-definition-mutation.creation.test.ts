@@ -50,8 +50,6 @@ describe.skipIf(process.platform === "win32")("systemd publication directory cre
         if (args[0] !== directory) {
           return mkdir(...args);
         }
-        // Vitest uses threads, where changing umask is forbidden. A child applies
-        // the real kernel mask to the exact mkdir options supplied by publication.
         execFileSync(
           process.execPath,
           [

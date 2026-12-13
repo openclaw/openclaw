@@ -6,12 +6,12 @@ import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { resolveRuntimeConfigCacheKey } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadEnabledBundleMcpConfig } from "./bundle-mcp.js";
+import { loadEnabledBundleMcpConfig, loadPluginDeclaredMcpServers } from "./bundle-mcp.js";
+import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginMcpAuthDeclarations } from "./plugin-cache-metadata.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
-/** The shared operator OAuth connection that Settings may inspect and sign in. */
 function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
   const raw = asOptionalObjectRecord(server);
   if (!raw || raw.enabled === false) {
@@ -44,8 +44,6 @@ function resolvePluginMcpAuthDeclarations(
   if (cached?.configKey === configKey) {
     return cached.declarations;
   }
-  // Reuse metadata ownership within a runtime publication, including when a
-  // later publication reuses the same config object with different enablement.
   const bundled = withPluginCache(cache, () =>
     loadEnabledBundleMcpConfig({
       cfg: config,
@@ -71,14 +69,11 @@ function resolvePluginMcpAuthDeclarations(
   return declarations;
 }
 
-/** Select sign-in from the caller's active inventory, with explicit config taking precedence. */
 export function resolveOperatorMcpOAuthConnection(params: {
   config: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
 }) {
-  // Overrides remain live during an OAuth attempt. Caching their normalized
-  // copies would hide edits or deletion from the final authorization check.
   const server = params.metadata
     ? mergeConfiguredBundleMcpServers(
         resolvePluginMcpAuthDeclarations(params.config, params.metadata).bundled,
@@ -89,7 +84,49 @@ export function resolveOperatorMcpOAuthConnection(params: {
   return config && server ? { config, server } : undefined;
 }
 
-/** Project stored auth state only for a plugin's matching, operator-owned connections. */
+export type PluginMcpOAuthEndpoint = { serverName: string; url: string };
+
+export function listPluginMcpOAuthEndpoints(
+  records: readonly PluginManifestRecord[],
+): PluginMcpOAuthEndpoint[] {
+  return records.flatMap((record) =>
+    Object.entries(loadPluginDeclaredMcpServers(record)).flatMap(([serverName, server]) => {
+      const transport = resolveMcpTransportConfig(serverName, server, { logWarnings: false });
+      return transport?.kind === "http" ? [{ serverName, url: transport.url }] : [];
+    }),
+  );
+}
+
+export async function clearRemovedPluginMcpOAuth(params: {
+  endpoints: readonly PluginMcpOAuthEndpoint[];
+  config: OpenClawConfig;
+  assertCurrent: () => void;
+}): Promise<string[]> {
+  const { clearMcpOAuthServer } = await import("../agents/mcp-oauth.js");
+  const warnings: string[] = [];
+  for (const { serverName, url } of params.endpoints) {
+    const configured = resolveMcpTransportConfig(
+      serverName,
+      params.config.mcp?.servers?.[serverName],
+      { logWarnings: false },
+    );
+    if (configured?.kind === "http" && configured.url === url) {
+      continue;
+    }
+    try {
+      await clearMcpOAuthServer(operatorMcpOAuthIdentity(serverName, url), {
+        assertCurrent: params.assertCurrent,
+      });
+    } catch {
+      params.assertCurrent();
+      warnings.push(
+        `The saved sign-in for MCP server "${serverName}" could not be removed. Reinstall the plugin and select Sign out to remove it.`,
+      );
+    }
+  }
+  return warnings;
+}
+
 export async function readPluginMcpAuthStatus(params: {
   config: OpenClawConfig;
   pluginId: string;
@@ -102,8 +139,6 @@ export async function readPluginMcpAuthStatus(params: {
   const identities = (declarations.byPluginId.get(params.pluginId) ?? []).flatMap(
     ({ serverName: name, url }) => {
       const configured = resolveOperatorMcpOAuthConfig(name, servers[name]);
-      // An operator override can reuse a name for a different service. Only the
-      // exact plugin endpoint may present that connection's credential state.
       return configured && configured.url === url
         ? [operatorMcpOAuthIdentity(name, configured.url)]
         : [];

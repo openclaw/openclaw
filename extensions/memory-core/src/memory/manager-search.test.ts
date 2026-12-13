@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createKeywordSearch } from "./manager-keyword-fixture.test-support.js";
-import { searchKeywordWithFallback } from "./manager-search.js";
+import { searchKeywordWithFallback } from "./manager-search-keyword.js";
 import { createMemorySearchDb, insertKeywordFixture } from "./manager-search.test-support.js";
 import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
 
@@ -172,7 +172,6 @@ it("keeps the answer inside a bounded unicode61 candidate pool", async () => {
   expect(results).toHaveLength(200);
   expect(results[0]?.id).toBe("note-0");
   expect(results[0]?.textScore).toBeGreaterThan(results[1]?.textScore ?? 0);
-  // Expansion lowercases terms; it must not add a second BM25 vote.
   await expect(search(query.toUpperCase(), options)).resolves.toEqual(results);
 });
 it.each(["unicode61", "trigram"] as const)(
@@ -236,10 +235,8 @@ describe("searchKeywordWithFallback statement reuse", () => {
           results.push(await search(db, query));
         }
         const repeated = await search(db, queries[0]);
-        // Searches await between their body and path statements, so these interleave.
         const concurrent = await Promise.all(queries.map((query) => search(db, query)));
 
-        // Replacing a function expires every statement on the connection.
         expect
           .soft(registerFunction.mock.calls.map(([name]) => name).toSorted())
           .toEqual([
@@ -251,7 +248,6 @@ describe("searchKeywordWithFallback statement reuse", () => {
           .filter((sql) => /\bmemory_index_(?:chunks|paths)_fts\b/.test(sql));
         expect(searchSql.some((sql) => sql.includes("exact_paths AS"))).toBe(true);
         expect(searchSql.some((sql) => sql.includes("retained_paths AS"))).toBe(true);
-        // A bare bound LIMIT or LIKE pattern recompiles the statement on every run.
         expect
           .soft(searchSql.flatMap((sql) => sql.match(/\b(?:LIMIT|LIKE) \?/g) ?? []))
           .toEqual([]);

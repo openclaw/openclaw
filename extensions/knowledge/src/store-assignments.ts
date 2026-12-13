@@ -13,12 +13,15 @@ import {
   agentIdPattern,
   canonicalJson,
   effectiveBinding,
+  grantsRevision,
   parseMembership,
   readStoresSection,
   storesRevision,
+  type ConversationGrants,
   type StoresSection,
 } from "./stores-config.js";
 import type {
+  GrantChangeInput,
   StoreEntry,
   StoresChangeInput,
   StoresChangeOutput,
@@ -28,7 +31,6 @@ import { changedAgents, type Stores } from "./stores.js";
 
 type Outcome = StoresChangeOutput["outcome"];
 const OPERATOR_READ = new Set(["operator.read", "operator.write", "operator.admin"]);
-/** Change rejected before anything was journaled or written. */
 class Rejected extends Error {
   constructor(
     readonly outcome: Outcome,
@@ -39,7 +41,6 @@ class Rejected extends Error {
 }
 class ConfigConflict extends Error {}
 
-/** Typed operator operations for store assignments (spec §7). */
 export function createStoreOperations(stores: Stores) {
   const api = stores.api;
   const displayName = (agent: string) => {
@@ -69,8 +70,10 @@ export function createStoreOperations(stores: Stores) {
   };
   const writable = () => typeof api.runtime.config.mutateConfigFile === "function";
 
-  /** Non-provisioning inventory. Counts come only from stores already running. */
-  async function snapshot(context: FeatureInvocationContext): Promise<StoresSnapshot> {
+  async function snapshot(
+    context: FeatureInvocationContext,
+    includeRecordCounts = true,
+  ): Promise<StoresSnapshot> {
     let registry: RegistrySnapshot | undefined, failure: string | undefined;
     try {
       registry = await stores.ensure();
@@ -127,7 +130,6 @@ export function createStoreOperations(stores: Stores) {
         });
       }
     }
-    // Agents using a default that does not exist yet still appear, unprovisioned.
     for (const agent of agents) {
       const binding = `agent:${agent}`;
       if (
@@ -147,10 +149,20 @@ export function createStoreOperations(stores: Stores) {
         });
       }
     }
-    await countRecords(entries, registry, context);
+    if (includeRecordCounts) {
+      await countRecords(entries, registry, context);
+    }
     const canChange = canChangeAssignments(context) && writable() && !failure && !registry?.pending;
+    const grants = stores.grants(),
+      client = context.source === "session-action" ? context.action.client : undefined;
     return {
       revision: membership.revision,
+      grants: {
+        revision: grants.revision,
+        entries: Object.entries(grants.section)
+          .map(([sessionKey, access]) => ({ sessionKey, agent: grantAgent(sessionKey), access }))
+          .filter((entry) => client?.allowsAgent?.(entry.agent) ?? true),
+      },
       ...(stores.defaultAgent() ? { defaultAgent: stores.defaultAgent() } : {}),
       agents: agents.map((id) => {
         const supported = agentIdPattern.test(id),
@@ -184,8 +196,6 @@ export function createStoreOperations(stores: Stores) {
       issues: [...(failure ? [failure] : []), ...membership.issues].slice(0, 50),
     };
   }
-  // Private-partition counts for running stores, read through their lanes
-  // with this operator's live authority. Stores not running stay unknown.
   async function countRecords(
     entries: StoreEntry[],
     registry: RegistrySnapshot | undefined,
@@ -196,7 +206,6 @@ export function createStoreOperations(stores: Stores) {
         const vaultId = registry?.bindings[entry.binding],
           runtime = vaultId ? stores.running(vaultId) : undefined,
           client = context.source === "session-action" ? context.action.client : undefined,
-          // Count through a member this operator may browse; a count is private metadata.
           agentId = [...entry.members, entry.owner].find(
             (id) => id && (client?.allowsAgent?.(id) ?? true),
           );
@@ -204,9 +213,8 @@ export function createStoreOperations(stores: Stores) {
           return;
         }
         try {
-          // The same live policy as operator browsing: role agents, shared-Gateway admin.
           const pinned = pinPrincipal(
-            featurePrincipal(context, stores.policy.operatorRead, false, agentId),
+            featurePrincipal(context, stores.policy.operatorRead, false, agentId, stores.grantFor),
           );
           const access = {
             ...pinned.principal,
@@ -229,7 +237,6 @@ export function createStoreOperations(stores: Stores) {
     );
   }
 
-  // Build the next membership section for a change, or reject it.
   function plan(input: StoresChangeInput, registry: RegistrySnapshot) {
     const membership = stores.membership(),
       agents = stores.agents(),
@@ -397,7 +404,6 @@ export function createStoreOperations(stores: Stores) {
         rebind: next.rebind,
       });
     } catch (e) {
-      // An identical concurrent request may have journaled first: report its outcome.
       const raced = await stores.registry.call("operation", input.requestId);
       if (raced?.intent === intent) {
         return status({ requestId: input.requestId }, context);
@@ -414,11 +420,8 @@ export function createStoreOperations(stores: Stores) {
         try {
           await api.runtime.config.mutateConfigFile({
             afterWrite: { mode: "auto" },
-            // The operator may disconnect or lose access while this change waits
-            // for the registry, store lanes and the config lock.
             writeOptions: { assertCurrent: () => assertCallerCurrent(context) },
             mutate(draft) {
-              // Compare only the stores section; unrelated edits never conflict.
               if (storesRevision(readStoresSection(draft)) !== input.expectedRevision) {
                 throw new ConfigConflict();
               }
@@ -431,26 +434,100 @@ export function createStoreOperations(stores: Stores) {
             e instanceof ConfigConflict
               ? "Store settings changed while saving. Nothing was changed; review and save again."
               : `Saving settings failed: ${(e as Error).message}`; // SAFETY: config writes throw only Error objects.
-          // A failed write before persistence leaves config unchanged; if the
-          // outcome is uncertain the journal stays pending for reconciliation.
+
           if (outcome === "conflict") {
             await stores.registry.call("settle", input.requestId, "conflict", message, false);
           }
           return;
         }
-        // The host publishes this write to config.current() shortly after it
-        // resolves; until then the prior revision is expected lag, not an edit.
         stores.expectLag(input.expectedRevision);
         await stores.registry.call("settle", input.requestId, "applied", message, true);
       });
     } finally {
       stores.activeChange = undefined;
     }
-    // Reconcile the same request against the persisted configuration.
     if (outcome === "unknown") {
       return status({ requestId: input.requestId }, context);
     }
     return { outcome, message, snapshot: await snapshot(context) };
+  }
+
+  async function grant(
+    input: GrantChangeInput,
+    context: FeatureInvocationContext,
+  ): Promise<StoresChangeOutput> {
+    requireOperator(context);
+    if (!canChangeAssignments(context)) {
+      return {
+        outcome: "forbidden",
+        message:
+          "Changing conversation access requires operator admin access. Nothing was changed.",
+      };
+    }
+    const agent = grantAgent(input.sessionKey);
+    const client = context.source === "session-action" ? context.action.client : undefined;
+    await stores.ensure();
+    const conflict = async (): Promise<StoresChangeOutput> => ({
+      outcome: "conflict",
+      message:
+        "Conversation access changed since you opened it. Review the current access and save again.",
+      snapshot: await snapshot(context),
+    });
+    const current = stores.grants();
+    if (current.revision !== input.expectedRevision) {
+      return conflict();
+    }
+    if (input.access !== "none" && !stores.agents().includes(agent)) {
+      return { outcome: "invalid", message: "Unknown agent. Nothing was changed." };
+    }
+    if (
+      input.access !== "none" &&
+      !Object.hasOwn(current.section, input.sessionKey) &&
+      Object.keys(current.section).length >= MAX_GRANTS
+    ) {
+      return {
+        outcome: "invalid",
+        message: `At most ${MAX_GRANTS} conversations can have access; remove one first. Nothing was changed.`,
+      };
+    }
+    const next: ConversationGrants = { ...current.section };
+    if (input.access === "none") {
+      delete next[input.sessionKey];
+    } else {
+      next[input.sessionKey] = input.access;
+    }
+    assertCallerCurrent(context);
+    if (client?.allowsAgent && !client.allowsAgent(agent)) {
+      return {
+        outcome: "forbidden",
+        message: `Your operator role does not include agent "${agent}". Nothing was changed.`,
+      };
+    }
+    await stores.registry.call("grant", input.sessionKey, input.access, input.expectedRevision);
+    if (stores.grants().revision !== grantsRevision(next)) {
+      return conflict();
+    }
+    const stillAllowed = () => {
+      try {
+        assertCallerCurrent(context);
+      } catch {
+        return false;
+      }
+      return !client?.allowsAgent || client.allowsAgent(agent);
+    };
+    if (!stillAllowed()) {
+      const previous = current.section[input.sessionKey] ?? "none";
+      await stores.registry.call("grant", input.sessionKey, previous, grantsRevision(next));
+      return {
+        outcome: "forbidden",
+        message: `Your operator access to agent "${agent}" ended while saving. Nothing was changed.`,
+      };
+    }
+    return {
+      outcome: "applied",
+      message: input.access === "none" ? "Access removed." : "Access saved.",
+      snapshot: await snapshot(context),
+    };
   }
 
   async function status(
@@ -477,11 +554,15 @@ export function createStoreOperations(stores: Stores) {
   }
 
   return {
-    stores_snapshot: async (_: unknown, context: FeatureInvocationContext) => {
+    stores_snapshot: async (
+      input: { includeRecordCounts?: boolean },
+      context: FeatureInvocationContext,
+    ) => {
       requireOperator(context);
-      return snapshot(context);
+      return snapshot(context, input.includeRecordCounts);
     },
     stores_change: change,
+    stores_grant: grant,
     stores_change_status: status,
   };
 }
@@ -495,7 +576,8 @@ function writeStoresSection(draft: Record<string, unknown>, section: StoresSecti
   }
   node[STORES_CONFIG_PATH.at(-1)!] = section;
 }
-// Collision-safe key from a display name; keys never come from the browser.
+const MAX_GRANTS = 500;
+const grantAgent = (sessionKey: string) => sessionKey.split(":", 2)[1]!;
 function storeKey(label: string, taken: Set<string>) {
   const base =
     label

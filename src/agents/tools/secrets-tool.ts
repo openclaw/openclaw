@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ENV_SECRET_REF_ID_RE, type SecretRef } from "../../config/types.secrets.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { resolveDefaultSecretProviderAlias } from "../../secrets/ref-contract.js";
+import { QUESTION_COMPOSER_REPLACEMENT_GUIDANCE } from "../../shared/question-composer-replacement.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { resolveAgentQuestionGatewayCall } from "../harness/gateway-question-dispatch.js";
 import { stringEnum } from "../schema/string-enum.js";
@@ -22,6 +23,7 @@ import {
   createGatewayQuestionCanceller,
   createQuestionPromptLifetime,
   readQuestionRejection,
+  wasQuestionReplacedByComposer,
   type GatewayQuestionCall,
 } from "./gateway-question-lifecycle.js";
 import { callGatewayTool } from "./gateway.js";
@@ -88,15 +90,11 @@ function readSecretStoreName(params: Record<string, unknown>): string {
   return name;
 }
 
-/** Normalizes one secure question for both tool-start reservation and tool execution. */
 export function normalizeSecretsRequestParams(params: unknown): NormalizedSecretsRequestParams {
   if (!isRecord(params)) {
     throw new ToolInputError("secrets arguments must be an object");
   }
   const name = readSecretStoreName(params);
-  // Requests are secret-only on purpose: `list` renders env values, so an
-  // agent-requested env entry would be readable straight back through this
-  // tool, breaking the promise the masked prompt makes to the human.
   const kind = readToolStringParam(params, "kind", { required: false }) ?? "secret";
   if (kind !== "secret") {
     throw new ToolInputError(
@@ -152,21 +150,17 @@ async function fetchSecretStore(gatewayCall: GatewayQuestionCall, signal?: Abort
   return result;
 }
 
-/** Creates the metadata-only secret-store tool and its human-entered write flow. */
 export function createSecretsTool(params: {
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
   runId?: string;
   gatewayCall?: GatewayQuestionCall;
-  /** How this run shows a prompt when its harness does not reserve one. */
   questionPrompt?: QuestionPromptDelivery;
 }): AnyAgentTool {
   const gatewayCall: GatewayQuestionCall = params.gatewayCall ?? callGatewayTool;
   const questionGatewayCall = params.gatewayCall ?? resolveAgentQuestionGatewayCall();
   const storeProvider = resolveDefaultSecretProviderAlias(params.config ?? {}, "store");
-  // Native credential cards arrive through question.requested, not a public link, so a
-  // channel that cannot carry a Control UI link gets no chat prompt here either.
   const publishOwnPrompt =
     params.questionPrompt && isDeliverableMessageChannel(params.questionPrompt.messageChannel ?? "")
       ? params.questionPrompt.send
@@ -261,8 +255,6 @@ export function createSecretsTool(params: {
               ...(params.runId ? { runId: params.runId } : {}),
               timeoutMs,
             },
-            // Store-bound requests are gated on an admin client server-side; the
-            // default least-privilege scope for question.request is not enough.
             {
               scopes: [ADMIN_SCOPE],
               requireAgentRuntimeIdentity: true,
@@ -299,7 +291,6 @@ export function createSecretsTool(params: {
             questionResult = await cancelPendingQuestion("prompt-delivery-failed");
             signal?.throwIfAborted();
             if (!questionResult) {
-              // Preserve trusted retry guidance without exposing transport diagnostics.
               if (first.result.error instanceof QuestionPromptUnavailableError) {
                 throw first.result.error;
               }
@@ -314,14 +305,11 @@ export function createSecretsTool(params: {
           questionResult = (await cancelPendingQuestion("wait-timeout")) ?? questionResult;
         }
         signal?.throwIfAborted();
-        // Cancellation can lose to a committed answer; validate every recovered marker here too.
         if (questionResult.status === "answered") {
           if (questionResult.answers.answers.secret_value?.[0] !== "stored") {
             throw new Error("credential request returned an unexpected answer marker");
           }
           const name = request.name;
-          // This read observes current policy, not the earlier approval. Its failure
-          // cannot undo a committed save; never expose the inventory or read error.
           const currentPolicy = await fetchSecretStore(gatewayCall, signal)
             .then(({ entries }) => {
               const entry = entries.find((candidate) => candidate.name === name);
@@ -335,7 +323,6 @@ export function createSecretsTool(params: {
               if (allowedHosts === undefined) {
                 return { status: "unavailable" as const };
               }
-              // Return the complete policy or only its count, never a misleading prefix.
               return JSON.stringify(allowedHosts).length > 512
                 ? { status: "omitted" as const, allowedHostCount: allowedHosts.length }
                 : { status: "available" as const, allowedHosts };
@@ -367,11 +354,15 @@ export function createSecretsTool(params: {
         ) {
           const status = questionResult.status;
           const details = { status: "no_answer" as const };
-          const note =
-            status === "cancelled"
+          const replacedByComposer =
+            status === "cancelled" &&
+            (await wasQuestionReplacedByComposer(questionGatewayCall, delivery.questionId));
+          const note = replacedByComposer
+            ? QUESTION_COMPOSER_REPLACEMENT_GUIDANCE
+            : status === "cancelled"
               ? "The credential request was cancelled; proceed with best judgment."
               : "No credential arrived; proceed with best judgment.";
-          return textResult(`${note}\n\n${JSON.stringify(details, null, 2)}`, details);
+          return textResult(`${note}\n\n${JSON.stringify(details)}`, details);
         }
         throw new Error("question.waitAnswer returned an invalid status");
       } catch (error) {
@@ -380,7 +371,6 @@ export function createSecretsTool(params: {
           (error instanceof GatewayClientRequestError && error.gatewayCode === "INVALID_REQUEST") ||
           reason === "QUESTION_ID_IN_USE" ||
           reason === "QUESTION_REQUESTER_INACTIVE";
-        // A lost reply can leave a pending request, but a refused ID is not ours to cancel.
         if (registered || !registrationRefused) {
           await cancelPendingQuestion(
             signal?.aborted ? "run-abort" : registered ? "tool-error" : "registration-failed",

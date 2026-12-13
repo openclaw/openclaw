@@ -1,4 +1,3 @@
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE } from "../../agents/failover/user-copy.js";
 import {
@@ -7,7 +6,6 @@ import {
 } from "../../agents/reply-completion.js";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { createRestartRecoveryTombstoneFixture } from "../../config/sessions/main-session-recovery-fixtures.test-support.js";
 import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environments/placement-record.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
@@ -92,15 +90,6 @@ function createArchivedDiscordContext(to: string, sessionKey: string) {
     InboundEventKind: "user_request",
     InputProvenance: { kind: "external_user", sourceChannel: "discord" },
   });
-}
-
-function exhaustedRecoveryState() {
-  return {
-    cycleId: "cycle-1",
-    revision: 4,
-    chargedAttempts: 3,
-    tombstone: { reason: "automatic recovery exhausted" },
-  };
 }
 
 function groupSilenceConfig(group: "allow" | "disallow"): OpenClawConfig {
@@ -397,9 +386,7 @@ describe("before_dispatch hook", () => {
       cfg: emptyConfig,
       dispatcher,
     });
-    // Hook handled the message (no model dispatch)
     expect(hookMocks.runner.runBeforeDispatch).toHaveBeenCalled();
-    // But delivery must be suppressed
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(result.queuedFinal).toBe(false);
@@ -439,7 +426,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // The agent MUST process the message (replyResolver called)
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
@@ -514,7 +500,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Delivery MUST be suppressed
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(result.queuedFinal).toBe(false);
     expect(result.sendPolicyDenied).toBe(true);
@@ -919,9 +904,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
   it("keeps room_event turns silent even when they carry a mention", async () => {
     setNoAbort();
-    // A room_event is ambient by construction; a stray WasMentioned/direct
-    // classification must not promote it to a directed turn (only a command
-    // turn does, matching the room_event source-reply suppression bypass).
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = buildTestCtx({
@@ -955,8 +937,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext();
 
-    // No silentReply config: group default is "allow", but an explicit mention
-    // is a directed turn and must never end silently.
     const result = await dispatchReplyFromConfig({
       ctx,
       cfg: emptyConfig,
@@ -1013,7 +993,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.queuedFinal).toBe(false);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
-    // Transport suppression does not waive the required answer.
     expect(result.noVisibleReplyFallbackEligible).toBe(true);
   });
 
@@ -1068,8 +1047,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // The empty final routes as { ok: true } without sending; the fallback must
-    // still fire instead of trusting route success as visibility.
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
         (call[0] as { payload?: { text?: string } }).payload?.text ===
@@ -1094,8 +1071,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Neither the phantom empty route nor the suppressed fallback was visible;
-    // eligibility must survive for channel-level recovery.
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.noVisibleReplyFallbackEligible).toBe(true);
   });
@@ -1140,9 +1115,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // A routed media-only block contributes no accumulated text
-    // nor dispatcher counts; the delivered-routed-block fact must suppress the
-    // fallback so users never see failure text after valid media.
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
         (call[0] as { payload?: { text?: string } }).payload?.text ===
@@ -1168,8 +1140,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // The stub dispatcher exposes no settlement, so the ledger keeps the block's
-    // admission as its visibility fact and no misleading fallback is sent.
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith({
       text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
       isError: true,
@@ -1249,8 +1219,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
   it("delivers routed fallback when a suppressed contentful final settles invisible", async () => {
     setNoAbort();
-    // A contentful routed final that reports ok+suppressed was never visible;
-    // admission-based gating used to end this turn silently (#114768 corner 1).
     mocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as { payload?: { text?: string } };
       return params.payload?.text === NO_VISIBLE_REPLY_FALLBACK_TEXT
@@ -1279,10 +1247,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
   it("delivers fallback when a queued streamed block is cancelled before delivery", async () => {
     setNoAbort();
-    // A generated block only proves visibility once its delivery settles; a
-    // pre-transport cancellation used to suppress the fallback silently
-    // (#114768 corner 2). Started-then-failed sends stay conservative: they may
-    // have shown partial content, so they do not trigger the fallback.
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
       deliver,
@@ -1308,32 +1272,31 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
   });
 
-  it("keeps eligibility when a beforeDeliver hook cancels the queued fallback", async () => {
-    setNoAbort();
-    // The fallback's own admission can still be cancelled by a beforeDeliver
-    // hook; the delivered flag must follow settlement so channel recovery stays
-    // eligible (#114768 corner 3).
-    const deliver = vi.fn(async () => {});
-    const dispatcher = createReplyDispatcher({
-      deliver,
-      beforeDeliver: async () => null,
-    });
-    const replyResolver = vi.fn(async () => undefined);
-    const ctx = createMentionedGroupContext();
+  it.each([undefined, "Working"])(
+    "keeps eligibility when a hook cancels the queued fallback after status %s",
+    async (status) => {
+      setNoAbort();
+      const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+      const dispatcher = createReplyDispatcher({
+        deliver,
+        beforeDeliver: async (payload) =>
+          payload.text === NO_VISIBLE_REPLY_FALLBACK_TEXT ? null : payload,
+      });
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
+      const result = await dispatchReplyFromConfig({
+        ctx: createMentionedGroupContext(),
+        cfg: groupSilenceConfig("disallow"),
+        dispatcher,
+        replyResolver: async () => (status ? { text: status, isStatusNotice: true } : undefined),
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
 
-    expect(deliver).not.toHaveBeenCalled();
-    expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-    expect(result.noVisibleReplyFallbackEligible).toBe(true);
-  });
+      expect(deliver.mock.calls.map(([payload]) => payload.text)).toEqual(status ? [status] : []);
+      expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
+      expect(result.noVisibleReplyFallbackEligible).toBe(true);
+    },
+  );
 
   it("delivers fallback when a beforeDeliver hook cancels the model final", async () => {
     setNoAbort();
@@ -1382,7 +1345,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Trigger a tool result — delivery should be suppressed
     await requireToolResultHandler(capturedOnToolResult)({ text: "tool output" });
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
   });
@@ -1411,7 +1373,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Trigger a block reply — delivery should be suppressed
     await requireBlockReplyHandler(capturedOnBlockReply)({ text: "streaming chunk" });
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
   });
@@ -1491,9 +1452,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses the fast-abort reply under sendPolicy deny", async () => {
-    // Fast-abort runs before sendPolicy in the old code, so the abort reply
-    // leaked. Under the guard, the abort is still recorded but no reply is
-    // dispatched. See #53328.
     mocks.tryFastAbortFromMessage.mockResolvedValue({
       handled: true,
       aborted: true,
@@ -1673,54 +1631,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     },
   );
 
-  it("keeps an archived restart tombstone closed while sending recovery guidance", async () => {
-    setNoAbort();
-    const sessionId = "restart-tombstone-session";
-    const sessionKey = "agent:main:matrix:channel:room-a";
-    const archivedAt = Date.now() - 1_000;
-    sessionStoreMocks.currentEntry = {
-      sessionId,
-      updatedAt: Date.now(),
-      archivedAt,
-      status: "failed",
-      mainRestartRecovery: exhaustedRecoveryState(),
-    };
-    const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
-    const ctx = buildTestCtx({
-      Provider: "matrix",
-      Surface: "matrix",
-      OriginatingChannel: "matrix",
-      OriginatingTo: "!room-a:example.test",
-      ChatType: "channel",
-      From: "@owner:example.test",
-      To: "!room-a:example.test",
-      AccountId: "default",
-      SessionKey: sessionKey,
-      Body: "continue",
-      CommandBody: "continue",
-      RawBody: "continue",
-      CommandSource: undefined,
-      InboundAccessAuthorized: true,
-      InboundEventKind: "user_request",
-      InputProvenance: { kind: "external_user", sourceChannel: "matrix" },
-    });
-
-    await expect(
-      dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver }),
-    ).rejects.toThrow();
-
-    expect(sessionStoreMocks.currentEntry?.archivedAt).toBe(archivedAt);
-    expect(sessionStoreMocks.currentEntry).toMatchObject({
-      mainRestartRecovery: { tombstone: { reason: "automatic recovery exhausted" } },
-    });
-    expect(replyResolver).not.toHaveBeenCalled();
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
-      text: "My session in this room ended during restart recovery. Use Resume in WebChat, or /reset or /new to start a replacement session.",
-      isError: true,
-    });
-  });
-
   it("does not add a lifecycle parent lookup for an ordinary healthy threaded turn", async () => {
     setNoAbort();
     sessionStoreMocks.currentEntry = {
@@ -1746,169 +1656,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
-  it("admits a human parent-fork replacement without reopening its restart tombstone", async () => {
-    setNoAbort();
-    const archivedAt = Date.now() - 1_000;
-    sessionStoreMocks.currentEntry = {
-      sessionId: "preseed-thread-session",
-      updatedAt: Date.now(),
-      archivedAt,
-      mainRestartRecovery: exhaustedRecoveryState(),
-    };
-    const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async () => {
-      expect(sessionStoreMocks.currentEntry?.archivedAt).toBe(archivedAt);
-      return { text: "fork handled" } satisfies ReplyPayload;
-    });
-
-    const result = await dispatchReplyFromConfig({
-      ctx: createThreadedSlackContext("agent:main:slack:channel:c1:thread:123", "thread reply"),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-    });
-
-    expect(result.queuedFinal).toBe(true);
-    expect(replyResolver).toHaveBeenCalledTimes(1);
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "fork handled" });
-  });
-
-  it.each([
-    {
-      label: "room event",
-      context: { InboundEventKind: "room_event" as const },
-    },
-    {
-      label: "system event",
-      context: {
-        InputProvenance: { kind: "internal_system" as const, sourceTool: "heartbeat" },
-      },
-    },
-  ])("keeps a restart tombstone terminal for a $label parent-fork turn", async ({ context }) => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      sessionId: "preseed-thread-session",
-      updatedAt: Date.now(),
-      mainRestartRecovery: exhaustedRecoveryState(),
-    };
-    const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
-
-    await expect(
-      dispatchReplyFromConfig({
-        ctx: createThreadedSlackContext(
-          "agent:main:slack:channel:c1:thread:123",
-          "thread event",
-          context,
-        ),
-        cfg: emptyConfig,
-        dispatcher,
-        replyResolver,
-      }),
-    ).rejects.toThrow(/ended during restart recovery/i);
-
-    expect(sessionStoreMocks.currentEntry).toMatchObject({
-      sessionId: "preseed-thread-session",
-      mainRestartRecovery: { tombstone: { reason: "automatic recovery exhausted" } },
-    });
-    expect(replyResolver).not.toHaveBeenCalled();
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-  });
-
-  it.each<{
-    name: string;
-    commands?: OpenClawConfig["commands"];
-    command?: "/new" | "/reset";
-    tombstoneDuringDispatch?: boolean;
-  }>([
-    { name: "ordinary channel-authorized reset" },
-    {
-      name: "channel-admitted non-owner reset",
-      commands: { ownerAllowFrom: ["owner"] },
-    },
-    ...(["/new", "/reset"] as const).map((command) => ({
-      name: `authorized ${command} after recovery commits`,
-      command,
-      tombstoneDuringDispatch: true,
-    })),
-  ])(
-    "hands hard reset to the command owner without pre-unarchiving the tombstone: $name",
-    async ({ commands, command = "/new", tombstoneDuringDispatch }) => {
-      setNoAbort();
-      const sessionId = "restart-tombstone-session";
-      const sessionKey = "agent:main:matrix:channel:room-a";
-      const archivedAt = Date.now() - 1_000;
-      sessionStoreMocks.currentEntry = {
-        sessionId,
-        updatedAt: Date.now(),
-        archivedAt,
-        status: "failed",
-        mainRestartRecovery: createRestartRecoveryTombstoneFixture(),
-      };
-      const dispatcher = createDispatcher();
-      const replyResolver = vi.fn(async () => {
-        expect(sessionStoreMocks.currentEntry?.archivedAt).toBe(archivedAt);
-        expect(sessionStoreMocks.currentEntry).toMatchObject({
-          mainRestartRecovery: { tombstone: { reason: "automatic recovery exhausted" } },
-        });
-        return { text: "reset handled" } satisfies ReplyPayload;
-      });
-      const ctx = buildTestCtx({
-        Provider: "matrix",
-        Surface: "matrix",
-        OriginatingChannel: "matrix",
-        OriginatingTo: "!room-a:example.test",
-        ChatType: "channel",
-        SenderId: "guest",
-        From: "@guest:example.test",
-        To: "!room-a:example.test",
-        AccountId: "default",
-        SessionKey: sessionKey,
-        Body: command,
-        CommandBody: command,
-        RawBody: command,
-        CommandSource: "text",
-        CommandAuthorized: true,
-        InboundAccessAuthorized: true,
-        InboundEventKind: "user_request",
-        InputProvenance: { kind: "external_user", sourceChannel: "matrix" },
-      });
-
-      const tombstoneBefore = structuredClone(sessionStoreMocks.currentEntry);
-      if (tombstoneDuringDispatch) {
-        sessionStoreMocks.currentEntry = {
-          sessionId,
-          updatedAt: Date.now(),
-          mainRestartRecovery: { cycleId: "cycle-1", revision: 3, chargedAttempts: 3 },
-        };
-      }
-      const dispatch = dispatchReplyFromConfig({
-        ctx,
-        cfg: { ...emptyConfig, commands },
-        dispatcher,
-        replyResolver,
-        ...(tombstoneDuringDispatch
-          ? {
-              fastAbortResolver: async () => {
-                sessionStoreMocks.currentEntry = structuredClone(tombstoneBefore);
-                return { handled: false, aborted: false };
-              },
-              formatAbortReplyTextResolver: () => "aborted",
-            }
-          : {}),
-      });
-      const result = await dispatch;
-
-      expect(result.queuedFinal).toBe(true);
-      expect(replyResolver).toHaveBeenCalledTimes(1);
-      expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "reset handled" });
-    },
-  );
-
   it("skips plugin-bound claim hook under deny and falls through to suppressed agent dispatch", async () => {
-    // Plugin-bound inbound handlers can emit outbound replies we cannot
-    // rewind. Under deny, skip the plugin claim entirely and let the agent
-    // process the message with delivery suppressed. See #53328.
     setNoAbort();
     mockPluginBindingClaim();
     mockPluginBoundDiscordBinding({
@@ -1933,18 +1681,13 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
     await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
 
-    // Binding is still tracked (touch runs before the gate)...
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(
       "binding-deny",
       undefined,
       expect.objectContaining({ channel: "discord", accountId: "default" }),
     );
-    // ...but the plugin claim hook MUST NOT be invoked under deny — the
-    // plugin can't be trusted to honor suppressDelivery on its outbound path.
     expect(hookMocks.runner.runInboundClaimForPluginOutcome).not.toHaveBeenCalled();
-    // Agent still processes the message (the whole point of the PR)...
     expect(replyResolver).toHaveBeenCalledTimes(1);
-    // ...but no final reply is delivered.
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 
@@ -2770,4 +2513,3 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

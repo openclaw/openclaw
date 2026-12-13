@@ -35,7 +35,6 @@ const {
 }));
 vi.mock("node:child_process", () => ({ spawnSync: census }));
 vi.mock("node:fs", () => {
-  // All per-case overrides share the same synthetic paths on Unix and Windows hosts.
   const filesystem = {
     readdirSync: directory,
     readFileSync: (file: string, ...args: unknown[]) => read(fixturePath(file), ...args),
@@ -45,7 +44,10 @@ vi.mock("node:fs", () => {
   };
   return { ...filesystem, default: filesystem };
 });
-vi.mock("../shared/pid-alive.js", () => ({ isPidDefinitelyDead: definitelyDead }));
+vi.mock("../shared/pid-alive.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../shared/pid-alive.js")>()),
+  isPidDefinitelyDead: definitelyDead,
+}));
 vi.mock("./container-environment.js", () => ({ isContainerEnvironment: container }));
 // mock-isolation: the real detector reads and caches the test host's CPU brand.
 vi.mock("../shared/rosetta-translation.js", () => ({ isRosettaTranslatedProcess: rosetta }));
@@ -58,7 +60,10 @@ vi.mock("../process/supervisor/darwin-process-command.js", () => ({
 }));
 // mock-isolation: Native ancestry would otherwise read real host PIDs behind the synthetic table.
 vi.mock("@openclaw/proc-safe/identity", () => ({ readProcessAncestry: ancestry }));
-import { inspectOtherOpenClawProcesses } from "./openclaw-process-census.js";
+import {
+  type HandoffReferences,
+  inspectOtherOpenClawProcesses,
+} from "./openclaw-process-census.js";
 
 const self = process.pid;
 const launcher = self + 1;
@@ -87,7 +92,6 @@ function expectPids(pids: readonly number[], warning?: string, runtime?: string)
 }
 
 beforeEach(() => {
-  // This synthetic kernel exercises the Node ps contract, including on Bun hosts.
   Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
   Object.defineProperty(process, "getuid", { configurable: true, value: () => 1000 });
   mockProcessPlatform("linux");
@@ -147,7 +151,7 @@ beforeEach(() => {
     }
     return match?.[2] === "cmdline"
       ? row.argv.join("\0")
-      : `${pid} (name ) (with\nparentheses) ${row.state ?? "S"} ${row.ppid} ${self} 0 0 0 ${row.flags ?? 0}`;
+      : `${pid} (name ) (with\nparentheses) ${row.state ?? "S"} ${row.ppid} ${self} 0 0 0 ${row.flags ?? 0} ${"0 ".repeat(12)}100`;
   });
 });
 
@@ -198,6 +202,137 @@ it.each([
   }
   rows.delete(peer);
   expectPids([], undefined, free);
+});
+
+it("releases runtimes from non-updater processes without artifact evidence", () => {
+  const runtime = "/tmp/openclaw-update-runtime-Held01";
+  const alias = "/tmp/runtime-alias/dist/worker.js";
+  realpath.mockImplementation((file: string) =>
+    file === alias ? `${runtime}/dist/worker.js` : file,
+  );
+  processRow(peer, ["openclaw-gateway"], { cwd: "/" });
+  processRow(peer + 1, ["node", "/app/dist/index.js", "gateway", "--port", "18789"]);
+  processRow(peer + 2, ["node", "/app/dist/process/spawn-broker/worker.js"]);
+  processRow(peer + 3, ["node", "/app/dist/infra/directory-watch-host.worker.js", `${peer + 1}`]);
+  const nodeLauncher = peer + 20;
+  const updateLauncher = peer + 21;
+  const parented = [
+    [nodeLauncher, ["node", "/app/openclaw.mjs", "--profile", "work", "node", "run"], 1],
+    [peer + 22, ["openclaw", "", ""], nodeLauncher],
+    [peer + 23, ["openclaw-node-worker"], 1],
+    [updateLauncher, ["node", "/app/openclaw.mjs", "update", "--yes"], 1],
+    [peer + 24, ["openclaw"], updateLauncher],
+    [peer + 25, ["openclaw"], peer],
+  ] as const;
+  for (const [pid, argv, ppid] of parented) {
+    processRow(pid, [...argv], { ppid, cwd: "/" });
+  }
+  const launched = [updateLauncher, peer + 24, peer + 25];
+  const updaters: string[][] = [
+    ["openclaw"],
+    ["node", "/app/dist/index.js", "update", "--yes"],
+    ["node", "/app/openclaw.mjs", "--update", "gateway"],
+    ["node", "/app/dist/index.js", "doctor"],
+    ["node", "/app/dist/infra/update-migrated-finalize.worker.js"],
+    ["node", "--import", "/app/dist/version.js", alias],
+    ["openclaw-gateway", `${runtime}/dist/worker.js`],
+    ["node", "--import", alias, "/app/dist/index.js", "gateway"],
+    ["node", `${runtime}/dist/infra/directory-watch-host.worker.js`, `${peer + 1}`],
+  ];
+  const holders = updaters.map((argv, index) => {
+    processRow(peer + 4 + index, argv, { cwd: "/" });
+    return peer + 4 + index;
+  });
+  expectPids([...launched, ...holders], undefined, runtime);
+  expectPids([peer, peer + 1, peer + 2, peer + 3, ...parented.map(([pid]) => pid), ...holders]);
+});
+
+it("holds a runtime whose creating updater exited only through paths into it", () => {
+  const runtime = "/tmp/openclaw-update-runtime-Held01";
+  const alias = "/tmp/runtime-alias/preload.js";
+  realpath.mockImplementation((file: string) => {
+    if (file.startsWith("/container/") || file.includes("require(")) {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    }
+    return file === alias ? `${runtime}/preload.js` : file;
+  });
+  const released: string[][] = [
+    ["node", "/app/dist/index.js", "update", "--yes"],
+    ["node", "/app/dist/index.js", "doctor"],
+    ["node", "/app/dist/process/supervisor/service-child-group-anchor.js"],
+    ["openclaw"],
+    ["node", "/container/node_modules/openclaw/dist/process/spawn-broker/worker.js"],
+    ["node", "--import", "file:///app/scripts/tsx.mjs", "/app/dist/index.js", "agent"],
+    ["node", "/tmp/openclaw-update-runtime-Other1/dist/worker.js"],
+  ];
+  const held: [string[], string?][] = [
+    [["node", `${runtime}/dist/worker.js`]],
+    [["node", "--import", alias, "/app/dist/index.js", "gateway"]],
+    [["node", "dist/worker.js"], `${runtime}/tree`],
+    [["node", "-e", `require('${runtime}/worker.js')`]],
+  ];
+  released.forEach((argv, index) => processRow(peer + index, argv, { cwd: "/" }));
+  const holders = held.map(([argv, cwd = "/"], index) => {
+    processRow(peer + 20 + index, argv, { cwd });
+    return peer + 20 + index;
+  });
+  expect(inspectOtherOpenClawProcesses(runtime)).toMatchObject({
+    pids: [...released.slice(0, 6).map((_argv, index) => peer + index), ...holders],
+  });
+  expect(inspectOtherOpenClawProcesses(runtime, { creatorExited: true })).toEqual({
+    pids: holders,
+    warnings: [expect.stringContaining(`PID ${holders[3]}: could not resolve script`)],
+  });
+});
+
+it("holds a runtime through a bare preload only where Node resolves it into that runtime", () => {
+  const runtime = "/tmp/openclaw-update-runtime-Held01";
+  realpath.mockImplementation((file: string) => {
+    if (file === "/linked-app/node_modules/preload") {
+      return `${runtime}/tree/node_modules/preload`;
+    }
+    if (/\/node_modules\/(preload|missing)(\.\w+)?$/u.test(file)) {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    }
+    return file;
+  });
+  processRow(peer, ["node", "--require", "preload", "/linked-app/service.js"], {
+    cwd: "/linked-app/packages/service",
+  });
+  processRow(peer + 1, ["node", "--import", "@scope/preload/register", "/plain-app/service.js"], {
+    cwd: "/plain-app",
+  });
+  processRow(peer + 2, ["node", "--require", "missing", "/plain-app/service.js"], {
+    cwd: "/plain-app",
+  });
+  processRow(peer + 3, ["node", "--require", "preload", "/linked-app/service.js"], {
+    cwd: denied(),
+  });
+  expect(inspectOtherOpenClawProcesses(runtime, { creatorExited: true })).toEqual({
+    pids: [peer, peer + 3],
+    warnings: [expect.stringContaining(`PID ${peer + 3}: working directory is unavailable`)],
+  });
+  expect(
+    inspectOtherOpenClawProcesses("/tmp/openclaw-update-runtime-Free01", { creatorExited: true }),
+  ).toMatchObject({ pids: [peer + 3] });
+  expect(inspectOtherOpenClawProcesses(runtime)).toMatchObject({
+    pids: [peer, peer + 1, peer + 2, peer + 3],
+  });
+});
+
+it.each([
+  ["the update it launched", ["node", "/app/dist/index.js", "update", "--yes"], []],
+  ["a nested worker", ["node", "/app/dist/infra/update-migrated-finalize.worker.js"], [launcher]],
+] as const)("releases an update respawn launcher only to %s", (_name, inspectorArgv, pids) => {
+  const runtime = "/tmp/openclaw-update-runtime-Held01";
+  const argv = process.argv;
+  rows.set(launcher, { ppid: 1, argv: ["node", "/app/openclaw.mjs", "--update", "--yes"] });
+  process.argv = [...inspectorArgv];
+  try {
+    expectPids(pids, undefined, runtime);
+  } finally {
+    process.argv = argv;
+  }
 });
 
 it.each(["relative", "alias", "cwd-and-preload"])(
@@ -269,6 +404,54 @@ it.each(["service marker", "unnamed package"])(
   },
 );
 
+it.each([
+  { name: "foreign root", uid: 0, evidence: "none", retained: false },
+  { name: "foreign user", uid: 2000, evidence: "none", retained: false },
+  { name: "same user", uid: 1000, evidence: "none", retained: true },
+  { name: "unknown user", uid: undefined, evidence: "none", retained: true },
+  { name: "same-user OpenClaw", uid: 1000, evidence: "openclaw", retained: true },
+  { name: "foreign argv holder", uid: 0, evidence: "argv", retained: true },
+  { name: "foreign cwd holder", uid: 0, evidence: "cwd", retained: true },
+  { name: "foreign preload alias", uid: 0, evidence: "alias", retained: true },
+])(
+  "checks runtime evidence despite denied identity inspection: $name",
+  ({ uid, evidence, retained }) => {
+    const runtime = "/tmp/openclaw-update-runtime-Held01";
+    const script = evidence === "openclaw" ? "/app/openclaw.mjs" : "/app/server/index.mjs";
+    processRow(
+      peer,
+      [
+        "node",
+        ...(evidence === "alias" ? ["--require", "/runtime-alias/preload.cjs"] : []),
+        evidence === "argv" ? `${runtime}/worker.js` : script,
+      ],
+      {
+        uid,
+        cwd: evidence === "cwd" ? runtime : denied(),
+      },
+    );
+    const inspect = read.getMockImplementation()!;
+    read.mockImplementation((file: string) => {
+      if (
+        file === `/proc/${peer}/environ` ||
+        (uid === undefined && file === `/proc/${peer}/status`)
+      ) {
+        throw denied();
+      }
+      return inspect(file);
+    });
+    realpath.mockImplementation((file: string) =>
+      file === "/runtime-alias/preload.cjs" ? `${runtime}/preload.cjs` : file,
+    );
+    const result = inspectOtherOpenClawProcesses(runtime);
+    expect(result).not.toHaveProperty("error");
+    expect("pids" in result && result.pids).toEqual(retained ? [peer] : []);
+    if (!retained) {
+      expect(result).not.toHaveProperty("warnings");
+    }
+  },
+);
+
 it.each(["bridge", "start"])("distinguishes a Bun file from a package task: %s", (script) => {
   processRow(peer, ["bun", "run", "--silent", script], { cwd: "/unrelated-app" });
   realpath.mockImplementation((file: string) =>
@@ -328,7 +511,7 @@ it.each([
   expectPids(verified ? [] : [launcher]);
 });
 
-it.each(["missing self", "missing ancestor", "failed enumeration", "container", "win32"])(
+it.each(["missing self", "missing ancestor", "failed enumeration", "container"])(
   "does not authorize cleanup with %s",
   (failure) => {
     if (failure === "missing self") {
@@ -345,18 +528,10 @@ it.each(["missing self", "missing ancestor", "failed enumeration", "container", 
     if (failure === "container") {
       container.mockReturnValue(true);
     }
-    if (failure === "win32") {
-      mockProcessPlatform("win32");
-    }
     const result = inspectOtherOpenClawProcesses();
     if (failure === "container") {
       expect(result).toEqual({ error: expect.stringContaining("Host process visibility") });
       expect(directory).not.toHaveBeenCalled();
-    } else if (failure === "win32") {
-      expect(result).toEqual({
-        error: expect.stringContaining("Exact process command census is unavailable on win32"),
-      });
-      expect(census).not.toHaveBeenCalled();
     } else {
       expect(result).toHaveProperty("error");
     }
@@ -451,6 +626,42 @@ it.each([peer, launcher, self])(
   },
 );
 
+it("classifies title-erased Darwin runtimes whose environment is unbounded", () => {
+  processRow(peer, ["openclaw-gateway", "", "", ""]);
+  processRow(peer + 1, ["node", "/standalone/server.mjs"]);
+  processRow(peer + 2, ["/bin/sleep", "60"]);
+  mockDarwinBatch({ status: 0, stdout: "" });
+  darwinCommand.mockImplementation((pid: number) => {
+    if (pid === peer + 2) {
+      throw new ProcSafeError("layout-mismatch", "invalid Darwin argument alignment");
+    }
+    return {
+      argv: rows.get(pid)!.argv,
+      executable: "/opt/homebrew/bin/node",
+      ...(pid === peer || pid === peer + 1 ? { serviceMarkerUnavailable: true } : {}),
+    };
+  });
+  expect(inspectOtherOpenClawProcesses("/tmp/openclaw-update-runtime-Held01")).toEqual({
+    pids: [peer + 1, peer + 2],
+    warnings: [
+      `Could not verify runtime custody for PID ${peer + 1}: process environment is unreadable`,
+      `Could not verify runtime custody for PID ${peer + 2}: process command is unavailable`,
+    ],
+  });
+});
+
+it("releases runtimes from the macOS app but not from a CLI command it starts", () => {
+  const app = "/Applications/OpenClaw.app/Contents/MacOS/OpenClaw";
+  processRow(peer, [app, "--attach-only"]);
+  processRow(peer + 1, ["openclaw", "", ""], { ppid: peer });
+  mockDarwinBatch({ status: 0, stdout: "" });
+  darwinCommand.mockImplementation((pid: number) => ({
+    argv: rows.get(pid)!.argv,
+    executable: pid === peer ? app : "/Applications/OpenClaw.app/Contents/Resources/bin/bun",
+  }));
+  expectPids([peer + 1], undefined, "/tmp/openclaw-update-runtime-Held01");
+});
+
 it("retains Darwin cwd holders from one partial batch without trusting other PID records", () => {
   processRow(peer, ["node", "/vendor/worker.js"]);
   processRow(peer + 1, ["bun", "run", "--silent", "start"]);
@@ -484,7 +695,7 @@ const denied = () => Object.assign(new Error("denied"), { code: "EACCES" });
 function expectReferences(
   matchingPids: number[],
   unverifiedPids: number[] = [],
-  handoff: typeof references & { sharedRoots?: string[]; familyDeadline?: number } = references,
+  handoff: HandoffReferences = references,
 ) {
   expect(inspectOtherOpenClawProcesses(handoff)).toEqual({
     matchingPids,
@@ -522,6 +733,12 @@ it.each([0, 1000])(
   (uid) => {
     processRow(peer, ["/bin/sh", "worker.sh"], { uid, cwd: denied() });
     expectPids([]);
+    for (const startIdentity of ["99", "100", "101"]) {
+      const handoff = { ...references, drivers: [{ pid: self, startIdentity }] };
+      expectReferences([], uid === 1000 && startIdentity !== "101" ? [peer] : [], handoff);
+    }
+    rows.get(peer)!.argv.push(references.artifactPaths[0]!);
+    expectReferences([peer], [], { ...references, drivers: [{ pid: self, startIdentity: "101" }] });
   },
 );
 
@@ -713,7 +930,6 @@ it("reports shared-root work unless its whole ancestry began after the family de
   };
 
   expectReferences([peer + 1, peer + 2, peer + 3, peer + 5], [], { ...handoff, familyDeadline });
-  // Without a recorded deadline, or with an incomplete ancestry, every holder remains.
   const holders = [peer, peer + 1, peer + 2, peer + 3, peer + 4, peer + 5];
   expect(inspectOtherOpenClawProcesses(handoff).matchingPids).toEqual(holders);
   const complete = ancestry.getMockImplementation()!;

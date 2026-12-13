@@ -1,5 +1,3 @@
-// Retained core method order from 8d94ab0d1e258fd0f148263fc3f75e17b4628adf.
-// Keep this prefix frozen; new RPCs append without moving existing client indices.
 export const LEGACY_ADVERTISED_GATEWAY_METHODS = `
 health diagnostics.stability doctor.memory.status doctor.memory.dreamDiary
 doctor.memory.backfillDreamDiary doctor.memory.resetDreamDiary
@@ -45,7 +43,7 @@ skills.proposals.apply skills.proposals.reject skills.proposals.quarantine updat
 update.run voicewake.get voicewake.set secrets.reload secrets.resolve voicewake.routing.get
 sessions.list sessions.subscribe sessions.messages.subscribe sessions.messages.unsubscribe
 sessions.viewers.set sessions.preview sessions.describe sessions.branches.list
-sessions.branches.switch sessions.rewind sessions.fork sessions.create sessions.recover
+sessions.branches.switch sessions.rewind sessions.fork sessions.create
 sessions.send sessions.abort sessions.patch sessions.goal.update sessions.goal.clear
 sessions.pluginPatch sessions.cleanup sessions.reset sessions.delete sessions.compact
 sessions.groups.list sessions.groups.defaults sessions.groups.put sessions.groups.rename

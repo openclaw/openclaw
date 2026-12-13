@@ -5,7 +5,6 @@ const serializedArrays = new WeakMap<
   readonly unknown[],
   { rows?: readonly string[]; bytes?: Uint8Array; retainedBytes: number }
 >();
-/** Owned immutable segments; only transports that require contiguous bytes materialize them. */
 export class SerializedGatewayFrame {
   readonly byteLength: number;
   #buffer?: Buffer;
@@ -32,7 +31,6 @@ export class SerializedGatewayFrame {
   }
 }
 
-/** Own the optional payload field, including JSON omission, before socket fanout. */
 export class SerializedJsonPayload {
   readonly bytes: Uint8Array;
 
@@ -54,18 +52,25 @@ export class SerializedJsonPayload {
   }
 }
 
-/** Retain immutable row encodings; conditional replies may never send the full array. */
+export class SerializedJsonField {
+  constructor(
+    readonly json: string,
+    readonly value: unknown,
+  ) {}
+
+  toJSON(): unknown {
+    return this.value;
+  }
+}
+
 export function registerSerializedJsonArray<T>(
   values: readonly T[],
   encodedRows: readonly string[],
+  utf8Bytes = encodedRows.reduce((bytes, row) => bytes + Buffer.byteLength(row), 0),
 ): readonly T[] {
   serializedArrays.set(values, {
     rows: encodedRows,
-    // Reserve eventual UTF-8 bytes plus string references, without building an unused buffer.
-    retainedBytes: encodedRows.reduce(
-      (bytes, row) => bytes + Buffer.byteLength(row) + 8,
-      2 + Math.max(0, encodedRows.length - 1),
-    ),
+    retainedBytes: utf8Bytes + encodedRows.length * 8 + 2 + Math.max(0, encodedRows.length - 1),
   });
   return values;
 }
@@ -74,9 +79,12 @@ export function serializedJsonArrayBytes(values: readonly unknown[]): number {
   return serializedArrays.get(values)?.retainedBytes ?? 0;
 }
 
-function arrayBytes(value: unknown): Uint8Array | undefined {
+function serializedField(value: unknown): string | Uint8Array | readonly Uint8Array[] | undefined {
   if (value instanceof SerializedJsonArray) {
-    return value.bytes;
+    return value.segments;
+  }
+  if (value instanceof SerializedJsonField) {
+    return value.json;
   }
   const encoded = Array.isArray(value) ? serializedArrays.get(value) : undefined;
   if (encoded?.rows) {
@@ -96,9 +104,81 @@ function arrayBytes(value: unknown): Uint8Array | undefined {
   return encoded?.bytes;
 }
 
-/** The history worker owns these already-validated JSON array bytes. */
-export class SerializedJsonArray {
-  constructor(readonly bytes: Uint8Array) {}
+export type SerializedJsonArrayIndex = {
+  byteLength: number;
+  rowCount: number;
+  ranges: number[];
+};
+
+export class SerializedJsonArray extends SerializedGatewayFrame {
+  constructor(
+    bytes: Uint8Array | readonly Uint8Array[],
+    readonly rowIndex?: SerializedJsonArrayIndex,
+  ) {
+    super(bytes instanceof Uint8Array ? [bytes] : bytes);
+  }
+
+  get bytes(): Uint8Array {
+    return this.segments.length === 1 ? this.segments[0]! : this.toBuffer();
+  }
+
+  mapIndexedRows(project: (value: unknown) => unknown): SerializedJsonArray | unknown[] {
+    const index = this.rowIndex;
+    const bytes = this.bytes;
+    let previousOffset = 0;
+    if (
+      !index ||
+      index.byteLength !== bytes.byteLength ||
+      !Number.isSafeInteger(index.rowCount) ||
+      index.rowCount < 0 ||
+      index.rowCount > bytes.byteLength ||
+      !Array.isArray(index.ranges) ||
+      index.ranges.length % 2 !== 0 ||
+      index.ranges.length / 2 > index.rowCount ||
+      !index.ranges.every((offset) => {
+        const valid =
+          Number.isSafeInteger(offset) && offset > previousOffset && offset < bytes.byteLength;
+        previousOffset = offset;
+        return valid;
+      })
+    ) {
+      return this.materialize().map(project);
+    }
+    if (index.rowCount > 0 && index.ranges.length === index.rowCount * 2) {
+      const rows = this.materialize();
+      const projected = rows.map(project);
+      return projected.every((row, i) => row === rows[i])
+        ? this
+        : new SerializedJsonArray(encodeOwnedBuffer(JSON.stringify(projected)));
+    }
+    const chunks: Uint8Array[] = [];
+    let cursor = 0;
+    for (let i = 0; i < index.ranges.length; i += 2) {
+      const start = index.ranges[i]!;
+      const end = index.ranges[i + 1]!;
+      let row: unknown;
+      try {
+        row = JSON.parse(
+          Buffer.from(bytes.buffer, bytes.byteOffset + start, end - start).toString("utf8"),
+        );
+      } catch {
+        return this.materialize().map(project);
+      }
+      const projected = project(row);
+      if (projected !== row) {
+        chunks.push(
+          bytes.subarray(cursor, start),
+          encodeOwnedBuffer(JSON.stringify(projected) ?? "null"),
+        );
+        cursor = end;
+      }
+    }
+    if (chunks.length === 0) {
+      return this;
+    }
+    chunks.push(bytes.subarray(cursor));
+    return new SerializedJsonArray(chunks);
+  }
 
   materialize(): unknown[] {
     const { bytes } = this;
@@ -117,7 +197,6 @@ export class SerializedJsonArray {
 }
 
 function fieldJson(key: string, value: unknown): string {
-  // The wrapper preserves toJSON's field name and ordinary undefined omission.
   return JSON.stringify({ [key]: value }).slice(1, -1);
 }
 
@@ -137,16 +216,15 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     ]);
   }
   const payload = frame?.type === "res" ? asOptionalRecord(frame.payload) : undefined;
-  // Subscription admission nests the same list response one level below payload.
   const list = payload && asOptionalRecord(Object.getOwnPropertyDescriptor(payload, "list")?.value);
   const initialHistory = payload && asOptionalRecord(payload.initialHistory);
   const history = initialHistory && asOptionalRecord(initialHistory.payload);
-  const arrayOwner = [payload, list, history].find(
+  const fieldOwner = [payload, list, history].find(
     (record) =>
       record &&
       typeof record.toJSON !== "function" &&
       Object.keys(record).some((key) =>
-        arrayBytes(Object.getOwnPropertyDescriptor(record, key)?.value),
+        serializedField(Object.getOwnPropertyDescriptor(record, key)?.value),
       ),
   );
   if (
@@ -154,7 +232,7 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     !payload ||
     typeof frame.toJSON === "function" ||
     typeof payload.toJSON === "function" ||
-    !arrayOwner
+    !fieldOwner
   ) {
     return JSON.stringify(value);
   }
@@ -165,23 +243,30 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     let separator = "";
     for (const key of Object.keys(record)) {
       const field = record[key];
-      const rawArray = record === arrayOwner ? arrayBytes(field) : undefined;
+      const raw = record === fieldOwner ? serializedField(field) : undefined;
       const nestedPayload =
         field === payload
           ? payload
           : field === initialHistory
             ? initialHistory
-            : field === arrayOwner
-              ? arrayOwner
+            : field === fieldOwner
+              ? fieldOwner
               : undefined;
-      const encoded = rawArray || nestedPayload ? `${JSON.stringify(key)}:` : fieldJson(key, field);
+      const encoded = raw || nestedPayload ? `${JSON.stringify(key)}:` : fieldJson(key, field);
       if (!encoded) {
         continue;
       }
       json += `${separator}${encoded}`;
       separator = ",";
-      if (rawArray) {
-        chunks.push(Buffer.from(json), rawArray);
+      if (typeof raw === "string") {
+        json += raw;
+      } else if (raw) {
+        chunks.push(Buffer.from(json));
+        if (raw instanceof Uint8Array) {
+          chunks.push(raw);
+        } else {
+          chunks.push(...raw);
+        }
         json = "";
       } else if (nestedPayload) {
         appendObject(nestedPayload);

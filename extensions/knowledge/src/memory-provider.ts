@@ -12,8 +12,6 @@ import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
 const revision = (r: Pick<LoadedRecord, "revision" | "hash">) => `${r.revision}:${r.hash}`;
-// References carry their store: a reference from a former store never
-// resolves against a coincidentally matching ID in another store.
 const reference = (
   r: Pick<LoadedRecord, "id" | "revision" | "hash">,
   vaultId: string,
@@ -34,19 +32,34 @@ const integer = (n: number | undefined, fallback: number, max: number) => {
 const attribution = (origin?: string, who?: string) =>
   `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.`;
 
-/** Resolves every provider call through the same store resolution as native
- * tools, so an agent's provider and tools always share one store runtime. */
 export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRuntime {
   let retiring = false;
   const generations = new Map<string, number>();
   return {
     async open({ agentId, context, purpose }) {
-      // A lease keeps the principal and service incarnation it was opened with.
-      const incarnation = stores.incarnation,
-        pinned = pinPrincipal(
-          memoryPrincipal(context, agentId, stores.policy.operatorRead, purpose),
-        );
-      // Host readiness leases may validate storage but never release its content.
+      const incarnation = stores.incarnation;
+      const resolvePrincipal = memoryPrincipal(
+        context,
+        agentId,
+        stores.policy.operatorRead,
+        purpose,
+        stores.grantFor,
+      );
+      const releaseCode =
+        context.authority.kind === "session" &&
+        !context.authority.sandboxed &&
+        context.authority.audience?.kind === "owner-private"
+          ? stores.prepareStorageCode()
+          : undefined;
+      let pinned: ReturnType<typeof pinPrincipal<ReturnType<typeof resolvePrincipal>>>;
+      try {
+        await stores.ensure(context.signal);
+        stores.assertLive(incarnation);
+        pinned = pinPrincipal(resolvePrincipal);
+      } catch (error) {
+        await releaseCode?.();
+        throw error;
+      }
       const assertContentAccess = () => {
         if (pinned.principal.healthOnly) {
           throw new Error(
@@ -66,20 +79,17 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           throw new Error("Knowledge memory lease is closed or retiring.");
         }
       };
-      // Each call re-resolves: an assignment change moves the next call, and a
-      // call already bound to the former store fails its live checks.
       const run = async <T>(
         provision: boolean,
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
+        useLane = true,
       ): Promise<T> => {
         lease();
-        // Content access is decided by the lease, before any store resolution.
         if (content) {
           assertContentAccess();
         }
-        // Operator inspection never creates storage; only an agent session's own use does.
         const opened = await stores.open(
           principal,
           { provision: provision && context.authority.kind === "session" },
@@ -93,16 +103,20 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         }
         const guarded: VaultAccess = {
           ...opened.access,
+          signal: context.signal,
           assertCurrent: () => {
             lease();
             opened.access.assertCurrent();
           },
         };
-        return opened.runtime.enqueue(guarded.assertCurrent, async () => {
+        const execute = async () => {
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
-        });
+        };
+        return useLane
+          ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
+          : execute();
       };
       return {
         provider: {
@@ -116,7 +130,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
             run(true, async ({ client: storage, vaultId }, guarded) => {
               if (request.sources && !request.sources.includes("memory")) {
                 throw new Error(
-                  "Knowledge does not search session transcripts; use conversation-history tools.",
+                  "Knowledge does not search chat history; use conversation-history tools.",
                 );
               }
               if (request.activeProjectKeys?.length) {
@@ -126,7 +140,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               if (request.minScore !== undefined && !Number.isFinite(request.minScore)) {
                 throw new Error("minScore must be finite.");
               }
-              // Cursors bind to the store and partition; another store rejects them.
               const binding = digest(
                 JSON.stringify([
                   vaultId,
@@ -183,6 +196,15 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                       }),
                     ).toString("base64url");
               const omittedSessions = request.sources?.includes("sessions");
+              const warnings = [result.coverage.message];
+              if (result.queryMode === "any") {
+                warnings.push(
+                  "No record matched every search word; retried with any non-stopword.",
+                );
+              }
+              if (omittedSessions) {
+                warnings.push("Chat history was not searched.");
+              }
               return {
                 hits: result.hits
                   .filter(
@@ -197,7 +219,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                           { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
                           vaultId,
                         ),
-                        excerpt: `${h.record.title}\n${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
+                        excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
                       },
                       h.score === null ? {} : { score: h.score },
                       {
@@ -208,7 +230,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                             reference: reference(h.citation, vaultId),
                           },
                         ],
-                        // Evidence-backed is not synonymous with trusted automatic instruction/selection.
                         automaticRecall: { eligible: false as const },
                       },
                     ),
@@ -218,7 +239,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   result.coverage.complete && !nextCursor && !omittedSessions
                     ? ("complete" as const)
                     : ("partial" as const),
-                warning: `${result.coverage.message}${omittedSessions ? " Session transcripts were not searched." : ""}`,
+                warning: warnings.join(" "),
               };
             }),
           get: (request) =>
@@ -270,7 +291,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           candidates: (request) =>
             run(
               false,
-              async ({ client: storage, vaultId }, guarded) => {
+              async (runtime, guarded) => {
                 if (guarded.scope.visibility === "conversation") {
                   return {
                     hits: [],
@@ -278,8 +299,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     warning: "Automatic recall uses only owner-approved private records.",
                   };
                 }
-                if (!pinned.principal.ownerPrivate) {
-                  throw new Error("Automatic recall requires an owner-private memory audience.");
+                if (!pinned.principal.sessionPrivate) {
+                  throw new Error(
+                    "Automatic recall requires an owner-private memory audience or an owner read grant.",
+                  );
                 }
                 if (request.kind !== "trigger" && request.kind !== "project") {
                   throw new Error("Knowledge candidates kind must be trigger or project.");
@@ -288,18 +311,25 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
                 }
                 const limit = integer(request.limit, 48, 200);
-                const candidates = await storage.call("memoryCandidates", guarded, {
-                  kind: request.kind,
-                  limit,
-                });
+                const candidates = await stores.recallRead(
+                  runtime.vaultId,
+                  "memoryCandidates",
+                  guarded,
+                  {
+                    kind: request.kind,
+                    limit,
+                  },
+                );
                 const result = {
                   hits: candidates.records.map((record) => ({
-                    reference: reference(record, vaultId),
+                    reference: reference(record, runtime.vaultId),
                     excerpt: record.recall.summary,
                     source: "memory",
-                    // Citation framing is stable metadata; no unapproved title/path text enters the prompt.
                     citations: [
-                      { label: `knowledge:${record.id}`, reference: reference(record, vaultId) },
+                      {
+                        label: `knowledge:${record.id}`,
+                        reference: reference(record, runtime.vaultId),
+                      },
                     ],
                     automaticRecall: {
                       eligible: true,
@@ -318,7 +348,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   warning:
                     "Approved private candidates only; partial coverage means validation issues, the requested limit or the response budget omitted candidates.",
                 };
-                // References/citations add framing absent from the worker result.
                 while (!withinBudget(result) && result.hits.length) {
                   result.hits.pop();
                   result.coverage = "partial";
@@ -330,6 +359,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 coverage: "complete" as const,
                 warning: "No approved private candidates in this unprovisioned store.",
               }),
+              true,
+              false,
             ),
           health: async () => {
             const healthOnly = pinned.principal.healthOnly;
@@ -379,7 +410,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               if (!healthOnly) {
                 throw error;
               }
-              // Preserve caller/lifecycle fencing while withholding storage error details.
               lease();
               principal();
               return {
@@ -390,6 +420,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           },
           async close() {
             closed = true;
+            await releaseCode?.();
           },
         },
       };
@@ -407,7 +438,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         },
       };
     },
-    // Closing one agent's leases never disposes a store another agent uses.
     async closeMemorySearchManager({ agentId }) {
       generations.set(agentId, (generations.get(agentId) ?? 0) + 1);
       const vaultId = stores.vaultFor(agentId);

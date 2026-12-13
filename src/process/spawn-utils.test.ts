@@ -1,32 +1,66 @@
 import type { ChildProcess } from "node:child_process";
+import childProcess from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireWorkspaceResultGit } from "../gateway/worker-environments/workspace-result-git.js";
 import { runWorkspaceInventoryCommandToFile } from "../gateway/worker-environments/workspace-sync-inventory.js";
-import {
-  onDiagnosticEvent,
-  resetDiagnosticEventsForTest,
-  setDiagnosticsEnabledForProcess,
-  type DiagnosticEventPayload,
-} from "../infra/diagnostic-events.js";
+import { setDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import { executeGitCommand, executeGitCommandBuffered } from "../infra/git-exec.js";
+import { createMainThreadStallMonitor } from "../infra/main-thread-stall.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { spawnCommand } from "./exec-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { runWithSpawnBroker } from "./spawn-broker/context.js";
+import type { CommandSpawnOptions } from "./spawn-broker/execa-types.js";
 import { createSpawnBrokerHost } from "./spawn-broker/host.js";
 import { supportsSpawnBrokerCommandTransport } from "./spawn-broker/pipe.js";
 import {
-  emitChildProcessSpawnSample,
   recordChildProcessSpawn,
   withChildProcessOperation,
   withGitProcessOperation,
 } from "./spawn-diagnostics.js";
+import { captureChildProcessSpawnDiagnostics } from "./spawn-diagnostics.test-support.js";
 import { spawnProcess, spawnAndWait } from "./spawn-utils.js";
 
 describe("spawnAndWait", () => {
+  it("attributes native launch stalls without profiling or counting child lifetime", async () => {
+    let now = 0;
+    const monitor = createMainThreadStallMonitor(() => now);
+    const nativeSpawn = childProcess.spawn;
+    const delayedSpawn = vi.spyOn(childProcess, "spawn").mockImplementation((...args) => {
+      now += 1_500;
+      return nativeSpawn(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const child = spawnProcess(process.execPath, ["-e", ""], { stdio: "ignore" }, (launch) => {
+        now += 5_000;
+        const result = launch();
+        now += 5_000;
+        return result;
+      });
+      now += 5_000;
+      expect((await once(child, "close"))[0]).toBe(0);
+      expect(monitor.drain().stalls).toEqual([
+        {
+          task: "process:spawn:native",
+          startedAt: 5_000,
+          endedAt: 6_500,
+          elapsedMs: 1_500,
+          taskMs: 1_500,
+        },
+      ]);
+    } finally {
+      delayedSpawn.mockRestore();
+      syncBuiltinESMExports();
+      monitor.stop();
+    }
+  });
+
   it("rejects ENOENT from a real missing executable", async () => {
     await withTempDir("openclaw-spawn-missing-", async (dir) => {
       await expect(
@@ -41,30 +75,14 @@ describe("spawnAndWait", () => {
 
 describe("child-process spawn diagnostics", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  let now: number;
-  let events: DiagnosticEventPayload[];
-  let stop: () => void;
+  let diagnostics: ReturnType<typeof captureChildProcessSpawnDiagnostics>;
 
   beforeEach(() => {
-    now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    resetDiagnosticEventsForTest();
-    setDiagnosticsEnabledForProcess(false);
-    emitChildProcessSpawnSample();
-    setDiagnosticsEnabledForProcess(true);
-    events = [];
-    stop = onDiagnosticEvent((event) => {
-      if (event.type === "diagnostic.child_process.spawn") {
-        events.push(event);
-      }
-    });
+    diagnostics = captureChildProcessSpawnDiagnostics();
   });
 
   afterEach(() => {
-    stop();
-    setDiagnosticsEnabledForProcess(false);
-    emitChildProcessSpawnSample();
-    resetDiagnosticEventsForTest();
+    diagnostics.stop();
     vi.restoreAllMocks();
   });
 
@@ -85,7 +103,10 @@ describe("child-process spawn diagnostics", () => {
     await Promise.all([
       executeGitCommand(process.cwd(), ["--version"], { operation: "project.clone" }),
       executeGitCommandBuffered(process.cwd(), ["--version"], { operation: "publication" }),
-      executeGitCommand(process.cwd(), ["--version"], { lowerPriority: true }),
+      executeGitCommand(process.cwd(), ["--version"], {
+        lowerPriority: true,
+        idleIoPriority: true,
+      }),
       once(spawnProcess("git", ["--version"], { stdio: "ignore" }), "close"),
       requireWorkspaceResultGit(process.cwd(), ["--version"]),
       withGitProcessOperation("workspace.result-cleanup", () =>
@@ -106,12 +127,10 @@ describe("child-process spawn diagnostics", () => {
         }),
       ),
     ]);
-    now = 59_999;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([]);
-    now = 90_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual(
+    diagnostics.sampleAt(59_999);
+    expect(diagnostics.events).toEqual([]);
+    diagnostics.sampleAt(90_000);
+    expect(diagnostics.events).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           family: process.versions.bun ? "bun" : "node",
@@ -132,9 +151,8 @@ describe("child-process spawn diagnostics", () => {
         expect.objectContaining({ family: "git", operation: "unscoped.version", count: 2 }),
       ]),
     );
-    now = 150_000;
-    emitChildProcessSpawnSample();
-    expect(events).toHaveLength(8);
+    diagnostics.sampleAt(150_000);
+    expect(diagnostics.events).toHaveLength(8);
   }
 
   it(
@@ -155,6 +173,59 @@ describe("child-process spawn diagnostics", () => {
     },
   );
 
+  it.skipIf(!supportsSpawnBrokerCommandTransport())(
+    "separates fallback classes for the same caller without recording command content",
+    async () => {
+      const host = createSpawnBrokerHost();
+      try {
+        await host.ready();
+        const options: CommandSpawnOptions[] = [
+          {},
+          { ipc: true },
+          { cleanup: false },
+          { stdin: 0 },
+          { stdio: ["ignore", 1, "ignore"] },
+          { stdio: "inherit" },
+        ];
+        await withChildProcessOperation("agent.exec", async () => {
+          for (const option of options) {
+            await runWithSpawnBroker(host, () =>
+              spawnCommand([process.execPath, "-e", "/* private argv */"], option),
+            );
+          }
+          await runWithSpawnBroker(undefined, () => spawnCommand([process.execPath, "-e", ""]));
+          const native = runWithSpawnBroker(host, () =>
+            spawnProcess(process.execPath, ["-e", ""], { stdio: ["ignore", "inherit", "ignore"] }),
+          );
+          expect((await once(native, "close"))[0]).toBe(0);
+        });
+        diagnostics.sampleAt(60_000);
+        expect(diagnostics.events).toEqual(
+          [
+            "broker",
+            "native.ipc",
+            "native.independent",
+            "native.descriptor",
+            "native.inherit",
+            "native.no-broker",
+            "native.stdio",
+          ].map((transport) =>
+            expect.objectContaining({
+              family: "node",
+              operation: "agent.exec",
+              transport,
+              thread: isMainThread ? "main" : "worker",
+              count: transport === "native.descriptor" ? 2 : 1,
+            }),
+          ),
+        );
+        expect(JSON.stringify(diagnostics.events)).not.toContain("private");
+      } finally {
+        await host.close();
+      }
+    },
+  );
+
   it("bounds labels to command families and discards disabled observations", () => {
     for (const command of [
       "/private/customer/helper-secret",
@@ -165,14 +236,13 @@ describe("child-process spawn diagnostics", () => {
       recordChildProcessSpawn(command, child);
       child.emit("spawn");
     }
-    now = 60_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([
+    diagnostics.sampleAt(60_000);
+    expect(diagnostics.events).toEqual([
       expect.objectContaining({ family: "other", operation: "unscoped.command", count: 1 }),
       expect.objectContaining({ family: "git", operation: "unscoped.other", count: 1 }),
       expect.objectContaining({ family: "bun", operation: "unscoped.runtime", count: 1 }),
     ]);
-    expect(JSON.stringify(events)).not.toContain("private");
+    expect(JSON.stringify(diagnostics.events)).not.toContain("private");
 
     const pending = new EventEmitter() as ChildProcess;
     recordChildProcessSpawn("node", pending);
@@ -180,12 +250,10 @@ describe("child-process spawn diagnostics", () => {
     pending.emit("spawn");
     recordChildProcessSpawn("node", pending);
     pending.emit("spawn");
-    now = 120_000;
-    emitChildProcessSpawnSample();
+    diagnostics.sampleAt(120_000);
     setDiagnosticsEnabledForProcess(true);
-    now = 180_000;
-    emitChildProcessSpawnSample();
-    expect(events).toHaveLength(3);
+    diagnostics.sampleAt(180_000);
+    expect(diagnostics.events).toHaveLength(3);
   });
 
   it("captures bounded Git owners before deferred spawn events without leaking scope", () => {
@@ -203,14 +271,13 @@ describe("child-process spawn diagnostics", () => {
     second.emit("spawn");
     first.emit("spawn");
     unknown.emit("spawn");
-    now = 60_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([
+    diagnostics.sampleAt(60_000);
+    expect(diagnostics.events).toEqual([
       expect.objectContaining({ family: "git", operation: "repository.identities", count: 1 }),
       expect.objectContaining({ family: "git", operation: "checkout.diff", count: 1 }),
       expect.objectContaining({ family: "git", operation: "unknown", count: 1 }),
     ]);
-    expect(JSON.stringify(events)).not.toContain("private");
+    expect(JSON.stringify(diagnostics.events)).not.toContain("private");
   });
 
   it.each([
@@ -250,15 +317,14 @@ describe("child-process spawn diagnostics", () => {
       for (const child of [second, first, git, unknown]) {
         child.emit("spawn");
       }
-      now = 60_000;
-      emitChildProcessSpawnSample();
-      expect(events).toEqual([
+      diagnostics.sampleAt(60_000);
+      expect(diagnostics.events).toEqual([
         expect.objectContaining({ family: "node", operation: owner, count: 1 }),
         expect.objectContaining({ family: "bash", operation: "agent.exec", count: 1 }),
         expect.objectContaining({ family: "git", operation: "checkout.diff", count: 1 }),
         expect.objectContaining({ family: "other", operation: "unknown", count: 1 }),
       ]);
-      expect(JSON.stringify(events)).not.toContain("private");
+      expect(JSON.stringify(diagnostics.events)).not.toContain("private");
     },
   );
 
@@ -294,34 +360,39 @@ describe("child-process spawn diagnostics", () => {
     const child = new EventEmitter() as ChildProcess;
     recordChildProcessSpawn(command, child, undefined, args);
     child.emit("spawn");
-    now = 60_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([expect.objectContaining({ family, operation, count: 1 })]);
-    expect(JSON.stringify(events)).not.toContain("private");
+    diagnostics.sampleAt(60_000);
+    expect(diagnostics.events).toEqual([expect.objectContaining({ family, operation, count: 1 })]);
+    expect(JSON.stringify(diagnostics.events)).not.toContain("private");
   });
 
-  it("attributes owner-prepared OOM shims to their logical targets", () => {
-    for (const [command, args] of [
-      ["git", ["status"]],
-      ["node", ["-e", "private code"]],
-    ] as const) {
-      const prepared = prepareOomScoreAdjustedSpawn(command, args, {
-        platform: "linux",
-        env: {},
-        shellAvailable: () => true,
-      });
-      const child = new EventEmitter() as ChildProcess;
-      recordChildProcessSpawn(prepared.command, child, undefined, prepared.args);
-      child.emit("spawn");
-    }
-    now = 60_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([
-      expect.objectContaining({ family: "git", operation: "unscoped.status", count: 1 }),
-      expect.objectContaining({ family: "node", operation: "unscoped.runtime", count: 1 }),
-    ]);
-    expect(JSON.stringify(events)).not.toContain("private");
-  });
+  it.each([
+    ["git", ["status"]],
+    ["ionice", ["-c", "3", "nice", "-n", "10", "git", "status"]],
+    ["taskpolicy", ["-b", "nice", "-n", "10", "git", "status"]],
+  ] as const)(
+    "attributes owner-prepared OOM shims around %s to their logical targets",
+    (gitCommand, gitArgs) => {
+      for (const [command, args] of [
+        [gitCommand, gitArgs],
+        ["node", ["-e", "private code"]],
+      ] as const) {
+        const prepared = prepareOomScoreAdjustedSpawn(command, args, {
+          platform: "linux",
+          env: {},
+          shellAvailable: () => true,
+        });
+        const child = new EventEmitter() as ChildProcess;
+        recordChildProcessSpawn(prepared.command, child, undefined, prepared.args);
+        child.emit("spawn");
+      }
+      diagnostics.sampleAt(60_000);
+      expect(diagnostics.events).toEqual([
+        expect.objectContaining({ family: "git", operation: "unscoped.status", count: 1 }),
+        expect.objectContaining({ family: "node", operation: "unscoped.runtime", count: 1 }),
+      ]);
+      expect(JSON.stringify(diagnostics.events)).not.toContain("private");
+    },
+  );
 
   it.each([
     [
@@ -346,9 +417,10 @@ describe("child-process spawn diagnostics", () => {
     const child = new EventEmitter() as ChildProcess;
     recordChildProcessSpawn("git", child, undefined, args);
     child.emit("spawn");
-    now = 60_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([expect.objectContaining({ family: "git", operation, count: 1 })]);
-    expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_VALUE/);
+    diagnostics.sampleAt(60_000);
+    expect(diagnostics.events).toEqual([
+      expect.objectContaining({ family: "git", operation, count: 1 }),
+    ]);
+    expect(JSON.stringify(diagnostics.events)).not.toMatch(/private|secret|PRIVATE_VALUE/);
   });
 });

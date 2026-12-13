@@ -9,6 +9,7 @@ import {
 } from "./openclaw-state-lease-heartbeat-shared.js";
 import {
   startOpenClawStateLeaseHeartbeat,
+  startOpenClawStateLeaseTimer,
   type LeaseHeartbeatCleanup,
 } from "./openclaw-state-lease-heartbeat.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
@@ -23,6 +24,7 @@ type ControlledWorker = EventEmitter & {
 };
 
 const controls = vi.hoisted(() => ({
+  warn: vi.fn(),
   constructions: 0,
   workers: [] as ControlledWorker[],
   constructorError: undefined as Error | undefined,
@@ -30,7 +32,11 @@ const controls = vi.hoisted(() => ({
   prepareAccess: vi.fn<() => Promise<() => void>>(),
 }));
 
-// This fixture controls transport lifetime independently of real filesystem ownership.
+// mock-isolation: Capture warnings without writing process-global logs from the clock-controlled fixture.
+vi.mock("../logging/subsystem.js", () => ({
+  createSubsystemLogger: () => ({ warn: controls.warn }),
+}));
+
 vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/gateway-state-owner.js")>()),
   captureStateDatabaseAccess: async () => ({
@@ -50,7 +56,6 @@ vi.mock("../infra/runtime-worker-url.js", () => ({
   resolveRuntimeWorkerThreadExecArgv: () => [],
 }));
 
-// Error graph semantics have separate codec tests; keep this lifetime fixture JS-only.
 vi.mock("./openclaw-state-worker-error.js", () => ({
   hydrateOpenClawStateWorkerError: (error: unknown) => error,
   retainOpenClawStateWorkerErrorPayload() {},
@@ -76,8 +81,8 @@ vi.mock("node:worker_threads", async (importOriginal) => {
         if (controls.constructorError) {
           throw controls.constructorError;
         }
-        const { databaseAdmissionPort, ...data } = workerOptions.workerData;
-        this.data = { ...structuredClone(data), databaseAdmissionPort };
+        const { databaseAdmissionPort, lossPort, ...data } = workerOptions.workerData;
+        this.data = { ...structuredClone(data), databaseAdmissionPort, lossPort };
         this.shared = new BigInt64Array(this.data.shared);
         controls.workers.push(this);
       }
@@ -145,13 +150,19 @@ function options() {
       coordinationKey: "file:12:34",
       databasePath,
       identity: { key: "file:12:34", canonicalPath: databasePath },
+      isCurrent: () => true,
       assertCurrent() {},
     },
     environment: { OPENCLAW_STATE_DIR: "/synthetic" },
   };
   return {
     path: databasePath,
-    identity: { scope: "core:test", key: "command", owner: "original-owner" },
+    identity: {
+      scope: "core:test",
+      key: "command",
+      owner: "original-owner",
+      leaseLabel: "command lease",
+    },
     leaseMs: 60_000,
     acquiredAt: Date.now(),
     heartbeatMs: 20_000,
@@ -206,6 +217,42 @@ function expectMessage(error: unknown, ...parts: string[]) {
 }
 
 describe("state lease heartbeat lifetime", () => {
+  it.each([false, true])("redacts renewal failures and honors release=%s", async (released) => {
+    vi.useFakeTimers();
+    const observation = new BigInt64Array(new SharedArrayBuffer(32));
+    Atomics.store(observation, state.expiresAt, BigInt(Date.now() + 1_000));
+    const failure = Object.assign(new Error("secret /private/database.sqlite"), {
+      code: "SQLITE_IOERR",
+    });
+    const onLost = vi.fn();
+    const onRenewError = vi.fn();
+    const timer = startOpenClawStateLeaseTimer({
+      identity: { scope: "core:test", key: "workspace" },
+      observation,
+      leaseMs: 1_000,
+      heartbeatMs: 300,
+      renew: () => Promise.reject(failure),
+      onRenewError,
+      onLost,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(released ? 900 : 1_000);
+      if (released) {
+        await timer.close();
+        expect(onLost).not.toHaveBeenCalled();
+      } else {
+        expect(onLost).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: expect.stringContaining("state lease expired") }),
+        );
+      }
+      expect(onRenewError).toHaveBeenCalledWith(failure);
+      expect(controls.warn).toHaveBeenCalled();
+      expect(JSON.stringify(controls.warn.mock.calls)).not.toMatch(/secret|\/private/);
+    } finally {
+      await timer.close();
+    }
+  });
+
   it.each(["failure", "uncertain"] as const)(
     "preserves heartbeat handoff after late startup renewal %s",
     async (settlement) => {
@@ -323,17 +370,60 @@ describe("state lease heartbeat lifetime", () => {
     expect(() => heartbeat.assertRunning()).toThrow("not running");
   });
 
-  it("reports worker-observed loss only once across timer and error delivery", async () => {
-    const { params, worker } = await readyHeartbeat(Date.now() + 100);
-    Atomics.store(worker.shared, state.expiresAt, BigInt(Date.now() + 60_000));
-    Atomics.store(worker.shared, state.status, state.lost);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(params.onLost).toHaveBeenCalledExactlyOnceWith(
-      new Error("state lease heartbeat is not running"),
-    );
-    worker.emit("error", new Error("later error delivery"));
-    expect(params.onLost).toHaveBeenCalledOnce();
-  });
+  it.each(["synchronous", "timer", "exit"] as const)(
+    "preserves the first worker loss through %s observation",
+    async (observation) => {
+      const { params, heartbeat, worker } = await readyHeartbeat(Date.now() + 100);
+      const leaseLoss = {
+        reason: "expired",
+        expiresAt: 1_000,
+        expiredByMs: 500,
+        heartbeatAgeMs: 1_500,
+      };
+      Atomics.store(worker.shared, state.expiresAt, BigInt(Date.now() + 60_000));
+      worker.data.lossPort.postMessage(
+        { path: "automatic-renewal", outcome: "no-current-owned-unexpired-row", leaseLoss },
+        [],
+      );
+      Atomics.store(worker.shared, state.status, state.lost);
+      const reason =
+        observation === "exit"
+          ? "state lease heartbeat exited: lease expired or ownership lost"
+          : "state lease heartbeat is not running";
+      if (observation === "synchronous") {
+        expect(() => heartbeat.assertRunning()).toThrow(reason);
+      } else if (observation === "exit") {
+        worker.finishExit();
+      } else {
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(params.onLost).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_LOST", loss: leaseLoss }),
+      );
+      const error = params.onLost.mock.calls[0]?.[0];
+      expectMessage(
+        error,
+        "command lease core:test/command was lost",
+        reason,
+        "(lossPath=automatic-renewal, lossOutcome=no-current-owned-unexpired-row)",
+      );
+      expect(error.message).not.toContain("original-owner");
+      expect(error.cause).toBeInstanceOf(Error);
+      expect(error.cause.message).toContain(reason);
+      if (observation === "exit") {
+        expectMessage(
+          error,
+          "exitCode=0",
+          `acquiredAt=${params.acquiredAt}`,
+          "lastRenewedAt=never",
+        );
+      }
+      if (observation !== "exit") {
+        worker.emit("error", new Error("later error delivery"));
+      }
+      expect(params.onLost).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves raw worker errors with received loss diagnostics", async () => {
     const params = options();
@@ -347,7 +437,7 @@ describe("state lease heartbeat lifetime", () => {
       errcode: 266,
     });
     Atomics.store(worker.shared, state.status, state.lost);
-    worker.emit("message", { loss: { path: "activation", outcome: "operation-error" } });
+    worker.data.lossPort.postMessage({ path: "activation", outcome: "operation-error" }, []);
     expect(params.onLost).not.toHaveBeenCalled();
     worker.emit("error", error);
     worker.finishExit();
@@ -401,7 +491,8 @@ describe("state lease heartbeat lifetime", () => {
       if (delivery === "lost-before-request") {
         const result = await outcome;
         expect(result).toMatchObject({
-          message: "state lease heartbeat is not running",
+          message:
+            "command lease core:test/command was lost; retry the operation: state lease heartbeat is not running",
           code: "OPENCLAW_STATE_LEASE_LOST",
         });
         expect(params.onLost).toHaveBeenCalledExactlyOnceWith(result);
@@ -427,7 +518,8 @@ describe("state lease heartbeat lifetime", () => {
       if (delivery === "lost") {
         assert(result instanceof Error);
         expect(result).toMatchObject({
-          message: "state lease heartbeat is not running",
+          message:
+            "command lease core:test/command was lost; retry the operation: state lease heartbeat is not running",
           code: "OPENCLAW_STATE_LEASE_LOST",
         });
         expect(params.onLost).toHaveBeenCalledExactlyOnceWith(result);

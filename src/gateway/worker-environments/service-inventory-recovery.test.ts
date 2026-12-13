@@ -10,12 +10,67 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { formatGatewayPendingCloseSteps } from "../restart-trace.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import { createNodeWorkspaceRetainCoordinator } from "./node-workspace-retain-coordinator.js";
 import * as support from "./service.test-support.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 
 describe("worker inventory read-admission recovery", () => {
   support.setupWorkerEnvironmentServiceSuite();
+
+  it("publishes node retention without reading display configuration for the inventory", async () => {
+    const environment = await support.seedReadyNodeDesktop("retention-target");
+    await support.seedReadyNodeDesktop("retention-other");
+    const getConfig = vi.fn(() => support.testState.config);
+    const service = support.createService(support.createProvider(), { getConfig });
+    const node = createNodeWorkerBundleTestNode({
+      nodeId: "node:retention-target",
+      workerHost: { bundleRetention: 1 },
+    });
+    const warn = vi.fn();
+    const coordinator = createNodeWorkspaceRetainCoordinator({
+      gatewayNamespace: "retention-test",
+      environments: service,
+      placements: {
+        prepareMaintenancePlacements: async () => ({
+          placements: [],
+          assertCurrent() {},
+          release() {},
+        }),
+        prepareRuntimeRefresh: async () => {
+          throw new Error("No attached session to prepare");
+        },
+      },
+      warn,
+    });
+    const invoke = vi.fn(async () => ({
+      ok: true,
+      payloadJSON: JSON.stringify({ applied: true, deleted: 0, hasMore: false }),
+    }));
+    coordinator.bindTransport({
+      getCurrentNode: async () => node,
+      listCurrentNodes: async () => [node],
+      hasCurrentRunner: () => true,
+      isCurrent: () => true,
+      invoke: async (request) => {
+        expect(request.params).toMatchObject({
+          retain: [],
+          bundleHashes: [environment.bootstrapReceipt!.bundleHash],
+        });
+        return invoke();
+      },
+    });
+    getConfig.mockClear();
+    try {
+      await coordinator.start();
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+      expect(getConfig).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.stop();
+    }
+  });
 
   it("releases queued reconciliation while retaining the admitted provider mutation", async () => {
     const environment = await support.seedReady("shutdown-queued-reconcile");
@@ -25,9 +80,11 @@ describe("worker inventory read-admission recovery", () => {
     const service = support.createService(
       support.createProvider({
         inspect,
-        destroy: async () => {
+        destroy: async (lease) => {
+          lease.assertCurrent?.();
           entered.resolve();
           await remote.promise;
+          expect(lease.signal?.aborted).toBe(true);
         },
       }),
     );

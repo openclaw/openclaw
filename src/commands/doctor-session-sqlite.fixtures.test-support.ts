@@ -48,7 +48,6 @@ export function migrationManifest(report: DoctorSessionSqliteReport) {
 }
 
 export function archivedSource(report: DoctorSessionSqliteReport, sourcePath: string) {
-  // The source has moved, but its directory still resolves temporary-root aliases.
   const canonicalSource = path.join(
     canonicalTestPath(path.dirname(sourcePath)),
     path.basename(sourcePath),
@@ -102,14 +101,14 @@ export function sessionScope(store: TestStore, agentId = "main") {
 export const runStoreDoctor = (store: TestStore, mode: DoctorSessionSqliteMode) =>
   runDoctorSessionSqlite({ env: store.env, store: store.storePath, mode });
 
-export function retireRecovery(
+export async function retireRecovery(
   store: Pick<TestStore, "env">,
   confirm: Parameters<typeof retireSessionSqliteRecovery>[0]["confirm"] = async () => true,
-  preview = inspectSessionSqliteRecovery({ cfg: {}, env: store.env }),
+  preview?: Awaited<ReturnType<typeof inspectSessionSqliteRecovery>>,
 ) {
   return retireSessionSqliteRecovery({
     env: store.env,
-    preview,
+    preview: preview ?? (await inspectSessionSqliteRecovery({ cfg: {}, env: store.env })),
     readConfig: async () => ({}),
     confirm,
   });

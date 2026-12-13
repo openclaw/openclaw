@@ -15,15 +15,23 @@ export {
   DEFAULT_SECRET_FILE_MAX_BYTES,
   PRIVATE_SECRET_DIR_MODE,
   PRIVATE_SECRET_FILE_MODE,
-  readSecretFile,
   readSecretFileSync,
   type SecretFileReadOptions,
 } from "@openclaw/fs-safe/secret";
 
-type SecretFileWriteParams = Parameters<typeof writeSecretFileAtomicImpl>[0];
+export async function readSecretFile(
+  filePath: string,
+  label: string,
+  options: FsSafeSecretFileReadOptions = {},
+): Promise<string> {
+  const { readSecretFileInWorker } = await import("./secret-file-read.js");
+  return await readSecretFileInWorker(filePath, label, options);
+}
 
-// fs-safe 0.8 no longer repairs existing directory modes; OpenClaw keeps its
-// documented behavior of tightening its own secret directories before writing.
+type SecretFileWriteParams = Omit<Parameters<typeof writeSecretFileAtomicImpl>[0], "dirMode"> & {
+  dirMode?: number;
+};
+
 function tightenSecretDirectoryModes(params: {
   rootDir: string;
   filePath: string;
@@ -38,12 +46,18 @@ function tightenSecretDirectoryModes(params: {
 
 export async function writePrivateSecretFileAtomic(params: SecretFileWriteParams): Promise<void> {
   await tightenSecretDirectoryModes(params);
-  await writeSecretFileAtomicImpl(params);
+  await writeSecretFileAtomicImpl({
+    ...params,
+    allowDrvfsRenameRecovery: params.allowDrvfsRenameRecovery ?? true,
+  });
 }
 
 export async function createSecretFileAtomic(params: SecretFileWriteParams): Promise<void> {
   await tightenSecretDirectoryModes(params);
-  await createSecretFileAtomicImpl(params);
+  await createSecretFileAtomicImpl({
+    ...params,
+    allowDrvfsRenameRecovery: params.allowDrvfsRenameRecovery ?? true,
+  });
 }
 
 export type SecretFileReadResult =
@@ -65,7 +79,6 @@ type CredentialUnavailableDiagnostic = {
   reason: FsSafeErrorCode;
 };
 
-/** Closed credential state used by channel account resolvers. */
 type CredentialResult<T> =
   | { status: "available"; value: T }
   | { status: "configured_unavailable"; diagnostic: CredentialUnavailableDiagnostic }
@@ -90,7 +103,6 @@ export function tryReadSecretFileSync(
   label: string,
   options?: FsSafeSecretFileReadOptions,
 ): string | undefined;
-/** Reads an explicitly configured credential file without exposing its filesystem path. */
 export function tryReadSecretFileSync(
   filePath: string,
   label: string,

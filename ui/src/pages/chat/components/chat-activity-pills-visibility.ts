@@ -1,4 +1,16 @@
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
+import { publicationPullRequest } from "./chat-pull-requests.ts";
+
+export function publicationOutsidePills(
+  pills: ChatActivityPillsProps | undefined,
+  publication: GitHubPublicationView | undefined,
+): GitHubPublicationView | undefined {
+  return pills?.publication ||
+    (pills?.pullRequests && publicationPullRequest(publication, pills.pullRequests.items))
+    ? undefined
+    : publication;
+}
 
 export function hasVisibleChatActivityPills(props: ChatActivityPillsProps): boolean {
   return (

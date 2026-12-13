@@ -1,9 +1,11 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { estimateTokens } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionTranscriptContextSnapshot } from "../../config/sessions/session-history-read.types.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
 import {
@@ -11,17 +13,15 @@ import {
   resolveMaxActiveTranscriptBytes,
 } from "../../context-engine/transcript-byte-limit.js";
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { requireCompactionWriterEntry } from "../embedded-agent-runner/compaction-successor.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import { attachCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
-import {
-  createCompactionRequestBudget,
-  estimateCompactionHistoryTokens,
-} from "../sessions/compaction/request-budget.js";
-import { SessionManager } from "../sessions/session-manager.js";
+import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
+import { readSessionManagerContextAsync } from "../sessions/session-manager-incognito.js";
 import type {
   AgentHarnessHostCapabilities,
   AgentHarnessContextMedia,
@@ -34,7 +34,6 @@ function combineSignals(first?: AbortSignal, second?: AbortSignal) {
   return first && second ? AbortSignal.any([first, second]) : (first ?? second);
 }
 
-/** The admitted host owns summary persistence; native threads only consume the bounded view. */
 export function bindBoundedSeed(
   input: Partial<EmbeddedRunAttemptInternalParams>,
   assertActive: () => void,
@@ -84,6 +83,24 @@ export function bindBoundedSeed(
       assertSource();
       assertCurrent();
     };
+    const emitCompactionProgress = async (data: {
+      phase: "start" | "end" | "context_bounded";
+      message?: string;
+      completed?: boolean;
+      qualityDegraded?: true;
+      summaryRefused?: true;
+    }) => {
+      assert();
+      if (attempt.runId) {
+        emitAgentEvent({ runId: attempt.runId, sessionKey, stream: "compaction", data });
+      }
+      try {
+        await attempt.onAgentEvent?.({ stream: "compaction", data });
+      } catch (error) {
+        log.warn(`bounded seed observer failed: ${formatErrorMessage(error)}`);
+      }
+      assert();
+    };
     assert();
     const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
     const requested = floorPositiveFiniteNumber(requestedTokenBudget);
@@ -105,42 +122,54 @@ export function bindBoundedSeed(
     let retainedInputTokens = 0;
     let retainedHistoryTokens = 0;
     const read = async () => {
-      const history = await SessionManager.readSessionContextAsync(
+      const snapshot = await readSessionManagerContextAsync(
         sessionTarget,
-        (items) => Array.from(items),
-        { signal },
+        (items, _header, facts) => {
+          if (!facts) {
+            throw new Error("Native seed read did not return its selection facts");
+          }
+          return { messages: Array.from(items), facts };
+        },
+        {
+          signal,
+          seed: {
+            maxBytes: maxSeedBytes,
+            tokenBudget,
+            admittedKey,
+            beforeAdmittedUser: Boolean(handoff),
+          },
+        },
       );
       assert();
-      const current = history.findIndex(isAdmittedUser);
-      retainedInputTokens = estimateCompactionHistoryTokens(
-        current < 0 ? [] : history.slice(current),
-      );
+      const { messages: history, facts: seedFacts } = snapshot;
+      retainedInputTokens = seedFacts.retainedInputTokens;
       if (handoff) {
         const active = [
-          ...(refresh && current >= 0 && !handoff.some(isAdmittedUser) ? [history[current]!] : []),
+          ...(refresh && seedFacts.admittedUser && !handoff.some(isAdmittedUser)
+            ? [seedFacts.admittedUser]
+            : []),
           ...handoff,
         ];
         activeCount = active.length;
-        return [...(current < 0 ? history : history.slice(0, current)), ...active];
+        return { messages: [...history, ...active], facts: seedFacts };
       }
-      return history.filter((message) => !isAdmittedUser(message));
+      return snapshot;
     };
-    const select = async (messages: AgentMessage[]) => {
-      cut = 0;
+    const select = async (
+      messages: AgentMessage[],
+      seedFacts: NonNullable<SessionTranscriptContextSnapshot["seed"]>,
+    ) => {
+      cut = seedFacts.omittedCount;
       const history = activeCount ? messages.slice(0, -activeCount) : messages;
       const active = activeCount ? messages.slice(-activeCount) : [];
-      const bounded = boundContextEngineAssembly(
-        { messages: history, estimatedTokens: 0 },
-        maxSeedBytes,
-        tokenBudget,
-      );
-      if (!prepareMedia && !activeCount && bounded.messages.length === history.length) {
-        return bounded.messages;
+      const bounded = { messages: history, estimatedTokens: 0 };
+      if (!cut && !prepareMedia && !activeCount) {
+        return history;
       }
       const additionalBytes = new Map<AgentMessage, number>();
       if (prepareMedia) {
         for (const message of activeCount ? [...bounded.messages, ...active] : bounded.messages) {
-          if (message.role !== "user") {
+          if (message.role !== "user" && message.role !== "assistant") {
             continue;
           }
           const prepared = await prepareMedia({ message, maxChars: tokenBudget * 4 });
@@ -150,11 +179,18 @@ export function bindBoundedSeed(
             message,
             Buffer.byteLength(prepared.text ?? "", "utf8") +
               (prepared.text ? 2 : 0) +
-              prepared.images.length * IMAGE_BLOCK_TOKENS * 4,
+              prepared.images.reduce(
+                (bytes, image) =>
+                  bytes +
+                  Math.max(
+                    IMAGE_BLOCK_TOKENS * 4,
+                    Buffer.byteLength(JSON.stringify(image), "utf8"),
+                  ),
+                0,
+              ),
           );
         }
       }
-      // The active exchange is not discardable history, but still consumes delivery capacity.
       const activeTokens = active.reduce(
         (sum, message) =>
           sum + estimateTokens(message) + Math.ceil((additionalBytes.get(message) ?? 0) / 4),
@@ -168,7 +204,7 @@ export function bindBoundedSeed(
       const boundHistory = () =>
         boundContextEngineAssembly(bounded, bytes, remainingTokens, additionalBytes).messages;
       let retained = boundHistory();
-      cut = history.length - retained.length;
+      cut = seedFacts.omittedCount + history.length - retained.length;
       if (cut) {
         const notice: AgentMessage = {
           role: "user",
@@ -184,8 +220,8 @@ export function bindBoundedSeed(
           throw new Error("Native history allowance cannot fit its omission notice");
         }
         retainedHistoryTokens = Math.floor(bytes / 4);
-        // A retained oversized turn must not crowd out the summary that covers its older history.
-        const summary = history.findLast((message) => message.role === "compactionSummary");
+        const summary =
+          seedFacts.summary ?? history.findLast((message) => message.role === "compactionSummary");
         const summaryBytes = summary ? Buffer.byteLength(JSON.stringify(summary)) + 1 : 0;
         const summaryTokens = summary ? estimateTokens(summary) : 0;
         const prefix =
@@ -196,16 +232,19 @@ export function bindBoundedSeed(
           bounded.messages = bounded.messages.filter((message) => message !== summary);
         }
         retained = boundHistory();
-        cut = history.length - retained.length;
+        cut = seedFacts.omittedCount + history.length - retained.length;
         return [notice, ...prefix, ...retained, ...active];
       }
       return activeCount ? [...retained, ...active] : retained;
     };
-    let messages = await read();
-    let bounded = await select(messages);
+    let snapshot = await read();
+    let bounded = await select(snapshot.messages, snapshot.facts);
     if (
       config?.agents?.defaults?.compaction?.enabled !== false &&
-      messages.slice(0, cut).some((message) => message.role !== "compactionSummary")
+      (snapshot.facts.omittedNonSummary ||
+        snapshot.messages
+          .slice(0, cut - snapshot.facts.omittedCount)
+          .some((message) => message.role !== "compactionSummary"))
     ) {
       const entry = await readSessionEntryReadOnlyInWorker(
         { ...sessionTarget, readConsistency: "latest" },
@@ -230,61 +269,71 @@ export function bindBoundedSeed(
       attachCompactionAccountingRecorder(runtimeContext, {
         pendingRequestState: "unresolved",
         pendingUserEntryId: admission?.entryId,
-        // Select the verbatim tail against the seed's allowance, not the model's larger window.
         requestBudget: createCompactionRequestBudget({
           contextWindow: retainedInputTokens + retainedHistoryTokens,
           reserveTokens: 0,
         }),
       });
-      // The compactor imports harness preparation; loading it eagerly creates a runtime cycle.
       const { compactEmbeddedAgentSessionDirect } =
         await import("../embedded-agent-runner/compact.js");
       assert();
-      await withOwnedSessionTranscriptWrites(
-        {
-          sessionTarget: writeTarget,
-          assertCommitAllowed: assert,
-          withTranscriptWrite: async (run) => run(),
-        },
-        () =>
-          compactEmbeddedAgentSessionDirect(
-            {
-              ...attempt,
-              sessionId: sessionTarget.sessionId,
-              sessionKey: sessionTarget.sessionKey,
-              sessionFile: sessionTarget.sessionKey,
-              sessionTarget,
-              workspaceDir,
-              model: attempt.modelId,
-              senderId: attempt.senderId ?? undefined,
-              senderName: attempt.senderName ?? undefined,
-              senderUsername: attempt.senderUsername ?? undefined,
-              senderE164: attempt.senderE164 ?? undefined,
-              contextEngineRuntimeContext: runtimeContext,
-              trigger: "budget",
-              abortSignal: signal,
-            },
-            (prepared) =>
-              persistCompactionBoundaryWithSessionEntryAsync(
-                writeTarget,
-                { prepared, transcriptByteCompactionLatch: null },
-                assert,
-              ),
-          ),
-      );
+      let end: Parameters<typeof emitCompactionProgress>[0] = {
+        phase: "end",
+        completed: false,
+      };
+      await emitCompactionProgress({ phase: "start" });
+      try {
+        const result = await withOwnedSessionTranscriptWrites(
+          {
+            sessionTarget: writeTarget,
+            assertCommitAllowed: assert,
+            withTranscriptWrite: async (run) => run(),
+          },
+          () =>
+            compactEmbeddedAgentSessionDirect(
+              {
+                ...attempt,
+                sessionId: sessionTarget.sessionId,
+                sessionKey: sessionTarget.sessionKey,
+                sessionFile: sessionTarget.sessionKey,
+                sessionTarget,
+                workspaceDir,
+                model: attempt.modelId,
+                senderId: attempt.senderId ?? undefined,
+                senderName: attempt.senderName ?? undefined,
+                senderUsername: attempt.senderUsername ?? undefined,
+                senderE164: attempt.senderE164 ?? undefined,
+                contextEngineRuntimeContext: runtimeContext,
+                trigger: "budget",
+                abortSignal: signal,
+              },
+              (prepared) =>
+                persistCompactionBoundaryWithSessionEntryAsync(
+                  writeTarget,
+                  { prepared, transcriptByteCompactionLatch: null },
+                  assert,
+                ),
+            ),
+        );
+        if (result.ok && result.compacted) {
+          const details = parseCompactionDetails(result.result?.details);
+          end = {
+            phase: "end",
+            completed: true,
+            ...(details?.qualityDegraded ? { qualityDegraded: true } : {}),
+            ...(details?.summaryRefused ? { summaryRefused: true } : {}),
+          };
+        }
+      } finally {
+        await emitCompactionProgress(end);
+      }
       assert();
-      messages = await read();
-      bounded = await select(messages);
+      snapshot = await read();
+      bounded = await select(snapshot.messages, snapshot.facts);
     }
     assert();
     if (cut) {
-      // The host observer is advisory. Its failure must not abort the turn.
-      try {
-        await attempt.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
-      } catch (error) {
-        log.warn(`bounded seed observer failed: ${formatErrorMessage(error)}`);
-      }
-      assert();
+      await emitCompactionProgress({ phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE });
     }
     return bounded;
   };

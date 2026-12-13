@@ -56,9 +56,6 @@ export function readConfigMutationFileSync(
   filePath: string,
   sourceLabel: "--batch-file" | "--file",
 ): string {
-  // These explicit CLI file flags have historically followed user-provided
-  // symlinks. Pin the opened descriptor, then bound the read without changing that contract.
-  // Nonblocking open lets the descriptor check reject FIFOs without waiting for a writer.
   const openFlags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
   let fd: number;
@@ -100,18 +97,19 @@ export function readConfigMutationFileSync(
 export function resolveConfigSetMode(
   opts: ConfigSetOptions,
 ): "value" | "json" | "ref_builder" | "provider_builder" | "batch" {
-  const hasRef = Boolean(opts.refProvider || opts.refSource || opts.refId);
+  const hasRef =
+    opts.refProvider !== undefined || opts.refSource !== undefined || opts.refId !== undefined;
   const hasProvider = Boolean(
-    opts.providerSource ||
+    opts.providerSource !== undefined ||
     opts.providerAllowlist?.length ||
-    opts.providerPath ||
-    opts.providerMode ||
-    opts.providerTimeoutMs ||
-    opts.providerMaxBytes ||
-    opts.providerCommand ||
+    opts.providerPath !== undefined ||
+    opts.providerMode !== undefined ||
+    opts.providerTimeoutMs !== undefined ||
+    opts.providerMaxBytes !== undefined ||
+    opts.providerCommand !== undefined ||
     opts.providerArg?.length ||
-    opts.providerNoOutputTimeoutMs ||
-    opts.providerMaxOutputBytes ||
+    opts.providerNoOutputTimeoutMs !== undefined ||
+    opts.providerMaxOutputBytes !== undefined ||
     opts.providerJsonOnly ||
     opts.providerEnv?.length ||
     opts.providerPassEnv?.length ||
@@ -219,7 +217,6 @@ export function parseConfigSetCurrentExpectation(
 }
 
 export function parseBatchSource(opts: ConfigSetOptions): ConfigSetBatchEntry[] | null {
-  // Batch mode is exclusive because each entry carries its own value/ref/provider mode.
   const batchJson = opts.batchJson;
   if (batchJson !== undefined) {
     if (opts.batchFile !== undefined) {

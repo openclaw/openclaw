@@ -26,12 +26,14 @@ import {
 let container: HTMLDivElement;
 const query = (selector: string) => container.querySelector(selector);
 const publish = () => container.querySelector<HTMLButtonElement>(".chat-pr__create");
-const waitForPublication = () =>
-  waitForSolid(() => {
+const waitForPublication = async () => {
+  await vi.dynamicImportSettled();
+  return waitForSolid(() => {
     const button = publish();
     expect(button).not.toBeNull();
     return button!;
   });
+};
 let environmentView:
   | {
       update: (work: ChatPullRequestsProps) => void;
@@ -84,17 +86,21 @@ const personalAccount = (login = "alice-tools") => ({
   pending: null,
 });
 
-function paint(
-  overrides: Partial<GitHubPublicationView>,
-  surface: "pull-requests" | "environment" = "pull-requests",
-) {
-  const work: ChatPullRequestsProps = {
+function publicationWork(view: ChatPullRequestsProps["publication"]): ChatPullRequestsProps {
+  return {
     pullRequests: [],
     status: "ready",
     onDismiss: () => {},
     branch: sessionBranch(),
-    publication: publication(overrides),
+    publication: view,
   };
+}
+
+function paint(
+  overrides: Partial<GitHubPublicationView>,
+  surface: "pull-requests" | "environment" = "pull-requests",
+) {
+  const work = publicationWork(publication(overrides));
   if (surface === "environment") {
     paintEnvironment(work);
   } else {
@@ -115,7 +121,7 @@ afterEach(() => {
 });
 
 const unknownAvailability =
-  "GitHub publication account verification is unavailable. Reload and retry, or check gh auth status on the Gateway runtime host. Settings connections are optional; My GitHub is separate.";
+  "Couldn’t verify the publishing account. Reload and try again, or check gh auth status on the computer running OpenClaw. Accounts in Settings are optional; My GitHub is separate.";
 function availability(
   reason: GitHubPublicationOptions["sharedUnavailableReason"],
   message: string | undefined,
@@ -127,19 +133,19 @@ function availability(
 it.each([
   availability(
     "unavailable",
-    "No usable GitHub credential is available in the Gateway environment. Sign in with gh auth login on the Gateway runtime host, or optionally add a connection in Settings → Profile → GitHub connections. My GitHub is separate and optional.",
+    "No GitHub account is available on the computer running OpenClaw. Sign in with gh auth login on the computer running OpenClaw, or add an account in Settings → Profile → GitHub accounts. My GitHub is separate and optional.",
   ),
   availability(
     "rate_limited",
-    "GitHub rate-limited account verification. Wait and retry publication; reconnecting is not needed.",
+    "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
   ),
   availability(
     "unverified",
-    "GitHub account verification is unavailable. Retry publication or check gh auth status on the Gateway runtime host.",
+    "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
   ),
   availability(
     "unsupported_workspace",
-    "Publish PR needs a session-owned worktree or repository workspace. Normal agent gh commands still work; reconnecting GitHub will not help.",
+    "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
   ),
   availability(undefined, unknownAvailability),
   availability(undefined, unknownAvailability, {
@@ -170,12 +176,8 @@ it.each([
     ...(scenario.reason ? { sharedUnavailableReason: scenario.reason } : {}),
   });
   paintEnvironment({
-    pullRequests: [],
-    status: "ready",
-    onDismiss: () => {},
+    ...publicationWork(await settled(controller)),
     onDismissBranch: () => {},
-    branch: sessionBranch(),
-    publication: await settled(controller),
   });
   const action = await waitForPublication();
   const row = container.querySelector<HTMLElement>(".chat-environment__branch")!;
@@ -239,10 +241,14 @@ it.each(["system-configured", "agent-override", null] as const)(
   },
 );
 
-it.each([false, true])(
-  "offers radio account choices, disambiguating matching logins only: %s",
-  async (sameLogin) => {
-    const shared = { source: "agent-override" as const, accountId: 1, login: "agent-bot" };
+it.each([
+  [false, "agent-override", "Own account"],
+  [true, "agent-override", "Own account"],
+  [true, "system-configured", "Shared agent account"],
+] as const)(
+  "offers radio account choices, disambiguating matching logins only: %s (%s)",
+  async (sameLogin, sharedSource, sourceLabel) => {
+    const shared = { source: sharedSource, accountId: 1, login: "agent-bot" };
     const personal = personalAccount(sameLogin ? shared.login : "alice-tools");
     const onSelect = vi.fn();
     const options = { shared, personal, pendingPersonal: null, latestShared: null };
@@ -266,7 +272,8 @@ it.each([false, true])(
     ]);
     expect(choices[0]?.textContent).toContain("@agent-bot");
     expect(choices[1]?.textContent).toContain(sameLogin ? "@agent-bot" : "@alice-tools");
-    expect(menu?.textContent?.includes("Agent override")).toBe(sameLogin);
+    expect(menu?.textContent?.includes(sourceLabel)).toBe(sameLogin);
+    expect(menu?.textContent).not.toMatch(/System GitHub|Agent override/);
     expect(menu?.textContent?.includes("My GitHub")).toBe(sameLogin);
     expect(menu?.textContent).not.toContain("applies only to this explicit Publish PR action");
     expect(choices[0]?.querySelector(".oc-menu-item__details svg")).not.toBeNull();
@@ -295,21 +302,23 @@ it("warns about the workspace only for a selected or sole personal account", () 
     paint({ options, onSelect, personalReady: false, ...overrides });
   paintPublication({});
   expect(publish()?.disabled).toBe(false);
-  expect(container.textContent).not.toContain("reclaim the workspace");
+  expect(container.textContent).not.toContain("bring it back to the computer running OpenClaw");
   paintPublication({
     selection: { source: "personal", generation: personal.generation, account: personal.account },
   });
   expect(publish()?.disabled).toBe(true);
-  expect(container.textContent).toContain("reclaim the workspace");
-  expect(query('[role="menu"]')?.textContent).not.toContain("reclaim the workspace");
+  expect(container.textContent).toContain("bring it back to the computer running OpenClaw");
+  expect(query('[role="menu"]')?.textContent).not.toContain(
+    "bring it back to the computer running OpenClaw",
+  );
   expect(query(".chat-pr__publication-outcome")?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-    "Wait for work to finish and reclaim the workspace to publish with My GitHub.",
+    "Wait for work to finish and bring it back to the computer running OpenClaw to publish with My GitHub.",
   );
   paintPublication({ options: { ...options, shared: null }, selection: null });
   expect(publish()?.disabled).toBe(true);
   expect(publish()?.textContent?.trim()).toBe("Publish as @alice-tools");
   expect(query('[aria-label="Publication account"]')).toBeNull();
-  expect(container.textContent).toContain("reclaim the workspace");
+  expect(container.textContent).toContain("bring it back to the computer running OpenClaw");
   expect(onSelect).not.toHaveBeenCalled();
 });
 
@@ -321,14 +330,7 @@ it("selects an eligible profile directly from Details and publishes its exact id
     status: "requested",
     publisher: { source: "personal", accountId: 2, login: "alice-tools" },
   });
-  const draw = () =>
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: controller.view(),
-    });
+  const draw = () => paintEnvironment(publicationWork(controller.view()));
   changed.mockImplementation(draw);
   draw();
   const create = await waitForPublication();
@@ -371,12 +373,8 @@ it.each(["personal", "confirmation"] as const)(
   async (state) => {
     const personal = personalAccount();
     const nativeAction = vi.fn();
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: publication({
+    paint(
+      {
         options: { shared: null, personal, pendingPersonal: null, latestShared: null },
         selection: null,
         result:
@@ -390,8 +388,9 @@ it.each(["personal", "confirmation"] as const)(
             : null,
         onPublish: nativeAction,
         onConfirm: nativeAction,
-      }),
-    });
+      },
+      "environment",
+    );
     const entry = await waitForPublication();
     expect(entry.textContent).toBe(state === "personal" ? "Create PR" : "Review");
     entry.click();
@@ -413,13 +412,7 @@ it.each(["personal", "confirmation"] as const)(
 it.each([false, true])("labels publication reads as Loading (recovery=%s)", async (recovery) => {
   const onPublish = vi.fn();
   const draw = (activity: GitHubPublicationView["activity"]) =>
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: publication({ activity, locked: recovery, onPublish }),
-    });
+    paint({ activity, locked: recovery, onPublish }, "environment");
   draw("read");
   await waitForPublication();
   expect(publish()?.textContent?.trim()).toBe("Loading…");

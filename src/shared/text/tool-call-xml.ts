@@ -50,8 +50,6 @@ export function toolCallXmlTextFilter(
         codeRegions = undefined;
         projection = { appendSafe: false, resolveCodeOwnership: findCodeOwnership };
         if (heldPrefix !== undefined) {
-          // The caller hides the unfinished tag; returning `text` keeps whole-reply
-          // prefix comparisons out of the per-delta path.
           return text;
         }
         ownership = /[`~\t]| {4}/u.test(text) ? findCodeOwnership(text) : undefined;
@@ -65,7 +63,6 @@ export function toolCallXmlTextFilter(
           projection,
         );
         if (ownership) {
-          // Inline code can become image or link-title text after later Markdown arrives.
           const prefix = visible === text ? text.slice(0, ownership.retainStart).trimEnd() : "";
           retained = { prefix, tail: visible.slice(prefix.length) };
         }
@@ -78,8 +75,6 @@ export function toolCallXmlTextFilter(
         if (delta !== null && scanTail === "" && !appended.includes("<")) {
           return false;
         }
-        // Scan carried bytes plus the append instead of the whole reply; searching the
-        // accumulated string here would copy it once per delta on non-flat ropes.
         const window = delta === null ? text : scanTail + appended;
         const windowStart = text.length - window.length;
         let deferredStart: number | undefined;
@@ -90,17 +85,14 @@ export function toolCallXmlTextFilter(
             relative,
             nextRelative === -1 ? window.length : nextRelative,
           );
-          // Markdown ownership can only matter for a candidate that could begin a
-          // tool-call tag; ordinary markup must not re-parse the whole reply.
           const quickCandidate = TOOL_CALL_QUICK_RE.test(candidate);
           const prefixCandidate = isToolCallTagPrefix(candidate, 0);
           if (quickCandidate || prefixCandidate) {
             const onCurrentLine = candidate.length <= protectionScan.partialLine.length;
             if (nextRelative === -1 && onCurrentLine && prefixCandidate && !quickCandidate) {
-              // Only the unfinished candidate line can be classified from the carried tail.
               const completed = { ...protectionScan };
               advanceProtectionScanState(completed, "\n");
-              if (!completed.paragraphAmbiguous && !completed.structuralUnknown) {
+              if (!completed.blockAmbiguous && !completed.structuralUnknown) {
                 if (completed.fenceChar) {
                   deferredStart = start;
                   relative = nextRelative;
@@ -128,8 +120,6 @@ export function toolCallXmlTextFilter(
                 ) {
                   const lineStart = text.lastIndexOf("\n", block.start - 1) + 1;
                   if (/^ {0,3}$/.test(text.slice(lineStart, block.start))) {
-                    // The canonical retained block can restore known fence state after
-                    // earlier ambiguous syntax; containers and references retain earlier source.
                     const recovered = createProtectionScanState();
                     advanceProtectionScanState(recovered, text.slice(block.start));
                     if (recovered.fenceChar && !recovered.structuralUnknown) {
@@ -157,8 +147,6 @@ export function toolCallXmlTextFilter(
       });
       let releasedHold = false;
       let withheld = "";
-      // Published text is a source prefix and `withheld` carries the rest only while
-      // no earlier transform has suppressed bytes.
       let synced = true;
       const render: TextProjector = (input) => {
         if (!active) {
@@ -166,8 +154,6 @@ export function toolCallXmlTextFilter(
           const result = project(input);
           source = input.text;
           if (heldPrefix !== undefined) {
-            // Replacements and earlier transforms resynchronize once before the
-            // incremental prefix path can resume, including the withheld suffix.
             if (input.delta === null || !synced) {
               const text = input.text.slice(0, heldPrefix);
               const delta =
@@ -195,8 +181,6 @@ export function toolCallXmlTextFilter(
           if (releasedHold && input.delta !== null) {
             const text = result.text;
             const pending = withheld + input.delta;
-            // Without a transform the appended source is exactly the published prefix
-            // plus the pending bytes; anything else must prove its prefix first.
             const delta =
               !transformed && synced
                 ? pending
@@ -211,7 +195,6 @@ export function toolCallXmlTextFilter(
           }
           withheld = "";
           releasedHold = false;
-          // Empty appends reuse a cached projection that may still suppress source bytes.
           synced = input.delta === "" ? synced : !transformed;
           output = result.text;
           return result;
@@ -222,7 +205,6 @@ export function toolCallXmlTextFilter(
           delta !== null &&
           projection.appendSafe &&
           !delta.includes("<") &&
-          // With no code markers in the source, only their append boundary can create code.
           canReuseMarkdownOwnership(
             ownership ? source : sourceTail,
             ownership ? input.text : sourceTail + delta,
@@ -247,7 +229,6 @@ export function toolCallXmlTextFilter(
           }
           return { text: output, delta };
         }
-        // Refresh the canonical result when XML or Markdown can revise earlier text.
         const previous = output;
         heldPrefix = undefined;
         output = transform(input.text);

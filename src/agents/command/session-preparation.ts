@@ -1,5 +1,4 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { prepareGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import {
   buildGroupIntro,
   buildSourceConversationContext,
@@ -9,13 +8,12 @@ import {
 import { buildInboundMetaSystemPrompt } from "../../auto-reply/reply/inbound-meta.js";
 import { prepareReplyConversation } from "../../auto-reply/reply/prompt-session-context.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
-import type { ThinkLevel, VerboseLevel } from "../../auto-reply/thinking.js";
-import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import {
-  buildRestartRecoveryClaimCleanupPatch,
-  isMainRestartRecoveryCandidate,
-  normalizeMainSessionRecoveryRunFences,
-} from "../../config/sessions/restart-recovery-state.js";
+  normalizeVerboseLevel,
+  type ThinkLevel,
+  type VerboseLevel,
+} from "../../auto-reply/thinking.js";
+import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -32,130 +30,14 @@ import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { resolveEffectiveAgentSkillFilter } from "../../skills/discovery/agent-filter.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
-import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel, resolveMessageChannel } from "../../utils/message-channel.js";
-import {
-  buildCurrentRunRestartRecoveryClaim,
-  canReplaceTerminalCommandRecoveryClaim,
-  prepareCommandHarnessCompletionRecovery,
-} from "../agent-command-restart-recovery.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
-import { createRestartRecoveryOperatorSource } from "../operator-run-recovery-source.js";
 import { isSyntheticSourceReplyTurn } from "../reply-completion.js";
-import { createRestartRecoveryRequesterSource } from "../requester-run-recovery-source.js";
 import { loadExecDefaultsRuntime, loadSkillsRuntime } from "./runtime-loaders.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
 
 const log = createSubsystemLogger("agents/agent-command");
-
-export function prepareCommandSessionRecoveryEntry(
-  params: Omit<
-    Parameters<typeof prepareCommandHarnessCompletionRecovery>[0],
-    "hasDeliveryContext"
-  > & {
-    deliveryContext?: DeliveryContext;
-    now: number;
-    lifecycleGeneration: string;
-    isSessionRollover: boolean;
-  },
-) {
-  const { sessionId, runId, opts, now, isSessionRollover } = params;
-  const entry = canReplaceTerminalCommandRecoveryClaim(params.entry, runId)
-    ? {
-        ...params.entry,
-        ...buildRestartRecoveryClaimCleanupPatch({
-          entry: params.entry,
-          recordTerminalSource: false,
-        }),
-      }
-    : params.entry;
-  const { harnessCompletion, guardedHarnessCompletion, sourceOptions, isCompletionCurrent } =
-    prepareCommandHarnessCompletionRecovery({
-      ...params,
-      entry,
-      hasDeliveryContext: Boolean(params.deliveryContext),
-    });
-  const operatorSource =
-    entry.restartRecoveryDeliveryRunId !== runId
-      ? createRestartRecoveryOperatorSource({
-          authority: opts.operatorAuthority,
-          entry: { ...entry, sessionId },
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          sourceRunId: sourceOptions.sourceRunId ?? runId,
-          inputProvenance: opts.inputProvenance,
-          requesterOrigin: opts.requesterOrigin,
-        })
-      : undefined;
-  const requesterSource =
-    entry.restartRecoveryDeliveryRunId !== runId
-      ? createRestartRecoveryRequesterSource({
-          requesterOrigin: opts.requesterOrigin,
-          entry: { ...entry, sessionId },
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          sourceRunId: sourceOptions.sourceRunId ?? runId,
-        })
-      : undefined;
-  const sourceIngress =
-    sourceOptions.sourceIngress ??
-    (opts.inputProvenance && opts.inputProvenance.kind !== "external_user"
-      ? ("internal" as const)
-      : (operatorSource?.snapshot.sourceIngress ??
-        (requesterSource?.requesterOrigin.messageProvider &&
-        !isInternalMessageChannel(requesterSource.requesterOrigin.messageProvider)
-          ? ("channel" as const)
-          : ("internal" as const))));
-  return {
-    guardedHarnessCompletion,
-    isCompletionCurrent,
-    nextEntry: {
-      ...entry,
-      sessionId,
-      updatedAt: now,
-      status: undefined,
-      abortedLastRun: false,
-      endedAt: undefined,
-      lastRunError: undefined,
-      restartRecoveryRuns: isMainRestartRecoveryCandidate(entry, params.sessionKey)
-        ? normalizeMainSessionRecoveryRunFences([
-            ...(entry.restartRecoveryRuns ?? []),
-            { runId, lifecycleGeneration: params.lifecycleGeneration },
-          ])
-        : entry.restartRecoveryRuns,
-      sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
-      lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,
-      ...buildCurrentRunRestartRecoveryClaim({
-        deliveryContext: params.deliveryContext,
-        disableMessageTool: opts.disableMessageTool,
-        entry,
-        forceRestartSafeTools: opts.forceRestartSafeTools,
-        runId,
-        harnessCompletion,
-        sourceMessageChannel:
-          resolveMessageChannel(
-            opts.runContext?.messageChannel ?? opts.messageChannel,
-            opts.replyChannel ?? opts.channel,
-          ) ?? null,
-        ...sourceOptions,
-        ...(requesterSource
-          ? {
-              requesterSource,
-              sourceRunId: requesterSource.sourceRunId,
-              sourceIngress,
-            }
-          : {}),
-        ...(operatorSource
-          ? {
-              operatorSource,
-              sourceRunId: operatorSource.sourceRunId,
-              sourceIngress,
-            }
-          : {}),
-      }),
-    },
-  };
-}
 
 export async function prepareCommandSessionDiffBaseline(
   params: Parameters<typeof ensureSessionDiffBaseline>[0] & {
@@ -206,8 +88,13 @@ export async function prepareEmbeddedSessionState(params: {
 }) {
   const requestedThinkLevel = params.thinkOnce ?? params.thinkOverride ?? params.persistedThinking;
   const resolvedVerboseLevel =
-    params.verboseOverride ?? params.persistedVerbose ?? params.verboseDefault;
-  const coordination = isSubagentCoordinationInputProvenance(params.opts.inputProvenance);
+    normalizeVerboseLevel(params.opts.verboseOnce) ??
+    params.verboseOverride ??
+    params.persistedVerbose ??
+    params.verboseDefault;
+  const privateConversationWork =
+    params.opts.privateCompletion === true ||
+    isSubagentCoordinationInputProvenance(params.opts.inputProvenance);
 
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
   if (params.sessionKey || params.suppressVisibleSessionEffects) {
@@ -216,10 +103,9 @@ export async function prepareEmbeddedSessionState(params: {
       agentId: params.sessionAgentId,
       lifecycleGeneration: params.lifecycleGeneration,
       verboseLevel: resolvedVerboseLevel,
-      isControlUiVisible: !params.suppressVisibleSessionEffects && !coordination,
-      ...(coordination ? { projectSessionMessages: false } : {}),
-      // Node and local command ingress may not have a separate chat activity owner.
-      projectSessionActive: !params.suppressVisibleSessionEffects && !coordination,
+      isControlUiVisible: !params.suppressVisibleSessionEffects && !privateConversationWork,
+      ...(privateConversationWork ? { projectSessionMessages: false } : {}),
+      projectSessionActive: !params.suppressVisibleSessionEffects && !privateConversationWork,
     });
   }
 
@@ -238,10 +124,7 @@ export async function prepareEmbeddedSessionState(params: {
   });
   const skillSnapshotState = await resolveReusableWorkspaceSkillSnapshot({
     workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.sessionAgentId),
-    ...resolveSessionSkillExecutionWorkspace(
-      sessionEntry?.worktree?.canonicalWorkspaceDir,
-      params.executionWorkspaceDir,
-    ),
+    ...resolveSessionSkillExecutionWorkspace(sessionEntry, params.executionWorkspaceDir),
     config: params.cfg,
     agentId: params.sessionAgentId,
     existingSnapshot: params.isNewSession ? undefined : currentSkillsSnapshot,
@@ -254,8 +137,6 @@ export async function prepareEmbeddedSessionState(params: {
         advertiseExecNode: nodeSkillsEligibility.canExec,
       }),
     }),
-    // A one-shot caller has no later turn to consume invalidations; persistent
-    // watchers would keep its process alive after the reply has completed.
     watch: params.watchSkills && params.opts.oneShotCliRun !== true,
     ...(params.pluginMetadataSnapshot
       ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
@@ -289,7 +170,6 @@ export async function prepareEmbeddedSessionState(params: {
     if (updateSkills) {
       patch.skillsSnapshot = skillsSnapshot;
     }
-    // Persist non-model-dependent state first; thinking waits for runtime validation.
     if (touchSession) {
       patch.lastInteractionAt = now;
       patch.agentStatus = undefined;
@@ -320,7 +200,6 @@ export async function prepareEmbeddedSessionState(params: {
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
       params.opts.abortSignal?.throwIfAborted();
       params.opts.assertSourceCurrent?.();
-      params.opts.operatorAuthority?.assertCurrent();
     };
     await recordSessionHumanDirectMessage(
       {
@@ -363,41 +242,47 @@ export async function prepareEmbeddedSessionState(params: {
       runContext.currentThreadTs = threadId;
     }
   }
-  // Outbound targets let channel adapters detect same-conversation auto-threading.
   if (!runContext.currentChannelId && opts.to) {
     const trimmedTo = opts.to.trim();
     if (trimmedTo) {
       runContext.currentChannelId = trimmedTo;
     }
   }
+  const conversationTurn =
+    !isSubagentSessionKey(sessionKey) &&
+    !isCronSessionKey(sessionKey) &&
+    isSyntheticSourceReplyTurn(opts);
+  const delivering = opts.deliver === true || opts.sourceReplyDeliveryMode === "message_tool_only";
+  const storedRoute =
+    conversationTurn &&
+    (!delivering || isInternalMessageChannel(opts.replyChannel ?? runContext.messageChannel))
+      ? deliveryContextFromSession(sessionEntry)
+      : undefined;
   const deliveryFormat =
-    (opts.deliver === true || opts.sourceReplyDeliveryMode === "message_tool_only") &&
+    (delivering || storedRoute !== undefined) &&
     buildDeliveryFormatPrompt({
       cfg,
-      channel: opts.replyChannel ?? runContext.messageChannel,
-      accountId: opts.replyAccountId ?? runContext.accountId,
+      channel: storedRoute ? storedRoute.channel : (opts.replyChannel ?? runContext.messageChannel),
+      accountId: storedRoute
+        ? storedRoute.accountId
+        : (opts.replyAccountId ?? runContext.accountId),
       agentId: sessionAgentId,
       allowBootstrap: true,
     });
   let conversationPrompt: string | undefined;
-  // Reuse conversation guidance without borrowing the originating sender's authority.
-  if (
-    sessionEntry &&
-    !isSubagentSessionKey(sessionKey) &&
-    !isCronSessionKey(sessionKey) &&
-    isSyntheticSourceReplyTurn(opts)
-  ) {
+  if (sessionEntry && conversationTurn) {
+    const currentRoute = storedRoute ? undefined : runContext;
     const conversation = prepareReplyConversation({
       sessionEntry,
       ctx: {
         InternalTurnSource: "event",
-        Provider: runContext.messageChannel,
-        Surface: runContext.messageChannel,
+        Provider: currentRoute?.messageChannel,
+        Surface: currentRoute?.messageChannel,
         ChatType: sessionEntry.delivery?.kind === "internal" ? sessionEntry.chatType : undefined,
-        OriginatingChannel: runContext.messageChannel,
-        OriginatingTo: runContext.currentChannelId,
-        AccountId: runContext.accountId,
-        MessageThreadId: runContext.currentThreadTs,
+        OriginatingChannel: currentRoute?.messageChannel,
+        OriginatingTo: currentRoute?.currentChannelId,
+        AccountId: currentRoute?.accountId,
+        MessageThreadId: currentRoute?.currentThreadTs,
       },
     });
     const ctx = { ...conversation.fields, CommandAuthorized: false };
@@ -413,7 +298,6 @@ export async function prepareEmbeddedSessionState(params: {
       }),
     });
     if (sourceContext) {
-      // Metadata describes the conversation; delivery preflight owns formatting.
       const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
       conversationPrompt = [
         deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
@@ -430,15 +314,12 @@ export async function prepareEmbeddedSessionState(params: {
         .join("\n\n");
     }
   }
-  // Returned-result intake instructions belong to this turn. Ordinary peer
-  // requests and existing producer-marked policy spans retain their placement.
   const returnedResultPrompt =
     !opts.extraSystemPromptTurnContext &&
     opts.extraSystemPrompt &&
     (opts.replyExpectation === "optional" || opts.privateCompletion === true) &&
     opts.inputProvenance?.kind === "inter_session" &&
-    (opts.inputProvenance.sourceTool === "sessions_send" ||
-      opts.inputProvenance.sourceTool === "subagent_announce");
+    opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
   if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
     const extraSystemPrompt = [
@@ -461,7 +342,6 @@ export async function prepareEmbeddedSessionState(params: {
       },
     };
   }
-  prepareGoalContinuationContext({ runId: params.runId, sessionKey, sessionEntry });
   return {
     sessionEntry,
     requestedThinkLevel,

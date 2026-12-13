@@ -11,8 +11,6 @@ import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
-// Keep this static: the tunnel graph reaches compiled-subprocess declarations, whose one-time
-// invocation-wide preparation must happen at collection, not inside a test deadline.
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
 import type { NodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
@@ -68,6 +66,8 @@ export function environment(): WorkerEnvironmentRecord {
     profileId: "device:node-1",
     profileSnapshot: { settings: { device: "node-1" } },
     provisionOperationId: "provision-1",
+    resourceReceipt: null,
+    retention: null,
     nodeSetupId: null,
     nodeDeviceId: "node-1",
     sharedHost: true,
@@ -174,6 +174,7 @@ export function workspaceTransfer(
   };
   return {
     initialize: unconfigured,
+    getBaseCommit: unconfigured,
     prepareAttachments: unconfigured,
     prepareRepository: unconfigured,
     prepareSync: unconfigured,

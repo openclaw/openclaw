@@ -1,4 +1,3 @@
-/** Test-only Copilot boundary for host/plugin integration suites. */
 import {
   CopilotClient,
   CopilotRequestHandler,
@@ -11,6 +10,9 @@ import {
 } from "@github/copilot-sdk";
 import { createCopilotAgentHarness, type CopilotSessionBinding } from "./harness.js";
 import { createCopilotClientPool, type CopilotClientPool } from "./src/runtime.js";
+
+export { createCopilotAgentHarness };
+export { makeUserTurnRecorder } from "./src/attempt.test-support.js";
 
 export type CopilotSessionBindingForTest = CopilotSessionBinding;
 
@@ -46,31 +48,28 @@ function createProbeSession(params: {
   sessionId: string;
 }): CopilotSession {
   const listeners = new Map<string, Array<(event: SessionEvent) => void>>();
-  const session: CopilotSession = Object.assign(Object.create(CopilotSession.prototype), {
-    abort: async () => undefined,
-    disconnect: async () => undefined,
-    on(eventType: string, handler: (event: SessionEvent) => void) {
-      listeners.set(eventType, [...(listeners.get(eventType) ?? []), handler]);
+  const session: CopilotSession = Object.assign(
+    Object.create(CopilotSession.prototype, { sessionId: { value: params.sessionId } }),
+    {
+      abort: async () => undefined,
+      disconnect: async () => undefined,
+      on(eventType: string, handler: (event: SessionEvent) => void) {
+        listeners.set(eventType, [...(listeners.get(eventType) ?? []), handler]);
+      },
+      send: async () => "sdk-user",
+      async sendAndWait() {
+        await params.onSend();
+        const event = createAssistantMessageEvent(`assistant-${params.sessionId}`);
+        for (const listener of listeners.get(event.type) ?? []) {
+          listener(event);
+        }
+        return event;
+      },
     },
-    send: async () => "sdk-user",
-    async sendAndWait() {
-      await params.onSend();
-      const event = createAssistantMessageEvent(`assistant-${params.sessionId}`);
-      for (const listener of listeners.get(event.type) ?? []) {
-        listener(event);
-      }
-      return event;
-    },
-    sessionId: params.sessionId,
-  });
+  );
   return session;
 }
 
-/**
- * Creates the real Copilot harness and tool bridge around an in-memory SDK transport probe.
- * The probe executes an exposed `write` handler so host integration tests can observe the
- * final filesystem boundary without requiring a provider account.
- */
 export function createCopilotToolPolicyHarnessFixtureForTest(outputPath: string) {
   const createConfigs: CopilotSessionConfigProbe[] = [];
   const resumeConfigs: CopilotSessionConfigProbe[] = [];
@@ -274,7 +273,6 @@ function createNativePolicyPool(requests: NativeModelRequestProbe[]): CopilotCli
   };
 }
 
-/** Runs the real Copilot CLI and SDK against a deterministic model-layer request handler. */
 export function createNativeCopilotPolicyHarnessFixtureForTest(sessionStore: {
   delete(key: string): Promise<boolean>;
   lookup(key: string): Promise<CopilotSessionBinding | undefined>;

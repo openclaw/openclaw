@@ -1,5 +1,4 @@
 import type { GatewaySessionRow } from "../api/types.ts";
-import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
 import { EDITOR_IDS, type EditorId } from "../lib/editor-links.ts";
 import { resolveAsciiShortcutKey } from "../lib/keyboard-shortcuts.ts";
@@ -7,6 +6,7 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
+import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
 import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
@@ -14,7 +14,6 @@ import {
 import { createSessionOwnerMenu } from "./session-owner-menu.ts";
 import "../styles/sidebar-menus.css";
 
-registerSessionOrganizationEnglish();
 registerSessionPlacementEnglish();
 
 export type SessionMenuData = {
@@ -28,6 +27,7 @@ export type SessionMenuData = {
   unread: boolean;
   archived: boolean;
   snoozedUntil: number | null;
+  snoozeTime?: number;
   hiddenFromInvolvingMe?: boolean;
   communication?: GatewaySessionRow["communication"];
   effectiveCommunication?: GatewaySessionRow["effectiveCommunication"];
@@ -96,7 +96,6 @@ export type SessionMenuActionsState = {
   splitAllowed: boolean;
 };
 
-/** Canonical single-session actions shared by sidebar and chat-header menus. */
 export class SessionMenuActions {
   private readonly context = useOptionalApplication();
   private readonly gateway = this.context ? projectGateway(this.context.gateway) : undefined;
@@ -135,7 +134,7 @@ export class SessionMenuActions {
   readonly loadOwners = () => {
     this.advanced.open();
     if (this.readState().selectionCount === 1) {
-      this.ownerMenu.load();
+      this.ownerMenu.open();
     }
   };
 
@@ -166,12 +165,10 @@ export class SessionMenuActions {
       case "copy-session-id":
         return batch || !session.sessionId;
       case "toggle-pin":
-        return batch || session.pinnable === false || session.isChild === true || session.archived;
+        return batch || !canToggleSessionPin(session);
       case "snooze":
       case "wake":
-        return (
-          !state.snoozeAllowed || this.actionExtraDisabled("toggle-pin") || !state.archiveAllowed
-        );
+        return batch || session.archived || !state.snoozeAllowed || !state.archiveAllowed;
       case "toggle-involving-me":
         return (
           !this.involvementAvailable ||
@@ -210,7 +207,6 @@ export class SessionMenuActions {
     if (this.actionDisabled(action.kind, this.actionExtraDisabled(action.kind))) {
       return;
     }
-    // Appearance edits share one persistent picker; all other actions dismiss it.
     if (
       action.kind !== "set-icon" &&
       action.kind !== "set-color" &&
@@ -287,7 +283,6 @@ export class SessionMenuActions {
       return true;
     }
     const key = resolveAsciiShortcutKey(event);
-    // Moving these actions into Advanced must not retire their existing menu shortcuts.
     const kind = key === "f" ? "fork" : key === "d" ? "delete" : undefined;
     if (
       kind &&
@@ -318,7 +313,6 @@ export class SessionMenuActions {
     if (!input) {
       return false;
     }
-    // The shared picker owns Enter, including IME confirmation and disabled input.
     if (event.key === "Enter") {
       return true;
     }

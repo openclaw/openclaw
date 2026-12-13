@@ -1,14 +1,29 @@
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  type NodeExecutionContext,
+} from "../worker/node-execution-context.js";
 import type {
   NodeWorkerEnvironmentStopInput,
   NodeWorkerLaunchInput,
   NodeWorkerSupervisorIdentity,
 } from "../worker/node-supervisor-protocol.js";
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
+import type { WorkerMcpResult, WorkerProcessMessage } from "../worker/worker-process-protocol.js";
 import type { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import type { NodeWorkerContainerEngine } from "./node-worker-container-engine.js";
 import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
+import {
+  snapshotNodeWorkerExecutionEnv,
+  type NodeWorkerManagedIdentityTransport,
+  type NodeWorkerPlatformTrust,
+} from "./node-worker-environment.js";
+import type {
+  NodeWorkerGatewayUpstreams,
+  openNodeWorkerGatewayProxy,
+} from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerTerminalOutcome } from "./node-worker-launch-observation.js";
 import type {
   NodeWorkerContainerIdentity,
@@ -18,8 +33,12 @@ import type {
   NodeWorkerTerminalState,
 } from "./node-worker-launch-store.js";
 import type { NodeWorkerChildAdapter } from "./node-worker-launch-transport.js";
+import { createNodeWorkerMcpTurn, type NodeWorkerMcpSession } from "./node-worker-mcp.js";
 import type { NodeWorkerNativeInferenceSnapshot } from "./node-worker-native-inference.js";
-import type { NodeWorkerCredentialScrubber } from "./node-worker-output.js";
+import {
+  warnNodeWorkerIdleCleanupFailure,
+  type NodeWorkerCredentialScrubber,
+} from "./node-worker-output.js";
 import type { NodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import type { NodeWorkerTurnStore } from "./node-worker-turn-store.js";
 import type { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
@@ -46,7 +65,6 @@ export type NodeWorkerPendingAdmission = {
   done: Promise<NodeWorkerLaunchReceipt>;
 };
 
-/** Only environment facts survive a turn; descriptors contain disposable admission authority. */
 export function nodeWorkerEnvironmentBinding(input: NodeWorkerLaunchInput) {
   const { admission, assignment } = input.descriptor;
   return {
@@ -82,17 +100,29 @@ export function nodeWorkerEnvironmentMatches(
   );
 }
 
-type NodeWorkerActiveTurn = {
+export type NodeWorkerActiveTurn = {
+  gatewayProxy?: Awaited<ReturnType<typeof openNodeWorkerGatewayProxy>>;
   claim: NodeWorkerLaunchClaim;
+  mcp?: ReturnType<typeof createNodeWorkerMcpTurn>;
   done: Promise<void>;
   settle: () => void;
   cancelled: boolean;
   settling?: Promise<void>;
 };
 
-export function createNodeWorkerActiveTurn(claim: NodeWorkerLaunchClaim): NodeWorkerActiveTurn {
+export function createNodeWorkerActiveTurn(
+  claim: NodeWorkerLaunchClaim,
+  descriptor: WorkerLaunchDescriptor,
+  session?: NodeWorkerMcpSession,
+): NodeWorkerActiveTurn {
   const { promise, resolve } = createDeferredCore();
-  return { claim, done: promise, settle: resolve, cancelled: false };
+  return {
+    claim,
+    mcp: createNodeWorkerMcpTurn(descriptor, session),
+    done: promise,
+    settle: resolve,
+    cancelled: false,
+  };
 }
 
 type NodeWorkerActiveBase = {
@@ -122,6 +152,60 @@ export type NodeWorkerRunningChild = NodeWorkerActiveBase & {
   containerCleanup?: Promise<void>;
   deferredOutcome?: NodeWorkerTerminalOutcome;
 };
+
+export async function handleNodeWorkerMcpMessage({
+  active,
+  frame,
+  isClosed,
+  ownsChild,
+  sendResult,
+  stopChild,
+}: {
+  active: NodeWorkerRunningChild;
+  frame: Extract<WorkerProcessMessage, { type: "mcp-call" | "mcp-cancel" }>;
+  isClosed: boolean;
+  ownsChild: () => boolean;
+  sendResult: (response: WorkerMcpResult) => Promise<void>;
+  stopChild: () => Promise<void>;
+}): Promise<void> {
+  const turn = active.turn;
+  if (
+    !ownsChild() ||
+    !turn ||
+    turn.claim.launchId !== frame.turnId ||
+    turn.cancelled ||
+    turn.settling ||
+    active.retiring ||
+    active.stopState ||
+    isClosed
+  ) {
+    return;
+  }
+  if (!turn.mcp) {
+    if (frame.type === "mcp-call") {
+      await sendResult({
+        type: "mcp-result",
+        turnId: frame.turnId,
+        requestId: frame.requestId,
+        error: "Worker MCP execution is unavailable for this turn",
+      });
+    }
+    return;
+  }
+  if (frame.type === "mcp-cancel") {
+    turn.mcp.cancel(frame.requestId);
+  } else {
+    void turn.mcp
+      .invoke(frame, sendResult)
+      .catch(() => {
+        if (active.turn === turn && ownsChild()) {
+          return stopChild();
+        }
+        return undefined;
+      })
+      .catch(warnNodeWorkerIdleCleanupFailure);
+  }
+}
 
 export function clearNodeWorkerRetention(active: NodeWorkerRunningChild): void {
   if (active.retention?.reason === "idle") {
@@ -168,11 +252,45 @@ export type NodeWorkerSupervisorOptions = {
   workspace?: NodeWorkerWorkspaceRuntime;
   containerEngine?: NodeWorkerContainerEngine;
   containerImage?: string;
-  /** Node-local canonical models captured before the runtime yields. */
+  filesystemIsolation?: boolean;
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;
+  managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
+  executionContext?: NodeExecutionContext;
+  platformTrust?: NodeWorkerPlatformTrust;
 };
 
-/** Match both process bookkeeping and exact authoritative container identity. */
+export function prepareNodeWorkerSupervisorEnvironment(
+  env: NodeJS.ProcessEnv,
+  options: NodeWorkerSupervisorOptions,
+) {
+  const managedIdentityTransport = options.containerEngine
+    ? undefined
+    : options.managedIdentityTransport;
+  const platformTrust = options.containerEngine ? undefined : options.platformTrust;
+  const workerEnv = snapshotNodeWorkerExecutionEnv(env, managedIdentityTransport, platformTrust);
+  const execution =
+    !options.containerEngine && options.executionContext
+      ? JSON.stringify(options.executionContext)
+      : undefined;
+  return {
+    nativeInferenceSnapshot: options.nativeInferenceSnapshot,
+    workerEnv,
+    managedIdentityTransport,
+    engineEnv: { ...process.env, ...env },
+    projectWorkerEnv: (homeDir?: string) => ({
+      ...(homeDir
+        ? snapshotNodeWorkerExecutionEnv(
+            workerEnv,
+            managedIdentityTransport,
+            platformTrust,
+            homeDir,
+          )
+        : workerEnv),
+      ...(execution === undefined ? {} : { [NODE_WORKER_EXECUTION_ENV]: execution }),
+    }),
+  };
+}
+
 export function nodeWorkerReceiptMatchesOwner(
   receipt: NodeWorkerLaunchReceipt,
   supervisor: NodeWorkerProcessIdentity,
@@ -196,9 +314,12 @@ export function nodeWorkerReceiptMatchesOwner(
 }
 
 export type NodeWorkerChildLifecycleOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
+  gatewayUpstreams: NodeWorkerGatewayUpstreams;
   onProcessesChanged?: NodeWorkerSupervisorOptions["onProcessesChanged"];
   bundleRoot: string;
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;
+  managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
   engineEnv: NodeJS.ProcessEnv;
   store: NodeWorkerLaunchStore;
   turns: NodeWorkerTurnStore;
@@ -206,6 +327,7 @@ export type NodeWorkerChildLifecycleOptions = {
   containerEngine?: NodeWorkerContainerEngine;
   containerLifecycle?: NodeWorkerContainerLifecycle;
   containerImage?: string;
+  filesystemIsolation?: boolean;
   starting: ReadonlyMap<string, Promise<NodeWorkerLaunchReceipt>>;
   initialize: () => Promise<void>;
   isClosed: () => boolean;

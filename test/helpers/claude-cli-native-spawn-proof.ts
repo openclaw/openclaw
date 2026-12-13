@@ -5,6 +5,8 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import { runUtf8CommandWithTimeout } from "../../src/process/exec.js";
 import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
 
+const CLAUDE_CLI_FIXTURE_VERSION = "2.1.299";
+
 type ClaudeCliSpawnProofKind = "native" | "node-leading" | "npm-shim";
 
 export type ClaudeCliSpawnProofLaunch =
@@ -34,7 +36,7 @@ fs.appendFileSync(process.env.CLAUDE_SPAWN_PROOF_LOG, JSON.stringify({
   phase, platform: process.platform, pid: process.pid, executable: process.execPath,
   entrypoint: process.argv[1], execArgv: process.execArgv,
 }) + "\n");
-if (phase === "version") { console.log("2.1.205 (Claude Code)"); process.exit(0); }
+if (phase === "version") { console.log("${CLAUDE_CLI_FIXTURE_VERSION} (Claude Code)"); process.exit(0); }
 if (phase === "auth") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "fixture@example.test" }));
   process.exit(0);
@@ -213,7 +215,7 @@ export async function runClaudeCliNativeSpawnProof(
       path.join(packageDir, "package.json"),
       JSON.stringify({
         name: "@anthropic-ai/claude-code",
-        version: "2.1.205",
+        version: CLAUDE_CLI_FIXTURE_VERSION,
         bin: { claude: "cli.js" },
       }),
     );

@@ -13,10 +13,6 @@ import type {
 
 export { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS };
 
-// launchd defaults to a 10s spawn throttle. Keep that default explicitly so
-// crash loops back off instead of respawning every second while still allowing
-// explicit kickstart restarts to take effect.
-// launchd stores plist integer values in decimal; 0o077 renders as 63 (owner-only files).
 export const LAUNCH_AGENT_POLICY = {
   RunAtLoad: true,
   KeepAlive: true,
@@ -28,7 +24,13 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
+type LaunchAgentCommand = GatewayServiceCommandConfig & {
+  program?: string;
+  preservePolicy?: string[];
+};
+
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
+  forRewrite?: boolean;
   expectedEnvironmentWrapperPath?: string;
   expectedEnvironmentFilePath?: string;
   generatedEnvironmentLabel?: string;
@@ -59,7 +61,6 @@ function resolveSiblingGeneratedEnvFilePath(
   if (markerIndex < 0) {
     return undefined;
   }
-  // Custom state dirs can also contain service-env; use the generated env dir closest to the file.
   const serviceEnvDirEnd = markerIndex + serviceEnvMarker.length - 1;
   return `${envFilePath.slice(0, serviceEnvDirEnd)}/${label}.env`;
 }
@@ -87,8 +88,6 @@ function isExpectedGeneratedEnvWrapperPair(
   if (!label) {
     return false;
   }
-  // Legacy/corrupted plists may preserve the label-derived wrapper name inside
-  // a mangled service-env path. Still unwrap it so the next rewrite can repair.
   const normalizedWrapper = wrapperPath.replaceAll("\\", "/");
   const normalizedEnvFile = envFilePath.replaceAll("\\", "/");
   return (
@@ -134,8 +133,6 @@ async function readLaunchAgentEnvironmentFile(
           ].filter((candidate): candidate is string => Boolean(candidate)),
         ),
       );
-  // Corrupted wrapper args can still point near the generated env dir. Try the
-  // sibling canonical env file before giving up so repair rewrites retain env.
   for (const candidate of candidateEnvFilePaths) {
     try {
       content = await fs.readFile(candidate, "utf8");
@@ -144,7 +141,6 @@ async function readLaunchAgentEnvironmentFile(
       if (options?.requireEffective) {
         throw error;
       }
-      // Keep trying; mangled wrapper args may still have the canonical env file.
     }
   }
   if (!content) {
@@ -170,12 +166,10 @@ async function readLaunchAgentEnvironmentFile(
     if (!key || value === undefined) {
       continue;
     }
-    // Only an unfinished writer literal (including '\'' escapes) consumes another line.
     while (/^'(?:[^']|'\\'')*$/.test(value) && index + 1 < lines.length) {
       value += `\n${lines[++index]}`;
     }
     const parsedValue = parseGeneratedEnvValue(value);
-    // Strict inspection accepts the writer's literal syntax, never shell expressions.
     if (
       options?.requireEffective &&
       quoteLaunchAgentEnvironmentValue(parsedValue) !== value.trim()
@@ -191,7 +185,6 @@ const renderEnvDict = (env: Record<string, string | undefined> | undefined): str
   if (!env) {
     return "";
   }
-  // An explicit empty NODE_OPTIONS blocks inherited supervisor preload/heap flags.
   const entries = Object.entries(env).filter(
     ([key, value]) => typeof value === "string" && (value.trim() || key === "NODE_OPTIONS"),
   );
@@ -207,12 +200,19 @@ const renderEnvDict = (env: Record<string, string | undefined> | undefined): str
   return `\n    <key>EnvironmentVariables</key>\n    <dict>${items}\n    </dict>`;
 };
 
-export async function normalizeLaunchdPlistXml(
-  contents: Uint8Array,
-  timeoutMs = 5_000,
-): Promise<string> {
-  const { stdout } = await runExec("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "--", "-"], {
-    input: contents,
+type PlistConversion = { args: string[]; input?: Uint8Array | string };
+
+function normalizePlist(source: string | Uint8Array): PlistConversion {
+  const file = typeof source === "string" ? source : "-";
+  return {
+    args: ["-convert", "xml1", "-o", "-", "--", file],
+    input: typeof source === "string" ? undefined : source,
+  };
+}
+
+async function convertPlist({ args, input }: PlistConversion, timeoutMs: number): Promise<string> {
+  const { stdout } = await runExec("/usr/bin/plutil", args, {
+    input,
     timeoutMs: Math.max(1, Math.min(timeoutMs, 5_000)),
     maxBuffer: 1024 * 1024,
     logOutput: false,
@@ -220,26 +220,100 @@ export async function normalizeLaunchdPlistXml(
   return stdout;
 }
 
+export function normalizeLaunchdPlistXml(contents: Uint8Array, timeoutMs = 5_000): Promise<string> {
+  return convertPlist(normalizePlist(contents), timeoutMs);
+}
+
+export async function retargetLaunchAgentPlist(
+  contents: Uint8Array,
+  argv: string[],
+  sqliteLibrary?: string,
+  migrateInlineEnvironment = false,
+): Promise<string> {
+  const { DOMParser } = await import("linkedom");
+  const xml = await normalizeLaunchdPlistXml(contents);
+  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  const dict = doc.querySelector("plist > dict")!;
+  const key = (name: string, parent = dict) =>
+    [...parent.children].find((node) => node.localName === "key" && node.textContent === name);
+  const element = (tag: string, value: string) => {
+    const node = doc.createElement(tag);
+    node.textContent = value;
+    return node;
+  };
+  key("ProgramArguments")!.nextElementSibling!.replaceChildren(
+    ...argv.map((arg) => element("string", arg)),
+  );
+  const envKey = key("EnvironmentVariables");
+  if (migrateInlineEnvironment) {
+    for (const field of [envKey, key("Program")]) {
+      field?.nextElementSibling?.remove();
+      field?.remove();
+    }
+  } else if (sqliteLibrary) {
+    const environment = envKey?.nextElementSibling ?? doc.createElement("dict");
+    if (!envKey) {
+      dict.append(element("key", "EnvironmentVariables"), environment);
+    }
+    const name = "OPENCLAW_SQLITE_LIBRARY";
+    const value = key(name, environment)?.nextElementSibling;
+    if (value) {
+      value.textContent = sqliteLibrary;
+    } else {
+      environment.append(element("key", name), element("string", sqliteLibrary));
+    }
+  }
+  return xml.slice(0, xml.indexOf("<plist")) + doc.documentElement.outerHTML + "\n";
+}
+
+function* launchdPlistMetadata(
+  source: string | Uint8Array,
+): Generator<PlistConversion, Record<string, unknown> | undefined, string> {
+  const xml = yield normalizePlist(source);
+  const json = yield {
+    args: ["-convert", "json", "-o", "-", "--", "-"],
+    input: xml.replace(/<(data|date)>[\s\S]*?<\/\1>/g, "<integer>0</integer>"),
+  };
+  return asOptionalRecord(JSON.parse(json));
+}
+
 export async function decodeLaunchdPlistMetadata(
   contents: Uint8Array,
-  timeoutMs?: number,
+  timeoutMs = 5_000,
 ): Promise<Record<string, unknown> | undefined> {
-  const deadline = performance.now() + Math.min(timeoutMs ?? 5_000, 5_000);
-  const xml = await normalizeLaunchdPlistXml(contents, deadline - performance.now());
-  // Native XML escapes literal tag text; placeholders remain invalid command fields.
-  const { stdout } = await runExec("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], {
-    input: xml.replace(/<(data|date)>[\s\S]*?<\/\1>/g, "<integer>0</integer>"),
-    timeoutMs: Math.max(1, deadline - performance.now()),
-    maxBuffer: 1024 * 1024,
-    logOutput: false,
-  });
-  return asOptionalRecord(JSON.parse(stdout));
+  const deadline = performance.now() + Math.min(timeoutMs, 5_000);
+  const decoder = launchdPlistMetadata(contents);
+  let step = decoder.next();
+  while (!step.done) {
+    step = decoder.next(await convertPlist(step.value, deadline - performance.now()));
+  }
+  return step.value;
+}
+
+export type InspectLaunchdCommand = (
+  file: string,
+  args: string[],
+  input?: Uint8Array | string,
+) => string | undefined;
+
+export function readLaunchdPlistMetadataSync(plistPath: string, inspect: InspectLaunchdCommand) {
+  const decoder = launchdPlistMetadata(plistPath);
+  let step = decoder.next();
+  while (!step.done) {
+    const { args, input } = step.value;
+    const stdout = inspect("/usr/bin/plutil", args, input);
+    if (stdout === undefined) {
+      return undefined;
+    }
+    step = decoder.next(stdout);
+  }
+  return step.value;
 }
 
 export async function readLaunchAgentProgramArgumentsFromFile(
   plistPath: string,
   options?: ReadLaunchAgentProgramArgumentsOptions,
-): Promise<GatewayServiceCommandConfig | null> {
+): Promise<LaunchAgentCommand | null> {
   try {
     const contents = await fs.readFile(plistPath).catch(async (error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) {
@@ -274,12 +348,7 @@ export async function readLaunchAgentProgramArgumentsFromFile(
   }
 }
 
-/** Resolve captured plist metadata through the same generated environment owner as file reads. */
-export async function resolveLaunchAgentProgramArguments(
-  plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
-  plistPath: string,
-  options?: ReadLaunchAgentProgramArgumentsOptions,
-): Promise<GatewayServiceCommandConfig> {
+export function readLaunchAgentCommandFields(plist: Record<string, unknown> | undefined) {
   const args = plist?.ProgramArguments;
   const workingDirectory = plist?.WorkingDirectory;
   const inlineEnvironment = plist?.EnvironmentVariables;
@@ -291,16 +360,33 @@ export async function resolveLaunchAgentProgramArguments(
   ) {
     throw new Error("Invalid LaunchAgent command fields");
   }
+  return { args, workingDirectory, inlineEnvironment };
+}
+
+export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
+  return ["RunAtLoad", "KeepAlive"].filter(
+    (key) => plist?.[key] !== undefined && plist[key] !== true,
+  );
+}
+
+export async function resolveLaunchAgentProgramArguments(
+  plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
+  plistPath: string,
+  options?: ReadLaunchAgentProgramArgumentsOptions,
+): Promise<LaunchAgentCommand> {
+  const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(plist);
+  const program = plist?.Program === undefined ? args[0] : plist.Program;
+  const override =
+    options?.forRewrite && typeof program === "string" && program !== args[0] ? program : undefined;
   const layout = resolveGeneratedEnvWrapperLayout(args, options);
   const fileEnvironment = await readLaunchAgentEnvironmentFile(layout?.envFilePath, options);
-  const effectiveProgramArguments = layout ? args.slice(layout.commandStartIndex) : args;
+  const effectiveProgramArguments =
+    layout && !override ? args.slice(layout.commandStartIndex) : args;
   if (options?.requireEffective && !effectiveProgramArguments[0]) {
     throw new Error("Missing LaunchAgent command");
   }
   const environment = { ...inlineEnvironment, ...fileEnvironment };
   const environmentValueSources: Record<string, GatewayServiceEnvironmentValueSource> = {};
-  // Track source provenance so repair flows can tell inline plist env from the
-  // generated env file and preserve both when they overlap.
   for (const key of Object.keys(environment)) {
     environmentValueSources[key] = !Object.hasOwn(fileEnvironment, key)
       ? "inline"
@@ -308,7 +394,16 @@ export async function resolveLaunchAgentProgramArguments(
         ? "inline-and-file"
         : "file";
   }
+  if (typeof program === "string" && program) {
+    const executable = layout && program === args[0] ? effectiveProgramArguments[0] : program;
+    if (executable) {
+      options?.onEffectiveExecutable?.(executable);
+    }
+  }
+  const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
   return {
+    ...(preservePolicy.length ? { preservePolicy } : {}),
+    ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
     ...(workingDirectory ? { workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment } : {}),
@@ -320,6 +415,7 @@ export async function resolveLaunchAgentProgramArguments(
 export function buildLaunchAgentPlist({
   label,
   comment,
+  program,
   programArguments,
   workingDirectory,
   stdoutPath,
@@ -328,12 +424,16 @@ export function buildLaunchAgentPlist({
 }: {
   label: string;
   comment?: string;
+  program?: string;
   programArguments: string[];
   workingDirectory?: string;
   stdoutPath: string;
   stderrPath: string;
   environment?: Record<string, string | undefined>;
 }): string {
+  const programXml = program
+    ? `<key>Program</key>\n    <string>${escapeXml(program)}</string>\n    `
+    : "";
   const argsXml = programArguments
     .map((arg) => `\n      <string>${escapeXml(arg)}</string>`)
     .join("");
@@ -354,5 +454,5 @@ export function buildLaunchAgentPlist({
       return `    <key>${key}</key>\n    ${xml}`;
     })
     .join("\n");
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n  <dict>\n    <key>Label</key>\n    <string>${escapeXml(label)}</string>\n    ${commentXml}\n${policyXml}\n    <key>ProgramArguments</key>\n    <array>${argsXml}\n    </array>\n    ${workingDirXml}\n    <key>StandardOutPath</key>\n    <string>${escapeXml(stdoutPath)}</string>\n    <key>StandardErrorPath</key>\n    <string>${escapeXml(stderrPath)}</string>${envXml}\n  </dict>\n</plist>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n  <dict>\n    <key>Label</key>\n    <string>${escapeXml(label)}</string>\n    ${commentXml}\n${policyXml}\n    ${programXml}<key>ProgramArguments</key>\n    <array>${argsXml}\n    </array>\n    ${workingDirXml}\n    <key>StandardOutPath</key>\n    <string>${escapeXml(stdoutPath)}</string>\n    <key>StandardErrorPath</key>\n    <string>${escapeXml(stderrPath)}</string>${envXml}\n  </dict>\n</plist>\n`;
 }

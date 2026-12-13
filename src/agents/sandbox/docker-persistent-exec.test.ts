@@ -275,7 +275,6 @@ it("does not acknowledge CLI spawn as guest startup and removes a stalled attach
   await vi.advanceTimersByTimeAsync(30_000);
   const error = await start;
   const existsAfterStart = f.state.exists;
-  // Join the transport even on the pre-fix path that incorrectly acknowledges startup.
   const stopped = await prepared.stop();
   expect(error).toHaveProperty(
     "message",
@@ -421,7 +420,6 @@ it.each(["parent", "prepared child", "started child"] as const)(
     const stopping = observeOutcome(watchers.stop(streamJob.id, "disabled"));
     await vi.advanceTimersByTimeAsync(20_000);
     const outcomeAtDeadline = stopping.read();
-    // Join the pre-fix startup timeout too; the held inspection is released only by abort.
     await vi.advanceTimersByTimeAsync(10_000);
     await Promise.all([starting, stopping.settled]);
     await watchers.stopAll("shutdown");
@@ -453,7 +451,6 @@ it("interrupts the prepared-container inspection without losing its cleanup iden
   const afterCancellation = preparing.read();
   await vi.advanceTimersByTimeAsync(30_000);
   await preparing.settled;
-  // Preparation did not publish a child ID; recovery uses its reserved attempt identity.
   const stopped = await stopDockerPersistentExec({
     target,
     attemptId,
@@ -538,6 +535,8 @@ it("treats guest control-looking bytes as output and settles them before reporti
   const received: string[] = [];
   vi.stubEnv("DOCKER_HOST", "unix:///replacement/docker.sock");
   vi.stubEnv("DOCKER_CONTEXT", "replacement");
+  vi.stubEnv("LD_PRELOAD", "/synthetic/libjemalloc.so.2");
+  vi.stubEnv("MALLOC_CONF", "background_thread:true");
   const prepared = await f.prepare({
     onOutput: async (_stream, chunk) => {
       await output.wait();
@@ -568,6 +567,9 @@ it("treats guest control-looking bytes as output and settles them before reporti
   ]);
   expect(mocks.spawn.mock.calls[0]?.[1].baseEnv.DOCKER_CONTEXT).toBeUndefined();
   expect(mocks.spawn.mock.calls[0]?.[1].baseEnv.DOCKER_HOST).toBeUndefined();
+  expect(mocks.spawn.mock.calls[0]?.[1].baseEnv.LD_PRELOAD).toBeUndefined();
+  expect(mocks.spawn.mock.calls[0]?.[1].baseEnv.MALLOC_CONF).toBeUndefined();
+  expect(process.env.MALLOC_CONF).toBe("background_thread:true");
 });
 
 it("retains uncertainty after transport loss until Docker confirms removal, then retries cleanup", async () => {

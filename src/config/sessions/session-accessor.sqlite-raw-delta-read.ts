@@ -10,7 +10,10 @@ import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
 } from "./session-accessor.sqlite-contract.js";
-import type { CurrentTranscriptProjection } from "./session-accessor.sqlite-projection-read.js";
+import {
+  readProjectionTranscriptPayload,
+  type CurrentTranscriptProjection,
+} from "./session-accessor.sqlite-projection-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import {
@@ -24,9 +27,7 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
-import { readTranscriptPayload } from "./transcript-payload.js";
 
-/** Read inside the caller's validated projection snapshot on its exact connection. */
 export function readTranscriptRawDeltaFromProjection(
   projection: CurrentTranscriptProjection,
   limits: SessionTranscriptRawDeltaLimits = {},
@@ -43,11 +44,14 @@ export function readTranscriptRawDeltaFromProjection(
     maxEvents,
     maxBytes,
     beforeEventSeq,
-    { generation: projection.generation, indexedSeq: projection.state.indexedSeq },
+    {
+      generation: projection.generation,
+      indexedSeq: projection.state.indexedSeq,
+      readColdPayload: projection.readColdPayload,
+    },
   );
 }
 
-/** The caller owns this synchronous snapshot and any already-captured frontier. */
 export function readRawDeltaInTransaction(
   database: import("../../infra/sql-connection.js").EngineConnection,
   scope: ResolvedTranscriptReadScope,
@@ -55,7 +59,11 @@ export function readRawDeltaInTransaction(
   maxEvents: number,
   maxBytes: number,
   beforeEventSeq: number | undefined,
-  snapshot?: { generation: string | undefined; indexedSeq: number },
+  snapshot?: {
+    generation: string | undefined;
+    indexedSeq: number;
+    readColdPayload?: (seq: number) => string;
+  },
 ): SessionTranscriptRawDeltaResult {
   const watermark = snapshot
     ? undefined
@@ -114,7 +122,6 @@ export function readRawDeltaInTransaction(
       ])
       .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
       .orderBy("seq", "asc");
-    // Grow bulk reads to preserve full-page throughput while bounding an early byte rejection.
     for (let batchSize = 32; lastSeq < maxSeq; batchSize *= 2) {
       const limit = Math.min(batchSize, maxEvents + 1 - selectedCount);
       const metadata = executeSqliteQuerySync(
@@ -139,6 +146,7 @@ export function readRawDeltaInTransaction(
       }
     }
   }
+  const payloadSource = snapshot ?? {};
   const rows =
     selectedCount === 0
       ? []
@@ -151,7 +159,10 @@ export function readRawDeltaInTransaction(
               .where("seq", "<=", lastSeq)
               .orderBy("seq", "asc"),
           ),
-          (row) => ({ event: JSON.parse(readTranscriptPayload(row)), seq: sqliteNumber(row.seq) }),
+          (row) => ({
+            event: JSON.parse(readProjectionTranscriptPayload(payloadSource, row, row.seq)),
+            seq: sqliteNumber(row.seq),
+          }),
         );
   const nextCursor = encodeRawTranscriptCursor({ ...cursor, lastSeq });
   return {

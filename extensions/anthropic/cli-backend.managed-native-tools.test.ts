@@ -18,30 +18,38 @@ function resolve(managedNativeTools: unknown, agentId = "main") {
 }
 
 describe("Claude CLI managed native tools", () => {
-  it("keeps nothing unless the operator selects tools", () => {
-    expect(buildAnthropicCliBackend().resolveManagedNativeTools?.({ agentId: "main" })).toEqual([]);
-    expect(resolve(undefined)).toEqual([]);
-    expect(resolve({})).toEqual([]);
+  it("keeps native WebSearch unless an explicit list replaces it", () => {
+    expect(buildAnthropicCliBackend().resolveManagedNativeTools?.({ agentId: "main" })).toEqual([
+      "WebSearch",
+    ]);
+    expect(resolve(undefined)).toEqual(["WebSearch"]);
+    expect(resolve({ agents: { ops: [] } })).toEqual(["WebSearch"]);
+    expect(resolve({ agents: { ops: [] } }, "ops")).toEqual([]);
+    expect(resolve({ default: [] })).toEqual([]);
+    expect(resolve({ default: ["Agent"] })).toEqual(["Agent"]);
   });
 
   it("applies the default, replaced by an agent's own list", () => {
     const selection = { default: ["Workflow", "Agent"], agents: { research: ["Agent"], ops: [] } };
-    // Canonical order keeps equivalent configs on one launch argv and cached prefix.
     expect(resolve(selection, "main")).toEqual(["Agent", "Workflow"]);
     expect(resolve(selection, "research")).toEqual(["Agent"]);
     expect(resolve(selection, "ops")).toEqual([]);
   });
 
-  it("never returns tools outside the orchestration set or with their own capability", () => {
+  it("keeps only orchestration tools and policy-gated native web search", () => {
     const backend = buildAnthropicCliBackend();
-    const selected = resolve({ default: ["Agent", "Bash", "Read", "Monitor", "CronCreate"] });
-    expect(selected).toEqual(["Agent"]);
+    const selected = resolve({
+      default: ["WebSearch", "Agent", "Bash", "Read", "WebFetch", "Monitor", "CronCreate"],
+    });
+    expect(selected).toEqual(["Agent", "WebSearch"]);
     expect(backend.projectNativeToolAuthority?.(["Agent", "Workflow"])).toEqual([]);
+    expect(backend.projectNativeToolAuthority?.(["WebSearch"])).toEqual(["web_search"]);
   });
 
   it.each<[unknown, boolean]>([
     [{ default: ["Agent", "Workflow"], agents: { ops: [] } }, true],
     [{ default: ["Skill"] }, false],
+    [{ default: ["WebFetch"] }, false],
     [{ agents: { ops: ["Bash"] } }, false],
     [{ default: ["Agent", "Agent"] }, false],
     [{ allow: ["Agent"] }, false],

@@ -149,6 +149,22 @@ function denseTitles(count = 1, options: MarqueeOptions = {}) {
 }
 
 describe("hover marquee measurement budget", () => {
+  it("does not mutate a resting label when drawer visibility changes", () => {
+    const { clock, label, show } = denseTitles(1, { loop: true });
+    show("Short");
+    reveal(clock);
+    const observer = new MutationObserver(() => {});
+    observer.observe(label, { attributes: true, attributeFilter: ["class"] });
+    try {
+      clock.visible(false);
+      clock.visible(true);
+      clock.resize(label);
+      expect(observer.takeRecords()).toHaveLength(0);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it.each([false, true])("defers unseen label measurement and observers (loop=%s)", (loop) => {
     const { clock, labels, operations } = denseTitles(2, { loop });
     const style = vi.spyOn(globalThis, "getComputedStyle");
@@ -203,11 +219,9 @@ describe("hover marquee measurement budget", () => {
     };
     host.tabIndex = 0;
     host.focus();
-    // Reused jsdom windows retain mouse modality from earlier files.
     host.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     expect(document.activeElement).toBe(host);
     expect(host.matches(":focus-visible")).toBe(true);
-    // Focusing collapses jsdom's selection and queues a separate selectionchange event.
     vi.advanceTimersByTime(0);
     reveal(clock);
     expectResting();
@@ -277,7 +291,6 @@ describe("hover marquee measurement budget", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { clock, label, host } = denseTitles();
     host.tabIndex = 0;
-    // jsdom does not model keyboard focus visibility consistently.
     const matches = host.matches.bind(host);
     vi.spyOn(host, "matches").mockImplementation((selector) =>
       selector === ":hover, :focus-visible" || selector === ":focus-visible"

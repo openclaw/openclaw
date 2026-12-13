@@ -75,8 +75,6 @@ suite.define(() => {
           page.locator(`openclaw-app-sidebar [data-session-key="${workKey}"]`).textContent(),
         )
         .toContain("Workspace updated");
-      // Model a server honoring both limits. Either a smaller count or a smaller
-      // byte budget must reproduce a partial warm snapshot, not an always-full mock.
       const warmRequest = (await requests("chat.history", reportTarget))[0]!;
       const { limit, maxBytes } = warmRequest.params as { limit: number; maxBytes: number };
       const warmMessages: typeof reportMessages = [];
@@ -90,6 +88,7 @@ suite.define(() => {
         ...reportHistory,
         messages: warmMessages,
         hasMore: warmMessages.length < reportMessages.length,
+        ...(warmMessages.length < reportMessages.length ? { olderCursor: "older-report" } : {}),
         nextOffset: warmMessages.length,
       });
       const emptyReport = { messages: [], sessionId: report.sessionId };
@@ -125,7 +124,9 @@ suite.define(() => {
         .toBe(false);
       await expectTranscriptLayoutCommitted(thread);
       await expect.poll(async () => (await first.boundingBox())?.y).toBe(anchorBefore?.y);
-      expect(await requests("chat.history", { ...reportTarget, offset: 20 })).toHaveLength(0);
+      expect(
+        await requests("chat.history", { ...reportTarget, cursor: "older-report" }),
+      ).toHaveLength(0);
     });
   });
 });

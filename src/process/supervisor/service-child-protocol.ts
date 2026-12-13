@@ -1,8 +1,12 @@
 import type { ChildProcess } from "node:child_process";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
+import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { BrokerError } from "../spawn-broker/protocol.js";
+import type { ReleasedProcess } from "./types.js";
 
 export type ServiceChildStart = {
+  executionIntent?: ProcessExecutionIntent;
+  executionScopeKey?: string;
   type: "start" | "prepare";
   generation: string;
   command: string;
@@ -13,16 +17,15 @@ export type ServiceChildStart = {
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   secretFd?: number;
   terminateOnHostLoss?: true;
+  detachedPayload?: true;
   controlFd?: number;
-  /** Host-owned lineage writer; absent for older hosts retained by update --no-restart. */
   lineageFd?: number;
-  /** Keeps an enclosing worker owned until this command's cleanup completes. */
   parentLineageFds?: number[];
-  /** Absent only for older Gateway hosts retained by update --no-restart. */
   acknowledgeClosing?: true;
   windowsShellCommand?: string;
+  releaseOnRootExit?: true;
   treeOwnership?: "linux-subreaper";
-  /** Package-owned helper inherited by an admitted portable worker, never a remote command. */
+  retainNativeCustody?: true;
   nativeProcessOwner?: string;
 } & (
   | { ownedWorker: true; cleanupBinding: NodeWorkerCleanupBinding }
@@ -37,6 +40,7 @@ export type ServiceChildControlPayload =
   | { type: "worker-close" }
   | { type: "startup-error-ack" }
   | { type: "lineage-closed" }
+  | { type: "release" }
   | { type: "closing-ack"; closingSequence: number };
 
 export type ServiceChildControlMessage = ServiceChildControlPayload & {
@@ -76,6 +80,12 @@ export type ServiceChildAnchorPayload =
       type: "closing";
       reason: "cancel" | "lineage-closed" | "lineage-lost" | "parent-lost";
       descendantsReaped?: true;
+      forced?: true;
+    }
+  | {
+      type: "released";
+      survivors: ReleasedProcess[];
+      forced?: true;
     }
   | {
       type: "startup-error";
@@ -91,7 +101,10 @@ export type ServiceChildAnchorMessage = ServiceChildAnchorPayload & {
 
 export type ServiceChildRelayMessage =
   | ServiceChildStart
+  | { type: "custody-closed"; generation: string }
   | { type: "relay-error"; generation: string; error: string };
+
+export type ServiceChildRelayRelease = { type: "release"; generation: string };
 
 export function readServiceChildMessage(
   raw: unknown,
@@ -100,7 +113,6 @@ export function readServiceChildMessage(
   return raw as ServiceChildRelayMessage | ServiceChildAnchorMessage;
 }
 
-/** The retained private IPC peer owns delivery acknowledgement for these frames. */
 export function sendServiceChildMessage(
   child: Pick<ChildProcess, "connected" | "send">,
   message: ServiceChildStart | ServiceChildControlMessage,

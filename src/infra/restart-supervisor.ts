@@ -1,4 +1,3 @@
-// Platform adapter for a restart already authorized by the restart owner.
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +5,8 @@ import {
   resolveGatewayLaunchAgentLabel,
   resolveGatewaySystemdServiceName,
 } from "../daemon/constants.js";
+import { scheduleDetachedLaunchdRestartHandoffSync } from "../daemon/launchd-restart-handoff.js";
+import { launchAgentNeedsReloadSync } from "../daemon/launchd-runtime.js";
 import { cleanStaleGatewayProcessesSync } from "./restart-stale-pids.js";
 import type { RestartAttempt } from "./restart.types.js";
 import { relaunchGatewayScheduledTask } from "./windows-task-restart.js";
@@ -96,15 +97,21 @@ export function restartGatewayViaSupervisor(): RestartAttempt {
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
   const domain = uid !== undefined ? `gui/${uid}` : "gui/501";
   const target = `${domain}/${label}`;
+  if (launchAgentNeedsReloadSync(process.env)) {
+    const handoff = scheduleDetachedLaunchdRestartHandoffSync({
+      env: process.env,
+      mode: "reload",
+    });
+    return handoff.ok
+      ? { ok: true, method: "launchctl" }
+      : { ok: false, method: "launchctl", detail: handoff.error };
+  }
   const args = ["kickstart", "-k", target];
   const res = run("launchctl", args);
   if (!res.error && res.status === 0) {
     return { ok: true, method: "launchctl" };
   }
 
-  // kickstart fails when the service was previously booted out (deregistered from launchd).
-  // Fall back to bootstrap, which loads RunAtLoad agents without a follow-up kickstart.
-  // Use env HOME to match how launchd.ts resolves the plist install path.
   const home = process.env.HOME?.trim() || os.homedir();
   const plistPath = path.join(home, "Library", "LaunchAgents", `${label}.plist`);
   const bootstrapArgs = ["bootstrap", domain, plistPath];

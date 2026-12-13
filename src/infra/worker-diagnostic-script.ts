@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread } from "node:worker_threads";
 import {
   createRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
@@ -32,13 +34,11 @@ for (const group of Object.values(runtimeProcessSealedManifest)) {
 }
 const workerScriptNames = new Set(workerScripts.values());
 
-/** Imported diagnostics may contain arbitrary paths or names. Preserve only known scripts. */
 export function normalizeDiagnosticWorkerScript(value: unknown): string {
   return typeof value === "string" && workerScriptNames.has(value) ? value : "other";
 }
 
 export function workerScriptName(filename: string | URL, evalSource = false): string {
-  // Never retain eval source, arbitrary filenames, or installation paths in diagnostics.
   if (evalSource || (filename instanceof URL && filename.protocol !== "file:")) {
     return "other";
   }
@@ -47,4 +47,19 @@ export function workerScriptName(filename: string | URL, evalSource = false): st
       scriptBasename(filename instanceof URL ? fileURLToPath(filename) : filename),
     ) ?? "other"
   );
+}
+
+export function currentWorkerDiagnosticIdentity() {
+  let nativeThreadId: number | undefined;
+  if (process.platform === "linux") {
+    try {
+      nativeThreadId = Number(basename(fs.readlinkSync("/proc/thread-self")));
+    } catch {}
+  }
+  return {
+    workerScript: isMainThread ? "main" : workerScriptName(process.argv[1] ?? ""),
+    ...(nativeThreadId !== undefined && Number.isSafeInteger(nativeThreadId) && nativeThreadId > 0
+      ? { nativeThreadId }
+      : {}),
+  };
 }

@@ -93,8 +93,8 @@ it.each([
 });
 
 it.each([
-  ["local", "Repository worker required", "Choose worker…"],
-  ["failed", "Runner failed", "Stop cloud worker…"],
+  ["local", "This session needs a device", "Choose device…"],
+  ["failed", "Couldn’t continue this session", "Stop cloud device…"],
 ] as const)("offers the matching composer action for %s placement", (state, title, actionLabel) => {
   const onRecover = vi.fn();
   const onReclaim = vi.fn();
@@ -121,10 +121,15 @@ it.each([
   expect(state === "failed" ? onReclaim : onRecover).toHaveBeenCalledOnce();
 });
 
-it("requires recovery authority even when a failed worker retains its profile", () => {
+it("explains a pre-start placement failure without offering recovery", () => {
   const row = placementSession("failed", undefined, { profileId: "coding" });
 
-  expect(presentation(row).blocksSend).toBe(true);
+  expect(presentation(row)).toMatchObject({
+    state: { kind: "failed" },
+    blocksSend: true,
+    disabledBanner: undefined,
+    failedUnavailableMessage: "This session can’t accept messages.",
+  });
 });
 
 it("projects local restart work ahead of the stale failed placement", () => {
@@ -177,7 +182,10 @@ it.each(["retry", "missing-receipt", "reconciling", "read-only"] as const)(
       state: { kind: "move-failed" },
       blocksSend: true,
       busyMessage: null,
-      disabledBanner: { title: "Move failed", text: "Workspace reconciliation failed." },
+      disabledBanner: {
+        title: "Couldn’t move this session. Try again.",
+        text: "Workspace reconciliation failed.",
+      },
     });
     if (scenario === "missing-receipt" || scenario === "reconciling") {
       expect(result.disabledBanner?.onAction).toBeUndefined();

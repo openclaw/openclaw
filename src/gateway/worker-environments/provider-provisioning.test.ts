@@ -51,6 +51,16 @@ describe("worker environment service", () => {
       });
       report?.({ mode: "cold", reason: "no-snapshot-yet", phase: "saving" });
       expect(service.get(environmentId)?.startStatus?.phase).toBe("saving");
+      report?.({ mode: "snapshot", startupPhase: "enrolling" });
+      expect(service.get(environmentId)?.startStatus).toEqual({
+        mode: "snapshot",
+        startupPhase: "enrolling",
+      });
+      const prepared = support.testState.store.list()[0]!;
+      expect(service.readStartStatus(prepared)).toEqual(service.get(environmentId)?.startStatus);
+      expect(
+        service.readStartStatus({ ...prepared, ownerEpoch: prepared.ownerEpoch + 1 }),
+      ).toBeUndefined();
       release.resolve();
       await creating;
       expect(service.get(environmentId)?.startStatus).toBeUndefined();
@@ -144,6 +154,7 @@ describe("worker environment service", () => {
           os: "os-a",
           assertCurrent: expect.any(Function),
           reportStartStatus: expect.any(Function),
+          recordResourceReceipt: expect.any(Function),
           signal: expect.any(AbortSignal),
         });
         return { leaseId: "lease-1", ssh: support.SSH_ENDPOINT };
@@ -249,6 +260,7 @@ describe("worker environment service", () => {
         profileId: "development",
         assertCurrent: expect.any(Function),
         reportStartStatus: expect.any(Function),
+        recordResourceReceipt: expect.any(Function),
         signal: expect.any(AbortSignal),
       },
     );
@@ -278,6 +290,7 @@ describe("worker environment service", () => {
     expect(destroy).toHaveBeenCalledWith({
       leaseId: lease.leaseId,
       profile: { region: "test" },
+      assertCurrent: expect.any(Function),
       signal: expect.any(AbortSignal),
     });
     expect(support.testState.bootstrapWorker).not.toHaveBeenCalled();

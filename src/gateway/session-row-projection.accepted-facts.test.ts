@@ -136,7 +136,6 @@ it("refreshes activity state independently of queued materialization and categor
 
       const facts = projection.capture(query)?.facts;
       for (const state of ["updating", "unavailable", undefined] as const) {
-        // Automation queues a refresh without changing the accepted database facts.
         sessionChanges.emit({ ...scope, scope: "automation" });
         setSessionActivitySummaryState(target, owner, state && { ...value, state });
         await projection.ensureMaterialized();
@@ -147,7 +146,6 @@ it("refreshes activity state independently of queued materialization and categor
       expect(sharedReads).not.toHaveBeenCalled();
       expect(projection.capture(query)?.databaseFactsRevision).toBe(revision);
 
-      // Category uncertainty blocks presentation, but equal reconciliation can reuse these facts.
       sessionChanges.emit({ sessionKey: query.key, factsInvalidated: "category" });
       expect(ready(projection.capture(query))).toBe(false);
       setSessionActivitySummaryState(target, owner, value);
@@ -155,7 +153,6 @@ it("refreshes activity state independently of queued materialization and categor
       expect(projection.snapshot(query).row?.activitySummary?.state).toBe("updating");
       expect(projection.capture(query)?.facts).toBe(facts);
 
-      // An explicit storage uncertainty still wins over the presentation scope.
       const readsBeforeInvalidation = reads.length;
       sessionChanges.emit({
         ...scope,
@@ -199,7 +196,6 @@ it.each([
       const retainsFacts = workerReceipt || change === "transcript publication";
       if (change === "ACP publication") {
         expected = { ...initial, backend: "current-acp-backend", lastActivityAt: 2 };
-        // Only the shared ACP row changes; agent entry and lifecycle stay fixed.
         seedCanonicalAcpSessionMeta({
           sessionKey: query.key,
           lifecycleRevision: entry.lifecycleRevision,
@@ -332,7 +328,6 @@ it.each(["projection retirement", "ACP read failure"] as const)(
             return reply;
           },
         );
-        // A fresh identity has no warmed ACP receipt and must enter the held read.
         replaceSessionEntrySync(scope, { sessionId: "late-facts", updatedAt: 1 });
         sessionChanges.emit(scope);
         reading = projection.ensureMaterialized();
@@ -372,7 +367,7 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
         const transcriptOnly = mode === "transcript-only invalidation";
         const cfg = {
           agents: {
-            entries: { main: {}, ...(!transcriptOnly && { "archive-pin": {} }) },
+            entries: { main: {}, ...(!transcriptOnly && { "zz-archive-pin": {} }) },
             defaults: { utilityModel: "unit-test/small" },
           },
         };
@@ -393,7 +388,10 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
             entries[index]!,
           );
         }
-        const pinnedQuery = { agentId: "archive-pin", key: "agent:archive-pin:awaiting-page" };
+        const pinnedQuery = {
+          agentId: "zz-archive-pin",
+          key: "agent:zz-archive-pin:awaiting-page",
+        };
         if (!transcriptOnly) {
           replaceSessionEntrySync(
             { agentId: pinnedQuery.agentId, sessionKey: pinnedQuery.key },
@@ -470,7 +468,6 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
           recovery = prepareSubagentSessionListReadCache();
           await registryPending.promise;
           expect(getSubagentSessionListReadSnapshotIdentity()).toBeUndefined();
-          // Cold preparation defers these archive publications into the ordinary dirty queue.
           for (const [index, query] of queries.slice(0, 2).entries()) {
             replaceSessionEntrySync(
               { agentId: query.agentId, sessionKey: query.key },
@@ -597,8 +594,6 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
               expect(projection.selectEntries().filter(ready)).toHaveLength(102);
             },
           );
-          // The first page retains its ready rows while its other physical store is pending.
-          // Releasing the other page trims through the real LRU without evicting those pins.
           expect(projection.selectEntries().filter(ready)).toHaveLength(100);
           const residentKeys = new Set(
             projection
@@ -630,7 +625,6 @@ it("lets keyed reads supersede accepted archive facts after a same-generation pu
     async ({ projection, suffix, scope, query, entry, resume }) => {
       const label = "current archive";
       expect(isColdArchivedSessionRow(suffix)).toBe(false);
-      // Equal timestamps still require the keyed reader to consume the owner's newer publication.
       replaceSessionEntrySync(scope, { ...entry, label });
       const pending = withReadySessionRows(
         projection,
@@ -683,7 +677,14 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
         }),
       });
       await resume();
-      expect(reads).toHaveLength(1);
+      expect(reads.slice(1)).toEqual([
+        [
+          expect.objectContaining({
+            sessionKey: query.key,
+            transcriptPreview: "Current transcript",
+          }),
+        ],
+      ]);
       expect(projection.describe(query)?.retainedDatabaseFacts).toMatchObject({
         sessionKey: query.key,
         entry: expect.objectContaining({ label: "committed value" }),
@@ -710,7 +711,7 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
         acpMeta: acp,
         activitySummaryWatermark: readSessionTranscriptWatermark(transcriptScope),
       });
-      expect(reads).toHaveLength(1);
+      expect(reads).toHaveLength(2);
       expect(sharedFactReads(sharedReads)).toEqual([]);
       await writeTranscript(transcriptScope, "assistant", "Combined entry and transcript");
       await projection.ensureMaterialized();
@@ -719,7 +720,7 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
         hasBoard: true,
         activitySummaryWatermark: readSessionTranscriptWatermark(transcriptScope),
       });
-      expect(reads).toHaveLength(1);
+      expect(reads).toHaveLength(2);
       expect(sharedFactReads(sharedReads)).toEqual([]);
     },
     { acpMeta: acp },

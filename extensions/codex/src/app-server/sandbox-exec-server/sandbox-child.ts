@@ -1,4 +1,3 @@
-/** Owns one sandbox subprocess tree through close, reaping, and backend finalization. */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -11,14 +10,13 @@ import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 const SANDBOX_CHILD_TERM_GRACE_MS = 1_000;
-// Covers the post-TERM tree kill plus Windows taskkill completion before failure is reported.
 const SANDBOX_CHILD_REAP_TIMEOUT_MS = 4_500;
 const SANDBOX_CHILD_INTERRUPT_POLL_MS = 50;
 
 type SandboxChildOutcome = { exitCode: number; signal: NodeJS.Signals | number | null };
 
 export type SandboxChildOwner = {
-  /** Retained input uses the same captured authority as process admission. */
+  prepareCurrent?: () => Promise<void>;
   assertCurrent: () => void;
   exited: Promise<SandboxChildOutcome>;
   closed: Promise<SandboxChildOutcome>;
@@ -44,6 +42,7 @@ type SandboxChildStartParams = {
   cwd?: string;
   usePty?: boolean;
   assertCurrent?: () => void;
+  prepareCurrent?: () => Promise<void>;
   finalizeExec?: NonNullable<SandboxContext["backend"]>["finalizeExec"];
   finalizeToken?: unknown;
   finalizeStatus: (outcome: SandboxChildOutcome) => "completed" | "failed";
@@ -120,6 +119,7 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
   };
   let terminationPromise: Promise<SandboxChildOutcome> | undefined;
   const owner: SandboxChildOwner = {
+    prepareCurrent: params.prepareCurrent,
     assertCurrent,
     exited: exited.promise,
     closed: closed.promise,
@@ -195,7 +195,6 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
     }
     const interruption = (async () => {
       const deadline = performance.now() + SANDBOX_CHILD_REAP_TIMEOUT_MS;
-      // The local transport can be ready before the marked process exists on its target.
       while (true) {
         if (exitOutcome || terminationRequested) {
           return;
@@ -206,6 +205,7 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
             "Sandbox process interrupt timed out waiting for remote process admission",
           );
         }
+        await params.prepareCurrent?.();
         assertCurrent();
         if (await interruptRemote(remainingMs)) {
           return;
@@ -234,14 +234,14 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
       );
       pty = await spawnTerminalPty(
         { file: command, args, cwd: params.cwd, env, cols: 80, rows: 24 },
-        { assertCurrent },
+        { assertCurrent, prepareCurrent: params.prepareCurrent },
       );
       pty.onExit(({ exitCode, signal }) => {
-        // node-pty leaves exitCode at zero on a signal; native PTY execution reports failure.
         recordClose(signal ? 1 : exitCode, signal || null);
       });
       return { ...owner, pty, interrupt };
     }
+    await params.prepareCurrent?.();
     assertCurrent();
     child = spawn(command, args, {
       detached: process.platform !== "win32",

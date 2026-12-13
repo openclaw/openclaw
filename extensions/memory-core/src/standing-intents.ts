@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getDatabaseEngineInput } from "openclaw/plugin-sdk/database-engine-runtime";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
@@ -25,9 +26,53 @@ import {
 } from "./standing-intents-model.js";
 
 type DatabaseOptions = ReturnType<typeof captureMemoryAgentDatabaseOptions>;
-let scheduleMaintenance: ((path: string, nextDueAt: number | null) => void) | undefined;
-const lifecycleFacts = new Map<string, { empty: boolean }>();
-const operationQueues = new Map<string, StoreWriterQueue>();
+type MaintenanceSchedule = (path: string, nextDueAt: number | null) => void;
+const maintenance = resolveGlobalSingleton<{
+  schedule: MaintenanceSchedule | undefined;
+  owners: Map<MaintenanceSchedule, () => void>;
+  lifecycleFacts: Map<string, { empty: boolean }>;
+  knownDueAt: Map<string, number>;
+  sweeps: { active: number; waiting: Array<() => void> };
+  operationQueues: Map<string, StoreWriterQueue>;
+}>(Symbol.for("openclaw.memoryCore.standingIntents"), () => ({
+  schedule: undefined,
+  owners: new Map<MaintenanceSchedule, () => void>(),
+  lifecycleFacts: new Map<string, { empty: boolean }>(),
+  knownDueAt: new Map<string, number>(),
+  sweeps: { active: 0, waiting: [] },
+  operationQueues: new Map<string, StoreWriterQueue>(),
+}));
+const { lifecycleFacts, knownDueAt, sweeps, operationQueues } = maintenance;
+const MAX_CONCURRENT_SWEEPS = 2;
+
+function recordDueAt(path: string, nextDueAt: number | null): void {
+  if (nextDueAt === null) {
+    knownDueAt.delete(path);
+  } else {
+    knownDueAt.set(path, nextDueAt);
+  }
+  maintenance.schedule?.(path, nextDueAt);
+}
+
+async function withSweepSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (sweeps.active >= MAX_CONCURRENT_SWEEPS) {
+    await new Promise<void>((resolve) => {
+      sweeps.waiting.push(resolve);
+    });
+  } else {
+    sweeps.active += 1;
+  }
+  try {
+    return await run();
+  } finally {
+    const next = sweeps.waiting.shift();
+    if (next) {
+      next();
+    } else {
+      sweeps.active -= 1;
+    }
+  }
+}
 
 export {
   DEFAULT_INTENT_COOLDOWN_SECONDS,
@@ -68,17 +113,14 @@ async function executeStandingIntent(
       if (command.type === "match" && facts?.empty) {
         return [];
       }
-      // Sweeps only maintain stored rows. Opening a missing SQLite agent database would
-      // create and prepare it during Gateway startup, before any agent has used it.
       if (command.type === "sweep" && (await isMissingSqliteAgentDatabase(options.path))) {
         assertCurrent?.();
         if (facts) {
           facts.empty = true;
         }
-        scheduleMaintenance?.(options.path, Infinity);
+        recordDueAt(options.path, Infinity);
         return undefined;
       }
-      // Keep committed absence in owner order with creates and lifecycle transitions.
       if (facts) {
         facts.empty = false;
       }
@@ -96,8 +138,13 @@ async function executeStandingIntent(
         if (facts) {
           facts.empty = result.nextDueAt === Infinity;
         }
-        scheduleMaintenance?.(options.path, result.nextDueAt);
+        recordDueAt(options.path, result.nextDueAt);
         return result.value;
+      } catch (error) {
+        if (knownDueAt.has(options.path)) {
+          recordDueAt(options.path, null);
+        }
+        throw error;
       } finally {
         await worker.close();
       }
@@ -114,13 +161,13 @@ export function startStandingIntentMaintenance(params: {
   const targets = new Map(
     params.agentIds.map((agentId) => {
       const options = captureMemoryAgentDatabaseOptions(agentId);
-      return [options.path, { agentId, options }] as const;
+      return [options.path, { agentId, options, facts: { empty: false } }] as const;
     }),
   );
   const jobs = new Map<string, ReturnType<PluginServiceSchedulerV1["schedule"]>>();
   const schedule = (path: string, nextDueAt: number | null) => {
     const target = targets.get(path);
-    if (!target || scheduler.signal.aborted) {
+    if (!target || !maintenance.owners.has(schedule) || scheduler.signal.aborted) {
       return;
     }
     jobs.get(path)?.cancel();
@@ -135,10 +182,12 @@ export function startStandingIntentMaintenance(params: {
         atMs: nextDueAt ?? scheduler.now(),
         async run() {
           try {
-            await executeStandingIntent(
-              { agentId: target.agentId, assertCurrent: () => scheduler.signal.throwIfAborted() },
-              { type: "sweep", input: { nowMs: scheduler.now() } },
-              target.options,
+            await withSweepSlot(() =>
+              executeStandingIntent(
+                { agentId: target.agentId, assertCurrent: () => scheduler.signal.throwIfAborted() },
+                { type: "sweep", input: { nowMs: scheduler.now() } },
+                target.options,
+              ),
             );
           } catch (error) {
             if (!scheduler.signal.aborted) {
@@ -150,19 +199,31 @@ export function startStandingIntentMaintenance(params: {
       }),
     );
   };
-  scheduleMaintenance = schedule;
-  // Restart must process overdue expiry/cooldown before trusting a retained deadline.
-  for (const path of targets.keys()) {
-    lifecycleFacts.set(path, { empty: false });
-    schedule(path, null);
+  const scheduleKnown = (path: string) => schedule(path, knownDueAt.get(path) ?? null);
+  maintenance.owners.set(schedule, () => {
+    for (const path of targets.keys()) {
+      scheduleKnown(path);
+    }
+  });
+  maintenance.schedule = schedule;
+  for (const [path, { facts }] of targets) {
+    lifecycleFacts.set(path, facts);
+    scheduleKnown(path);
   }
   return () => {
-    scheduleMaintenance = undefined;
+    maintenance.owners.delete(schedule);
+    if (maintenance.schedule === schedule) {
+      const predecessor = [...maintenance.owners].at(-1);
+      maintenance.schedule = predecessor?.[0];
+      predecessor?.[1]();
+    }
     for (const job of jobs.values()) {
       job.cancel();
     }
-    for (const path of targets.keys()) {
-      lifecycleFacts.delete(path);
+    for (const [path, { facts }] of targets) {
+      if (lifecycleFacts.get(path) === facts) {
+        lifecycleFacts.delete(path);
+      }
     }
   };
 }

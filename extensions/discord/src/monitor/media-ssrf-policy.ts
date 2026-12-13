@@ -8,7 +8,6 @@ const DISCORD_CDN_HOSTNAMES = [
   "*.discordapp.net",
 ];
 
-// Discord CDN DNS can resolve to RFC2544 benchmark ranges behind VPNs and proxies.
 const DISCORD_MEDIA_SSRF_POLICY: SsrFPolicy = {
   hostnameAllowlist: DISCORD_CDN_HOSTNAMES,
   allowRfc2544BenchmarkRange: true,
@@ -22,26 +21,19 @@ function mergeHostnameList(...lists: Array<string[] | undefined>): string[] | un
   return merged.length > 0 ? uniqueStrings(merged) : undefined;
 }
 
-/** Merges caller network policy with the Discord-owned CDN allowlist. */
 export function resolveDiscordCdnPolicy(policy?: SsrFPolicy): SsrFPolicy {
   if (!policy) {
     return DISCORD_MEDIA_SSRF_POLICY;
   }
-  const hostnameAllowlist = mergeHostnameList(
-    DISCORD_MEDIA_SSRF_POLICY.hostnameAllowlist,
-    policy.hostnameAllowlist,
-  );
-  const allowedHostnames = mergeHostnameList(
-    DISCORD_MEDIA_SSRF_POLICY.allowedHostnames,
-    policy.allowedHostnames,
-  );
   return {
     ...DISCORD_MEDIA_SSRF_POLICY,
-    ...policy,
-    ...(allowedHostnames ? { allowedHostnames } : {}),
-    ...(hostnameAllowlist ? { hostnameAllowlist } : {}),
-    allowRfc2544BenchmarkRange:
-      Boolean(DISCORD_MEDIA_SSRF_POLICY.allowRfc2544BenchmarkRange) ||
-      Boolean(policy.allowRfc2544BenchmarkRange),
+    hostnameAllowlist: mergeHostnameList(
+      DISCORD_MEDIA_SSRF_POLICY.hostnameAllowlist,
+      policy.hostnameAllowlist,
+    ),
+    allowedHostnames: mergeHostnameList(policy.allowedHostnames),
+    allowedOrigins: policy.allowedOrigins,
+    blockedHostnames: policy.blockedHostnames,
+    allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange,
   };
 }

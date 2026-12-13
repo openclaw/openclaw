@@ -115,14 +115,14 @@ export async function maybeApplyTtsToReplyPayload(
     return params.payload;
   }
   if (
-    !shouldAttemptTtsPayload({
+    !(await shouldAttemptTtsPayload({
       cfg: params.cfg,
       preparedTtsPreferences: params.preparedTtsPreferences,
       ttsAuto: params.ttsAuto,
       agentId: params.agentId,
       channelId: params.channel,
       accountId: params.accountId,
-    })
+    }))
   ) {
     return params.payload;
   }
@@ -133,7 +133,6 @@ export async function maybeApplyTtsToReplyPayload(
     : copyReplyPayloadMetadata(params.payload, ttsPayload);
 }
 
-/** Applies dispatcher normalization before TTS or transcript-visible side effects. */
 export function prepareReplyPayloadForSideEffects(
   dispatcher: ReplyDispatcher,
   kind: ReplyDispatchKind,

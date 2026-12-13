@@ -29,7 +29,6 @@ export class CodexNativeSubagentRecoveryCoordinator {
   }
 
   markTerminalThread(threadId: string, parentThreadId: string): void {
-    // Late spawn evidence must not regrant executable hook authority.
     this.terminalThreads.set(threadId, parentThreadId);
   }
 
@@ -84,8 +83,6 @@ export class CodexNativeSubagentRecoveryCoordinator {
           }
           const fallback = childState.fallbackCompletion;
           const state = this.dependencies.parentState(childState.parentThreadId);
-          // Give thread/read two persistence windows before delivering the
-          // typed no-final result; otherwise a just-written final can be lost.
           if (fallback && state && childState.recoveryAttempt >= 2) {
             await this.dependencies.processCompletion(
               state,

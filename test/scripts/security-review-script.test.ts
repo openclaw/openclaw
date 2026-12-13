@@ -6,7 +6,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const head = "a".repeat(40);
-const landed = "c".repeat(40);
 const pullPath = "/repos/openclaw/openclaw/pulls/7";
 const actions = "/repos/openclaw/openclaw/actions";
 const pr = {
@@ -30,16 +29,9 @@ const lifecycleChanges = [
   { name: "target branch", changedPr: { ...pr, base: { ...pr.base, ref: "stable" } } },
 ];
 const mergedPr = { ...pr, state: "closed", merged: true, maintainer_can_modify: false };
-const rollout = {
-  number: 152415,
-  state: "closed",
-  merged: true,
-  merged_at: "2025-12-01T00:00:00Z",
-  merge_commit_sha: landed,
-  base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-};
 const run = {
   id: 10,
+  run_number: 20,
   run_attempt: 1,
   event: "pull_request",
   path: ".github/workflows/ci.yml",
@@ -92,7 +84,7 @@ function evaluate(
   routes: Record<string, unknown> = {},
   mode = "enforce",
   deadline?: number,
-  completedCi?: { id: number; attempt: number },
+  completedCi?: { id: number; number: number; attempt: number },
 ) {
   const root = tempDirs.make("security-review-");
   const logPath = path.join(root, "requests.jsonl");
@@ -117,10 +109,10 @@ function evaluate(
         [`GET ${pullPath}`]: pr,
         [`GET /repos/openclaw/openclaw/commits/${head}/statuses`]: [],
         [`GET ${pullPath}/files`]: files,
-        "GET /repos/openclaw/openclaw/pulls/152415": rollout,
         "GET /repos/openclaw/openclaw/issues/7/comments": [],
         "GET /repos/openclaw/openclaw/issues/7/labels": [],
-        [rolePath]: { role_name: "maintain" },
+        [rolePath]: { role_name: "admin" },
+        "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
         [runsPath]: { total_count: 1, workflow_runs: [run] },
         [jobsPath]: jobs,
         [`GET ${actions}/runs/10`]: run,
@@ -139,6 +131,7 @@ function evaluate(
       encoding: "utf8",
       env: {
         GITHUB_TOKEN: "fixture-token",
+        GH_APP_TOKEN: "fixture-members-token",
         OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN: "fixture-autoscrub-token",
         ...(deadline === undefined
           ? {}
@@ -147,6 +140,7 @@ function evaluate(
         ...(completedCi
           ? {
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: String(completedCi.id),
+              OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: String(completedCi.number),
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: String(completedCi.attempt),
             }
           : {}),
@@ -268,6 +262,20 @@ describe("combined security review entry point", () => {
     expect(result.combined).not.toContain("success");
   });
 
+  it("does not transfer sensitive-product maintainer authority to dependency changes", () => {
+    const result = evaluate({ [rolePath]: { role_name: "maintain" } });
+    expectReview(result, "failure");
+    expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("pending");
+    expect(
+      result.reviews.findLast(
+        (entry) => entry.body?.context === "openclaw/security-sensitive-review",
+      )?.body?.state,
+    ).toBe("success");
+  });
+
   it("shares notice inventories between both guards without sharing approval authority", () => {
     const result = evaluate();
     expectReview(result, "success");
@@ -296,7 +304,7 @@ describe("combined security review entry point", () => {
     {
       name: "body deadline",
       route: rolePath,
-      response: { role_name: "maintain" },
+      response: { role_name: "admin" },
       failure: { requestTimeout: "body" },
     },
     ...[{ httpError: 500 }, { transportError: "ECONNRESET" }].map((failure) => ({
@@ -315,7 +323,7 @@ describe("combined security review entry point", () => {
   it("rereads author authority after a read deadline instead of retaining approval", () => {
     const result = evaluate({
       [jobsPath]: { responses: [{ requestTimeout: "fetch" }, jobs] },
-      [rolePath]: settles({ role_name: "maintain" }, { role_name: "read" }),
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
     expectReview(result, "failure", 0, [1_000]);
     const afterWait = afterFirstWait(result);
@@ -400,7 +408,7 @@ describe("combined security review entry point", () => {
           enforcement.reviews.findLast(
             (entry) => entry.body?.context === "openclaw/dependency-review",
           )?.body?.state,
-        ).toBe("failure");
+        ).toBe("pending");
         expect(enforcement.stdout).toContain("Automatic lockfile cleanup is best effort.");
       } else {
         expect(cleanup.combined.at(-1)).toBe("failure");
@@ -440,11 +448,7 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       [`POST ${commentPath}`]: { httpError: 400 },
       [rolePath]: {
-        responses: [
-          { role_name: "maintain" },
-          { role_name: "maintain" },
-          { requestTimeout: "fetch" },
-        ],
+        responses: [{ role_name: "admin" }, { role_name: "admin" }, { requestTimeout: "fetch" }],
       },
     });
     expectReview(result, "failure", 1, []);
@@ -477,7 +481,7 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}/files`]: {
         responses: [files, [...files, { filename: "src/secrets/store.ts", status: "modified" }]],
       },
-      [rolePath]: settles({ role_name: "maintain" }, { role_name: "read" }),
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
     expectReview(result, "failure", 0, [30_000, 30_000]);
     const afterWait = afterFirstWait(result);
@@ -650,7 +654,7 @@ describe("combined security review entry point", () => {
         responses: [{}, {}, failure, {}],
       },
       [rolePath]: {
-        responses: [{ role_name: "maintain" }, { role_name: "maintain" }, { role_name: "read" }],
+        responses: [{ role_name: "admin" }, { role_name: "admin" }, { role_name: "read" }],
       },
     });
     expectReview(result, "failure");
@@ -678,7 +682,7 @@ describe("combined security review entry point", () => {
     "preserves publication recovery when reporting an inconsistent diff: $failure.httpError",
     ({ failure, minimumDelay }) => {
       const result = evaluate({
-        [statusPath]: { responses: [{}, {}, failure, {}] },
+        [statusPath]: { responses: [{}, {}, {}, failure, {}] },
         [`GET ${pullPath}/files`]: { responses: [files.slice(0, 1), files] },
       });
       expectReview(result, "success");
@@ -771,7 +775,7 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
       [`GET ${pullPath}/files`]: [files[0]],
       [`POST ${commentPath}`]: { httpError: 500, recordCommentBeforeError: true },
-      [rolePath]: settles({ role_name: "maintain" }, { role_name: "read" }, 1),
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }, 1),
     });
     expectReview(result, "failure", 0, [1_000]);
     const notice = result.requests.findLast((entry) => entry.method === "PATCH");
@@ -781,7 +785,7 @@ describe("combined security review entry point", () => {
       result.reviews.findLast(
         (entry) => entry.body?.context === "openclaw/security-sensitive-review",
       )?.body?.state,
-    ).toBe("failure");
+    ).toBe("pending");
   });
 
   it("recovers rate-limited notice writes instead of treating them as missing permissions", () => {
@@ -816,6 +820,39 @@ describe("combined security review entry point", () => {
     const result = evaluate({ [route]: failure }, "enforce", Date.parse(deadline));
     expectReview(result, false, 1, []);
     expect(result.stderr).toContain("recovery budget exhausted");
+  });
+
+  it("settles pending statuses after read recovery is exhausted", () => {
+    const result = evaluate(
+      { [rolePath]: { requestTimeout: "fetch" } },
+      "enforce",
+      Date.parse("2026-01-02T00:00:30Z"),
+    );
+    expectReview(result, "failure", 1, []);
+    expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("failure");
+    expect(result.stderr).toContain("recovery budget exhausted");
+  });
+
+  it("preserves a second guard read timeout after an earlier guard error", () => {
+    const result = evaluate(
+      {
+        [rolePath]: {
+          responses: [{ httpError: 403 }, { requestTimeout: "fetch" }],
+        },
+      },
+      "enforce",
+      Date.parse("2026-01-02T00:00:30Z"),
+    );
+    expectReview(result, "failure", 1, []);
+    for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+      expect(result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state).toBe(
+        "failure",
+      );
+    }
+    expect(result.stderr).toContain("exceeded timeout");
   });
 
   it.each([rolePath, statusPath, historyPath])(
@@ -891,8 +928,10 @@ describe("combined security review entry point", () => {
       expectReview(result, false, 1);
       expect(result.stderr).toContain("capacity is nearly exhausted");
       expect(
-        result.requests.findLast((entry) => entry.body?.context === context)?.body?.state,
-      ).toBe("failure");
+        result.requests.filter(
+          (entry) => entry.body?.context === context && entry.body?.state === "failure",
+        ),
+      ).toHaveLength(1);
     },
   );
 
@@ -933,7 +972,7 @@ describe("combined security review entry point", () => {
       for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
         expect(
           result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state,
-        ).toBe("failure");
+        ).toBe("pending");
       }
       const notices = result.requests.map((entry) => entry.body?.body ?? "").join("\n");
       expect(notices).toContain("/allow-dependencies-change");
@@ -1068,7 +1107,7 @@ describe("combined security review entry point", () => {
     expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
   });
 
-  const skippedRun = { ...run, id: 12, conclusion: "skipped" };
+  const skippedRun = { ...run, id: 12, run_number: 22, conclusion: "skipped" };
   const skippedJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "skipped" }] };
   const skippedRunRoutes = {
     [`GET ${actions}/runs/12`]: skippedRun,
@@ -1085,7 +1124,7 @@ describe("combined security review entry point", () => {
   });
 
   describe("completion reconciliation", () => {
-    const completedCi = { id: 10, attempt: 1 };
+    const completedCi = { id: run.id, number: run.run_number, attempt: 1 };
     const reconcile = (routes: Record<string, unknown>) =>
       evaluate(routes, "enforce", undefined, completedCi);
     const pending = { ...run, status: "in_progress" };
@@ -1093,11 +1132,14 @@ describe("combined security review entry point", () => {
       total_count: workflow_runs.length,
       workflow_runs,
     });
+    const older = { ...run, id: 11, run_number: 19 };
     it.each([
       {
-        name: "missing completed run",
+        name: "stale listing with a higher ID",
         routes: {
-          [runsPath]: { responses: [listed([]), listed([run])] },
+          [runsPath]: { responses: [listed([older]), listed([run])] },
+          [`GET ${actions}/runs/11`]: older,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: jobs,
         },
       },
       {
@@ -1118,6 +1160,24 @@ describe("combined security review entry point", () => {
       expect(result.stderr).toContain("completed CI run is missing");
     });
 
+    it.each([
+      { runNumber: 19, state: "success" },
+      { runNumber: 21, state: "failure" },
+    ])("publishes $state when the cancelled run is #$runNumber", ({ runNumber, state }) => {
+      const cancelled = { ...run, id: 11, run_number: runNumber, conclusion: "cancelled" };
+      const result = evaluate(
+        {
+          ...listedRuns([cancelled, run]),
+          [`GET ${actions}/runs/11`]: cancelled,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: { total_count: 0, jobs: [] },
+        },
+        "enforce",
+        undefined,
+        { id: cancelled.id, number: cancelled.run_number, attempt: 1 },
+      );
+      expectReview(result, ["pending", state]);
+    });
+
     it("settles a completed run without waiting for the pending listing to refresh", () => {
       const result = evaluate(
         listedRuns([{ ...run, status: "in_progress" }]),
@@ -1131,7 +1191,7 @@ describe("combined security review entry point", () => {
     });
 
     it.each([
-      { name: "run", newer: { ...run, id: 11, status: "in_progress" } },
+      { name: "run", newer: { ...run, id: 9, run_number: 21, status: "in_progress" } },
       { name: "attempt", newer: { ...run, run_attempt: 2, status: "in_progress" } },
     ])("keeps a newer active $name pending", ({ newer }) => {
       expectReview(
@@ -1159,6 +1219,7 @@ describe("combined security review entry point", () => {
 
   it.each([
     { field: "id", value: 11 },
+    { field: "run_number", value: 21 },
     { field: "head_sha", value: "d".repeat(40) },
     { field: "head_branch", value: "other-branch" },
     { field: "path", value: ".github/workflows/other.yml" },
@@ -1224,7 +1285,7 @@ describe("combined security review entry point", () => {
       { status: "completed", conclusion: "failure", outcome: "failure" },
     ].flatMap(({ status, conclusion, outcome }) => {
       const rerun = { ...skippedRun, run_attempt: 2, status, conclusion };
-      const newer = { ...run, id: 11, status, conclusion };
+      const newer = { ...run, id: 11, run_number: 21, status, conclusion };
       const currentJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], status, conclusion }] };
       return [
         ciCase(
@@ -1270,8 +1331,8 @@ describe("combined security review entry point", () => {
       { name: "stale head", runs: [{ ...run, head_sha: "d".repeat(40) }] },
       {
         name: "newer unfinished CI",
-        runs: [run, { ...run, id: 11, status: "queued" }],
-        current: { ...run, id: 11, status: "queued" },
+        runs: [run, { ...run, id: 11, run_number: 21, status: "queued" }],
+        current: { ...run, id: 11, run_number: 21, status: "queued" },
       },
     ].map(({ name, runs, current }) =>
       ciCase(name, {
@@ -1364,6 +1425,7 @@ describe("combined security review entry point", () => {
   it.each([
     ...[
       { field: "status", value: "unknown" },
+      { field: "run_number", value: undefined },
       { field: "run_attempt", value: undefined },
       { field: "run_attempt", value: 0 },
       { field: "id", value: undefined },
@@ -1426,6 +1488,10 @@ describe("combined security review entry point", () => {
     expectReview(result, false, 1);
     expect(result.stderr).toContain("Fixture API failure");
     expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("failure");
+    expect(
       result.requests.some((entry) =>
         entry.body?.body?.includes("/allow-security-sensitive-change"),
       ),
@@ -1445,10 +1511,10 @@ describe("combined security review entry point", () => {
     expect(notices.map((entry) => entry.body?.body).join("\n")).toContain(
       "/allow-security-sensitive-change",
     );
-    expect(result.reviews.every((entry) => entry.body?.state === "failure")).toBe(true);
+    expect(result.reviews.every((entry) => entry.body?.state === "pending")).toBe(true);
     const approved = evaluate({
       [rolePath]: { role_name: "write" },
-      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "maintain" },
+      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "admin" },
       "GET /repos/openclaw/openclaw/issues/7/comments": [
         ...notices.map((entry, index) => ({
           id: index + 1,
@@ -1474,14 +1540,22 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       [rolePath]: {
         responses: [
-          { role_name: "maintain" },
-          { role_name: "maintain" },
-          { role_name: "maintain" },
+          { role_name: "admin" },
+          { role_name: "admin" },
+          { role_name: "admin" },
           { role_name: "read" },
         ],
       },
     });
-    expectReview(result, false);
+    expectReview(result, "failure");
+    expect(
+      ["openclaw/dependency-review", "openclaw/security-sensitive-review"]
+        .map(
+          (context) =>
+            result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state,
+        )
+        .toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual(["pending", "success"]);
     expect(result.stdout).toContain("approval changed");
   });
 
@@ -1530,42 +1604,21 @@ describe("combined security review entry point", () => {
     }
   });
 
-  const exemptRoutes = {
-    "GET /repos/openclaw/openclaw/pulls/152415": { ...rollout, merged_at: "2026-02-01T00:00:00Z" },
-    [`GET /repos/openclaw/openclaw/compare/${landed}...${head}`]: {
-      base_commit: { sha: landed },
-      merge_base_commit: { sha: "b".repeat(40) },
-      status: "diverged",
-    },
-  };
-
-  it.each([true, false])(
-    "grandfathers an old branch without reusable guard evidence (CI=%s)",
-    (hasCi) => {
-      const result = evaluate({
-        ...exemptRoutes,
-        ...(hasCi ? {} : { [runsPath]: { total_count: 0, workflow_runs: [] } }),
-      });
-      expectReview(result, ["pending", hasCi ? "success" : "pending"]);
-      expect(result.reviews).toEqual([]);
-      expect(result.requests.some((entry) => entry.path.includes("/issues/"))).toBe(false);
-      expect(result.requests.some((entry) => entry.path.endsWith("/files"))).toBe(false);
-    },
-  );
-
-  it("does not autoscrub a grandfathered PR", () => {
-    const result = evaluate(exemptRoutes, "autoscrub");
-    expect(result.status, result.stderr).toBe(0);
-    expect(
-      result.requests
-        .filter((entry) => entry.method !== "GET")
-        .every((entry) => entry.body?.context === "openclaw/ci-gate"),
-    ).toBe(true);
-  });
-
-  it("leaves the combined gate failed when rollout metadata cannot be read", () => {
-    const result = evaluate({ "GET /repos/openclaw/openclaw/pulls/152415": { httpError: 403 } });
-    expectReview(result, ["pending", "failure"], 1);
-    expect(result.reviews).toEqual([]);
+  it("requires both security approvals for an old contributor PR", () => {
+    const result = evaluate({
+      [rolePath]: { role_name: "read" },
+    });
+    expectReview(result, ["pending", "failure"]);
+    for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+      expect(result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state).toBe(
+        "pending",
+      );
+    }
+    const notices = result.requests
+      .filter((entry) => entry.path === "/repos/openclaw/openclaw/issues/7/comments")
+      .map((entry) => entry.body?.body)
+      .join("\n");
+    expect(notices).toContain("/allow-dependencies-change");
+    expect(notices).toContain("/allow-security-sensitive-change");
   });
 });

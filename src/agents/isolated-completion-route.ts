@@ -1,9 +1,3 @@
-/**
- * Execution owner selection for isolated completions. Dispatch and status
- * displays share this decision, so a surface that reports "Claude CLI" or
- * "API" for a utility model cannot drift from the route the completion takes.
- * Kept apart from isolated-completion.ts so readers do not load run machinery.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -26,11 +20,12 @@ import {
   canRunPreparedAgentRuntimeAuthAttempt,
   prepareAgentRuntimeAuth,
   preparedAgentRuntimeProfileAttemptHasCandidate,
-  type PreparedAgentRuntimeAuthAttempt,
 } from "./runtime-plan/prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "./runtime-plan/types.js";
+import type {
+  PreparedAgentRuntimeAuthAttempt,
+  AgentRuntimeAuthPlan,
+} from "./runtime-plan/types.js";
 
-/** A CLI runtime ref canonicalizes to its model provider but keeps the CLI as its explicit owner. */
 export function resolveIsolatedCompletionProvider(params: {
   provider: string;
   config: OpenClawConfig;
@@ -49,10 +44,8 @@ export function resolveIsolatedCompletionProvider(params: {
   };
 }
 
-/** Harness selection plus the CLI backend, when one owns this completion instead of a harness. */
 export async function resolveIsolatedCompletionRoute(params: {
   config: OpenClawConfig;
-  /** Canonical model provider from resolveIsolatedCompletionProvider. */
   provider: string;
   model: string;
   authProfileId?: string;
@@ -60,7 +53,6 @@ export async function resolveIsolatedCompletionRoute(params: {
   agentDir: string;
   workspaceDir: string;
   runtimeOverride?: string;
-  /** Only a caller-supplied owner suppresses automatic CLI discovery. */
   explicitRuntimeOverride?: string;
   preparedAuthStore?: AuthProfileStore;
 }): Promise<{ selection: AgentHarnessSelectionDecision; cliOwner?: string }> {
@@ -76,8 +68,6 @@ export async function resolveIsolatedCompletionRoute(params: {
     return { selection, cliOwner: runtime };
   }
   if (params.explicitRuntimeOverride) {
-    // An explicit non-CLI owner is authoritative. Automatic CLI discovery must
-    // not bypass that harness or turn its unsupported result into a fallback.
     return { selection };
   }
   const cliOwner =
@@ -101,19 +91,55 @@ export async function resolveIsolatedCompletionRoute(params: {
         preparedAuthStore: params.preparedAuthStore,
       })
     )?.provider;
-  return cliOwner ? { selection, cliOwner } : { selection };
+  if (cliOwner) {
+    return { selection, cliOwner };
+  }
+  if (
+    selection.builtIn ||
+    selection.selectedReason !== "forced_plugin" ||
+    selection.policy.runtimeSource !== "implicit" ||
+    !selection.harness.loadModelCatalog
+  ) {
+    return { selection };
+  }
+  const harnessId = selection.harness.id;
+  const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+    await import("./prepared-model-catalog.js");
+  const catalog = await getPublishedPreparedModelCatalogOwnerSnapshot({
+    config: params.config,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+  })
+    ?.loadNativeModelCatalog?.({
+      provider: params.provider,
+      modelId: params.model,
+      runtime: harnessId,
+    })
+    .catch(() => undefined);
+  const listed = [...(catalog?.entries ?? []), ...(catalog?.routeVariants ?? [])].filter(
+    (entry) => entry.nativeRuntime === harnessId && entry.provider === params.provider,
+  );
+  if (listed.length === 0 || listed.some((entry) => entry.id === params.model)) {
+    return { selection };
+  }
+  return {
+    selection: resolveAgentHarnessSelectionDecision({
+      provider: params.provider,
+      modelId: params.model,
+      config: params.config,
+      agentId: params.agentId,
+      agentHarnessRuntimeOverride: "openclaw",
+    }),
+  };
 }
 
-/** How an isolated completion reaches its model, for provider-neutral route labels. */
 export type IsolatedCompletionRuntime = {
   id: string;
-  /** api: built-in HTTP runtime; cli: a CLI backend; harness: a plugin agent harness. */
   kind: "api" | "cli" | "harness";
-  /** Display label a plugin harness declares for itself. */
   harnessLabel?: string;
 };
 
-/** Scope profile checks and dispatch to the same single physical auth attempt. */
 export function selectIsolatedHarnessAuthAttempt(
   attempt: PreparedAgentRuntimeAuthAttempt,
 ): PreparedAgentRuntimeAuthAttempt {
@@ -125,25 +151,20 @@ export function selectIsolatedHarnessAuthAttempt(
     plan: {
       ...attempt.plan,
       forwardedAuthProfileId: attempt.profileId,
-      // Core owns order; each dispatch receives one exact candidate.
       forwardedAuthProfileCandidateIds: [attempt.profileId],
     },
   };
 }
 
-/** The auth planner owns this choice for both dispatch and its read-only projection. */
 export function resolveIsolatedCompletionAuthorizationOwner(
   plan: AgentRuntimeAuthPlan | undefined,
 ) {
-  return plan?.harnessAuthProvider && plan.modelRoute?.authRequirement !== "api-key"
+  return plan?.harnessAuthProvider &&
+    (plan.modelRoute?.authRequirement !== "api-key" || plan.selectedAuthMode === "oauth")
     ? ("harness" as const)
     : ("host" as const);
 }
 
-/**
- * Planned runtime for an isolated completion in the supplied prepared generation.
- * Undefined when no owner or runnable auth attempt can serve the request.
- */
 export async function resolveIsolatedCompletionRuntime(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -239,9 +260,6 @@ export async function resolveIsolatedCompletionRuntime(params: {
     }
     return { id: selectedHarnessId, kind: "harness", harnessLabel: harness.label };
   } catch {
-    // Status displays must not fail their response. Selection throws for a
-    // pinned harness that is missing or unsupported; the completion would
-    // fail too, so there is no route to report.
     return undefined;
   }
 }

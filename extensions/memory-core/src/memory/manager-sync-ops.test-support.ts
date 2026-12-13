@@ -3,7 +3,6 @@ import { runInMemoryTestBackgroundContext } from "./background-context.test-supp
 import type { MemoryIndexWorkItem } from "./manager-sync-base.js";
 import { MemoryManagerSyncOps } from "./manager-sync-ops.js";
 
-// Source scheduling fixtures do not acquire embedding-provider generations.
 export abstract class MemorySyncTestHarness extends MemoryManagerSyncOps {
   protected readonly createProvider = (): never => {
     throw new Error("Source sync harness does not acquire embedding providers");
@@ -24,6 +23,7 @@ export abstract class MemorySyncTestHarness extends MemoryManagerSyncOps {
   protected resolveProviderIndexIdentities = () => [];
   protected withTimeout = async <T>(promise: Promise<T>): Promise<T> => await promise;
   protected async pruneEmbeddingCacheIfNeeded(): Promise<void> {}
+  protected async retirePublishedEmbeddingCacheRows(): Promise<void> {}
   protected resetProviderInitializationForRetry(): void {}
   protected assertRequiredProviderAvailable(): void {}
 
@@ -38,6 +38,10 @@ export abstract class MemorySyncTestHarness extends MemoryManagerSyncOps {
     } finally {
       this.syncIsBackground = false;
     }
+  }
+
+  protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
+    await this.sync(params);
   }
 
   protected async retireCurrentProvider(): Promise<void> {

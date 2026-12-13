@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, beforeEach, describe, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveCronStoreSelectionInDatabase } from "../cron/store/paths.js";
 import { runCommandBuffered } from "../process/exec.js";
@@ -86,6 +87,7 @@ describe("snapshot inventory", () => {
 
   it.each([
     "missing plugin dependency",
+    "missing plugin dependency in WAL",
     "install record",
     "locator symlink",
     "database registration",
@@ -185,26 +187,30 @@ describe("snapshot inventory", () => {
       expect(message).toContain("Check access to the reported source");
       expect(message).not.toContain("Check database access");
     };
-    if (change === "missing plugin dependency") {
-      // An external missing target must fail inventory rather than survive as an internal link.
+    if (change.startsWith("missing plugin dependency")) {
       await fs.symlink(
         path.join(root, "missing-dependency"),
         path.join(path.dirname(initial.directory), "missing"),
         "junction",
       );
+      using db = openNodeSqliteDatabase(shared);
+      db.exec(
+        change.endsWith("WAL")
+          ? "PRAGMA journal_mode=WAL; CREATE TABLE committed_wal(value);"
+          : "PRAGMA journal_mode=DELETE;",
+      );
       const sourceDatabase = await fs.readFile(shared);
+      const wal = change.endsWith("WAL") ? await fs.readFile(`${shared}-wal`) : undefined;
       const inventoried = await run("inventory");
       expect(inventoried.code).not.toBe(0);
       expect(inventoried.stderr.toString("utf8")).toContain(
         "Cannot privately copy plugin dependency",
       );
-      expect(inventoried.progress).toContainEqual(
-        expect.objectContaining({
-          phase: "shared database snapshot",
-          snapshot: expect.objectContaining({ status: "completed" }),
-        }),
-      );
+      expect(inventoried.progress.some((progress) => progress.snapshot !== undefined)).toBe(false);
       expect((await fs.readFile(shared)).equals(sourceDatabase)).toBe(true);
+      if (wal) {
+        expect(await fs.readFile(`${shared}-wal`)).toEqual(wal);
+      }
       expectFailurePhase(inventoried, "plugin inventory");
       return;
     }
@@ -331,7 +337,6 @@ describe("snapshot legacy cron identity", () => {
       }
       await runUpdateCandidateSnapshotWorker({
         ...input,
-        // Released parents omit source selectors and launch with the rehearsal environment.
         ...(released || selector === "explicit config"
           ? {
               env: {
@@ -352,12 +357,8 @@ describe("snapshot legacy cron identity", () => {
           copiedEnv,
         ),
       );
-      expect(selection).toMatchObject(
-        selector === "moved" || selector === "released envelope"
-          ? { status: "unresolved" }
-          : { status: "ready", storeKey },
-      );
-      expect(await fs.readFile(source)).toEqual(original);
+      expect(selection).toMatchObject({ status: "ready", storeKey });
+      expectBytesEqual(await fs.readFile(source), original, "source");
     },
   );
 });
@@ -465,7 +466,6 @@ describe("snapshot execution approvals", () => {
         });
       }
       closeOpenClawStateDatabaseForTest();
-      // A reappearing imported source cannot undo a later policy edit.
       if (!interrupted) {
         await fs.writeFile(sourcePath, raw);
       }
@@ -543,7 +543,6 @@ describe("snapshot FTS integrity", () => {
     await snapshot;
     const copy = openNodeSqliteDatabase(target, { readOnly: true });
     try {
-      // The candidate's agent database admission owns the rebuild, not the snapshot.
       expect(copy.prepare("PRAGMA integrity_check").all()).toEqual(
         malformed.map((integrity_check) => ({ integrity_check })),
       );

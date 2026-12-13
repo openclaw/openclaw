@@ -147,7 +147,6 @@ it.each([
           "session.history.eviction-prepare",
         ),
       );
-    // Instrument the next executor before discovery retains it for preparation.
     await closeOpenClawAgentDatabaseByPathAsync(options.path);
     const database = openOpenClawAgentDatabase(options);
     const historyBefore = loadTranscriptEventsSync(oldScope);
@@ -178,7 +177,11 @@ it.each([
       hook.afterMaterialize = undefined;
       if (cold) {
         closeCachedOpenClawAgentDatabase(database);
-        invalidateOpenClawAgentDatabaseValidation(database.path);
+        {
+          using schemaRepair = realOpen(database.path);
+          schemaRepair.exec("DROP INDEX idx_agent_transcript_message_idempotency");
+        }
+        invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
         revokeSqliteDatabaseAdmissionsForPath(database.path);
       }
       observingAdmission = true;
@@ -230,12 +233,9 @@ it.each([
         followingWriterRan = true;
       });
       await yieldToEventLoop();
-      // Both archive reads and cold integrity validation release writer admission;
-      // transaction ordering resumes only when the reclaimer requests its write.
       expect(followingWriterRan).toBe(true);
       expect(isSessionMutationActive(storePath, [oldSessionId])).toBe(true);
       if (outcome === "protected") {
-        // A peer connection can refresh the live entry while its worker validates.
         const peer = realOpen(database.path);
         try {
           const updatedAt = Date.now();
@@ -249,7 +249,6 @@ it.each([
               entry_json: JSON.stringify({ ...currentEntry, updatedAt }),
             }),
           );
-          // Match the canonical writer's validity settlement after its payload/projection update.
           executeSqliteQuerySync(peer, row.set({ entry_valid: 1 }));
         } finally {
           peer.close();

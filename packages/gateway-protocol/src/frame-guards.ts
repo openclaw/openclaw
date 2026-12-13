@@ -2,6 +2,7 @@ import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coerci
 import { isNonEmptyProtocolString, isProtocolRecord } from "./protocol-value-normalization.js";
 import type { EventFrame, ResponseFrame } from "./schema/frames.js";
 export { GATEWAY_SERVER_CAPS } from "./server-capabilities.js";
+export { MAX_PREAUTH_PAYLOAD_BYTES } from "./payload-limits.js";
 export type {
   ConnectParams,
   ErrorShape,
@@ -25,8 +26,6 @@ function isGatewayErrorShape(value: unknown): boolean {
   return value.retryAfterMs === undefined || asNonNegativeInteger(value.retryAfterMs) !== undefined;
 }
 
-// These lightweight guards validate dispatch-critical envelope fields without
-// compiling the full schemas or rejecting additive payload fields.
 export function isGatewayEventFrame(value: unknown): value is EventFrame {
   if (
     !isProtocolRecord(value) ||

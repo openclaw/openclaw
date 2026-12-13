@@ -4,7 +4,6 @@ import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { PluginHookSessionContext } from "../plugins/session-end-transcript.js";
 import { readAttachedSessionEndTranscriptSourceForTest } from "../plugins/session-end-transcript.test-support.js";
 import {
@@ -31,7 +30,6 @@ const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 const pendingHookCleanups = new Set<() => Promise<void>>();
 
 afterEach(async () => {
-  // A runner timeout does not unwind the test body; settle gates before store teardown.
   for (const cleanup of pendingHookCleanups) {
     await cleanup();
   }
@@ -218,40 +216,6 @@ function lifecycleEvents(): [HookEventRecord, HookEventRecord] {
   ];
 }
 
-test("sessions.reset removes automatic recovery state from the replacement session", async () => {
-  const { dir } = await createSessionStoreDir();
-  await writeSingleLineSession(dir, "sess-recovery", "hello");
-  await writeStoredSession("sess-recovery", {
-    abortedLastRun: true,
-    restartRecoveryRuns: [{ runId: "recovery-run", lifecycleGeneration: "generation-1" }],
-    mainRestartRecovery: {
-      cycleId: "cycle-1",
-      revision: 5,
-      chargedAttempts: 3,
-      foregroundClaims: {
-        lifecycleGeneration: "generation-1",
-        tokens: ["foreground-owner"],
-      },
-      tombstone: { reason: "exhausted" },
-    },
-    subagentRecovery: {
-      automaticAttempts: 2,
-      lastAttemptAt: 10,
-      lastRunId: "child-recovery-run",
-      wedgedAt: 20,
-      wedgedReason: "child exhausted",
-    },
-  });
-
-  await resetSession();
-
-  const replacement = readStoredSession();
-  expect(replacement).toMatchObject({ sessionId: "sess-recovery", abortedLastRun: false });
-  expect(replacement?.restartRecoveryRuns).toBeUndefined();
-  expect((replacement as InternalSessionEntry | undefined)?.mainRestartRecovery).toBeUndefined();
-  expect(replacement?.subagentRecovery).toBeUndefined();
-});
-
 test("sessions.reset does not begin cleanup after losing lifecycle ownership", async () => {
   const { dir } = await createSessionStoreDir();
   await writeSingleLineSession(dir, "sess-main", "hello");
@@ -353,7 +317,6 @@ test("sessions.reset of an incognito session broadcasts a delete, not a reset", 
       incognitoEndContext as PluginHookSessionContext,
     );
     expect(transcript).toEqual({ available: false, reason: "incognito-deleted" });
-    // The row is gone; only reason "delete" makes clients drop it and navigate away.
     expect(broadcast.mock.calls[0]?.[0]).toBe("socket.drain");
     expect(broadcast.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ reason: "delete" }));
     expect(broadcast.mock.calls[1]?.[0]).toBe("sessions.changed");
@@ -394,6 +357,9 @@ test.each([
   if (!hooks) {
     expectNoCreationHooks();
     return;
+  }
+  if (mainScope) {
+    expect(readStoredSession()?.sessionId).toBe(parentId);
   }
   const [endEvent, startEvent] = lifecycleEvents();
   expect(endEvent).toMatchObject({
@@ -548,7 +514,6 @@ test("sessions.reset clears cli session bindings for parent-linked non-subagent 
     claudeCliSessionId: "claude-cli-dashboard-session",
     cliSessionBindings: { "claude-cli": { sessionId: "claude-cli-dashboard-session" } },
     cliSessionIds: { "claude-cli": "claude-cli-dashboard-session" },
-    // Parent linkage alone does not make this a spawned subagent.
     parentSessionKey: "agent:main:main",
     content: "hello from dashboard child",
     messageId: "m-dashboard",

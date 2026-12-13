@@ -54,10 +54,23 @@ export function recordAgentProvenanceInDatabase(
   agentProvenancePublication.stagePostimages(database, [provenance]);
 }
 
+export function deleteAgentProvenanceForAgent(database: EngineConnection, agentId: string): void {
+  const db = getNodeSqliteKysely<AgentProvenanceDatabase>(database);
+  executeSqliteQuerySync(
+    database,
+    db.deleteFrom("agent_provenance").where("agent_id", "=", normalizeAgentId(agentId)),
+  );
+  agentProvenancePublication.stageDeletions(database, [normalizeAgentId(agentId)]);
+}
+
 export function agentProvenanceFromRow(
   row: AgentProvenanceDatabase["agent_provenance"],
 ): AgentProvenance {
-  if (row.created_via !== "operator" && row.created_via !== "agent" && row.created_via !== "claw") {
+  if (
+    row.created_via !== "operator" &&
+    row.created_via !== "agent" &&
+    row.created_via !== "template"
+  ) {
     throw new Error(`Invalid agent provenance created_via: ${row.created_via}`);
   }
   return {
@@ -76,7 +89,6 @@ export function listAgentProvenanceInDatabase(database: EngineConnection): Agent
   ).rows.map(agentProvenanceFromRow);
 }
 
-/** Decode only requested provenance, in the caller's order, including its first error. */
 export function readAgentProvenanceBatchInDatabase(
   database: EngineConnection,
   agentIds: readonly string[],
@@ -92,8 +104,6 @@ export function readAgentProvenanceBatchInDatabase(
     .selectAll("agent_provenance")
     .orderBy("requested.key", "asc");
   const records: AgentProvenance[] = [];
-  // Eager native row decoding could throw on a later unsafe integer before an
-  // earlier row's invalid created_via reaches the owning codec.
   for (const row of iterateSqliteQuerySync(database, query)) {
     records.push(agentProvenanceFromRow(row));
   }

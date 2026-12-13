@@ -108,7 +108,7 @@ it("keeps decoding, connection preparation, and transcription within one deadlin
   prepareWebSocket.mockImplementationOnce(async () => {
     await vi.advanceTimersByTimeAsync(300);
   });
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   const errors: unknown[] = [];
   const transcription = server
     .transcribe({ timeoutMs: 1000 })
@@ -171,6 +171,13 @@ it.each([
   expect(Buffer.concat(server.audioFrames)).toEqual(pcm);
 });
 
+it.each([" auto ", " multi "])("omits the Flux language hint for %s", async (language) => {
+  const server = await createFluxServer();
+  await server.transcribe({ language });
+  const { url } = expectDefined(server.requests[0], "Flux request");
+  expect(url.searchParams.has("language_hint")).toBe(false);
+});
+
 it("returns an empty transcript when the flushed stream has no turns", async () => {
   const server = await createFluxServer();
   await expect(server.transcribe()).resolves.toMatchObject({ text: "" });
@@ -178,6 +185,7 @@ it("returns an empty transcript when the flushed stream has no turns", async () 
 
 it.each([
   ["non-object server JSON", "[]", "malformed JSON response"],
+  ["reflected credential", '{"type":"Error","message":"default-key"}', "failed: ***"],
   ["a turn without transcript text", turn(), "missing transcript"],
   ["oversized transcript", turn("x".repeat(256 * 1024 + 1)), "transcript exceeds size limit"],
 ])("rejects %s", async (_name, payload, error) => {

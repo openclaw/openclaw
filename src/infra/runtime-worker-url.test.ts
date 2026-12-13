@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { copyFile, link, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -20,7 +19,6 @@ import {
   runtimeNeedsTypeScriptLoader,
 } from "./runtime-worker-url.js";
 
-const requireFromHere = createRequire(import.meta.url);
 const fileUrl = (root: string, file: string) => pathToFileURL(path.join(root, file)).href;
 function expectWorker(
   params: Parameters<typeof resolveRuntimeWorkerUrl>[0],
@@ -29,22 +27,18 @@ function expectWorker(
 ) {
   expect(fileURLToPath(resolveRuntimeWorkerUrl(params))).toBe(path.join(root, expected));
 }
-function expectRuntimeArgs(
-  extension: string,
-  runtime: string | undefined,
-  node: boolean,
-  loader = import.meta.resolve("tsx"),
-) {
+function expectRuntimeArgs(extension: string, runtime: string | undefined, node: boolean) {
   const url = pathToFileURL(path.resolve(`worker fixture.${extension}`));
   const needsLoader = node && extension.endsWith("ts");
+  const preload = needsLoader
+    ? ["--import", expect.stringMatching(/^file:.*\/infra\/runtime-worker-loader\.(?:mjs|js)$/)]
+    : [];
   expect(resolveRuntimeWorkerArgv(url, runtime)).toEqual([
     ...(node ? [] : ["--no-install"]),
-    ...(needsLoader ? ["--import", loader] : []),
+    ...preload,
     fileURLToPath(url),
   ]);
-  expect(resolveRuntimeWorkerThreadExecArgv(url, runtime)).toEqual(
-    needsLoader ? ["--import", import.meta.resolve("tsx/esm")] : [],
-  );
+  expect(resolveRuntimeWorkerThreadExecArgv(url, runtime)).toEqual(preload);
   expect(runtimeNeedsTypeScriptLoader(fileURLToPath(url), runtime)).toBe(needsLoader);
 }
 
@@ -156,12 +150,7 @@ describe("resolveRuntimeWorkerArgv", () => {
     { runtime: "C:\\Program Files\\Bun\\bun.exe", typescriptLoader: false },
   ])("uses the source loader appropriate for $runtime", ({ runtime, typescriptLoader }) => {
     for (const extension of ["ts", "mts", "cts", "js", "mjs"]) {
-      expectRuntimeArgs(
-        extension,
-        runtime,
-        typescriptLoader,
-        pathToFileURL(requireFromHere.resolve("tsx")).href,
-      );
+      expectRuntimeArgs(extension, runtime, typescriptLoader);
     }
   });
 
@@ -192,6 +181,29 @@ describe("resolveRuntimeWorkerArgv", () => {
         versions: descriptors.versions,
       });
     }
+  });
+
+  it("loads a TypeScript worker thread from a foreign working directory", async () => {
+    await withTempDir("openclaw-worker-thread-cwd-", async (cwd) => {
+      const entry = path.join(cwd, "thread.mts");
+      await writeFile(
+        entry,
+        'import { parentPort } from "node:worker_threads"; enum Answer { value = 42 }; parentPort.postMessage(Answer.value);',
+      );
+      const url = pathToFileURL(entry);
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          'import { Worker } from "node:worker_threads"; const worker = new Worker(new URL(process.argv[1]), { execArgv: JSON.parse(process.argv[2]) }); worker.on("message", value => console.log(value));',
+          url.href,
+          JSON.stringify(resolveRuntimeWorkerThreadExecArgv(url)),
+        ],
+        { cwd, timeout: 10_000 },
+      );
+      expect(stdout.trim()).toBe("42");
+    });
   });
 
   it("does not preload a file loader for non-file Worker URLs", () => {
@@ -229,6 +241,9 @@ describe("resolveRuntimeProcessEntrypointUrl", () => {
         "file:///relay/service-child-relay.mjs",
       );
       const anchor = new URL("file:///relay/service-child-group-anchor.mjs");
+      expect(resolveRuntimeProcessEntrypointUrl("serviceChildRelay")).toEqual(
+        new URL("file:///relay/service-child-relay.mjs"),
+      );
       expect(resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor")).toEqual(anchor);
       expect(resolveRuntimeProcessEntrypointUrl("githubExec")).toEqual(originalGithub);
       registerSealedRuntimeProcessEntrypoints("worker", "file:///worker/worker.mjs");

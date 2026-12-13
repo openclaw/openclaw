@@ -90,7 +90,6 @@ it("publishes usable snapshots while new work keeps starting during refresh", as
     responses[round]!.resolve(listing([active]));
     await vi.advanceTimersByTimeAsync(0);
     observed.push(controller.result?.sessions);
-    // This short turn finishes before the next snapshot captures membership.
     controller.invalidate(settled(transient, transient.updatedAt + 1));
     await advance(4_999, 2 + round);
     await advance(1, 3 + round);
@@ -260,7 +259,6 @@ it("refreshes a conflicting delete generation without confusing global owners du
 it.each(["current", { personId: null, time: "all", query: "" }] as const)(
   "retains certified rows through a busy overlapping %j read without overflowing",
   async (query) => {
-    // Keep the busy-read assertion separate from the owner's midnight rollover.
     vi.setSystemTime(new Date(2026, 0, 15, 12));
     const { client, request, controller } = fixture;
     await controller.load(client, query);
@@ -277,7 +275,11 @@ it.each(["current", { personId: null, time: "all", query: "" }] as const)(
     await vi.advanceTimersByTimeAsync(59_999);
     expectRows([sample(active, 1_600, { label: "Revision 1500" })], { loading: false });
     expect(request).toHaveBeenCalledTimes(2);
-    await advance(5_001, 3);
+    await advance(5_001, query === "current" ? 2 : 3);
+    if (query === "current") {
+      await advance(10 * 60_000, 2);
+      expectRows([sample(active, 1_600, { label: "Revision 1500" })]);
+    }
   },
 );
 

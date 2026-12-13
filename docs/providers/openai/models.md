@@ -9,12 +9,46 @@ title: "OpenAI models"
 sidebarTitle: "Models"
 ---
 
+## GPT-6.2 Astra and Sol
+
+Select `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol` explicitly. Both support
+OpenAI Platform API keys and paid ChatGPT/Codex subscriptions. The selected
+account catalog decides availability.
+Adding support does not change an existing model, auth order, or default.
+
+Both accept text and images, with a 1,050,000-token physical context window,
+922,000 maximum input tokens, and 128,000 maximum output tokens. OpenClaw keeps
+the conservative 272,000-token default budget; opt into longer context as
+described in [setup](/providers/openai/setup#context-window-defaults-and-long-context-opt-in).
+Account-reported subscription budgets remain authoritative.
+
+Reasoning cannot be disabled. Use `low`, `medium` (the starting default),
+`high`, `xhigh`, or `max`; `minimal` maps to `low`. Tool-bearing turns require
+the Responses API, including when an official Chat Completions adapter was
+configured. Do not send temperature, top-p, or log-probability controls.
+Standard, Fast, and Ultrafast use the existing speed controls; account and
+workspace policy can restrict a tier. Ultrafast requires Pro 200 for Sol,
+Pro 500 for both models, or eligible workspace access.
+
+Standard API pricing per million tokens is $8 input / $0.40 cached input /
+$40 output for Astra, and $2 / $0.10 / $10 for Sol. Thirty-minute cache writes
+cost $10 and $2.50 respectively; 12-hour writes cost $20 and $5. Above 272,000
+input tokens, input/cache rates double and output rates multiply by 1.5 for
+the full request. Fast costs 2× Standard. Ultrafast costs 3× through February
+28, 2027, then 6× beginning March 1, 2027 (Pacific time). Subscription usage
+and API billing remain separate.
+
+See the official [Astra reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[Sol reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol), and
+[migration guide](https://developers.openai.com/api/docs/guides/latest-model).
+
 ## Quick choice
 
 | Goal                                              | Use                                                                | Notes                                                               |
 | ------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------- |
 | ChatGPT/Codex subscription, native Codex runtime  | `openai/gpt-6-astra`                                               | Fresh subscription setup; sign in with Codex auth.                  |
 | Direct API-key billing for agent turns            | `openai/gpt-6-astra` plus an ordered API-key auth profile          | Fresh API-key setup uses Astra.                                     |
+| GPT-6.2 Astra or Sol                              | `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol`                     | Select explicitly with API-key or eligible subscription auth.       |
 | GPT-6.1 Sol                                       | `openai/gpt-6.1-sol`                                               | Select explicitly; reasoning cannot be disabled.                    |
 | GPT-6 Sol                                         | `openai/gpt-6-sol`                                                 | Select explicitly; account access can differ between auth routes.   |
 | Lower-cost GPT-6 Luna                             | `openai/gpt-6-luna`                                                | Select explicitly; check the account catalog for availability.      |
@@ -37,16 +71,18 @@ GPT-5.4 and GPT-5.4 Mini are retired from the ChatGPT-account Codex route. Run `
 
 ## Models your API key lists
 
-With an OpenAI API key, `openclaw models list --provider openai` shows every chat
-model your account's `/v1/models` lists that runs on the Responses API, including
-models newer than your OpenClaw release. Models without a catalog row use
-conservative defaults: text input, a 128k context window, and unknown cost.
-Embedding, image, video, audio, realtime, speech, transcription, moderation, and
-legacy completions models stay hidden, as do models past their OpenAI shutdown
-date. Search models stay hidden because they run only on Chat Completions; live,
-unrecognized cyber, experiment, and alpha IDs stay hidden because they can fail
-on Responses. The documented `gpt-5.6-cyber` Daybreak model is included when the
-account lists it; approved Daybreak Red access is still required.
+With an OpenAI API key, the model picker offers every chat model your account's
+`/v1/models` lists that runs on the Responses API, including models newer than
+your OpenClaw release. Models without a catalog row use conservative defaults:
+text input, a 128k context window, and unknown cost. Models whose IDs name an
+embedding, image, video, audio, realtime, speech, transcription, moderation, or
+legacy completions family stay out of the default picker, as do live, cyber,
+experiment, and alpha IDs, which often fail on Responses for the listing key.
+`openclaw models list --provider openai` and `--all` list them, and a typed or
+configured reference to one still runs; an account with access to a cyber model
+such as `gpt-5.6-cyber` selects it that way. Models past their OpenAI shutdown
+date are excluded, and search models are not listed because they run only on
+Chat Completions.
 GPT-3.5, GPT-4 (including GPT-4o and GPT-4.1), o1, o3, and o4 models stay hidden
 from the list because their tool capabilities differ from the modern models.
 You can still select one by its reference, for example as
@@ -105,17 +141,26 @@ and [Codex runtime behavior](/plugins/codex-harness/runtime-behavior#automatic-d
 
 ### Chat Access control
 
-The chat and new-session model controls provide a **Daybreak** toggle and an
-**Access** selector when the account advertises a Daybreak program for the selected
-model and runtime and your operator role permits it. Turning Daybreak off selects
-**Standard**; turning it on restores the last permitted Blue or Red choice. Saved
-choices remain scoped to the authenticated user and agent.
+The chat and new-session model controls show a single **Daybreak** toggle when
+the selected model and runtime advertise **Daybreak Blue** or **Daybreak Red**
+for the account. Turning Daybreak off selects **Standard**. A model that requires Daybreak keeps the
+toggle on and disables it once its program is selected. Unsupported Daybreak
+choices stay hidden. Model changes, new-session drafts, and turn preparation
+repair incompatible choices using the selected account's model and runtime
+capabilities. Standard-only models select Standard explicitly, rather than
+re-inheriting an incompatible default. Missing discovery data preserves existing
+choices; it does not grant Daybreak access. Saved preferences remain scoped to
+the authenticated user and agent.
 
 An unset session choice follows the configured model/agent Access default. Without
-a configured default, supported OpenAI routes use Standard. An explicit session
-choice overrides the default; an explicit empty model `accessPrograms: {}` retains
-provider/native inheritance. If the saved choice becomes unavailable, select
-Standard rather than silently downgrading the request.
+a configured default, supported OpenAI routes use Standard. Compatibility repair
+only downgrades to a lower permitted level (`daybreak_red` to `daybreak_blue` or
+`standard`, `daybreak_blue` to `standard`); it never escalates to Daybreak Red or
+upgrades an incompatible lower selection. Models that advertise only Daybreak Red
+require an explicit Daybreak Red selection. A compatible session
+choice overrides the default. An explicit empty model setting
+`accessPrograms: {}` retains provider/native inheritance. Unknown or unavailable
+account capabilities retain existing access checks; they do not grant access.
 
 The session choice survives `/new` and session reset, and is inherited by a fork
 unless replaced. Changes affect the next admitted turn, not an already-running
@@ -124,12 +169,21 @@ requester's saved Access; pass
 [`cyberAccessProgram`](/tools/subagents/tool-reference#tool-parameters) to choose
 a program for the child explicitly.
 
-Named operator roles grant Blue and Red independently through
-`gateway.roles.definitions.<role>.accessPrograms.cyber`. An omitted or empty grant
-list permits Standard only, including for admin-scoped roles or roles without
-model restrictions. The actual model must separately be allowed by the role's
-model policy, and provider entitlement is still required. Configured defaults do
-not bypass these grants. Server-side checks cover direct requests, creation,
+Daybreak applies only to OpenAI models. A different provider or CLI turn uses
+Standard while preserving the saved choice for a return to OpenAI. CLI runtimes
+keep their native settings. Automatic Access changes produce a one-time **System**
+notice, for example: “Access level `blue` not available on this model, falling back
+to `standard`.” The notice survives reload and stays out of model context.
+Unknown capabilities retain existing access checks.
+
+An operator admitted with `operator.admin` can use eligible programs when the role
+omits `accessPrograms`. An explicit
+`gateway.roles.definitions.<role>.accessPrograms.cyber` list is a ceiling for every
+operator: `[]` permits Standard only, and Blue and Red are listed independently.
+For restricted operators, omission also permits Standard only. The actual model
+must separately be allowed by the role's model policy, and account access and
+provider entitlement are still required. Configured and advertised defaults do not bypass
+explicit ceilings or restricted-role grants. Server-side checks cover direct requests, creation,
 execution, and retained or recovered authority after permissions change.
 
 The OpenClaw runtime sends the program to its official Responses endpoint. Native
@@ -137,8 +191,8 @@ Codex uses its supported turn-scoped access-program parameter. This OpenClaw
 integration supports explicit native programs with ChatGPT subscription and
 Platform API-key authentication. The managed Codex runtime enables API-key access
 programs by default; an explicitly disabled native feature remains authoritative.
-Native Codex checks its authenticated `model/list` access-program metadata before
-submitting a Daybreak turn. A stale saved selection fails visibly before submission.
+Native Codex checks authenticated `model/list` capabilities and repairs incompatible
+saved selections before submission.
 
 Entitlement comes only from authenticated `available_access_programs.cyber`
 metadata (or native Codex's `availableAccessPrograms.cyber`), scoped to the selected
@@ -153,7 +207,10 @@ custom endpoints and request-header overrides do not inherit these grants.
 
 This discovery uses read-only requests, not billable Responses probes. Successful
 Platform and ChatGPT HTTP observations are cached for up to 60 seconds by
-credential and endpoint; explicit catalog refresh bypasses that cache. This HTTP
+credential and endpoint; explicit catalog refresh bypasses that cache. If the
+OpenClaw runtime cannot confirm the requested Daybreak program from its catalog,
+it refreshes once before rejecting the request. It still checks the selected
+account's access immediately before sending. This HTTP
 TTL does not periodically refresh an already published account catalog; its
 normal refresh and credential-change lifecycle still applies. A replaced
 credential, missing or empty program metadata, or a failed capability refresh
@@ -172,8 +229,9 @@ model's `params.accessPrograms.cyber` to `standard`, `daybreak_blue`, or
 `accessPrograms: {}` to retain OpenAI's model/account/project defaults. Neither `accessPrograms` nor `cyber` accepts
 `null`. Native Codex also accepts this model setting on ChatGPT authentication,
 with the session override taking precedence. This setting never grants access.
-An explicit incompatible program or missing entitlement returns the provider
-error; OpenClaw does not silently switch to standard safeguards.
+Known incompatible higher choices downgrade with a System notice. Missing entitlement
+and lower selections on Red-only models still fail; compatibility repair never escalates
+or grants access.
 
 Daybreak and speed are separate request settings. For example, an approved
 account using the publicly documented GPT-6.1 Sol route can request:
@@ -267,7 +325,6 @@ Responses endpoint. Configure the existing model settings:
           agentRuntime: { id: "openclaw" },
           params: {
             transport: "auto",
-            responsesServerCompaction: false,
           },
         },
       },
@@ -303,9 +360,7 @@ Responses endpoint. Configure the existing model settings:
   contains effort controls, finish that input with a compatible Astra model
   and mode before switching.
 
-The example disables automatic server compaction because OpenAI cannot combine
-it with configuration updates. Cache-preserving effort changes also exclude
-automatic truncation, pro mode, and API multi-agent mode. The original effort
+Cache-preserving effort changes exclude automatic truncation, pro mode, and API multi-agent mode. The original effort
 and admitted controls survive transport expiry and Gateway restarts in saved
 provider replay metadata. Matching history replays the same prefix without
 extending socket or provider cache lifetimes. Rewritten or compacted history,

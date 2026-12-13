@@ -6,6 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClickClackHttpError } from "../http-client.js";
 import type { ClickClackChannel } from "../types.js";
@@ -84,7 +85,6 @@ describe("ClickClack discussion service", () => {
     arm();
     const opening = h.service.open(sessionKey);
     await entered.promise;
-    // Another callback submits work as the worker reply passes through promise continuations.
     const info = release.promise.then(() =>
       Promise.resolve().then(() => h.service.info(sessionKey)),
     );
@@ -112,7 +112,6 @@ describe("ClickClack discussion service", () => {
       }
       const { displayTitle: _displayTitle, ...legacyBinding } = originalBinding;
       h.store.register(sessionKey, legacyBinding);
-      // This unchanged legacy title needs the sibling-support scan even if ordinary scans are removed.
       h.store.register("agent:main:prepared-metadata-sibling", {
         ...originalBinding,
         channelId: "chn_sibling",
@@ -130,7 +129,6 @@ describe("ClickClack discussion service", () => {
       h.updateChannel.mockClear();
       h.setSessionEntry({ label: "Title", category: "Next" });
       arm();
-      // info passes resolved.account: there is no older network await between these guards and the scan.
       const operation = h.service.info(sessionKey);
       try {
         await entered.promise;
@@ -141,7 +139,6 @@ describe("ClickClack discussion service", () => {
         } else if (change === "revoked") {
           await markClickClackDiscussionChannelRevoked(h.runtime, sessionKey, legacyBinding);
         } else {
-          // Bypass local routing indexes, as another native writer can, then reset the session.
           h.store.register(sessionKey, replacement);
           h.setSessionEntry({ sessionId: replacement.sessionId, label: "Title", category: "Next" });
         }
@@ -226,6 +223,7 @@ describe("ClickClack discussion service", () => {
     async (entry) => {
       h.setSessionEntry(entry);
       expect(await h.service.open("agent:main:unavailable")).toEqual({ state: "available" });
+      expect(h.workspaces).not.toHaveBeenCalled();
       expect(h.channels).not.toHaveBeenCalled();
       expect(h.updateChannel).not.toHaveBeenCalled();
       expect(h.createChannel).not.toHaveBeenCalled();
@@ -258,13 +256,14 @@ describe("ClickClack discussion service", () => {
     expect(other.updateChannel).not.toHaveBeenCalled();
   });
 
-  it.each([1, 2])("rechecks a reset during session read %s", async (changedRead) => {
+  it.each(["initial", "after-create"])("rechecks a reset during %s session read", async (phase) => {
     h.setSessionEntry({ sessionId: "old", label: "Old" });
     const key = "agent:main:reset";
-    let reads = 0;
+    let reset = false;
     h.runtime.agent.session.getSessionEntryAsync = async (params) => {
       const prepared = h.runtime.agent.session.getSessionEntry(params);
-      if (++reads === changedRead) {
+      if (!reset && (phase === "initial" || h.createChannel.mock.calls.length > 0)) {
+        reset = true;
         h.setSessionEntry({ sessionId: "new", label: "Next", category: "Next" });
       }
       return prepared;
@@ -533,12 +532,19 @@ describe("ClickClack discussion session events", () => {
   });
 
   const services: ClickClackDiscussionService[] = [];
+  let finishScenario: (() => Promise<void>) | undefined;
   beforeEach(() => {
+    finishScenario = undefined;
     vi.useFakeTimers();
   });
   afterEach(async () => {
-    await Promise.all(services.splice(0).map((service) => service.cleanup()));
-    vi.useRealTimers();
+    try {
+      await finishScenario?.();
+      await Promise.all(services.splice(0).map((service) => service.cleanup()));
+    } finally {
+      finishScenario = undefined;
+      vi.useRealTimers();
+    }
   });
   function fixture(...args: Parameters<typeof createHarness>) {
     const h = createHarness(...args);
@@ -552,58 +558,74 @@ describe("ClickClack discussion session events", () => {
     await h.service.open(sessionKey);
     return { ...h, gateway, sessionKey };
   }
-  it("does not overwrite a replacement attachment when metadata reconciliation settles late", async () => {
+  it("does not overwrite a replacement attachment when metadata reconciliation settles late", async (context) => {
     const h = fixture({ sessionId: "old", label: "Old", category: "Projects" });
     const sessionKey = "agent:main:event-concurrent-reset";
     const updateEntered = createDeferred<void>();
     const releaseUpdate = createDeferred<void>();
     let reconcile: Promise<void> | undefined;
+    let finishing: Promise<void> | undefined;
+    const finish = () =>
+      (finishing ??= (async () => {
+        releaseUpdate.resolve();
+        await Promise.allSettled([scenario, reconcile]);
+      })());
+    finishScenario = finish;
+    const scenario = (async () => {
+      try {
+        await h.service.open(sessionKey);
+        h.updateChannel.mockClear();
+        const updateChannel = h.updateChannel.getMockImplementation()!;
+        h.updateChannel.mockImplementationOnce(async (...args) => {
+          updateEntered.resolve();
+          await releaseUpdate.promise;
+          return updateChannel(...args);
+        });
+        h.setSessionEntry({ sessionId: "old", label: "New", category: "Projects" });
+        reconcile = h.service.reconcile(sessionKey);
+        void reconcile.catch(() => undefined);
+        await withinTest(updateEntered.promise, context.signal);
+        h.setSessionEntry({ sessionId: "new", label: "Next", category: "Next" });
+        expect(
+          await resolveClickClackDiscussionRoute({
+            runtime: h.runtime,
+            accountId: "default",
+            serverBaseUrl: "https://clickclack.example",
+            workspaceId: "wsp_team",
+            channelId: "chn_discussion",
+          }),
+        ).toMatchObject({ state: "active" });
+        const replacementBinding = h.store.lookup(sessionKey);
+        expect(replacementBinding).toMatchObject({
+          sessionId: "new",
+          label: "Old",
+          displayTitle: "Old",
+          section: "Projects",
+        });
+        releaseUpdate.resolve();
+        await reconcile;
+        expect(h.store.lookup(sessionKey)).toEqual(replacementBinding);
+        await h.service.reconcile(sessionKey);
+        expect(h.store.lookup(sessionKey)).toMatchObject({
+          sessionId: "new",
+          label: "Next",
+          displayTitle: "Next",
+          section: "Next",
+        });
+        expect(h.updateChannel).toHaveBeenLastCalledWith(
+          "chn_discussion",
+          expect.objectContaining({ display_title: "Next", sidebar_section: "Next" }),
+        );
+      } finally {
+        releaseUpdate.resolve();
+        await Promise.allSettled(reconcile ? [reconcile] : []);
+      }
+    })();
+    void scenario.catch(() => undefined);
     try {
-      await h.service.open(sessionKey);
-      h.updateChannel.mockClear();
-      const updateChannel = h.updateChannel.getMockImplementation()!;
-      h.updateChannel.mockImplementationOnce(async (...args) => {
-        updateEntered.resolve();
-        await releaseUpdate.promise;
-        return updateChannel(...args);
-      });
-      h.setSessionEntry({ sessionId: "old", label: "New", category: "Projects" });
-      reconcile = h.service.reconcile(sessionKey);
-      await updateEntered.promise;
-      h.setSessionEntry({ sessionId: "new", label: "Next", category: "Next" });
-      expect(
-        await resolveClickClackDiscussionRoute({
-          runtime: h.runtime,
-          accountId: "default",
-          serverBaseUrl: "https://clickclack.example",
-          workspaceId: "wsp_team",
-          channelId: "chn_discussion",
-        }),
-      ).toMatchObject({ state: "active" });
-      const replacementBinding = h.store.lookup(sessionKey);
-      expect(replacementBinding).toMatchObject({
-        sessionId: "new",
-        label: "Old",
-        displayTitle: "Old",
-        section: "Projects",
-      });
-      releaseUpdate.resolve();
-      await reconcile;
-      expect(h.store.lookup(sessionKey)).toEqual(replacementBinding);
-      await h.service.reconcile(sessionKey);
-      expect(h.store.lookup(sessionKey)).toMatchObject({
-        sessionId: "new",
-        label: "Next",
-        displayTitle: "Next",
-        section: "Next",
-      });
-      expect(h.updateChannel).toHaveBeenLastCalledWith(
-        "chn_discussion",
-        expect.objectContaining({ display_title: "Next", sidebar_section: "Next" }),
-      );
+      await withinTest(scenario, context.signal);
     } finally {
-      releaseUpdate.resolve();
-      await Promise.allSettled(reconcile ? [reconcile] : []);
+      await finish();
     }
   });
 
@@ -629,8 +651,6 @@ describe("ClickClack discussion session events", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(reconcile).toHaveBeenCalledOnce();
 
-    // Event during the in-flight run: must not arm a fresh 250ms timer that
-    // would outlive (and undercut) the failure's backoff floor.
     gateway.emit({ sessionKey, label: "Slow renamed again", reason: "rename" });
     reconcile.mockResolvedValue(undefined);
     pending.reject(new Error("outage"));

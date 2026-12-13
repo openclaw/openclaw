@@ -62,13 +62,12 @@ suite.define(() => {
         await sidebar.getByText("No active sessions match this filter", { exact: true }).waitFor();
         expect(await ownerTitle.textContent()).toContain("My sessions");
         await captureSidebarUiProof(suite, page, "empty-my-sessions.png");
-        for (const panel of ["sessions", "pages", "online", "pages"] as const) {
-          const tab = sidebar.locator(`[data-navigation-view="${panel}"]`);
-          if (panel !== "sessions") {
-            await tab.click();
+        for (const panel of ["sessions", "online", "collapsed"] as const) {
+          if (panel === "online") {
+            await sidebar.locator('[data-navigation-view="online"]').click();
           }
-          if (panel === "pages") {
-            await tab.click();
+          if (panel === "collapsed") {
+            await page.keyboard.press("ControlOrMeta+B");
             await shellClass().toContain("shell--nav-collapsed");
           }
           await switcher.click();

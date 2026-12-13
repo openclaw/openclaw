@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
 import { collectModuleReferencesFromSource } from "./guard-inventory-utils.mjs";
+import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 import { isRecord } from "./record-shared.mjs";
 import { createRuntimeImportGraph } from "./runtime-import-closure.mts";
 import { resolveSqliteSchemaAssetInputs } from "./sqlite-schema-assets.mts";
@@ -159,10 +160,10 @@ export function resolveTsdownDeclarationGeneratorInputs(
     }
     visited.add(id);
     const source = fs.readFileSync(absolute, "utf8");
-    using retainedSource = (parser.api ??= new API({ cwd: root })).createSourceFile(
-      absolute,
-      source,
-    );
+    using retainedSource = (parser.api ??= new API({
+      cwd: root,
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    })).createSourceFile(absolute, source);
     const sourceFile = retainedSource.sourceFile;
     const expressions = dynamicEdgeExpressions(sourceFile);
     const owner = dynamicOwners.get(id);
@@ -239,5 +240,6 @@ export function resolveTsdownDeclarationGeneratorInputs(
     ...resolveSqliteSchemaAssetInputs(root),
     ...resolveWorkerDeployGeneratorInputs(root),
     fs.realpathSync(path.resolve(root, "node_modules/tree-sitter-bash/LICENSE")),
+    fs.realpathSync(path.resolve(root, "node_modules/highlight.js/LICENSE")),
   ];
 }

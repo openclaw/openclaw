@@ -267,7 +267,6 @@ describe("session cost usage SQLite cache", () => {
       expect(rows[1]).toMatchObject({ value_json: newer.valueJson, updated_at: 999 });
       const migrated = rows[2]!;
       expect(migrated.updated_at).toBe(123);
-      // Version-6 reports move intact but predate the current pricing rules, so readers rebuild them.
       expect(migrated.value_json).toBe(encodeUsageCostRollup(entry).valueJson);
       expect(
         decodeUsageCostRollup(
@@ -352,7 +351,6 @@ describe("session cost usage SQLite cache", () => {
         "captureOpenClawAgentDatabaseAdmissionPublication",
       ).mockImplementation((target) => {
         const publish = capture(target);
-        // A retained reader can adopt the shared receipt while worker admission is pending.
         validationCache.getOpenClawAgentDatabaseValidation(database);
         return publish;
       });
@@ -468,7 +466,6 @@ describe("session cost usage SQLite cache", () => {
         const agentId = "worker-1";
         const { db } = openOpenClawAgentDatabase({ agentId });
         await using owner = await acquireUsageLock(agentId);
-        // Admit the writer before installing the fault-injection trigger.
         await owner.pruneRows([]);
         const insert = db.prepare(
           "INSERT INTO cache_entries (scope, key, value_json, blob, expires_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)",
@@ -504,6 +501,100 @@ describe("session cost usage SQLite cache", () => {
       });
     },
   );
+});
+
+describe("session usage report rows", () => {
+  const reportRows = (db: ReturnType<typeof openOpenClawAgentDatabase>["db"]) => ({
+    sources: db.prepare("SELECT rollup_key, rollup_updated_at FROM session_usage_sources").all(),
+    quarters: db
+      .prepare(
+        `SELECT s.rollup_key, q.quarter_time, q.total_tokens, q.total_cost, q.messages_total
+         FROM session_usage_quarters q JOIN session_usage_sources s USING (source_id)
+         ORDER BY s.rollup_key, q.quarter_time`,
+      )
+      .all(),
+    models: db
+      .prepare(
+        `SELECT s.rollup_key, m.quarter_time, m.provider, m.model, m.calls, m.total_tokens
+         FROM session_usage_models m JOIN session_usage_sources s USING (source_id)
+         ORDER BY s.rollup_key, m.quarter_time, m.provider, m.model`,
+      )
+      .all(),
+  });
+  const rollupUpdatedAt = (db: ReturnType<typeof openOpenClawAgentDatabase>["db"]) =>
+    (
+      db
+        .prepare(
+          "SELECT updated_at FROM cache_entries WHERE scope = 'session-cost-usage-rollup-v3'",
+        )
+        .get() as { updated_at: number }
+    ).updated_at;
+
+  it("writes rows with each refresh and rebuilds them from partitions after an upgrade or an older writer", async () => {
+    const stateDir = tempDirs.make("openclaw-usage-rows-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const agentId = "usage-rows";
+      const sessionFile = path.join(stateDir, "session.jsonl");
+      const record = [
+        fixtures.createUsageTranscriptEntry(7, {
+          provider: "openai",
+          model: "gpt-5.1",
+          cost: 0.5,
+          timestamp: "2026-09-18T00:05:00Z",
+        }),
+        fixtures.createUsageTranscriptEntry(5, {
+          provider: "anthropic",
+          timestamp: "2026-10-02T18:40:00Z",
+        }),
+      ]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("");
+      const { options, row } = await cacheSession(agentId, sessionFile, record);
+      const { db } = openOpenClawAgentDatabase({ agentId });
+      const written = reportRows(db);
+      expect(written.sources).toEqual([{ rollup_key: row.key, rollup_updated_at: row.updatedAt }]);
+      expect(written.quarters).toEqual([
+        {
+          rollup_key: row.key,
+          quarter_time: Date.parse("2026-09-18T00:00:00Z"),
+          total_tokens: 7,
+          total_cost: 0.5,
+          messages_total: 1,
+        },
+        expect.objectContaining({
+          quarter_time: Date.parse("2026-10-02T18:30:00Z"),
+          total_tokens: 5,
+        }),
+      ]);
+      expect(written.models).toEqual([
+        expect.objectContaining({
+          provider: "openai",
+          model: "gpt-5.1",
+          calls: 1,
+          total_tokens: 7,
+        }),
+        expect.objectContaining({ provider: "anthropic", model: "", calls: 1, total_tokens: 5 }),
+      ]);
+
+      db.exec(`DROP TABLE session_usage_tools; DROP TABLE session_usage_models;
+        DROP TABLE session_usage_quarters; DROP TABLE session_usage_sources;`);
+      await refreshCostUsageCacheForAgent(options);
+      expect(reportRows(db)).toEqual(written);
+
+      db.exec(`UPDATE cache_entries SET updated_at = updated_at + 1
+        WHERE scope = 'session-cost-usage-rollup-v3'`);
+      await refreshCostUsageCacheForAgent(options);
+      expect(reportRows(db)).toEqual({
+        ...written,
+        sources: [{ rollup_key: row.key, rollup_updated_at: rollupUpdatedAt(db) }],
+      });
+      expect(rollupUpdatedAt(db)).toBe(row.updatedAt + 1);
+
+      await fs.promises.rm(sessionFile);
+      await refreshCostUsageCacheForAgent({ ...options, sessionFiles: undefined });
+      expect(reportRows(db)).toEqual({ sources: [], quarters: [], models: [] });
+    });
+  });
 });
 
 it.each(["stored", "decoded", "corrupt-length"] as const)(
@@ -618,7 +709,6 @@ it.each(["valid", "missing", "truncated"] as const)(
         expect(await runUsageCostWorker(prepared, operation)).toMatchObject({
           staleSessionFiles: [sessionFile],
         });
-        // No rebuildRows: the refresh owner must detect actual body corruption itself.
         await refreshCostUsageCacheForAgent(options);
         expect(await runUsageCostWorker(prepared, operation)).toMatchObject({
           staleSessionFiles: [],
@@ -722,6 +812,32 @@ it.each(["missing", "oversized-first", "oversized-last", "identity-length"])(
           }),
         ).toMatchObject({ summaries: [{ totalTokens }], cacheStatus: { status: "fresh" } });
       }
+    });
+  },
+);
+
+it.each([
+  ["recorded its cost", { cost: 0.5 }, false],
+  ["needed a catalog estimate", {}, true],
+] as const)(
+  "keeps a rollup across a pricing change only when every turn %s",
+  async (_label, costOptions, rebuilds) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "usage-pricing-change";
+      const sessionFile = state.path("pricing-change.jsonl");
+      const { options } = await cacheSession(
+        agentId,
+        sessionFile,
+        JSON.stringify(fixtures.createUsageTranscriptEntry(7, costOptions)) + "\n",
+      );
+      const result = await runUsageCostWorker(
+        prepareUsageCostWorker(options),
+        sessionsOperation(sessionFile, "changed-pricing"),
+      );
+      expect(result).toMatchObject({
+        kind: "sessions",
+        staleSessionFiles: rebuilds ? [sessionFile] : [],
+      });
     });
   },
 );

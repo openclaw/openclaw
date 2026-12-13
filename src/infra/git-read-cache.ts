@@ -3,6 +3,7 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import {
   addDiffReadDurations,
@@ -10,22 +11,14 @@ import {
   type DiffReadCacheMissReason,
   type DiffReadTiming,
 } from "./diff-read-timing.js";
-import type { GitReadOperation, GitReadOperations } from "./git-read-operations.js";
+import { createBranchReadCache } from "./git-branch-read-cache.js";
+import type { GitReadOperation, GitReadOperations, GitReadOptions } from "./git-read-operations.js";
 import type { GitWorkerOperations } from "./git-worker-contract.js";
 import { runGitWorkerOperation } from "./git-worker.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 
 const MAX_CACHED_CHECKOUTS = 1_000;
 const log = createSubsystemLogger("git/read");
-
-export type GitReadOptions = {
-  /** Refresh unversioned layouts; known revisions are always revalidated. */
-  refresh?: boolean;
-  signal?: AbortSignal;
-  diffTiming?: DiffReadTiming;
-  /** Bound cold diff waits; share completed cold results for one second. */
-  poll?: boolean;
-};
 
 type ReadEntry<T> = {
   revision: string | null | undefined;
@@ -74,9 +67,7 @@ function diffRevisionMissReason(
         }
       }
     }
-  } catch {
-    // Non-component revisions still invalidate normally and use the bounded fallback.
-  }
+  } catch {}
   return "revision-changed-metadata";
 }
 
@@ -90,17 +81,13 @@ function createReadCache<Input, Output>(
   freshness: number | { milliseconds: number; joinPending?: true },
   revision?: (input: Input, previous?: Output) => GitReadOperations["checkout.revision"]["input"],
   snapshot?: { empty: () => Output },
-  // A numeric result retains an unavailable response until its next probe.
   retain: (value: Output) => boolean | number = () => true,
   maxEntries = MAX_CACHED_CHECKOUTS,
   polling?: { empty: () => Output },
 ) {
   const freshnessMs = typeof freshness === "number" ? freshness : freshness.milliseconds;
   const joinPending = typeof freshness !== "number" && freshness.joinPending;
-  // Versioned reads retain the current revision per request shape. LRU
-  // eviction and Gateway shutdown own their lifetime, independently of viewers.
   const entries = new Map<string, ReadSlot<Output>>();
-  // Retain only the most recent capacity evictions; older misses become cold again.
   const evicted = new Map<string, true>();
   const pending = new Set<ReadEntry<Output>>();
   const revisions = new Map<
@@ -146,11 +133,10 @@ function createReadCache<Input, Output>(
     const environment = preparedEnvironment ?? gitEnvironment();
     const key = preparedKey ?? JSON.stringify([input, environment]);
     let entry = entries.get(key)?.entry;
-    const waitingToRetry = !options.refresh && (entry?.retryAt ?? 0) > Date.now();
+    const waitingToRetry = !options.refresh && (entry?.retryAt ?? 0) > monotonicNow();
     let currentRevision = waitingToRetry ? entry!.revision : undefined;
     let preparedRevision: GitReadOperations["checkout.revision"]["output"] | undefined;
     if (revision && !waitingToRetry) {
-      // Share only overlapping checks of identical inputs, never a settled revision.
       const revisionInput = revision(input, entry?.value);
       const revisionKey = JSON.stringify([revisionInput, environment]);
       let check = revisions.get(revisionKey);
@@ -194,7 +180,7 @@ function createReadCache<Input, Output>(
       (options.refresh && (currentRevision === null || entry?.retryAt !== undefined)) ||
       !entry ||
       entry.revision !== currentRevision ||
-      (entry.expiresAt <= Date.now() && (!(snapshot || joinPending) || !entry.pending))
+      (entry.expiresAt <= monotonicNow() && (!(snapshot || joinPending) || !entry.pending))
     ) {
       if (snapshot && pending.size >= MAX_CACHED_CHECKOUTS) {
         return entry?.value ?? snapshot.empty();
@@ -208,7 +194,7 @@ function createReadCache<Input, Output>(
         expiresAt:
           retainedFreshnessMs === 0
             ? Number.POSITIVE_INFINITY
-            : Date.now() +
+            : monotonicNow() +
               (currentRevision === null
                 ? Math.min(retainedFreshnessMs, 75_000)
                 : retainedFreshnessMs),
@@ -219,7 +205,6 @@ function createReadCache<Input, Output>(
         promise: Promise.resolve().then(() =>
           snapshot
             ? runWithGatewayDetachedWorkContinuation(async () => {
-                // Serialize display batches; the worker probes four checkouts concurrently.
                 await previousRefresh;
                 controller.signal.throwIfAborted();
                 return load(input, controller.signal, loadTiming, preparedRevision);
@@ -235,15 +220,14 @@ function createReadCache<Input, Output>(
           controller.signal.throwIfAborted();
           next.value = value;
           if (snapshot) {
-            next.expiresAt = Date.now() + freshnessMs;
+            next.expiresAt = monotonicNow() + freshnessMs;
           }
           const retention = retain(value);
           if (typeof retention === "number") {
-            next.retryAt = next.expiresAt = Date.now() + retention;
+            next.retryAt = next.expiresAt = monotonicNow() + retention;
           } else if (retainedFreshnessMs === 0 || !retention) {
             remove(key, next);
           } else if (joinPending && currentRevision === null) {
-            // Unversioned summaries already allow this admission-based TTL.
             next.retryAt = next.expiresAt;
           }
           return value;
@@ -252,7 +236,7 @@ function createReadCache<Input, Output>(
           next.pending = false;
           pending.delete(next);
           if (snapshot) {
-            next.expiresAt = Date.now() + freshnessMs;
+            next.expiresAt = monotonicNow() + freshnessMs;
           } else {
             next.expiresAt = 0;
             remove(key, next);
@@ -269,7 +253,6 @@ function createReadCache<Input, Output>(
           }
         });
       }
-      // Replace at admission. An older completion updates only its own entry.
       entry = next;
     }
     const slot = entries.get(key) ?? {};
@@ -281,7 +264,7 @@ function createReadCache<Input, Output>(
         break;
       }
       if (candidate.poll) {
-        if (candidate.poll.pending || candidate.poll.expiresAt > Date.now()) {
+        if (candidate.poll.pending || candidate.poll.expiresAt > monotonicNow()) {
           continue;
         }
         releasePoll(oldest, candidate);
@@ -290,7 +273,6 @@ function createReadCache<Input, Output>(
       evicted.set(oldest, true);
     }
     pruneMapToMaxSize(evicted, maxEntries);
-    // Viewer cancellation stops waiting, not the shared bounded read.
     const value = snapshot
       ? (entry.value ?? snapshot.empty())
       : await racePromiseWithAbortSignal(entry.promise, options.signal, (signal) =>
@@ -339,7 +321,7 @@ function createReadCache<Input, Output>(
       const environment = gitEnvironment();
       const key = JSON.stringify([input, environment]);
       const slot = entries.get(key) ?? {};
-      if (slot.poll && !slot.poll.pending && slot.poll.expiresAt <= Date.now()) {
+      if (slot.poll && !slot.poll.pending && slot.poll.expiresAt <= monotonicNow()) {
         releasePoll(key, slot);
       }
       let poll = slot.poll;
@@ -352,7 +334,7 @@ function createReadCache<Input, Output>(
             if (
               candidate.poll &&
               !candidate.poll.pending &&
-              candidate.poll.expiresAt <= Date.now()
+              candidate.poll.expiresAt <= monotonicNow()
             ) {
               releasePoll(otherKey, candidate);
             }
@@ -368,10 +350,9 @@ function createReadCache<Input, Output>(
         );
         poll = { promise, controller, pending: true, expiresAt: Number.POSITIVE_INFINITY };
         const admitted = poll;
-        // Fan out both outcomes to reconnecting tabs before the next fresh read.
         const settled = () => {
           admitted.pending = false;
-          admitted.expiresAt = Date.now() + 1_000;
+          admitted.expiresAt = monotonicNow() + 1_000;
         };
         void promise.then(settled, settled);
         slot.poll = poll;
@@ -386,7 +367,6 @@ function createReadCache<Input, Output>(
             ? Promise.race([
                 poll.promise,
                 new Promise<Output>((resolve) => {
-                  // Let short cold reads finish without another client retry interval.
                   timeout = setTimeout(() => {
                     timedOut = true;
                     resolve(computing());
@@ -443,6 +423,7 @@ function createDiffReadCache(
     root: input.cwd,
     scope: "diff",
     summaryOnly: input.summaryOnly === true,
+    refreshIndex: input.refreshIndex === true,
     paths: previous?.files
       .flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path]))
       .toSorted(),
@@ -457,9 +438,7 @@ function createDiffReadCache(
           type: "checkout.diff",
           input: {
             ...input,
-            ...(preparedRevision?.cleanWorktree
-              ? { cleanWorktree: preparedRevision.cleanWorktree }
-              : {}),
+            worktreeStatus: preparedRevision?.worktreeStatus,
           },
         },
         { signal, diffTiming },
@@ -483,7 +462,6 @@ function createReadCaches() {
     Number.POSITIVE_INFINITY,
     ({ root, branch, defaultBranch }) => ({ root, branch, defaultBranch, scope: "refs" }),
     undefined,
-    // Missing objects can arrive without moving refs; retry incomplete comparisons.
     (value) => value.complete,
   );
   return {
@@ -491,9 +469,6 @@ function createReadCaches() {
     identities: createReadCache(
       (input: GitReadOperations["repository.identities"]["input"], signal) =>
         runGitWorkerOperation({ type: "repository.identities", input }, { signal }),
-      // Display-only discovery never delays a listing, even on a cold checkout set.
-      // External Git config/relocations have no complete revision: refresh in the background
-      // after one minute; checkout-set/environment changes select an independent snapshot.
       60_000,
       undefined,
       { empty: () => [] },
@@ -521,27 +496,15 @@ function createReadCaches() {
           return { creatable: false, stats: null };
         }
       },
-      // Unstaged edits do not advance the ref/index revision.
       5 * 60_000,
       ({ root, branch, defaultBranch }) => ({ root, branch, defaultBranch, scope: "worktree" }),
     ),
-    diff: createDiffReadCache(
-      { milliseconds: 0 },
-      // Full results may retain 1.5 MB of patches each.
-      32,
-    ),
-    diffSummary: createDiffReadCache(
-      // Visible clients share this short-lived summary; never duplicate a slow scan.
-      {
-        milliseconds: 10_000,
-        joinPending: true,
-      },
-    ),
-    branches: createReadCache(
-      (input: GitReadOperations["repository.branches"]["input"], signal) =>
-        runGitWorkerOperation({ type: "repository.branches", input }, { signal }),
-      0,
-    ),
+    diff: createDiffReadCache({ milliseconds: 0 }, 32),
+    diffSummary: createDiffReadCache({
+      milliseconds: 10_000,
+      joinPending: true,
+    }),
+    branches: createBranchReadCache(gitEnvironment),
     baseline: createReadCache(
       (input: GitReadOperations["checkout.baseline"]["input"], signal) =>
         runGitWorkerOperation({ type: "checkout.baseline", input }, { signal }),
@@ -613,7 +576,6 @@ async function readDiff(
   options?: GitReadOptions,
 ) {
   const value = await cache.read(input, options);
-  // Transport truncation mutates these envelopes, not the shared patch strings.
   return {
     ...value,
     files: value.files.map((file) => ({ ...file })),

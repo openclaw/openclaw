@@ -1,4 +1,5 @@
 import type { LocalPackageOverridesResult } from "./package-local-overrides-shared.js";
+import type { PackageReleaseRecord, PackageReleaseTarget } from "./package-release-slot.js";
 import type { PackageActivationRuntime } from "./package-update-activation-runtime.types.js";
 import type { PackagePostInstallVerifier } from "./package-update-verification-step.js";
 import type { ResolvedGlobalInstallTarget } from "./update-global.js";
@@ -15,11 +16,10 @@ export type PackageActivationOptions = {
   onWarning?: (message: string) => void;
 };
 
-/** The orchestrator owns schema safety and service verification before confirming or restoring. */
 export type PackageUpdateTransaction = {
   backupRoot: string;
-  /** Capture root outside journal retirement; cleared when snapshots must be retained. */
   databaseBackupRoot?: string;
+  discardDatabaseCaptures?: () => Promise<void>;
   assertRollbackSafe?: () => Promise<void>;
   rollback: (
     assertCurrent: () => void,
@@ -32,8 +32,6 @@ export type PackageUpdateTransaction = {
   ) => Promise<UpdateStepResult | void>;
 };
 
-// Service suspension and cancellation belong to the caller. Carry their exact
-// cause through package failure handling without reclassifying service safety.
 export class PackageUpdateActivationError extends Error {
   constructor(cause: unknown) {
     super("Package activation preparation failed", { cause });
@@ -47,6 +45,8 @@ export type StagedPackageInstall = {
   installTarget: ResolvedGlobalInstallTarget;
   native?: NativePackageStage;
   activationCustody?: boolean;
+  release?: PackageReleaseTarget;
+  releaseUnavailable?: string;
 };
 
 export type StagedPackageSwapParams = {
@@ -63,6 +63,7 @@ export type StagedPackageSwapParams = {
   activation?: PackageActivationOptions;
   localOverrides?: { reapply: boolean; env?: NodeJS.ProcessEnv };
   onLocalOverrides?: (result: LocalPackageOverridesResult) => void;
+  onPackageRelease?: (release: PackageReleaseRecord) => void | Promise<void>;
 };
 
 export type StagedPackageSwapResult =

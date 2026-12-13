@@ -4,6 +4,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { recordLegacyMigrationReceipt } from "../infra/state-migrations.receipts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import {
   AGENT_DELETION_RECOVERY_SOURCE_KEY as SOURCE_KEY,
@@ -16,6 +17,7 @@ import {
   type RecoveryReport,
   type AgentDeletionRecoveryHoldPredicate,
 } from "./agent-deletion-journal-recovery.kernel.js";
+import { invalidateAgentDeletionDiscovery } from "./agent-deletion-journal-status.js";
 import type { HeldAgentDatabase } from "./agent-deletion-journal.types.js";
 import { createOpenClawAgentDatabasePathMatcher } from "./openclaw-agent-db.paths.js";
 import {
@@ -28,7 +30,6 @@ import { resolveOpenClawAgentDatabaseStoredPath } from "./openclaw-state-db.path
 type RecoveryTables = Pick<DB, "migration_sources">;
 
 const JOURNAL_TABLE = "agent_deletion_journal";
-/** Schema and Doctor producers cannot infer permission to repair an unverified store. */
 export function assertAgentDeletionRecoveryAllowsMutation(
   database: RecoveryDatabase,
   pathname: string,
@@ -45,7 +46,6 @@ export function assertAgentDeletionRecoveryAllowsMutation(
   }
 }
 
-/** The caller's transaction commits canonical reconstruction and its receipt together. */
 export function reconstructAgentDeletionJournal(
   database: RecoveryDatabase,
   held: readonly HeldAgentDatabase[],
@@ -62,7 +62,6 @@ export function reconstructAgentDeletionJournal(
   if (!reconstructAgentDeletionJournalSchema(db, database.path)) {
     return decodeHolds(database, previous?.held ?? []);
   }
-  // Losing the table later cannot upgrade an existing quarantine hold's provenance.
   const missingJournal = held.filter(
     (target) =>
       !previous?.held.some(
@@ -74,7 +73,6 @@ export function reconstructAgentDeletionJournal(
   return recordAgentDeletionRecoveryHolds(database, held, { now, missingJournal });
 }
 
-/** Quarantine and reconstruction use the same durable maintenance holds. */
 export function recordAgentDeletionRecoveryHolds(
   database: RecoveryDatabase,
   held: readonly HeldAgentDatabase[],
@@ -100,8 +98,6 @@ export function recordAgentDeletionRecoveryHolds(
   });
   const key = (entry: HeldAgentDatabase) => JSON.stringify([entry.agentId, entry.path]);
   const entries = new Map<string, HeldAgentDatabase>();
-  // System agents cannot be deleted. Existing invalid holds still need Doctor's
-  // ownership verification and backup before they can be resolved.
   for (const entry of [
     ...(previous?.held ?? []),
     ...held.filter((target) => !isReservedSystemAgentId(target.agentId)).map(encode),
@@ -136,10 +132,11 @@ export function recordAgentDeletionRecoveryHolds(
     reportJson: JSON.stringify(report),
     upsert: true,
   });
+  invalidateAgentDeletionDiscovery(database.db);
+  sessionChanges.emit({ all: true, scope: "stores" }, database.db);
   return decodeHolds(database, report.held);
 }
 
-/** Resolve only explicit targets; the immutable run report keeps the original reconstruction. */
 export function resolveAgentDeletionRecoveryHolds(
   database: RecoveryDatabase,
   agentId: string,
@@ -173,6 +170,8 @@ export function resolveAgentDeletionRecoveryHolds(
         .set({ report_json: JSON.stringify({ ...report, held, missingJournal }) })
         .where("source_key", "=", SOURCE_KEY),
     );
+    invalidateAgentDeletionDiscovery(database.db);
+    sessionChanges.emit({ all: true, scope: "stores" }, database.db);
   }
   return removed;
 }

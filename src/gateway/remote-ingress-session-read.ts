@@ -7,7 +7,6 @@ import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { createProfileSessionEntryFilter } from "./session-sharing-read.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 
-/** Resource tickets narrow a read; they never replace the relay's selected person. */
 export async function prepareRemoteIngressSessionRead(
   principal: RemoteIngressPrincipalSnapshot | undefined,
   sessionKey: string,
@@ -41,10 +40,14 @@ export async function prepareRemoteIngressSessionRead(
   const prepared = await prepareSessionSharingRead({ cfg, sessionKey, agentId: agent.agentId });
   const assertCurrent = () => {
     assertIngress();
-    const { target } = prepared.readCurrent(getRuntimeConfig());
+    const { target, membership } = prepared.readCurrent(getRuntimeConfig());
     const identity = principal.preparedSessionProfile;
     const visible = createProfileSessionEntryFilter(
-      { profileId: identity.profileId, sessionCap: principal.operatorRolePolicy?.sessions.others },
+      {
+        profileId: identity.profileId,
+        sessionCap: principal.operatorRolePolicy?.sessions.others,
+        membership,
+      },
       prepareSessionCreatorProfile(identity.profileId, identity.aliases),
     );
     if (!target || !visible(target.canonicalKey, target.entry)) {

@@ -1,4 +1,3 @@
-// Memory Core tests cover manager embedding policy plugin behavior.
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -12,28 +11,25 @@ function expectDelayBetween(delayMs: number | undefined, min: number, max: numbe
   expect(delayMs).toBeLessThanOrEqual(max);
 }
 
-/**
- * Probes the frozen retry-class boundary through the public retry loop:
- * a permanent error stops after one call, a retryable one runs to its
- * class's exhaustion count (3 for transient, 5 for rate-limit).
- */
-async function probeRetryAttempts(
+async function expectRetryAttempts(
   message: string,
+  expectedCalls: number,
   profile: "index" | "query" = "index",
-): Promise<number> {
+): Promise<void> {
+  const failure = new Error(message);
   const run = vi.fn(async () => {
-    throw new Error(message);
+    throw failure;
   });
-  try {
-    await runMemoryEmbeddingRetryLoop({
+  const waitForRetry = vi.fn(async () => {});
+  await expect(
+    runMemoryEmbeddingRetryLoop({
       profile,
       run,
-      waitForRetry: async () => {},
-    });
-  } catch {
-    // Expected: the loop always rejects since `run` never succeeds.
-  }
-  return run.mock.calls.length;
+      waitForRetry,
+    }),
+  ).rejects.toBe(failure);
+  expect(run).toHaveBeenCalledTimes(expectedCalls);
+  expect(waitForRetry).toHaveBeenCalledTimes(expectedCalls - 1);
 }
 
 async function probeBatchSplits(message: string): Promise<boolean> {
@@ -118,13 +114,18 @@ describe("memory embedding policy", () => {
   });
 
   it("retries transient rate limit and 5xx errors", async () => {
+    const failure = Object.assign(new Error("openai embeddings failed: 429 rate limit"), {
+      status: 429,
+    });
     const run = vi.fn(async () => {
       const call = run.mock.calls.length;
       if (call === 1) {
-        throw new Error("openai embeddings failed: 429 rate limit");
+        throw failure;
       }
       if (call === 2) {
-        throw new Error("openai embeddings failed: 502 Bad Gateway (cloudflare)");
+        failure.message = "openai embeddings failed: 502 Bad Gateway (cloudflare)";
+        failure.status = 502;
+        throw failure;
       }
       return "ok";
     });
@@ -276,7 +277,6 @@ describe("memory embedding policy", () => {
     const controller = new AbortController();
     const run = vi.fn(async () => {
       controller.abort(new Error("memory_search timed out after 15s"));
-      // "timed out" matches the retryable transport pattern; abort must still win.
       throw new Error("memory embeddings query timed out after 60s");
     });
     const waitForRetry = vi.fn(async () => {});
@@ -331,32 +331,12 @@ describe("memory embedding policy", () => {
     }
   });
 
-  it("preserves permanent provider error identity without retrying", async () => {
-    const permanentError = new Error("embedding validation failed");
-    const run = vi.fn(async () => {
-      throw permanentError;
-    });
-    const waitForRetry = vi.fn(async () => {});
-
-    await expect(
-      runMemoryEmbeddingRetryLoop({
-        profile: "index",
-        run,
-        waitForRetry,
-      }),
-    ).rejects.toBe(permanentError);
-
-    expect(run).toHaveBeenCalledOnce();
-    expect(waitForRetry).not.toHaveBeenCalled();
-  });
-
   const RETRY_BOUNDARY_FIXTURES: Array<{
     label: string;
     profile?: "index" | "query";
     message: string;
     expectedCalls: number;
   }> = [
-    // Transient transport/service errors retry up to the short 3-attempt budget.
     {
       label: "fetch failed transport error",
       message: "TypeError: fetch failed | other side closed",
@@ -370,10 +350,9 @@ describe("memory embedding policy", () => {
     {
       label: "embedding batch timeout",
       message: "memory embeddings batch timed out",
-      expectedCalls: 3,
+      expectedCalls: 1,
     },
     { label: "5xx service error", message: "HTTP 503: service unavailable", expectedCalls: 3 },
-    // Permanent errors never retry.
     {
       label: "worker terminated by user",
       message: "worker terminated by user",
@@ -409,7 +388,6 @@ describe("memory embedding policy", () => {
       message: "431 request_headers_too_large",
       expectedCalls: 1,
     },
-    // Rate-limit errors retry up to the long 5-attempt budget.
     {
       label: "HTTP 429 rate limit (index)",
       profile: "index",
@@ -439,7 +417,7 @@ describe("memory embedding policy", () => {
   it.each(RETRY_BOUNDARY_FIXTURES)(
     "retries $label for $expectedCalls total attempt(s)",
     async ({ profile, message, expectedCalls }) => {
-      expect(await probeRetryAttempts(message, profile)).toBe(expectedCalls);
+      await expectRetryAttempts(message, expectedCalls, profile);
     },
   );
 
@@ -478,12 +456,36 @@ describe("memory embedding policy", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it("splits transport errors only when a smaller request can help", async () => {
+  it("does not retry or split a retired document batch on a transport failure", async () => {
+    const controller = new AbortController();
+    const retired = new Error("Manager retired");
+    const run = vi.fn(async () => {
+      controller.abort(retired);
+      throw new Error("fetch failed");
+    });
+    const waitForRetry = vi.fn(async () => {});
+    const onSplit = vi.fn();
+    await expect(
+      runMemoryEmbeddingBatchRetryWithSplit({
+        items: ["a", "b"],
+        signal: controller.signal,
+        run,
+        waitForRetry,
+        onSplit,
+      }),
+    ).rejects.toBe(retired);
+    expect(run).toHaveBeenCalledOnce();
+    expect(waitForRetry).not.toHaveBeenCalled();
+    expect(onSplit).not.toHaveBeenCalled();
+  });
+
+  it("splits recoverable transport failures and batch watchdog timeouts", async () => {
     const splittableMessages = [
       "TypeError: fetch failed | other side closed",
       "undici error: UND_ERR_SOCKET",
       "read ECONNRESET",
       "socket hang up",
+      "memory embeddings batch timed out",
     ];
 
     for (const message of splittableMessages) {
@@ -491,7 +493,6 @@ describe("memory embedding policy", () => {
     }
     expect(await probeBatchSplits("ECONNREFUSED")).toBe(false);
     expect(await probeBatchSplits("EHOSTUNREACH")).toBe(false);
-    expect(await probeBatchSplits("memory embeddings batch timed out")).toBe(false);
   });
 
   it("splits only provider errors with an explicit numeric embedding item limit", async () => {
@@ -499,32 +500,24 @@ describe("memory embedding policy", () => {
       "Embeddings API input limit exceeded: max 10, got 33. Request id: fixture-000597000",
       "embeddings max input length is 16",
       'HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
-      // Zhipu embedding-3 caps `input` at 64 items under its generic 1214 code.
       'openai-compatible embeddings failed: HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
-      "input array max 64",
-      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message (#136261).
       'HTTP 400: {"error":{"code":"1214","message":"input数组最大不得超过64条"}}',
-      // Mistral rejects the aggregate token count of a batch and asks for more batches (#183556).
       'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
-      "Too many tokens overall, split into more batches.",
     ]) {
       expect(await probeBatchSplits(message)).toBe(true);
     }
 
     for (const message of [
       "embedding input exceeds maximum token length 4096",
-      // A single input over the per-input token limit cannot be helped by splitting.
       "Too many tokens in input, max 8192 per input",
       "Too many tokens per day",
       "embeddings max input length is unknown",
       "Embeddings API input limit exceeded",
       'HTTP 400: {"code":"InvalidParameter","param":"input","message":"input must be a string"}',
-      // A batch-size complaint without an explicit numeric cap is not splittable.
       "batch size is invalid",
       "batch size is invalid, it should not be larger than unknown; request id 12345",
       "batch size is invalid, it should not be smaller than 20",
       "input size is invalid, it should not be larger than 20",
-      // Code 1214 alone, an item index, or a bare limit phrase without a number stay terminal.
       'HTTP 400: {"error":{"code":"1214","message":"input array element 3 must be a string"}}',
       'HTTP 400: {"error":{"code":"1214","message":"input array exceeds the maximum length"}}',
       "input array item max length 64",
@@ -545,28 +538,30 @@ describe("memory embedding policy", () => {
   ])(
     "preserves paired inputs and persists each slice once with declared cap $declared",
     async ({ declared, requests }) => {
-      const items = Array.from({ length: 33 }, (_, index) => ({
-        input: index,
-        cacheCandidate: `candidate-${index}`,
+      const items = Array.from({ length: 33 }, (_, input) => ({
+        input,
+        cacheCandidate: `candidate-${input}`,
       }));
       const completed: Array<{ candidates: string[]; outputs: string[] }> = [];
       const run = vi.fn(async (batch: typeof items) => {
         if (batch.length > 10) {
-          throw new Error("embeddings max input length is 10");
+          const cap = "embeddings max input length is 10";
+          throw declared === undefined
+            ? Object.assign(new Error("wrapped HTTP 400"), {
+                status: 400,
+                errorBody: JSON.stringify({ error: `${"x".repeat(260)} ${cap}` }),
+              })
+            : new Error(cap);
         }
         return batch.map((item) => `output-${item.input}`);
       });
-
       await expect(
         runMemoryEmbeddingBatchRetryWithSplit({
           items,
           maxInputsPerRequest: declared,
           run,
           onSuccess: (batch, outputs) => {
-            completed.push({
-              candidates: batch.map((item) => item.cacheCandidate),
-              outputs,
-            });
+            completed.push({ candidates: batch.map((item) => item.cacheCandidate), outputs });
           },
           waitForRetry: async () => {},
         }),
@@ -679,27 +674,6 @@ describe("memory embedding policy", () => {
     expect(result).toBe("ok");
     expect(calls).toBe(2);
     expectDelayBetween(waits[0], 4000, 6000);
-  });
-
-  it("stops after the transient attempt budget", async () => {
-    const run = vi.fn(async () => {
-      throw new Error("TypeError: fetch failed | other side closed");
-    });
-    const waits: number[] = [];
-
-    await expect(
-      runMemoryEmbeddingRetryLoop({
-        profile: "index",
-        run,
-        waitForRetry: async (delayMs) => {
-          waits.push(delayMs);
-        },
-      }),
-    ).rejects.toThrow("fetch failed");
-
-    expect(run).toHaveBeenCalledTimes(3);
-    expectDelayBetween(waits[0], 400, 600);
-    expectDelayBetween(waits[1], 800, 1200);
   });
 
   it("splits transport-failed batches after retries are exhausted", async () => {

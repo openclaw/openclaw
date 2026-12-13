@@ -14,7 +14,6 @@ import type {
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
 
-/** Both open paths capture, hydrate, and construct under the same source and truncation rules. */
 export async function openSessionManagerBoundedView<T extends object>(
   target: SessionTranscriptRuntimeTarget,
   options: SessionManagerBoundedContextLimits & {
@@ -84,7 +83,6 @@ export async function openSessionManagerBoundedView<T extends object>(
   }
   return publish(
     await hydration.read().catch((error: unknown) => {
-      // Typed absence must not hide a revoked owner.
       assertOwned();
       throw error;
     }),
@@ -113,7 +111,6 @@ export function consumeSessionManagerReload(
   }
 }
 
-/** A committed append may need rows after the current model-context admission. */
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
@@ -127,6 +124,7 @@ export function readCommittedSessionManagerReload(
   }
   return withSessionTranscriptReadSource(target, ({ scope, resolved, owner, expectedIdentity }) =>
     owner.readTranscript({
+      caller: "committed-reload",
       target: { ...scope, sessionId: target.sessionId, sessionKey: target.sessionKey },
       resolvedScope: resolved,
       limits,

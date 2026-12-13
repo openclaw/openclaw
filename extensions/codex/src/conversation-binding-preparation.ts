@@ -1,4 +1,3 @@
-/** Canonical conversation thread preparation, policy, and binding ownership. */
 import {
   resolveActiveEmbeddedRunSessionId,
   resolveSandboxContext,
@@ -181,8 +180,6 @@ export async function resolveConversationAppServerRuntime(params: {
   const permissionMode = entry?.permissionMode;
   const pluginConfig = readCodexPluginConfig(params.pluginConfig);
   const sessionRoot = permissionMode ? entry?.sessionRoot : undefined;
-  // The rootless permission boundary comes from agent config only. A bound
-  // thread's requested cwd (/codex bind --cwd) must never widen or become it.
   const agentWorkspaceDir =
     params.config && agentId
       ? resolveAgentWorkspaceDir(params.config, agentId)
@@ -236,6 +233,7 @@ export async function resolveConversationAppServerRuntime(params: {
     release: current?.release ?? (() => {}),
     assertCurrent: current?.assertCurrent ?? (async () => {}),
     source: current?.source,
+    sessionKey,
     incognito:
       source || sessionKey
         ? entry?.incognito === true || isIncognitoSessionKey(sessionKey)
@@ -295,7 +293,7 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
     modelProvider: params.modelProvider,
     ...agentLookup,
   });
-  const { runtime, workspaceDir, assertCurrent, source, incognito, release } =
+  const { runtime, workspaceDir, assertCurrent, source, sessionKey, incognito, release } =
     await resolveConversationAppServerRuntime({
       ...params,
       modelProvider: reviewerModelProvider,
@@ -315,6 +313,7 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
     release,
     assertCurrent,
     source,
+    sessionKey,
     incognito: incognito ?? params.incognito,
     runtime,
     workspaceDir,
@@ -327,7 +326,7 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
 
 export async function buildConversationThreadRequestForClient(
   client: CodexAppServerClient,
-  resolved: Omit<ConversationAppServerRuntime, "release"> & {
+  resolved: Pick<ConversationAppServerRuntime, "runtime" | "workspaceDir" | "assertCurrent"> & {
     model?: string;
     modelProvider?: string;
   },
@@ -343,8 +342,6 @@ export async function buildConversationThreadRequestForClient(
   requestOptions();
   await resolved.assertCurrent();
   const { runtime } = resolved;
-  // Bound conversations have no app approval/tool bridge. Per-app config
-  // overrides apps._default, so disable the feature for this handlerless runtime.
   const config = buildCodexProjectDocThreadConfig(
     mergeCodexThreadConfigs(runtime.networkProxy?.configPatch, buildDisabledAppsConfigPatch()),
     effectiveConfig,
@@ -391,8 +388,6 @@ async function writeThreadBindingFromResponse(
     }
     if (current && !sameOwner) {
       const { assertCurrent, withCurrent } = requestOptions();
-      // Keep the old identity visible until its sole native subscription is
-      // released; a concurrent owner must not adopt it between clear and cleanup.
       await releaseCodexAppServerBindingSubscription(current, {
         assertCurrent,
         withCurrent,
@@ -433,8 +428,6 @@ async function writeThreadBindingFromResponse(
     }
     return { threadId: response.thread.id, clientId: client.getInstanceId() };
   } catch (error) {
-    // A matching stored binding may already have lost its idle subscription.
-    // Keep existing live owners, but never leave an accepted resume untracked.
     if ((retained && !sameOwner) || !hasCodexAppServerLiveThread(client, response.thread.id)) {
       await rollbackCodexAppServerBindingSubscription(client, response.thread.id, retained);
     }
@@ -473,8 +466,6 @@ async function bindThread(params: CodexThreadBindingParams, threadId?: string) {
           requestOptions,
         );
         let response: CodexThreadResumeResponse | CodexThreadStartResponse;
-        // Codex applies network-proxy permission profiles at thread/start. Resuming
-        // an arbitrary existing thread cannot prove that profile is active.
         if (threadId && !resolved.runtime.networkProxy) {
           if (isCodexAppServerLiveThreadClaimed(client, threadId)) {
             throw new Error(
@@ -488,8 +479,6 @@ async function bindThread(params: CodexThreadBindingParams, threadId?: string) {
           );
           assertCodexThreadAcceptsDirectInput(thread);
           const { assertCurrent, withCurrent } = requestOptions();
-          // Codex ignores resume config while any connection is still
-          // subscribed; interactive threads must drop the previous configuration.
           await releaseCodexAppServerLiveThread(client, threadId, assertCurrent, withCurrent);
           if (isCodexAppServerLiveThreadClaimed(client, threadId)) {
             throw new Error(
@@ -529,6 +518,7 @@ async function bindThread(params: CodexThreadBindingParams, threadId?: string) {
       binding,
       assertCurrent: resolved.assertCurrent,
       source: resolved.source,
+      sessionKey: resolved.sessionKey,
       release: resolved.release,
     };
   } finally {
@@ -598,8 +588,6 @@ export async function prepareCodexConversationBinding(params: {
         incognito: params.incognito,
         agentId: params.data.source?.agentId ?? params.data.agentId,
       };
-      // Harness threads retain immutable tools, developer instructions, and app
-      // policy. Transfer bounded visible history into a fresh bound-only thread.
       const threadId = requested?.threadId;
       const sourceAuthority = await bindThread(bindingParams, threadId);
       using _ = { [Symbol.dispose]: sourceAuthority.release };
@@ -611,22 +599,12 @@ export async function prepareCodexConversationBinding(params: {
           await sourceAuthority.assertCurrent();
           const source = await params.bindingStore.readAsync(sourceIdentity);
           if (source && source.threadId === params.data.source?.threadId) {
-            const sourceSessionKey =
-              sourceIdentity.sessionKey ??
-              (
-                await getSessionEntryByIdAsync({
-                  agentId: sourceIdentity.agentId,
-                  sessionId: sourceIdentity.sessionId,
-                  storePath:
-                    params.data.source.storePath ??
-                    resolveStorePath(params.config?.session?.store, {
-                      agentId: sourceIdentity.agentId,
-                    }),
-                })
-              )?.sessionKey;
+            const sourceSessionKey = sourceAuthority.sessionKey;
             if (
               sourceSessionKey &&
-              resolveActiveEmbeddedRunSessionId(sourceSessionKey) === sourceIdentity.sessionId
+              resolveActiveEmbeddedRunSessionId(sourceSessionKey, undefined, {
+                executionStartedOnly: true,
+              }) === sourceIdentity.sessionId
             ) {
               throw new Error(
                 "Codex source session has an active run; stop it before binding this conversation.",
@@ -673,7 +651,6 @@ export async function prepareCodexConversationBinding(params: {
         throw new Error("Codex conversation binding changed while initializing its thread.");
       }
     });
-  // Attach and ordinary resume acquire the native queue before a durable binding lease.
   const threadId = params.data.start?.threadId ?? snapshot?.threadId;
   if (threadId) {
     await withExclusiveCodexAppServerThread({

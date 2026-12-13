@@ -1,4 +1,3 @@
-// Coverage for deciding when embedded run results should trigger model fallback.
 import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -21,6 +20,14 @@ function classifyErrorPayload(provider: string, model: string, text: string) {
     model,
     result: { payloads: [{ isError: true, text }], meta: { durationMs: 42 } },
   });
+}
+
+function classifyResult(
+  provider: string,
+  model: string,
+  result: Parameters<typeof classifyEmbeddedAgentRunResultForModelFallback>[0]["result"],
+) {
+  return classifyEmbeddedAgentRunResultForModelFallback({ provider, model, result });
 }
 
 describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
@@ -174,8 +181,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   );
 
   it("does not fallback when sessions_spawn accepted a child session", () => {
-    // Accepted child sessions mean the turn made progress even if the parent did
-    // not emit a normal assistant reply.
     expect(
       classifyEmbeddedAgentRunResultForModelFallback({
         provider: "mock-openai",
@@ -244,7 +249,15 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         "openai/gpt-5.5 ended with a provider error: You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
     },
     {
-      // HTTP 500 is a server failure, not the timeout classification from #143649.
+      name: "keeps model memory failures eligible for a different model",
+      provider: "ollama",
+      model: "qwen3:8b",
+      rawError: "500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+      reason: "route_unavailable",
+      message:
+        "ollama/qwen3:8b ended with a provider error: 500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    },
+    {
       name: "treats a provider 500 error payload as a fallback-eligible server_error",
       provider: "custom",
       model: "llama-3.1",
@@ -369,21 +382,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   );
 
-  it("does not classify normal visible assistant output as fallback-worthy", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "claude-cli",
-      model: "claude-sonnet-4-6",
-      result: {
-        payloads: [{ text: "Here is the requested answer." }],
-        meta: {
-          durationMs: 42,
-        },
-      },
-    });
-
-    expect(result).toBeNull();
-  });
-
   it.each([
     {
       name: "non-text visible content",
@@ -412,37 +410,27 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
 
   it("does not retry generic external runner failure text after committed delivery", () => {
     expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "external",
-        model: "primary",
-        result: {
-          payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
-          messagingToolSentTexts: ["already delivered"],
-          meta: { durationMs: 42 },
-        },
+      classifyResult("external", "primary", {
+        payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+        messagingToolSentTexts: ["already delivered"],
+        meta: { durationMs: 42 },
       }),
     ).toBeNull();
   });
 
   it("preserves hook blocks with generic external runner failure text", () => {
     expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "external",
-        model: "primary",
-        result: {
-          payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
-          meta: {
-            durationMs: 42,
-            error: { kind: "hook_block", message: GENERIC_EXTERNAL_RUN_FAILURE_TEXT },
-          },
+      classifyResult("external", "primary", {
+        payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+        meta: {
+          durationMs: 42,
+          error: { kind: "hook_block", message: GENERIC_EXTERNAL_RUN_FAILURE_TEXT },
         },
       }),
     ).toBeNull();
   });
 
   it("preserves hook block results with auth-like error payload text", () => {
-    // Hook policy blocks are intentional local decisions, not provider failures
-    // that should rotate models.
     const result = classifyEmbeddedAgentRunResultForModelFallback({
       provider: "custom",
       model: "gpt-5.5",
@@ -459,24 +447,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
             kind: "hook_block",
             message: "Access denied by policy",
           },
-        },
-      },
-    });
-
-    expect(result).toBeNull();
-  });
-
-  it("does not fallback on deliberate silent terminal replies after payload filtering", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "openai",
-      model: "gpt-5.5",
-      result: {
-        payloads: [],
-        meta: {
-          durationMs: 42,
-          terminalReply: { disposition: "silent" },
-          finalAssistantRawText: "NO_REPLY",
-          finalAssistantVisibleText: "NO_REPLY",
         },
       },
     });
@@ -540,8 +510,14 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
 
   it.each([
     {
-      label: "a yielded empty result records potential side effects",
-      meta: { replayInvalid: true, yielded: true, stopReason: "end_turn" },
+      label: "normal visible assistant output",
+      payloads: [{ text: "Here is the requested answer." }],
+      meta: {},
+    },
+    {
+      label: "a yielded reasoning-only result retains its continuation",
+      payloads: [{ isReasoning: true, text: "Checking the result" }],
+      meta: { yielded: true },
     },
     {
       label: "an exact terminal tool batch intentionally completes the turn",
@@ -554,12 +530,21 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         terminalReplyExpectation: "optional" as const,
       },
     },
-  ])("does not fallback after $label", ({ meta }) => {
+    {
+      label: "a deliberate silent terminal reply after payload filtering",
+      payloads: [],
+      meta: {
+        terminalReply: { disposition: "silent" },
+        finalAssistantRawText: "NO_REPLY",
+        finalAssistantVisibleText: "NO_REPLY",
+      },
+    },
+  ])("does not fallback after $label", ({ meta, payloads }) => {
     const result = classifyEmbeddedAgentRunResultForModelFallback({
       provider: "openai",
       model: "gpt-5.5",
       result: {
-        payloads: [],
+        payloads,
         meta: { durationMs: 42, ...meta },
       },
     });
@@ -731,5 +716,25 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     });
 
     expect(result).toBeNull();
+  });
+
+  it("sends partial visible text from a fallback-safe incomplete turn to the next model", () => {
+    const text = "⚠️ The model wrote a tool call as text. Please try again.";
+    const result = classifyResult("custom", "relay", {
+      payloads: [{ isError: true, text }],
+      meta: {
+        durationMs: 42,
+        replayInvalid: true,
+        finalAssistantVisibleText: "Working on it",
+        terminalReply: { disposition: "visible", text },
+        error: { kind: "incomplete_turn", message: text, fallbackSafe: true },
+      },
+    });
+
+    expect(result).toMatchObject({
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+    });
   });
 });

@@ -1,4 +1,9 @@
 export {
+  hasExplicitReplyTarget,
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "../auto-reply/reply-payload.js";
+export {
   createReplyReferencePlanner,
   isSingleUseReplyToMode,
 } from "../auto-reply/reply/reply-reference.js";

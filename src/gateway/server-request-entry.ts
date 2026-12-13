@@ -31,21 +31,18 @@ function isPendingNodeCompletion({ req, client, context }: RequestEntryOptions):
   );
 }
 
-/** One Gateway's preparation leases; handler execution belongs to its existing runtime owner. */
 export class GatewayRequestEntryLifetime {
   private readonly stopping = new AbortController();
+  private readonly retained = new AbortController();
   private readonly active = new Set<Promise<void>>();
   private sealed = false;
   readonly signal = this.stopping.signal;
+  readonly retainedSignal = this.retained.signal;
 
   enter(options: RequestEntryOptions): GatewayRequestEntry {
     let released = false;
     const assertOpen = () => {
-      // Shutdown may still issue node cleanup commands. Only their exact pending
-      // invoke can enter until transports close; pairing and settlement still revalidate.
       if (released || this.sealed || (this.signal.aborted && !isPendingNodeCompletion(options))) {
-        // Same retryable refusal the transport sends before dispatch, so in-process
-        // waiters keep restart custody instead of recording a terminal failure.
         throw new GatewayClientRequestError({
           code: ErrorCodes.UNAVAILABLE,
           message: "Gateway request entry is closed",
@@ -75,12 +72,17 @@ export class GatewayRequestEntryLifetime {
     this.stopping.abort();
   }
 
+  retire(reason?: Error): void {
+    this.retained.abort(reason);
+  }
+
   async waitForPendingEntries(): Promise<void> {
     await Promise.all(this.active);
   }
 
   async sealAndJoin(): Promise<void> {
     this.sealed = true;
+    this.retire();
     await this.waitForPendingEntries();
   }
 }

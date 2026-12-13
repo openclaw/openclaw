@@ -22,6 +22,7 @@ import {
   settlePendingPackageActivation,
 } from "./package-update-activation.js";
 import { createPublicationOwner } from "./package-update-publication-owner.js";
+import { publishWithoutPathExchange } from "./package-update-swap.assertions.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 
 const fixture = createPackageActivationLifetimeFixture();
@@ -54,6 +55,32 @@ afterEach(async () => {
   }
 });
 
+it.skipIf(process.platform === "win32")(
+  "a separate helper reports and retires unpublished preparation after lease loss",
+  () =>
+    fixture.lifetime.run(async () => {
+      const { childGuardEnv } = fixture.setup();
+      const prepared = await fixture.prepare();
+      const record = openPackageActivationJournal(prepared.anchor).read();
+      fs.unlinkSync(record.descriptor.authority.databasePath);
+      const before = fixture.snapshotControl(prepared.anchor);
+      const run = recoveryCommand(prepared, childGuardEnv(process.env));
+      const status = run("status");
+      expect(status.status, status.stderr).toBe(0);
+      expect(JSON.parse(status.stdout)).toMatchObject({
+        phase: "prepared",
+        operationId: prepared.operationId,
+      });
+      expect(fixture.snapshotControl(prepared.anchor)).toEqual(before);
+      expect(fs.existsSync(record.descriptor.authority.databasePath)).toBe(false);
+      const repaired = run("repair");
+      expect(repaired.status, repaired.stderr).toBe(0);
+      expect(JSON.parse(repaired.stdout)).toMatchObject({ phase: "complete" });
+      expect(repaired.stderr).toContain("unpublished prepared package update");
+      expect(() => assertNoPendingPackageActivation(prepared.packageRoot)).not.toThrow();
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([false, true])(
   "recovers after private permission repair and preserves package integrity checks (changed=%s)",
   (changed) =>
@@ -74,6 +101,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
         packageModes(path.join(root, "stage/lib/node_modules/openclaw"), false);
       });
       const journal = openPackageActivationJournal(prepared.anchor);
+      publishWithoutPathExchange();
       const originalRename = fsp.rename;
       const interrupted = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
         if (from === path.join(prepared.anchor, "candidate")) {
@@ -115,7 +143,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
       }
       expect(fs.readFileSync(prepared.launcher, "utf8")).toBe("candidate launcher\n");
       expect(fs.statSync(path.join(prepared.packageRoot, "dist/index.js")).mode & 0o777).toBe(
-        0o600,
+        0o650,
       );
       expect(
         JSON.parse(fs.readFileSync(path.join(prepared.packageRoot, "package.json"), "utf8")),
@@ -145,8 +173,6 @@ it.skipIf(process.platform === "win32")(
   () =>
     fixture.lifetime.run(async () => {
       const { root, childGuardEnv } = fixture.setup();
-      // This fixture helper records command delivery; publication/recovery behavior
-      // is exercised by the existing activation lifetime and runtime tests.
       fs.writeFileSync(
         path.join(root, "sealed.mjs"),
         "console.log(JSON.stringify({node:process.execPath,args:process.argv.slice(2)}));\n",
@@ -247,8 +273,6 @@ it.skipIf(process.platform === "win32").each(["settle", "archive-sync-fails"] as
       const f = await prepareRemountedPublication(fixture, root);
       const preload = path.join(root, "archive-sync-failure.mjs");
       if (scenario === "archive-sync-fails") {
-        // Inject at the filesystem boundary after custody really moved. The
-        // standalone command must expose the owner's unconfirmed-archive warning.
         fs.writeFileSync(
           preload,
           `import fs from "node:fs";

@@ -21,15 +21,12 @@ type HelperSocketServerParams = {
   logger: RuntimeLogger;
   ipcKey: string;
   buildId: string;
-  // The runtime owns async settlement; IPC keeps reading replies while an event awaits them.
   onMessage: (message: unknown, peer: FaceTimeHelperPeer) => void | Promise<void>;
   onConnect?: (bundleIdentifier: string) => void;
   onDisconnect?: (bundleIdentifier: string) => void;
   onStale?: (bundleIdentifier: string, processId: number) => void;
 };
 
-// An already injected Phone helper reconnects until Phone exits. Admit even an
-// older build so upgrades do not create a reconnect loop; it remains inert.
 const LEGACY_PHONE_BUNDLES = new Set(["com.apple.mobilephone", "com.apple.TelephonyUtilities"]);
 const FACETIME_HELPER_BUNDLES = new Set([...DIAL_BUNDLES, ...LEGACY_PHONE_BUNDLES]);
 const isCallHelper = (bundleIdentifier: string) => DIAL_BUNDLES.has(bundleIdentifier);
@@ -214,8 +211,7 @@ export class FaceTimeHelperSocketServer {
       if (!this.#socketPeers.has(socket)) {
         socket.destroy();
       }
-    }, AUTH_DEADLINE_MS);
-    authDeadline.unref?.();
+    }, AUTH_DEADLINE_MS).unref();
     this.#authDeadlineTimers.set(socket, authDeadline);
     let buffer = "";
     socket.on("data", (chunk) => {
@@ -303,7 +299,6 @@ export class FaceTimeHelperSocketServer {
     if (pending) {
       this.#pending.delete(transactionId);
       clearTimeout(pending.timeout);
-      // Native payloads cannot supply the socket owner's peer or aggregate facts.
       const peer = this.#socketPeers.get(socket);
       const result = Object.assign(payload, {
         helperBundleIdentifier: peer?.bundleIdentifier ?? "unknown",

@@ -1,4 +1,8 @@
-import { isRecord, normalizeOptionalString, readStringValue } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
 import { clampHeight, clampWidth } from "./sidebar-layout-geometry.ts";
 import type { SidebarLayout, SidebarPanel, SidebarSlotId } from "./sidebar-layout-types.ts";
 
@@ -13,8 +17,6 @@ function isPluginSlotId(value: unknown): value is `plugin:${string}/${string}` {
 }
 
 function normalizeSlotId(value: unknown): SidebarSlotId | null {
-  // Stable releases persisted dashboard panels as `chat`; normalize that
-  // storage contract here so upgrades retain the selected panel and layout.
   if (value === "chat") {
     return "dashboard";
   }
@@ -116,8 +118,6 @@ export function normalizeSidebarLayout(value: unknown): SidebarLayout {
         : height;
   }
   let conversation = panels.find((panel) => panel.slot === "conversation");
-  // Legacy expansion only hid chat while the side panel was open. A minimized
-  // panel must not displace chat just because its old expanded flag was retained.
   if (value.mainPanelId === undefined && value.expanded === true && value.open !== false) {
     mainPanelId = panels.find((panel) => panel.id === activePanelId)?.id ?? panels[0]?.id;
   }

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import {
   assertConfigWriteAllowedInCurrentMode,
@@ -63,6 +64,7 @@ import {
   type PluginUpdateOutcome,
 } from "../plugins/update.js";
 import { defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { VERSION } from "../version.js";
 import { formatCliCommand } from "./command-format.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
@@ -83,16 +85,17 @@ function logPluginUpdateOutcomes(
 ): 0 | 1 {
   let exitCode: 0 | 1 = 0;
   for (const outcome of outcomes) {
+    const message = terminalText`${outcome.message}`;
     if (outcome.status === "error") {
       exitCode = 1;
-      defaultRuntime.error(theme.error(outcome.message));
+      defaultRuntime.error(theme.error(message));
     } else if (outcome.status === "skipped") {
       if (isClawHubTrustSkippedOutcome(outcome)) {
         exitCode = 1;
       }
-      defaultRuntime.log(theme.warn(outcome.message));
+      defaultRuntime.log(theme.warn(message));
     } else {
-      defaultRuntime.log(outcome.message);
+      defaultRuntime.log(message);
     }
   }
   return exitCode;
@@ -104,12 +107,16 @@ async function confirmUpdateIntegrityDrift(
 ): Promise<boolean> {
   defaultRuntime.log(
     theme.warn(
-      `Integrity drift detected for ${item} (${drift.resolvedSpec ?? drift.spec})` +
-        `\nExpected: ${drift.expectedIntegrity}` +
-        `\nActual:   ${drift.actualIntegrity}`,
+      [
+        terminalText`Integrity drift detected for ${item} (${drift.resolvedSpec ?? drift.spec})`,
+        terminalText`Expected: ${drift.expectedIntegrity}`,
+        terminalText`Actual:   ${drift.actualIntegrity}`,
+      ].join("\n"),
     ),
   );
-  return drift.dryRun || (await promptYesNo(`Continue updating ${item} with this artifact?`));
+  return (
+    drift.dryRun || (await promptYesNo(terminalText`Continue updating ${item} with this artifact?`))
+  );
 }
 
 function mayMutatePluginInstallRecord(
@@ -177,7 +184,6 @@ export type RunPluginUpdateCommandParams = {
   };
 };
 
-/** Run offline plugin/hook-pack updates and persist state for the next Gateway start. */
 export async function runPluginUpdateCommand(params: RunPluginUpdateCommandParams) {
   if (params.opts.all && params.ids.length > 0) {
     defaultRuntime.error("Use either plugin or hook-pack ids or --all, not both.");
@@ -255,8 +261,6 @@ async function runPluginUpdateCommandUnlocked(
     defaultRuntime.error("Cannot update plugins or hooks while the config is invalid.");
     return 1;
   }
-  // Bind selection, updater input, ownership checks, and persistence to one
-  // mutation-start snapshot so concurrent config changes cannot be resurrected.
   const cfg =
     mutationSnapshot?.snapshot.runtimeConfig ?? (await captureRuntimeConfigAsyncReader()());
   const sourceCfg = mutationSnapshot?.snapshot.sourceConfig ?? cfg;
@@ -318,7 +322,7 @@ async function runPluginUpdateCommandUnlocked(
     all: params.opts.all,
   });
   if (pluginSelection.error) {
-    defaultRuntime.error(pluginSelection.error);
+    defaultRuntime.error(terminalText`${pluginSelection.error}`);
     return 1;
   }
   const skippedOutcomes = new Map<string, PluginUpdateOutcome>();
@@ -335,7 +339,7 @@ async function runPluginUpdateCommandUnlocked(
     all: params.opts.all,
   });
   if (hookSelection.error) {
-    defaultRuntime.error(hookSelection.error);
+    defaultRuntime.error(terminalText`${hookSelection.error}`);
     return 1;
   }
   const unmatchedId = pluginSelection.unmatchedIds?.find((id) =>
@@ -343,18 +347,17 @@ async function runPluginUpdateCommandUnlocked(
   );
   if (unmatchedId !== undefined) {
     defaultRuntime.error(
-      `No tracked plugin or hook pack found for "${unmatchedId}". Run "${formatCliCommand("openclaw plugins list")}" or "${formatCliCommand("openclaw hooks list")}" to inspect installed packages.`,
+      `No tracked plugin or hook pack found for "${terminalText`${unmatchedId}`}". Run "${formatCliCommand("openclaw plugins list")}" or "${formatCliCommand("openclaw hooks list")}" to inspect installed packages.`,
     );
     return 1;
   }
-  // Dormant records still reach the updater for notices, but no package mutation.
   const packageUpdateIds = pluginSelection.pluginIds.filter((id) => !sourceBundledIds.has(id));
   const packageUpdateSnapshotResult = capturePluginPackageUpdateSnapshot({
     index: installedPluginIndex,
     installOwners: packageUpdateIds,
   });
   if (!packageUpdateSnapshotResult.ok) {
-    defaultRuntime.error(packageUpdateSnapshotResult.error);
+    defaultRuntime.error(terminalText`${packageUpdateSnapshotResult.error}`);
     return 1;
   }
   const packageUpdateSnapshot = packageUpdateSnapshotResult.value;
@@ -433,8 +436,6 @@ async function runPluginUpdateCommandUnlocked(
         install: pluginInstallRecords[pluginId],
       }),
     );
-    // Manual update records stay in the index unless scoped-package compatibility
-    // migrates authored references or moves an explicit prior managed root.
     const pluginConfigMayMutate =
       pluginIdMigrationMayMutate ||
       pluginLoadPathMayMutate ||
@@ -456,8 +457,6 @@ async function runPluginUpdateCommandUnlocked(
       pluginMutation.mode === "allowed" &&
       hookMutation.mode === "allowed"
     ) {
-      // Config persistence can commit one include-owned top-level section, not
-      // a mixed plugin-and-hook mutation spanning root and include ownership.
       const combinedMutation = resolveCombinedPluginAndHookConfigMutationPreflight({
         parsed: (mutationSnapshot.snapshot.parsed ?? {}) as Record<string, unknown>,
         snapshotPath: mutationSnapshot.snapshot.path,
@@ -467,7 +466,7 @@ async function runPluginUpdateCommandUnlocked(
       }
     }
     if (blockedReasons.size > 0) {
-      defaultRuntime.error(Array.from(blockedReasons).join(" "));
+      defaultRuntime.error(terminalText`${Array.from(blockedReasons).join(" ")}`);
       return 1;
     }
   }
@@ -509,6 +508,7 @@ async function runPluginUpdateCommandUnlocked(
                 logger,
                 onIntegrityDrift: (drift) =>
                   confirmUpdateIntegrityDrift(`"${drift.pluginId}"`, drift),
+                signal: getAsyncWorkSignal(),
               },
               deferredInstallTransactions,
               assertOwned,
@@ -517,7 +517,6 @@ async function runPluginUpdateCommandUnlocked(
         : { config: cfgWithPluginInstallRecords, changed: false, outcomes: [] };
     if (pluginSelection.pluginIds.length > 0 && pluginResult.changed && !params.opts.dryRun) {
       const nextInstallRecords = pluginResult.config.plugins?.installs ?? {};
-      // The installer may restore or replace bytes at a previously observed path.
       const afterIndex = withPluginCache(createPluginCache(), () =>
         loadInstalledPluginIndex({
           config: pluginResult.config,
@@ -532,7 +531,7 @@ async function runPluginUpdateCommandUnlocked(
         installOwnerMigrations: resolvePluginInstallOwnerMigrations(pluginResult),
       });
       if (!reconciled.ok) {
-        defaultRuntime.error(reconciled.error);
+        defaultRuntime.error(terminalText`${reconciled.error}`);
         return 1;
       }
       pluginResult = { ...pluginResult, config: reconciled.config };
@@ -552,6 +551,7 @@ async function runPluginUpdateCommandUnlocked(
                 logger,
                 onIntegrityDrift: (drift) =>
                   confirmUpdateIntegrityDrift(`hook pack "${drift.hookId}"`, drift),
+                signal: getAsyncWorkSignal(),
               },
               deferredInstallTransactions,
               assertOwned,
@@ -573,9 +573,11 @@ async function runPluginUpdateCommandUnlocked(
           !isDeepStrictEqual([...currentSnapshot.value], [...packageUpdateSnapshot])
         ) {
           defaultRuntime.error(
-            currentSnapshot.ok
-              ? "Plugin package ownership changed during update; no config or index changes were committed. Refresh the plugin registry and retry."
-              : currentSnapshot.error,
+            terminalText`${
+              currentSnapshot.ok
+                ? "Plugin package ownership changed during update; no config or index changes were committed. Refresh the plugin registry and retry."
+                : currentSnapshot.error
+            }`,
           );
           return 1;
         }
@@ -587,8 +589,6 @@ async function runPluginUpdateCommandUnlocked(
         sourceCfgWithPluginInstallRecords,
         createMergePatch(cfgWithPluginInstallRecords, hookResult.config),
       ) as OpenClawConfig;
-      // Plugin install records live in the persisted index. Preserve an authored
-      // empty plugins section so include ownership does not become a false mutation.
       let nextConfig = withoutPluginInstallRecords(sourceShapedUpdateConfig, {
         preserveEmptyPlugins: shouldPreserveEmptyPlugins({
           parsed: sourceSnapshot?.snapshot.parsed,

@@ -27,7 +27,7 @@ async function createNavigationHarness(
   const chromeApi = {
     extension: { isAllowedFileSchemeAccess: async () => fileAccessAllowed },
     storage: {
-      session: {
+      local: {
         get: async () => ({}),
         set: async () => {},
         remove: async () => {},
@@ -253,7 +253,7 @@ describe("Chrome navigation event access", () => {
         navigationEvents.map((event) => ({ type: "cdpEvent", tabId: 7, ...event })),
       );
       await expect(harness.policy.requireTab(7, harness.attachmentEpoch)).rejects.toThrow(
-        "access was revoked",
+        "document changed while the command was in flight",
       );
 
       harness.send.mockClear();
@@ -319,7 +319,6 @@ describe("Chrome navigation event access", () => {
     } finally {
       await releaseLookup();
     }
-    // Events observed without authority must never replay after an async lookup.
     expect(harness.send).not.toHaveBeenCalled();
   });
 
@@ -346,7 +345,6 @@ describe("Chrome navigation event access", () => {
       const commandEpoch = harness.policy.capture(7, "Page.navigate");
       await expect(harness.policy.requireTab(7, commandEpoch)).resolves.toMatchObject({ id: 7 });
       release();
-      // Drain the superseded lookup without introducing a second Chrome event.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

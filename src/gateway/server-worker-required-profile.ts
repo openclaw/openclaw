@@ -7,11 +7,11 @@ import {
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindGatewayDeviceRevocation } from "./device-revocation.js";
+import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js";
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
-/** Required placement contributes policy; the session and placement owners retain its effects. */
 export function createRequiredWorkerSessionPreparation(options: {
   getConfig: () => OpenClawConfig;
   dispatch: Pick<ReturnType<typeof coordinateWorkerPlacementDispatch>, "ensurePlacement">;
@@ -71,6 +71,17 @@ export function createRequiredWorkerSessionPreparation(options: {
             });
           },
         );
+        const readNativeCredential =
+          preparation?.readNativeCredential ??
+          repositoryChatDispatchCredentialReader(
+            {
+              sessionId: identity.sessionId,
+              sessionKey: identity.sessionKey!,
+              agentId: identity.agentId!,
+            },
+            { profileId: required, executionMode: "worker-turn", runSetupScript: false },
+            assertPolicyCurrent,
+          );
         const placement = await options.dispatch.ensurePlacement({
           request: {
             sessionId: identity.sessionId,
@@ -80,10 +91,10 @@ export function createRequiredWorkerSessionPreparation(options: {
             executionMode: "worker-turn",
             requiredProfile: required,
             runSetupScript: false,
+            readNativeCredential,
             devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
           },
           assertCurrent,
-          // Dispatch acquires its own session scope and retains it beyond an RPC acknowledgment.
           authorizeDispatch: assertPolicyCurrent,
           signal: source.signal,
           waitForReady: preparation?.waitForReady,

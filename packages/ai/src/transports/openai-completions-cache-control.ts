@@ -1,11 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CacheRetention } from "../types.js";
-import { splitSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import {
+  splitSystemPromptCacheBoundaryForWire,
+  splitSystemPromptRelocatableBoundary,
+  stripSystemPromptRelocatableBoundary,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+} from "../utils/system-prompt-cache-boundary.js";
 import type { resolveAnthropicEphemeralCacheControl } from "./anthropic-payload-policy.js";
 import type { ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
 
-// Payload identity lasts only for one request. Wrappers must not reinterpret a
-// builder's already-shaped boundary or its transient-message exclusions.
 const shapedPayloads = new WeakSet<object>();
 
 type CacheControl = NonNullable<ReturnType<typeof resolveAnthropicEphemeralCacheControl>>;
@@ -31,7 +34,6 @@ export function resolveCompletionsCacheControl(
   };
 }
 
-/** Shared Chat Completions policy; repeated wrapper application preserves existing checkpoints. */
 export function applyCompletionsAnthropicCacheControl(
   payload: Record<string, unknown>,
   cacheControl: CacheControl | null = { type: "ephemeral" },
@@ -39,6 +41,7 @@ export function applyCompletionsAnthropicCacheControl(
   markTools = true,
   markMessages = true,
   systemOnly = false,
+  sharedSystemCheckpoint = false,
 ): void {
   if (shapedPayloads.has(payload)) {
     return;
@@ -61,7 +64,6 @@ export function applyCompletionsAnthropicCacheControl(
   const blocks = messages
     .filter(isRecord)
     .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
-  // This policy owns at most three breakpoints: tools, stable system, history.
   for (const block of blocks) {
     delete block.cache_control;
   }
@@ -86,7 +88,7 @@ export function applyCompletionsAnthropicCacheControl(
       ) {
         continue;
       }
-      const split = splitBoundary ? splitSystemPromptCacheBoundary(block.text) : undefined;
+      const split = splitBoundary ? splitSystemPromptCacheBoundaryForWire(block.text) : undefined;
       if (split) {
         content.splice(
           i,
@@ -108,10 +110,8 @@ export function applyCompletionsAnthropicCacheControl(
   };
 
   if (!systemOnly && markTools && lastToolIndex >= 0) {
-    // Request-specific markers must not mutate a reusable provider descriptor.
     tools[lastToolIndex] = { ...tools[lastToolIndex], cache_control: cacheControl };
   }
-  // String-only endpoints cannot carry block markers; wrappers retain this decision.
   if (!markMessages) {
     return;
   }
@@ -120,9 +120,35 @@ export function applyCompletionsAnthropicCacheControl(
   );
   if (isRecord(system)) {
     markText(system, true);
+    if (sharedSystemCheckpoint && Array.isArray(system.content)) {
+      const openingTurn = !messages.some(
+        (message) => isRecord(message) && message.role === "assistant",
+      );
+      for (let i = 0; i < system.content.length; i++) {
+        const block: unknown = system.content[i];
+        if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+          continue;
+        }
+        const raw = block.text;
+        const wireText = stripSystemPromptRelocatableBoundary(raw);
+        const seam = openingTurn ? splitSystemPromptRelocatableBoundary(raw) : undefined;
+        const start = raw.indexOf(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY);
+        if (!seam?.relocatable || start < 0) {
+          block.text = wireText;
+          continue;
+        }
+        const sharedText = raw.slice(0, start);
+        const runtimeText = wireText.slice(sharedText.length);
+        system.content.splice(
+          i,
+          1,
+          ...(sharedText ? [{ type: "text", text: sharedText, cache_control: cacheControl }] : []),
+          ...(runtimeText ? [{ type: "text", text: runtimeText }] : []),
+        );
+        break;
+      }
+    }
   }
-  // OpenRouter Gemini uses only the last breakpoint. Keep it before the dynamic
-  // system suffix rather than superseding it with a tool/history checkpoint.
   if (systemOnly) {
     return;
   }

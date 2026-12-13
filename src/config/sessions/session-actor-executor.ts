@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
-import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import type {
   SessionActor,
   SessionActorAuthority,
@@ -24,7 +24,6 @@ export type SessionActorExecutorGuards = {
   assertReadable(): void;
 };
 
-/** A backend settles commands and publishes complete state before returning. */
 export type SessionActorExecutor = {
   storage?: SessionActorStorage;
   snapshot(authority: SessionActorAuthority): SessionActorHotState | undefined;
@@ -48,13 +47,12 @@ type PhaseState = {
   uncertain: Extract<SessionActorOutcome<unknown>, { kind: "unknown" }>["error"] | undefined;
 };
 
-/** Shared admission, accepted-work drainage, and phase batching for every backend. */
 export function createSessionActorWithExecutor(params: {
   target: SessionActorTarget;
   lifetime: SessionActorLifetime;
   createExecutor(guards: SessionActorExecutorGuards): SessionActorExecutor;
 }): SessionActor {
-  const target = freezeJsonSnapshot(structuredClone(params.target));
+  const target = freezeTrustedJsonSnapshot(structuredClone(params.target));
   const accepted = new Set<Promise<unknown>>();
   let closing = false;
   let release: Promise<void> | undefined;
@@ -93,8 +91,6 @@ export function createSessionActorWithExecutor(params: {
       phase?.pending.delete(promise);
     };
     void promise.then(settled, settled);
-    // Keep dispatch in this try and convert operation() throws to rejections:
-    // adoptRun restores cleanup custody on synchronous throws because no write has started.
     try {
       const work = executor.retain ? executor.retain(operation) : operation();
       void work.then(retained.resolve, retained.reject);
@@ -184,8 +180,6 @@ export function createSessionActorWithExecutor(params: {
       command("appendTranscriptEvent", input, authority, observer, phase),
     completeTurn: (input, authority, observer) =>
       command("completeTurn", input, authority, observer, phase),
-    deliveryPending: (input, authority, observer) =>
-      command("deliveryPending", input, authority, observer, phase),
     deliverySettled: (input, authority, observer) =>
       command("deliverySettled", input, authority, observer, phase),
     patch: (input, authority, observer) => command("patch", input, authority, observer, phase),

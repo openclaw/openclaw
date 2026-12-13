@@ -13,7 +13,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
 import { replaceSessionEntry } from "./session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-import { runSessionStartupMigration } from "./startup-migration.js";
+import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 import {
   listKnownSessionStoreAgentIdsAsync as knownOwners,
   resolveAllAgentSessionStoreTargetsAsync as allTargets,
@@ -157,6 +157,12 @@ it("prepares a healthy custom agent while a sibling database is still opening", 
       expect(handoffDatabase).toHaveBeenCalledOnce();
       expect(handoffDatabase).toHaveBeenCalledWith(expect.objectContaining({ agentId: "healthy" }));
       expect(admission.readAgentDatabaseAdmissionRefusal("slow", state)).toBe(refusal);
+      const warn = vi.fn();
+      await withinTest(
+        runSessionStartupMigration({ cfg, env: state.env, log: { info() {}, warn } }),
+        signal,
+      );
+      expect(warn).not.toHaveBeenCalled();
       expect(
         await migrateLegacyMainSessionKeys({ cfg, env: state.env, mode: "detect" }),
       ).toMatchObject({

@@ -1,8 +1,12 @@
 import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { isAbortError } from "../infra/abort-signal.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import {
   normalizeConfiguredProviderModel,
   resolveExplicitModelWithRegistry,
@@ -15,6 +19,7 @@ import {
   createModelVisibilityPolicyWithFallbacks,
   listModelAliasCandidates,
 } from "./model-selection-shared.js";
+import { isPreparedModelRuntimePluginLifecycleFailure } from "./prepared-model-runtime-admission-errors.js";
 import type { PreparedModelRuntimeAgentFacts } from "./prepared-model-runtime.catalog-contract.js";
 import type {
   PreparedConfiguredRuntimeModel,
@@ -23,27 +28,31 @@ import type {
 } from "./prepared-model-runtime.types.js";
 import type { ModelRegistry } from "./sessions/model-registry.js";
 
-export function completeConfiguredRuntimeModels(
+const log = createSubsystemLogger("agents/prepared-model-runtime");
+
+export async function completeConfiguredRuntimeModels(
   agentFacts: Pick<
     PreparedModelRuntimeAgentFacts,
     "input" | "env" | "configuredModelRefs" | "configuredRuntimeModels"
   >,
-  pluginGeneration: PreparedModelRuntimePluginGeneration,
+  pluginGeneration: Pick<
+    PreparedModelRuntimePluginGeneration,
+    "pluginMetadataSnapshot" | "pluginRegistry"
+  >,
   modelRegistry: ModelRegistry,
-): readonly PreparedConfiguredRuntimeModel[] {
+  assertCurrent?: () => void,
+): Promise<readonly PreparedConfiguredRuntimeModel[]> {
   if (!pluginGeneration.pluginRegistry) {
     return agentFacts.configuredRuntimeModels;
   }
   const { input, configuredModelRefs, configuredRuntimeModels, env } = agentFacts;
   const { config, agentDir, workspaceDir } = input;
-  // Both startup and full discovery complete static misses from their captured registry;
-  // borrowing an ambient plugin generation would change configured model ownership.
   return withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
       pluginRegistry: pluginGeneration.pluginRegistry,
     },
-    () => {
+    async () => {
       const existing = new Map(
         configuredRuntimeModels.map((configured) => [
           buildModelCatalogMergeKey(configured.provider, configured.modelId),
@@ -55,15 +64,19 @@ export function completeConfiguredRuntimeModels(
         buildModelCatalogMergeKey(provider, modelId),
       )) {
         const { provider, modelId } = ref;
-        const model =
-          existing.get(key)?.model ??
-          resolveLoadedProviderRuntimePlugin({
+        let model = existing.get(key)?.model;
+        if (!model) {
+          const runtimeProvider = resolveLoadedProviderRuntimePlugin({
             provider,
             modelId,
             config,
             workspaceDir,
             env,
-          })?.resolveDynamicModel?.({
+          });
+          if (!runtimeProvider?.resolveDynamicModel) {
+            continue;
+          }
+          const context = {
             config,
             agentDir,
             workspaceDir,
@@ -73,7 +86,22 @@ export function completeConfiguredRuntimeModels(
             providerConfig:
               config.models?.providers?.[provider] ??
               findNormalizedProviderValue(config.models?.providers, provider),
-          });
+          };
+          assertCurrent?.();
+          try {
+            model = (await runtimeProvider.prepareDynamicModel?.(context)) ?? undefined;
+          } catch (error) {
+            assertCurrent?.();
+            if (isAbortError(error) || isPreparedModelRuntimePluginLifecycleFailure(error)) {
+              throw error;
+            }
+            log.warn(
+              `dynamic model preparation failed for ${provider}/${modelId}: ${formatErrorMessage(error)}`,
+            );
+          }
+          assertCurrent?.();
+          model ??= runtimeProvider.resolveDynamicModel(context) ?? undefined;
+        }
         if (model) {
           completed.push({ ...ref, model });
         }
@@ -83,7 +111,6 @@ export function completeConfiguredRuntimeModels(
   );
 }
 
-/** Prepare prompt aliases without promoting execution defaults into catalog metadata. */
 export function prepareConfiguredModelAliases(
   agentFacts: PreparedModelRuntimeAgentFacts,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
@@ -112,7 +139,7 @@ export function prepareConfiguredModelAliases(
       });
       const policy = createModelVisibilityPolicyWithFallbacks({
         ...selection,
-        defaultProvider: defaults.provider,
+        defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
         defaultModel: defaults,
         catalog: [
           ...modelRegistry.getAll().map(modelCatalogRowToEntry),

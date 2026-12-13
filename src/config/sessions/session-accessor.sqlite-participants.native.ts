@@ -53,7 +53,6 @@ export function recordSessionParticipant(
   ).value;
 }
 
-/** The sharing worker already holds its agent transaction when resolving profile aliases. */
 export function recordSessionParticipantFromWorker(
   database: OpenClawAgentDatabase,
   scope: SessionAccessScope,
@@ -104,10 +103,7 @@ function recordSessionParticipantWithAliasRead(
           database.db,
           participantQuery.where("actor_id", "=", actorId),
         );
-    // SQLite bindings replace lone surrogates; preserve the original JS identity comparison.
     let existing = exact?.actor_id === actorId ? exact : undefined;
-    // Prefer the exact row, otherwise the first retained alias. Preserve raw history;
-    // read-time canonicalization combines aliases without a cross-database rewrite.
     if (!existing && params.identity.type === "profile") {
       const aliases = readAliases();
       if (aliases && aliases.size > 1) {
@@ -207,14 +203,16 @@ function recordSessionParticipantWithAliasRead(
       writeGeneration,
       projectionChanged,
     });
-    deferOpenClawAgentPostCommitPublication(database, () =>
-      emitSessionLifecycleEvent({
-        agentId: resolved.agentId,
-        sessionKey: resolved.sessionKey,
-        reason: "participants",
-        scope: "session-entry",
-      }),
-    );
+    if (projectionChanged) {
+      deferOpenClawAgentPostCommitPublication(database, () =>
+        emitSessionLifecycleEvent({
+          agentId: resolved.agentId,
+          sessionKey: resolved.sessionKey,
+          reason: "participants",
+          scope: "session-entry",
+        }),
+      );
+    }
     return { value: existing ? "updated" : "inserted", projectionChanged };
   };
   if (transaction) {

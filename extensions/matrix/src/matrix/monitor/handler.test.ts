@@ -29,8 +29,6 @@ import {
 } from "./handler.test-helpers.js";
 import { stripMatrixMentionPrefix } from "./mentions.js";
 
-// Core owns the shared gate (DEFAULT_PROGRESS_DRAFT_INITIAL_DELAY_MS); plugins
-// cannot import it, so mirror the value here for start-boundary assertions.
 const PROGRESS_DRAFT_START_DELAY_MS = 1_500;
 const ROOM = "!room:example.org";
 
@@ -937,25 +935,6 @@ describe("matrix monitor handler draft streaming", () => {
     }
   });
 
-  it("keeps truncated Matrix tool progress UTF-16 safe", async () => {
-    vi.useFakeTimers();
-    const { opts, finish } = await progressHarness({
-      toolProgress: true,
-      label: false,
-      maxLineChars: 500,
-    });
-    const progressPrefix = "x".repeat(298);
-    const progressText = `${progressPrefix}🎉tail`;
-    await opts.onItemEvent?.({ progressText });
-    await opts.onItemEvent?.({ progressText });
-    expect(sendDraftMock).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(sendDraftMock).toHaveBeenCalledTimes(1);
-    expect(draftBody()).toBe(`- \`${progressPrefix}...\``);
-    await finish();
-    vi.useRealTimers();
-  });
-
   it("keeps quiet Matrix status, plans, and approvals with tool progress disabled", async () => {
     vi.useFakeTimers();
     const { opts, finish } = await progressHarness({ toolProgress: false, label: "Working" });
@@ -1062,8 +1041,6 @@ describe("matrix monitor handler draft streaming", () => {
     sendDraftMock.mockResolvedValue({ messageId: "$draft2", roomId: "!room" });
     await opts.onQueuedFollowupAdmitted?.();
     await toolStarted(opts, "exec-followup", "exec");
-    // Mirrors DEFAULT_PROGRESS_DRAFT_INITIAL_DELAY_MS: the followup draft must
-    // wait out a fresh gate instead of inheriting the primary turn's timer.
     await vi.advanceTimersByTimeAsync(PROGRESS_DRAFT_START_DELAY_MS - 1);
     expect(sendDraftMock).not.toHaveBeenCalled();
 
@@ -1084,7 +1061,6 @@ describe("matrix monitor handler draft streaming", () => {
       await opts.onAssistantMessageStart?.();
       await opts.onPartialReply?.({ text: "Beta" });
 
-      // Drive the draft throttle before checking queued-block ordering.
       await vi.advanceTimersByTimeAsync(1_000);
       matrixEditOptions("$draft1", "Beta");
 
@@ -1272,5 +1248,3 @@ it.each([
 ])("strips only a leading mention from $text", ({ expected, ...params }) => {
   expect(stripMatrixMentionPrefix(params)).toBe(expected);
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

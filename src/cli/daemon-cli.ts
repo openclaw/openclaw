@@ -1,4 +1,3 @@
-// Stable entry for service commands and recovery calls from installed update drivers.
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
 
 export { registerDaemonCli } from "./daemon-cli/register.js";
@@ -9,7 +8,6 @@ export type {
   GatewayRpcOpts,
 } from "./daemon-cli/types.js";
 
-// Finalization must not load the service/plugin graph before settling the ledger.
 const install = createLazyRuntimeMethodBinder(() => import("./daemon-cli/install.js"));
 const lifecycle = createLazyRuntimeMethodBinder(() => import("./daemon-cli/lifecycle.js"));
 const status = createLazyRuntimeMethodBinder(() => import("./daemon-cli/status.js"));
@@ -29,24 +27,24 @@ export const runDaemonStatus = status((runtime) => runtime.runDaemonStatus);
 export const isManagedUpdateRequesterOwner = lifecycleContext(
   (runtime) => runtime.isManagedUpdateRequesterOwner,
 );
+export const prepareManagedUpdateRequesterIdentity = lifecycleContext(
+  (runtime) => runtime.prepareManagedUpdateRequesterIdentity,
+);
 export const waitForGatewayUpdateRecovery = lifecycleContext(
   (runtime) => runtime.waitForGatewayUpdateRecovery,
 );
 
-// Handoff admission uses the serving runtime; terminal writes load the installed runtime afresh.
 export {
   adoptUpdateRun,
   getUpdateRun,
+  listUpdateRuns,
   recordUpdateRunDiagnostic,
   recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 export { finishDaemonUpdateRun as finishUpdateRun } from "./daemon-cli/update-run.js";
 
-export {
-  createManagedUpdateRequesterAuthority,
-  prepareManagedUpdateRequesterIdentity,
-} from "../infra/update-requester-authority.js";
+export { createManagedUpdateRequesterAuthority } from "../infra/update-requester-authority.js";
 
 export const assertForegroundUpdateOrigin = serviceHandoff(
   (runtime) => runtime.assertForegroundUpdateOrigin,

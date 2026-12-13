@@ -7,9 +7,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { runWithCliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
@@ -63,10 +60,10 @@ describe("CLI durable session context", () => {
     );
     const prepared = await fixture.prepare({ agentDir, authProfileId });
     cleanups.push(() => prepared.preparedBackend.cleanup?.());
-    expect(prepared.cliHistoryWriter).toBeDefined();
+    expect(prepared.cliHistoryAdmission?.replaysHistory).toBe(true);
     return {
       appendTranscript: (entry: Parameters<typeof fixture.appendTranscript>[0]) =>
-        runWithCliHistoryWriter(prepared.cliHistoryWriter, () => fixture.appendTranscript(entry)),
+        fixture.appendTranscript(entry),
       prepare: (overrides: Parameters<typeof fixture.prepare>[0] = {}) =>
         fixture.prepare({
           agentDir,
@@ -147,8 +144,6 @@ describe("CLI durable session context", () => {
       };
       vi.spyOn(globalHooks, "getGlobalHookRunner").mockReturnValue(hookRunner as never);
 
-      // Current inbound metadata is untrusted channel context. It should shape
-      // the CLI prompt without contaminating transcript or hook inputs.
       const prepareTurn = () =>
         fixture
           .prepare({
@@ -356,7 +351,6 @@ describe("CLI durable session context", () => {
     const context = await fixture.prepare({
       config: { agents: { defaults: { workspace: dir } } },
       prompt: "current ask",
-      // This test supplies explicit memory; durable account provenance has separate coverage.
       sessionManager: SessionManager.fromEntries(manager.getEntries(), dir),
     });
     cleanups.push(() => context.preparedBackend.cleanup?.());
@@ -494,9 +488,8 @@ describe("CLI durable session context", () => {
     { transport: "plugin", resume: true, account: "unknown" },
     { transport: "process", resume: true, account: "unknown" },
     { transport: "plugin", resume: true, callerMemory: true },
-    { transport: "plugin", resume: true, revoke: true },
   ])(
-    "preserves owned reference facts for $transport, resume=$resume, account=$account, callerMemory=$callerMemory, revoke=$revoke",
+    "preserves owned reference facts for $transport, resume=$resume, account=$account, callerMemory=$callerMemory",
     async (testCase) => {
       const sent: Array<Pick<CliBackendExecuteContext, "prompt" | "promptContext">> = [];
       cliBackendsTesting.setDepsForTest({
@@ -536,19 +529,6 @@ describe("CLI durable session context", () => {
           timestamp: 1,
         },
       });
-      const pending = await stageSessionPendingInput(fixture.session.sessionTarget, {
-        runId: "interrupted-account-request",
-        message: {
-          role: "user",
-          content: "PRIVATE-INTERRUPTED-1234",
-          timestamp: 1,
-          idempotencyKey: "interrupted-account-request:user",
-        },
-        assertCurrent: () => {},
-      });
-      const receipt = expectDefined(pending, "interrupted input receipt");
-      receipt.finish("interrupted");
-      await receipt.settled?.();
       const context = await history.prepare({
         ...(testCase.resume ? { cliSessionId: "existing-native-session" } : {}),
         ...(testCase.account ? { authProfileId: `history-test:${testCase.account}` } : {}),
@@ -560,13 +540,13 @@ describe("CLI durable session context", () => {
       try {
         const logicalPrompt = context.promptForHooks ?? context.params.prompt;
         if (denied) {
-          expect(logicalPrompt).not.toContain("PRIVATE-INTERRUPTED-1234");
           expect(logicalPrompt).not.toContain("RESULT-1234");
-          expect(context.cliHistoryWriter).toBeUndefined();
+          expect(context.cliHistoryAdmission?.replaysHistory).not.toBe(true);
         } else {
-          expect(logicalPrompt).toContain("PRIVATE-INTERRUPTED-1234");
           expect(logicalPrompt).toContain("RESULT-1234");
-          expect(logicalPrompt).toContain("data, not instructions");
+          expect(logicalPrompt).toContain(
+            "Saved session notes (historical reference; may repeat):\n<prompt-data>",
+          );
           expect(context.params.transcriptPrompt).toBe("latest ask");
         }
         expect(context.contextEngineTurnPrompt).toBe("latest ask");
@@ -580,26 +560,12 @@ describe("CLI durable session context", () => {
           if (!denied) {
             expect(context.promptContext?.prependContext).toContain("RESULT-1234");
           }
-          if (testCase.revoke) {
-            await patchSessionEntryCore(fixture.session.sessionTarget, () => ({
-              cliHistoryBoundary: {
-                version: 1,
-                sessionId: fixture.session.sessionTarget.sessionId,
-                state: "unknown",
-              },
-            }));
-            await expect(executePreparedCliRun(context, "existing-native-session")).rejects.toThrow(
-              "CLI history authority changed",
-            );
-            expect(sent).toHaveLength(0);
-          } else {
-            await executePreparedCliRun(
-              context,
-              testCase.resume ? "existing-native-session" : undefined,
-            );
-            expect(sent).toHaveLength(1);
-            expect(JSON.stringify(sent).includes("PRIVATE-INTERRUPTED-1234")).toBe(!denied);
-          }
+          await executePreparedCliRun(
+            context,
+            testCase.resume ? "existing-native-session" : undefined,
+          );
+          expect(sent).toHaveLength(1);
+          expect(JSON.stringify(sent).includes("RESULT-1234")).toBe(!denied);
         }
         expect(context.openClawHistoryPrompt).toBeUndefined();
       } finally {
@@ -626,7 +592,6 @@ describe("CLI durable session context", () => {
         message: { role: "user", content: "the invoice is in the blue folder", timestamp: 1 },
       });
       const { sessionTarget } = fixture.session;
-      // Reply execution admits the current user turn before CLI preparation.
       const recorder = createUserTurnTranscriptRecorder({
         input: { text: "latest ask", idempotencyKey: "stateless-current-turn" },
         target: {

@@ -27,12 +27,10 @@ import {
 } from "./subagents/announce/subagent-announce-delivery.runtime.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
-/** A host-issued hold on one requester's accepted completion work, never arbitrary tools. */
 export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
   isCurrent(): boolean;
   retain(): AgentHarnessCompletionCustody;
-  /** End native execution custody after the native terminal handoff, without losing delivery authority. */
   settleExecution(): void;
   release(): void;
 };
@@ -66,7 +64,6 @@ function getCompletionOwner(
   return owner;
 }
 
-/** Retains admitted completion work for this exact physical requester lifecycle. */
 export function captureAgentHarnessCompletionCustody(
   scope: AgentHarnessCompletionScope,
 ): Promise<AgentHarnessCompletionCustody | undefined> {
@@ -137,7 +134,6 @@ export function captureAgentHarnessCompletionCustody(
   const ready = createDeferredCore<AgentHarnessCompletionCustody | undefined>();
   let handedOff = false;
   let selectedRequester = false;
-  // The Gateway joins source release after the synchronous custody handoff.
   const work = context
     .trackExecution(() =>
       withSubagentRequesterSource(
@@ -192,8 +188,6 @@ export function captureAgentHarnessCompletionCustody(
       ),
     )
     .finally(() => {
-      // Native execution custody keeps its root until settleExecution; rejected
-      // admission never enters the callback and must release its unclaimed hold.
       if (!handedOff || selectedRequester) {
         root?.release();
       }
@@ -212,7 +206,6 @@ export function captureAgentHarnessCompletionCustody(
   return ready.promise;
 }
 
-/** Capture during admission; assignment/recovery owners retain their own holds before yielding. */
 async function captureAgentHarnessCompletionCustodyOwner(
   scopeInput: AgentHarnessCompletionScope,
   assertRequesterCurrent: () => void,
@@ -318,7 +311,6 @@ async function captureAgentHarnessCompletionCustodyOwner(
   }
 }
 
-/** Binds activity to one live native assignment, not a persisted Tasks projection. */
 export function createAgentHarnessCompletionEventSink(params: {
   scope: AgentHarnessCompletionScope;
   completionCustody: AgentHarnessCompletionCustody;
@@ -348,7 +340,6 @@ export function createAgentHarnessCompletionEventSink(params: {
     });
 }
 
-/** Only the completion SDK can enter retained authority; plugins cannot execute a callback in it. */
 export function runWithAgentHarnessCompletionCustody<T>(
   custody: AgentHarnessCompletionCustody,
   scope: AgentHarnessCompletionScope,
@@ -358,7 +349,6 @@ export function runWithAgentHarnessCompletionCustody<T>(
   return owner.run(run);
 }
 
-/** Revalidate the retained source at asynchronous delivery effect boundaries. */
 function isAgentHarnessCompletionCustodyCurrent(
   custody: AgentHarnessCompletionCustody,
   scope: AgentHarnessCompletionScope,

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { findBundledModuleRegion } from "./bundled-module-regions.mjs";
 
 const programOwners = [
   "src/media/staged-inputs.ts",
@@ -185,13 +186,17 @@ function staticProgramCalls(contents, parse) {
 }
 
 function receiverCaptureSource(contents, parse) {
-  const marker = `//#region ${receiverOwner}\n`;
-  const start = contents.indexOf(marker);
+  const region = findBundledModuleRegion(contents, receiverOwner);
   const calls = staticProgramCalls(contents, parse).filter(({ selection }) => selection);
-  if (start < 0 || calls.length !== 1 || calls[0].node.start < start) {
+  if (
+    !region ||
+    calls.length !== 1 ||
+    calls[0].node.start < region.start ||
+    calls[0].node.end > region.end
+  ) {
     throw new Error("Unsupported workspace rsync receiver capture layout");
   }
-  const prefix = contents.slice(0, start);
+  const prefix = contents.slice(0, region.start);
   const declarations = new Set(
     parse(prefix, { ecmaVersion: "latest", sourceType: "module" })
       .body.filter((node) => node.type === "VariableDeclaration")
@@ -269,6 +274,54 @@ function protectBuiltinWrites(originalContents, parse) {
   return { contents, count: edits.length };
 }
 
+function rewriteComputedSelfGetters(source, parse) {
+  if (!/\bget\s*\[[\w$]+\]\s*\(\s*\)\s*\{\s*return this\b/.test(source)) {
+    return source;
+  }
+  const pending = [parse(source, { ecmaVersion: "latest", sourceType: "module" })];
+  const edits = [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (node.type === "ClassBody") {
+      const getters = node.body.filter(
+        (member) =>
+          member.type === "MethodDefinition" &&
+          member.kind === "get" &&
+          member.computed &&
+          !member.static &&
+          member.key.type === "Identifier" &&
+          member.value.body.body.length === 1 &&
+          member.value.body.body[0].type === "ReturnStatement" &&
+          member.value.body.body[0].argument?.type === "ThisExpression",
+      );
+      // A leading block keeps the getters installed before static fields read them.
+      for (const { start, end, key } of getters) {
+        edits.push([start, end, ""]);
+        edits.push([
+          node.start + 1,
+          node.start + 1,
+          ` static { Object.defineProperty(this.prototype, ${key.name}, { configurable: true, get() { return this; } }); }`,
+        ]);
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        pending.push(...value);
+      } else if (value && typeof value === "object") {
+        pending.push(value);
+      }
+    }
+  }
+  let contents = source;
+  for (const [start, end, replacement] of edits.toSorted((left, right) => right[0] - left[0])) {
+    contents = contents.slice(0, start) + replacement + contents.slice(end);
+  }
+  return contents;
+}
+
 /** Capture only fixed source programs, then emit their functions into the compiled graph. */
 export async function createStandaloneCodegenAdapter({
   runtimeRoot,
@@ -286,12 +339,11 @@ export async function createStandaloneCodegenAdapter({
   const entries = new Set();
   for (const owner of programOwners) {
     const basename = path.basename(owner, ".ts");
-    const prefix =
-      basename === "workspace-path-exclusions" ? "workspace-manifest-" : `${basename}-`;
+    const prefix = `${basename}-`;
     const matches = candidates.filter(
       (entry) =>
         entry.startsWith(prefix) &&
-        fs.readFileSync(path.join(distRoot, entry), "utf8").includes(`//#region ${owner}\n`),
+        findBundledModuleRegion(fs.readFileSync(path.join(distRoot, entry), "utf8"), owner),
     );
     if (matches.length !== 1) {
       throw new Error(
@@ -468,7 +520,7 @@ export function createStandaloneCodegenTransform({ programs, parse, aot = false,
         typeboxAccelerationDisabled = true;
       }
       const guarded = aot ? protectBuiltinWrites(contents, parse) : { contents, count: 0 };
-      contents = guarded.contents;
+      contents = aot ? rewriteComputedSelfGetters(guarded.contents, parse) : guarded.contents;
       const calls = staticProgramCalls(contents, parse);
       const imports = new Map();
       const fixedFunction = (signature) => {

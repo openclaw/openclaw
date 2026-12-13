@@ -1,5 +1,3 @@
-// Command-specific secret target policy. Each exported helper returns the config secret IDs
-// a command may inspect, with optional concrete-path filters for selected providers/accounts.
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -32,25 +30,11 @@ import {
   listSecretTargetRegistryEntries,
 } from "../secrets/target-registry.js";
 import { parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { MODEL_COMMAND_SECRET_TARGET_IDS } from "./model-secret-targets.js";
 
 const STATIC_QR_REMOTE_TARGET_IDS = ["gateway.remote.token", "gateway.remote.password"] as const;
-const STATIC_MODEL_TARGET_IDS = [
-  "models.providers.*.apiKey",
-  "models.providers.*.headers.*",
-  "models.providers.*.request.headers.*",
-  "models.providers.*.request.auth.token",
-  "models.providers.*.request.auth.value",
-  "models.providers.*.request.proxy.tls.ca",
-  "models.providers.*.request.proxy.tls.cert",
-  "models.providers.*.request.proxy.tls.key",
-  "models.providers.*.request.proxy.tls.passphrase",
-  "models.providers.*.request.tls.ca",
-  "models.providers.*.request.tls.cert",
-  "models.providers.*.request.tls.key",
-  "models.providers.*.request.tls.passphrase",
-] as const;
 const STATIC_TTS_TARGET_IDS = [
-  ...STATIC_MODEL_TARGET_IDS,
+  ...MODEL_COMMAND_SECRET_TARGET_IDS,
   "agents.entries.*.tts.providers.*.apiKey",
   "agents.entries.*.tts.personas.*.providers.*.apiKey",
   "tts.providers.*.apiKey",
@@ -68,7 +52,7 @@ const STATIC_AGENT_RUNTIME_BASE_TARGET_IDS = [
   "skills.entries.*.apiKey",
 ] as const;
 const STATIC_MEMORY_EMBEDDING_TARGET_IDS = [
-  ...STATIC_MODEL_TARGET_IDS,
+  ...MODEL_COMMAND_SECRET_TARGET_IDS,
   ...STATIC_MEMORY_TARGET_IDS,
 ] as const;
 const STATIC_STATUS_TARGET_IDS = [
@@ -140,7 +124,6 @@ function resolveWebProviders(
     : resolvePluginWebFetchProviders({ config });
 }
 
-// Registry entries use wildcard path patterns; command inputs often identify one concrete config path.
 function targetIdsForConfigPath(path: string): string[] {
   const pathSegments = parseConcreteConfigPathTokens(path);
   return listSecretTargetRegistryEntries({ configPath: pathSegments })
@@ -233,8 +216,6 @@ function getCapabilityWebAutoDetectTargets(
   if (fallbackTargetIds.size === 0) {
     return { targetIds };
   }
-  // Fallback credentials are optional unless their concrete path is already configured;
-  // this prevents auto-detect from forcing unrelated provider credentials active.
   const configuredPaths = discoverConfiguredTargetPaths(config, baseTargetIds);
   const allowedPaths = new Set([...(configuredPaths ?? []), ...fallbackPaths]);
   const optionalActivePaths = discoverConfiguredTargetPaths(
@@ -287,7 +268,6 @@ function isScopedChannelSecretTargetEntry(params: {
   );
 }
 
-/** Channel secret targets contributed by channels currently present in config/read-only plugins. */
 export function getConfiguredChannelsCommandSecretTargetIds(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -328,7 +308,6 @@ function selectChannelTargetIds(channel?: string): Set<string> {
   return new Set(channelTargetIds.filter((id) => id.startsWith(`channels.${channel}.`)));
 }
 
-/** Return channel secret targets, optionally narrowed to one channel account subtree. */
 export function getScopedChannelsCommandSecretTargets(params: {
   config: OpenClawConfig;
   channel?: string | null;
@@ -387,19 +366,12 @@ export function getScopedChannelsCommandSecretTargets(params: {
   return { targetIds, allowedPaths };
 }
 
-/** Secret targets needed by QR remote pairing flows. */
 export function getQrRemoteCommandSecretTargetIds(): Set<string> {
   return new Set(STATIC_QR_REMOTE_TARGET_IDS);
 }
 
-/** All registered channel secret targets, regardless of current config. */
 export function getChannelsCommandSecretTargetIds(): Set<string> {
   return new Set(getChannelSecretTargetIds());
-}
-
-/** Model-provider credential targets used by commands that can touch provider config. */
-export function getModelsCommandSecretTargetIds(): Set<string> {
-  return new Set(STATIC_MODEL_TARGET_IDS);
 }
 
 function getSelectedMemoryProviderSecretTargetIds(config: OpenClawConfig): string[] {
@@ -411,7 +383,6 @@ function getSelectedMemoryProviderSecretTargetIds(config: OpenClawConfig): strin
     .map(({ entry }) => entry.id);
 }
 
-/** Credential targets required by memory embeddings and the selected memory plugin. */
 export function getMemoryEmbeddingCommandSecretTargetIds(config?: OpenClawConfig): Set<string> {
   return new Set([
     ...STATIC_MEMORY_EMBEDDING_TARGET_IDS,
@@ -419,25 +390,20 @@ export function getMemoryEmbeddingCommandSecretTargetIds(config?: OpenClawConfig
   ]);
 }
 
-/** Credential targets required by text-to-speech flows. */
 export function getTtsCommandSecretTargetIds(): Set<string> {
   return new Set(STATIC_TTS_TARGET_IDS);
 }
 
-/** Agent startup targets not already owned by its prepared secrets snapshot. */
 export function getAgentRuntimeCommandSecretTargetIds(params: {
   config: OpenClawConfig;
   includeChannelTargets?: boolean;
 }): Set<string> {
   const snapshot = getActiveSecretsRuntimeConfigSnapshot();
-  // The facts token also owns authored refs outside the enumerable config; equal sets can differ.
   const prepared =
     snapshot?.configRefsPrepared &&
     (params.config === snapshot.config ||
       (getConfigResolutionFacts(params.config) === getConfigResolutionFacts(snapshot.config) &&
         isDeepStrictEqual(params.config, snapshot.config)));
-  // Preparation already classified these owners. Re-resolving every model/tool ref would turn
-  // one isolated cold owner into a turn-wide failure (or retry it with local credentials).
   if (prepared) {
     return params.includeChannelTargets ? getChannelsCommandSecretTargetIds() : new Set();
   }
@@ -447,10 +413,6 @@ export function getAgentRuntimeCommandSecretTargetIds(params: {
   return new Set([...getAgentRuntimeBaseTargetIds(), ...getChannelSecretTargetIds()]);
 }
 
-/**
- * Web credentials are needed only if the model invokes the corresponding tool.
- * Keep them materializable for agent runs without making tool-owner outages block turn startup.
- */
 export function getAgentRuntimeOptionalCommandSecretPaths(config: OpenClawConfig): Set<string> {
   const targetIds = new Set([
     ...getCapabilityWebTargetIds("search"),
@@ -555,7 +517,6 @@ function getCapabilityWebCommandSecretTargets(
   };
 }
 
-/** Web-fetch target scope for selected/auto-detected providers and configured fallback paths. */
 export function getCapabilityWebFetchCommandSecretTargets(
   config: OpenClawConfig,
   options?: {
@@ -565,7 +526,6 @@ export function getCapabilityWebFetchCommandSecretTargets(
   return getCapabilityWebCommandSecretTargets(config, "fetch", options?.providerId);
 }
 
-/** Web-search target scope for selected/auto-detected providers and configured fallback paths. */
 export function getCapabilityWebSearchCommandSecretTargets(
   config: OpenClawConfig,
   options?: {
@@ -575,7 +535,6 @@ export function getCapabilityWebSearchCommandSecretTargets(
   return getCapabilityWebCommandSecretTargets(config, "search", options?.providerId);
 }
 
-/** Status command targets; channel targets can be limited to configured channel plugins. */
 export function getStatusCommandSecretTargetIds(
   config?: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -586,7 +545,6 @@ export function getStatusCommandSecretTargetIds(
   return new Set([...STATIC_STATUS_TARGET_IDS, ...channelTargetIds]);
 }
 
-/** Secret targets that the security audit command is allowed to inspect. */
 export function getSecurityAuditCommandSecretTargetIds(): Set<string> {
   return new Set([...STATIC_GATEWAY_AUTH_TARGET_IDS, ...getChannelSecretTargetIds()]);
 }

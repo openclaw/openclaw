@@ -11,7 +11,7 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { redactConfigObject } from "../config/redact-snapshot.js";
 import { buildConfigSchemaCore } from "../config/schema.js";
 import { isMissingPathError } from "../infra/errors.js";
-import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { resolveFilesystemPath, resolveUserFilesystemPath } from "../infra/home-dir.js";
 import { collectRuntimeCapabilities } from "../infra/runtime-capabilities.js";
 import { assertNotUpdateCapturePath } from "../infra/update-capture-paths.js";
 import { parseBooleanValue } from "../utils/boolean.js";
@@ -43,8 +43,6 @@ import { formatDiagnosticFilenameTimestamp } from "./timestamps.js";
 
 const DEFAULT_LOG_LIMIT = 5000;
 const DEFAULT_LOG_MAX_BYTES = 1_000_000;
-// Support export must remain usable when the config is corrupt or unexpectedly
-// large. This defensive ceiling is not the product's general config-file limit.
 const SUPPORT_EXPORT_CONFIG_MAX_BYTES = 8 * 1024 * 1024;
 const SUPPORT_EXPORT_PREFIX = "openclaw-diagnostics-";
 const SUPPORT_EXPORT_SUFFIX = ".zip";
@@ -436,15 +434,15 @@ export async function writeDiagnosticSupportExport(options: DiagnosticSupportExp
   if (!raw) {
     outputPath = path.join(stateDir, "logs", "support", filename);
   } else {
-    const resolved = raw.startsWith("~") ? resolveHomeRelativePath(raw) : path.resolve(raw);
+    const resolved = raw.startsWith("~")
+      ? resolveUserFilesystemPath(raw)
+      : resolveFilesystemPath(raw);
     outputPath = resolved;
     try {
       if (fs.statSync(resolved).isDirectory()) {
         outputPath = path.join(resolved, filename);
       }
-    } catch {
-      // Non-existing output paths are treated as files.
-    }
+    } catch {}
   }
   const generatedAt = now.toISOString();
   const configPath = resolveConfigPath(env, stateDir);

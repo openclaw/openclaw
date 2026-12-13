@@ -10,6 +10,7 @@ import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js"
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
+import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import {
   finishSuccessfulPackageSwitch,
   validConfigSnapshot,
@@ -18,8 +19,6 @@ import { markControlPlaneUpdateRestartSentinelFailureBestEffort } from "./update
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
-// The finalizer, environment restoration, notice policy, and both SQLite stores
-// stay real. Plugin convergence and service work have already completed.
 vi.mock("./update-command-convergence.js", () => ({
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
     resultWithPostUpdate: params.result,
@@ -84,23 +83,25 @@ it.each(["cli", "api"] as const)(
 
     await withUpdateCommandTerminalResult(async (registerRun) => {
       registerRun(run);
-      await withOwnedManagedUpdateEnv(serviceEnv, () =>
-        finishSuccessfulPackageSwitch(
-          { packageRoot, run, json: true },
-          {
-            coreAlreadyCurrent: true,
-            mutationStarted: false,
-            shouldRestart: false,
-            installKindChanged: false,
-            downgradeRisk: false,
-            ownedManagedUpdateEnv: serviceEnv,
-            controlPlaneUpdateSentinelMeta: { runId: run.runId },
-          },
-        ),
-      );
-      expect(process.env.OPENCLAW_STATE_DIR).toBe(callerEnv.OPENCLAW_STATE_DIR);
-      // The terminal owner has not published yet; the outer scope is already restored.
-      expect(await readRestartSentinelReadOnly(serviceEnv)).toBeNull();
+      await withUpdateCommandExecutor(run.runId, async (executor) => {
+        run.executorFence = await executor.enter(packageRoot);
+        await withOwnedManagedUpdateEnv(serviceEnv, () =>
+          finishSuccessfulPackageSwitch(
+            { packageRoot, run, json: true },
+            {
+              coreAlreadyCurrent: true,
+              mutationStarted: false,
+              shouldRestart: false,
+              installKindChanged: false,
+              downgradeRisk: false,
+              ownedManagedUpdateEnv: serviceEnv,
+              controlPlaneUpdateSentinelMeta: { runId: run.runId },
+            },
+          ),
+        );
+        expect(process.env.OPENCLAW_STATE_DIR).toBe(callerEnv.OPENCLAW_STATE_DIR);
+        expect(await readRestartSentinelReadOnly(serviceEnv)).toBeNull();
+      });
     });
 
     expect(await readRestartSentinelReadOnly(callerEnv)).toEqual(callerBefore);

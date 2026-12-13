@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { classifySessionKeyShape, normalizeAgentId } from "../../routing/session-key.js";
+import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
@@ -121,7 +122,6 @@ export async function prepareAgentRequestRouting(params: {
       : undefined;
   let explicitRecipientSession: ExplicitRecipientSession | undefined;
   if (explicitRecipient) {
-    // Reservation protects the asynchronous provider-owned route lookup from duplicate starts.
     params.reserveDedupe(undefined, explicitRecipient.agentId);
     try {
       explicitRecipientSession = await resolveAgentExplicitRecipientSession({
@@ -136,7 +136,6 @@ export async function prepareAgentRequestRouting(params: {
       return rejectInvalidRequest(formatForLog(error));
     }
   }
-  // A route result cannot revive a request canceled while its provider was pending.
   if (sessionIdTarget || explicitRecipient) {
     params.assertCurrent?.();
   }
@@ -148,7 +147,6 @@ export async function prepareAgentRequestRouting(params: {
     requestedSessionKeyRaw ??
     sessionIdTarget?.sessionKey ??
     explicitRecipientSession?.sessionKey ??
-    // Ownership selection alone must not turn a sessionless run into a main-session write.
     (!requestedSessionId
       ? resolveExplicitAgentSessionKey({
           cfg: params.cfg,
@@ -166,9 +164,15 @@ export async function prepareAgentRequestRouting(params: {
   }
   let loaded: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>> | undefined;
   if (requestedSessionKey) {
-    // Reserve before the worker read yields, including ordinary session keys.
     params.reserveDedupe(requestedSessionKey, agentId);
     try {
+      if (agentId) {
+        await waitForAgentInputAdmission(agentId, {
+          cfg: params.cfg,
+          sessionKey: requestedSessionKey,
+          owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
+        });
+      }
       loaded = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: params.cfg,
         key: requestedSessionKey,
@@ -236,8 +240,6 @@ export async function prepareAgentRequestRouting(params: {
     }) === "global"
       ? "global"
       : requestedSessionKey;
-  // Keyless runs still need the run-id reservation before asynchronous preparation,
-  // otherwise concurrent callers can dispatch the same id without a session owner.
   params.reserveDedupe(preAcceptedReservedSessionKey, agentId);
   if (loaded) {
     params.bindDedupeSessionTarget({

@@ -25,6 +25,7 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { recordMemoryEntryOrigins } from "../memory-entry-origins.js";
 import { forgetMemoryEntries } from "../memory-forget.js";
 import { seedMemoryForgetTombstones } from "../test-helpers.js";
+import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -158,6 +159,7 @@ describe("memory session update sync", () => {
     );
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     try {
       try {
         await expect(
@@ -239,8 +241,6 @@ describe("memory session update sync", () => {
         });
         assert.isNotNull(entry, "Expected the reset-bearing session export");
         const db = Reflect.get(manager, "db") as DatabaseSync;
-        // Revision 4 retained the reset-aware source hash but indexed one crossing
-        // chunk because spreading the entry discarded its non-enumerable cutoff.
         expect(
           db
             .prepare(
@@ -430,7 +430,6 @@ describe("memory session update sync", () => {
     const reads = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryIndexRead");
     try {
       await manager.sync({ reason: "index-before-forget", force: true });
-      // Live publication enforces forget authority without one preflight request per session.
       expect(reads.mock.calls.map(([, command]) => command.type)).not.toContain("session.current");
     } finally {
       reads.mockRestore();
@@ -483,8 +482,6 @@ describe("memory session update sync", () => {
     const memoryPath = await writePromotedFile("private-entry", "Private violet alpha fragment.");
     await recordOrigins(sessionId, ["private-entry"]);
     if (repeatPurge) {
-      // An earlier purge persisted its tombstone but failed before rewriting
-      // this previously unindexed file. Retrying must fence a completed shadow.
       seedMemoryForgetTombstones({ agentId: "main", sessionIds: [sessionId] });
     }
     const manager = await getFreshManager(cfg, "cli", true);
@@ -573,13 +570,9 @@ describe("memory session update sync", () => {
     } finally {
       fault.mockRestore();
     }
-    // The interrupted rewrite is atomic: MEMORY.md keeps its original content
-    // until the retry completes the purge.
     expect(await fs.readFile(memoryPath, "utf8")).toContain("Private violet alpha");
     expect(await fs.readFile(userPath, "utf8")).toContain("Private violet beta");
 
-    // A rebuild can drop a cleaned file's old chunk while retaining its cached
-    // embedding. The purge must remove derivatives before losing their source.
     await manager.sync({ reason: "reindex-before-purge-retry", force: true });
     expect(
       selectIndex(db, "chunks", "id", "WHERE text LIKE '%Private violet beta%'").all(),
@@ -592,6 +585,7 @@ describe("memory session update sync", () => {
   });
 
   it("purges a stale agent index after a sibling already removed their shared memory entry", async () => {
+    keepPublishedCacheDuplicates();
     const cfg = batchConfig();
     cfg.agents = {
       ...cfg.agents,
@@ -622,8 +616,6 @@ describe("memory session update sync", () => {
 
     await forget(cfg, "source-main");
     await expectFilePurged(memoryPath);
-    // The first purge owns only main's database. Peer must use its retained
-    // snapshot when its own explicit purge finds the shared file already clean.
     expect(chunksAt(db, "MEMORY.md")).toEqual(snapshot);
 
     const forgotten = await forget(cfg, "source-peer", "peer");
@@ -684,7 +676,6 @@ describe("memory session update sync", () => {
       const sessionPath = `sessions/main/${archiveName}`;
       const writer = memoryIndexFixtureWriter(manager);
       seedIndexedSession(writer, sessionPath, "Stale violet internal fragment.");
-      // Forget can leave chunks without a source row; published cleanup still owns them.
       writer.prepare("DELETE FROM memory_index_sources WHERE path = ?").run(sessionPath);
       const orphaned = readPublishedSessionIndex(db, sessionPath, "violet");
       // oxlint-disable-next-line typescript/unbound-method -- Called below with the intercepted database receiver.

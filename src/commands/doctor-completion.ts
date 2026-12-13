@@ -6,7 +6,7 @@ import { CLI_NAME } from "../cli/cli-name.js";
 import {
   completionCacheExists,
   COMPLETION_SKIP_PLUGIN_COMMANDS_ENV,
-  findCompletionProfileWriteError,
+  findOptionalCompletionInstallFailure,
   formatCompletionReloadCommand,
   installCompletion,
   isCompletionInstalled,
@@ -21,6 +21,7 @@ import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.j
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
 const COMPLETION_CACHE_WRITE_TIMEOUT_MS = 30_000;
@@ -45,15 +46,21 @@ async function installCompletionForDoctor(
       "Shell completion",
     );
   } catch (err) {
-    // Completion is optional, but only profile permission failures are safe to downgrade.
-    const writeError = findCompletionProfileWriteError(err);
-    if (!writeError) {
+    const failure = findOptionalCompletionInstallFailure(err);
+    if (!failure) {
       throw err;
     }
-    const failedPath = writeError.path ?? resolveCompletionProfilePath(shell);
     const command = formatCompletionReloadCommand(shell, cachePath);
+    if (failure.kind === "write") {
+      const failedPath = failure.error.path ?? resolveCompletionProfilePath(shell);
+      note(
+        `Shell completion could not be ${action} (permission or read-only error at ${failedPath}). For this ${shell} session only, run:\n${command}`,
+        "Shell completion",
+      );
+      return;
+    }
     note(
-      `Shell completion could not be ${action} (permission or read-only error at ${failedPath}). For this ${shell} session only, run:\n${command}`,
+      `Shell completion could not be ${action} (profile is not valid UTF-8 at ${failure.profilePath}). The file was left untouched. For this ${shell} session only, run:\n${command}`,
       "Shell completion",
     );
   }
@@ -77,7 +84,6 @@ async function generateCompletionCache(
     args.push("--shell", options.shell);
   }
   const env = { ...process.env };
-  // The mode is explicit so ambient repair state cannot silently change a full user-facing cache.
   if (options.generationMode === "core-only") {
     env[COMPLETION_SKIP_PLUGIN_COMMANDS_ENV] = "1";
   } else {
@@ -165,29 +171,39 @@ export function shellCompletionStatusToRepairEffects(
   return effects;
 }
 
-/**
- * Repairs shell completion setup when doctor runs interactively.
- *
- * Slow dynamic profiles are upgraded to cached completion; configured profiles with a missing
- * cache regenerate it; missing completion prompts unless non-interactive mode is active.
- */
+function planShellCompletionRepair(
+  status: ShellCompletionStatus,
+  options: { nonInteractive?: boolean },
+): { finding?: HealthFinding; offerInstall: boolean } {
+  const [finding] = shellCompletionStatusToHealthFindings(status);
+  return {
+    finding,
+    offerInstall: !finding && !status.profileInstalled && options.nonInteractive !== true,
+  };
+}
+
+export async function checkShellCompletionRepairPending(
+  options: { nonInteractive?: boolean } = {},
+): Promise<DoctorMaintenancePending> {
+  const plan = planShellCompletionRepair(await checkShellCompletionStatus(CLI_NAME), options);
+  return plan.finding || plan.offerInstall ? "work" : "none";
+}
+
 export async function doctorShellCompletion(
   prompter: DoctorPrompter,
   options: { nonInteractive?: boolean } = {},
 ): Promise<void> {
   const status = await checkShellCompletionStatus(CLI_NAME);
   const regenerate = !status.usesSlowPattern && status.profileInstalled;
-  const [finding] = shellCompletionStatusToHealthFindings(status);
+  const { finding, offerInstall } = planShellCompletionRepair(status, options);
 
-  // Slow dynamic completion runs the CLI during shell startup; cache it to keep login shells fast.
   if (finding) {
     note(
       `${finding.message}\n${status.usesSlowPattern ? "Upgrading to cached completion for faster shell startup..." : "Regenerating cache..."}`,
       "Shell completion",
     );
   } else if (
-    status.profileInstalled ||
-    options.nonInteractive ||
+    !offerInstall ||
     !(await prompter.confirm({
       message: `Enable ${status.shell} shell completion for ${CLI_NAME}?`,
       initialValue: true,
@@ -213,7 +229,6 @@ export async function doctorShellCompletion(
   await installCompletionForDoctor(status, status.usesSlowPattern ? "upgraded" : "installed");
 }
 
-/** Ensures the shell completion cache exists without prompting during setup/update flows. */
 export async function ensureCompletionCacheExists(
   binName: string,
   options: CompletionCacheGenerationOptions,

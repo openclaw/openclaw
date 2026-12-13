@@ -5,6 +5,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  isProfileInCooldown,
   resolveAuthProfileOrder,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
@@ -19,6 +20,10 @@ import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
+import {
+  captureBillingRoutesBeforeAuthStoreWrite,
+  reportCommittedBillingRouteChanges,
+} from "../../config/mutate.billing-route.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -36,17 +41,23 @@ import {
   resolveDefaultTokenProfileId,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
+import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
-/** Saves a manual key without changing model selection or connection settings. */
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
   apiKey: string;
   profileId?: string;
+  agentId: string;
   agentDir: string;
   assertCurrent?: () => void;
-}): Promise<{ profileId: string; warning?: string }> {
+}): Promise<{
+  profileId: string;
+  warning?: string;
+  billingRouteWarnings?: string[];
+  modelAccess?: string;
+}> {
   const provider = normalizeManualAuthProvider(params.provider);
   const key = normalizeSecretInput(params.apiKey);
   registerSecretValueForRedaction(key);
@@ -152,7 +163,6 @@ export async function saveModelProviderApiKey(params: {
       try {
         return await operation();
       } catch (error) {
-        // Only a direct pre-effect refusal is retryable; cleanup failures remain failures.
         if (!(error instanceof AuthProfileCredentialPublicationPendingError)) {
           throw error;
         }
@@ -161,6 +171,13 @@ export async function saveModelProviderApiKey(params: {
       }
     }
   };
+  const keyExists = store.profiles[profileId] !== undefined;
+  const reactivatesKey = keyExists && isProfileInCooldown(store, profileId);
+  const previousRoutes =
+    !keyExists || reactivatesKey
+      ? await captureBillingRoutesBeforeAuthStoreWrite(config)
+      : undefined;
+  let changedEligibility = false;
   await withCurrentCredentials(async () => {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
@@ -169,14 +186,26 @@ export async function saveModelProviderApiKey(params: {
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
-      validateCurrentCredential: validateReplacement,
+      validateCurrentCredential: (existing) => {
+        validateReplacement(existing);
+        changedEligibility = existing === undefined || reactivatesKey;
+      },
       assertCurrent: params.assertCurrent,
     });
   });
+  const billingRouteWarnings =
+    changedEligibility && previousRoutes && previousRoutes.size > 0
+      ? await reportCommittedBillingRouteChanges({
+          before: config,
+          after: config,
+          authStoreChange: { before: previousRoutes, profileId },
+        })
+      : [];
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
   let configChanged = false;
+  let modelAccess: string | undefined;
   await updateConfig(
     (current) =>
       withCurrentCredentials(() => {
@@ -211,6 +240,8 @@ export async function saveModelProviderApiKey(params: {
             },
           };
         }
+        next = structuredClone(next);
+        modelAccess = allowProviderModelsInConfig(next, params.agentId, provider);
         configChanged = !isDeepStrictEqual(current, next);
         return next;
       }),
@@ -225,12 +256,14 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  if (configChanged && !(application.claimed && (await application.result) === "applied")) {
-    return {
-      profileId,
-      warning:
-        "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them.",
-    };
-  }
-  return { profileId };
+  const warning =
+    configChanged && !(application.claimed && (await application.result) === "applied")
+      ? "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them."
+      : undefined;
+  return {
+    profileId,
+    ...(warning ? { warning } : {}),
+    ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
+    ...(modelAccess ? { modelAccess } : {}),
+  };
 }

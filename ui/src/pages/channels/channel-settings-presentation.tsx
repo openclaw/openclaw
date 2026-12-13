@@ -23,8 +23,10 @@ import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { getLocale, projectI18n } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createParkedProjection } from "../../lib/reactive/parked-projection.ts";
-import { controlUiPluginDistributions } from "../../plugins/control-ui-distribution.ts";
 import { createControlUiSettingsComponents } from "../../plugins/control-ui-settings-components.solid.tsx";
+import { controlUiSettingsDistributions } from "../../plugins/control-ui-settings-distribution.ts";
+import { configTargetIdFromHash } from "../config/route-data.ts";
+import { linkedChannel } from "./channel-link.ts";
 import { ChannelConfig } from "./view.config.tsx";
 import type { ChannelSettingsPresentation, ChannelsProps } from "./view.types.ts";
 
@@ -34,7 +36,6 @@ export type ChannelSettingsHooks = {
   getConnection: () => GatewayPageBinding;
 };
 
-/** Encode identifiers exactly once; URL normalization must never escape the declared owner. */
 function channelSettingsPath(channelId: string, accountId: string, path: readonly string[]) {
   const segments = [channelId, accountId, ...path];
   if (!path.length || segments.some((part) => !part || part === "." || part === "..")) {
@@ -49,7 +50,6 @@ function channelSettingsPath(channelId: string, accountId: string, path: readonl
   return url.pathname;
 }
 
-/** A channel editor belongs to this page, not the detail modal or a transport epoch. */
 export function createChannelSettingsPresentation(
   hooks: ChannelSettingsHooks,
 ): ChannelSettingsPresentation {
@@ -65,22 +65,27 @@ export function createChannelSettingsPresentation(
   };
   const entries = new Map<string, Entry>();
   const slots = new Map<string, HTMLElement>();
-  // DOM visibility is presentation state; entry and request authority stay synchronous.
   const [presented, setPresented] = createStore<Record<string, boolean>>({});
   let disposed = false;
   const has = (channelId: string) =>
-    controlUiPluginDistributions.some((distribution) =>
-      distribution.settingsViews?.some(
+    controlUiSettingsDistributions.some((distribution) =>
+      distribution.settingsViews.some(
         (view) => view.section === "channels" && view.channelId === channelId,
       ),
     );
   const snapshot = (channelId: string): ControlUiChannelSettingsSnapshot => {
     const props = hooks.getProps();
+    const application = hooks.getContext();
+    const location = application.router.getState().location;
     const allAccounts = props.channels.channelsSnapshot?.channelAccounts;
     const accounts =
       allAccounts && Object.hasOwn(allAccounts, channelId) ? allAccounts[channelId] : undefined;
     return {
       channelId,
+      linkedSettingId:
+        location.hash && linkedChannel(application, location) === channelId
+          ? (configTargetIdFromHash(location.hash) ?? undefined)
+          : undefined,
       status: props.channels.channelsSnapshot?.channels[channelId],
       defaultAccountId: props.channels.channelsSnapshot?.channelDefaultAccountId[channelId],
       ...(channelId === "whatsapp"
@@ -94,7 +99,7 @@ export function createChannelSettingsPresentation(
           }
         : {}),
       accounts: Array.isArray(accounts) ? accounts : [],
-      connected: hooks.getContext().gateway.snapshot.phase === "connected",
+      connected: application.gateway.snapshot.phase === "connected",
       canAdmin: props.canAdmin,
       connectionEpoch: hooks.getConnection().epoch,
       locale: getLocale(),
@@ -156,9 +161,46 @@ export function createChannelSettingsPresentation(
       entry.dispose?.();
       entry.dispose = undefined;
       entry.update = undefined;
-      entry.node.replaceChildren(formatUiError(error, "Settings presentation could not load."));
+      entry.node.replaceChildren(
+        formatUiError(error, i18n.t("channels.config.presentationLoadFailed")),
+      );
     };
+    function mountConfig(container: HTMLElement) {
+      return render(() => {
+        const props = createParkedProjection(
+          () => ({
+            ...hooks.getProps(),
+            onConfigPatch(id: string, path: Array<string | number>, value: unknown) {
+              current();
+              hooks.getProps().onConfigPatch(id, path, value);
+            },
+            onConfigSave(id: string) {
+              current();
+              hooks.getProps().onConfigSave(id);
+            },
+            onConfigDiscard(id: string) {
+              current();
+              hooks.getProps().onConfigDiscard(id);
+            },
+            onShowAdvancedSettings(enabled: boolean) {
+              current();
+              hooks.getProps().onShowAdvancedSettings(enabled);
+            },
+          }),
+          () => presented[channelId] === true,
+        );
+        return <ChannelConfig channelId={channelId} props={props()} />;
+      }, container);
+    }
     entry.fail = fail;
+    if (!has(channelId)) {
+      queueMicrotask(() => {
+        if (!entry.abort.signal.aborted) {
+          entry.dispose = mountConfig(entry.node);
+        }
+      });
+      return entry;
+    }
     void plugins
       .loadSettingsView({ section: "channels", panel: "detail", channelId }, entry.abort.signal)
       .then((loaded) => {
@@ -217,7 +259,7 @@ export function createChannelSettingsPresentation(
         const context: ControlUiChannelSettingsContext = {
           signal: loaded.signal,
           props: snapshot(channelId),
-          components: createControlUiSettingsComponents(loaded.signal),
+          components: createControlUiSettingsComponents(loaded.signal, loaded.settings),
           async request(request) {
             current();
             if (request.method !== "PUT" && request.method !== "POST") {
@@ -320,31 +362,7 @@ export function createChannelSettingsPresentation(
           formatDuration: formatDurationHuman,
           mountConfig(container) {
             current();
-            const stopConfig = render(() => {
-              const props = createParkedProjection(
-                () => ({
-                  ...hooks.getProps(),
-                  onConfigPatch(path: Array<string | number>, value: unknown) {
-                    current();
-                    hooks.getProps().onConfigPatch(path, value);
-                  },
-                  onConfigSave() {
-                    current();
-                    hooks.getProps().onConfigSave();
-                  },
-                  onConfigReload() {
-                    current();
-                    hooks.getProps().onConfigReload();
-                  },
-                  onShowAdvancedSettings(enabled: boolean) {
-                    current();
-                    hooks.getProps().onShowAdvancedSettings(enabled);
-                  },
-                }),
-                () => presented[channelId] === true,
-              );
-              return <ChannelConfig channelId={channelId} props={props()} />;
-            }, container);
+            const stopConfig = mountConfig(container);
             let mounted = true;
             const dispose = () => {
               if (!mounted) {
@@ -414,7 +432,14 @@ export function createChannelSettingsPresentation(
       }
     }
   }
-  function reset() {
+  function reset(nativeEditor?: string) {
+    if (nativeEditor !== undefined) {
+      if (!has(nativeEditor)) {
+        retire(nativeEditor);
+        sync();
+      }
+      return;
+    }
     for (const channelId of entries.keys()) {
       retire(channelId);
     }
@@ -457,7 +482,6 @@ export function ChannelSettingsSlot(props: {
   onSettled(() => {
     const presentation = props.presentation;
     const detach = presentation.attach(props.channelId, container);
-    // Locale receipts refresh the separately mounted channel settings presentation.
     const stopLocale = locale.subscribe(presentation.sync);
     return () => {
       stopLocale();

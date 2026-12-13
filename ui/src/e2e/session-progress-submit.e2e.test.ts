@@ -152,7 +152,6 @@ suite.define(() => {
         );
         await waitForChatScrollIdle(page);
         if (mobile) {
-          // Editing parks the retained sheet without losing its selected page.
           await page.locator(".chat-mobile-host:visible").waitFor({ state: "hidden" });
         }
         if (detailsOpen) {
@@ -205,7 +204,6 @@ suite.define(() => {
             sample.detailsScroll === initial.detailsScroll,
         );
         if (detailsOpen) {
-          // Refreshing outputs may move the in-flow card, but not its gap or outer panel.
           const gap = initial.top - initial.precedingBottom;
           expect(initial.outputsHeight).toBe(0);
           every(
@@ -241,7 +239,7 @@ suite.define(() => {
           await plan.waitFor({ state: "attached" });
           await refreshProgress(null);
           if (mobile) {
-            await progress.getByText("No saved progress", { exact: true }).waitFor();
+            await progress.getByText("No saved progress yet.", { exact: true }).waitFor();
           } else {
             await card.waitFor({ state: "detached" });
           }

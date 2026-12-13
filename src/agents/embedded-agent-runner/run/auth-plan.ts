@@ -5,7 +5,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
 import {
   ensureAuthProfileStoreAsync,
@@ -19,12 +19,11 @@ import {
   createPreparedRuntimeModelMaterializer,
   providerUsesCredentialScopedModelMetadata,
 } from "../../runtime-plan/credential-scoped-model.js";
-import {
-  prepareAgentRuntimeAuth,
-  type PreparedAgentRuntimeAuth,
-  type PreparedAgentRuntimeAuthAttempt,
-} from "../../runtime-plan/prepare-auth.js";
-import { createUnrecordedScheduledAccountRefusal } from "../../scheduled-unrecorded-account.js";
+import { prepareAgentRuntimeAuth } from "../../runtime-plan/prepare-auth.js";
+import type {
+  PreparedAgentRuntimeAuth,
+  PreparedAgentRuntimeAuthAttempt,
+} from "../../runtime-plan/types.js";
 import { resolveModelAsync } from "../model.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -36,32 +35,29 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
   runParams: RunEmbeddedAgentParams;
   provider: string;
-  /** Selected logical ID returned by the model resolver. */
   modelId: string;
   model: RuntimeModel;
   agentDir: string;
   workspaceDir: string;
   requestStreamTransportOverrides?: "present";
   nativeModelOwned: boolean;
-  /** Picker routes for a native-owned model; its placeholder transport is not an observation. */
   observedRoutes?: readonly ProviderModelRouteSource[];
   nativeSessionRuntime?: PreparedNativeSessionRuntime;
   authStorage: ModelResolution["authStorage"];
   modelRegistry: ModelResolution["modelRegistry"];
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   requireConfiguredTransportAuth?: boolean;
-  getAgentHarness: () => AgentHarness;
-  setAgentHarness: (harness: AgentHarness) => void;
+  getAgentHarness: () => AgentHarnessImplementation;
+  setAgentHarness: (harness: AgentHarnessImplementation) => void;
   getRuntimeModel: () => RuntimeModel;
   getEffectiveModel: () => RuntimeModel;
   applyResolvedRuntimeModel: (model: RuntimeModel) => void;
   selectHarnessForPreparedAttempts: (
     model: RuntimeModel,
     attempts: readonly PreparedAgentRuntimeAuthAttempt[],
-  ) => AgentHarness;
+  ) => AgentHarnessImplementation;
 }) {
   const runParams = params.runParams;
-  runParams.authProfileBinding?.assertCurrent();
   const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;
   const initialHarness = params.getAgentHarness();
   const initialPluginHarnessOwnsTransport = initialHarness.id !== "openclaw";
@@ -102,8 +98,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     externalCliAuthScope = resolveExternalCliAuthScope(noExternalAuthStore);
   }
 
-  // Provider pins own ambient overlays at this loader seam. Stored profiles
-  // and explicit bindings remain available for the cross-class auth contracts.
   const externalCliProviderIds = usesOpenAIAuthRouting
     ? [OPENAI_PROVIDER_ID]
     : initialPluginHarnessOwnsTransport
@@ -121,9 +115,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       )));
 
   const requestedProfileId = runParams.authProfileId?.trim() || undefined;
-  const lockedProfileId =
-    runParams.authProfileBinding?.profileId ??
-    (runParams.authProfileIdSource === "user" ? requestedProfileId : undefined);
+  const lockedProfileId = runParams.authProfileIdSource === "user" ? requestedProfileId : undefined;
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
       ? undefined
@@ -131,13 +123,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     if (params.nativeSessionRuntime?.auth === "native") {
-      if (runParams.authProfileBinding) {
-        throw new Error(
-          "A native connection cannot replace the automation’s recorded inference account.",
-        );
-      }
-      // Only the binding-owned connection bypasses host credentials and routes;
-      // preserving a native model alone still uses the normal auth planner below.
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,
@@ -165,18 +150,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       authProfileStore: attemptAuthProfileStore,
       sessionAuthProfileId: preferredProfileId,
       sessionAuthProfileSource: runParams.authProfileIdSource,
-      requiredAuthProfileId: runParams.authProfileBinding?.profileId,
-      ...(runParams.authProfileBinding
-        ? {
-            routeIntent: {
-              authRequirement: runParams.authProfileBinding.authRequirement,
-              source: "explicit" as const,
-            },
-          }
-        : {}),
-      allowAuthProfileFallback: runParams.authProfileBinding
-        ? false
-        : runParams.allowAuthProfileFallback,
+      allowAuthProfileFallback: runParams.allowAuthProfileFallback,
       harnessId: harness.id,
       harnessRuntime: harness.id,
       harnessAuthBootstrap: harness.authBootstrap,
@@ -214,27 +188,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       throw new Error(
         "Connection recovery requires configured direct auth or a local no-auth transport.",
       );
-    }
-    // Legacy jobs have no trustworthy account history. Their env or provider-config key is
-    // the only one they can use, so it keeps running; an eligible stored account needs adoption.
-    const unrecorded =
-      runParams.trigger === "cron" &&
-      !runParams.authProfileBinding &&
-      !runParams.scheduledRuntimeAuthority
-        ? prepared.attempts.find(({ plan }) => {
-            const source = plan.credentialSource;
-            return (
-              source?.kind === "profile" ||
-              (source?.kind === "direct" && !isConfiguredKeyAuthSource(source))
-            );
-          })
-        : undefined;
-    if (unrecorded) {
-      throw createUnrecordedScheduledAccountRefusal({
-        runtime: harness.id,
-        modelRef: `${params.provider}/${params.modelId}`,
-        profileId: unrecorded.kind === "profile" ? unrecorded.profileId : undefined,
-      });
     }
     return prepared;
   };

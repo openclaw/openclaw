@@ -57,8 +57,6 @@ function emptyErrorAttempt(
   content: AssistantContent = [],
   errorMessage?: string,
 ): EmbeddedRunAttemptResult {
-  // Models can report stopReason=error with no output after tool activity; that
-  // is replay-safe only when the attempt metadata records no side effects.
   const assistant = {
     role: "assistant",
     stopReason: "error",
@@ -144,7 +142,14 @@ describe("runEmbeddedAgent silent-error retry", () => {
           ...emptyErrorAttempt("anthropic", "claude-opus-4-8"),
           terminal: { kind: "failed", source: "prompt", error },
           ...(recovered
-            ? { preflightRecovery: { handled: true, source: "mid-turn", route: "compact_only" } }
+            ? {
+                preflightRecovery: {
+                  handled: true,
+                  source: "mid-turn",
+                  route: "compact_only",
+                  pressure: "overflow",
+                },
+              }
             : {}),
         }),
       );

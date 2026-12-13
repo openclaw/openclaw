@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
+import * as providerPolicy from "../plugins/provider-policy-surface.js";
 import * as activeThinkingPolicy from "../plugins/provider-thinking-active.js";
 import { PREPARED_THINKING_POLICY } from "../plugins/provider-thinking-catalog.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
@@ -13,6 +14,7 @@ import {
   createConfiguredModelCatalogOverridesResolver,
 } from "./model-catalog-route.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
 
 beforeEach(() => {
@@ -40,7 +42,7 @@ const chatGPTEntry: ModelCatalogEntry = {
   api: chatGPTRoute.api,
   baseUrl: chatGPTRoute.baseUrl,
 };
-const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRoute>[0]> = {}) =>
+const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRoute>[0]>) =>
   projectModelCatalogEntryForRoute({
     entry: platformEntry,
     projection: { kind: "selected", route: chatGPTRoute },
@@ -48,6 +50,23 @@ const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRo
   });
 
 afterEach(() => vi.restoreAllMocks());
+it("keeps a selected non-chat route out of chat choices despite a chat-capable sibling", () => {
+  const { entry } = project({
+    entry: { ...platformEntry, inference: { chat: true } },
+    catalog: [
+      { ...platformEntry, inference: { chat: true } },
+      { ...chatGPTEntry, inference: { chat: false } },
+    ],
+  });
+  const policy = createModelVisibilityPolicy({
+    cfg: {},
+    catalog: [entry],
+    defaultProvider: entry.provider,
+    defaultModel: entry.id,
+  });
+  expect(policy.allowedCatalog).toEqual([]);
+});
+
 it.each([
   ["subscription", chatGPTRoute, "ultra", "fixture-subscription"],
   ["unresolved", undefined, "off", undefined],
@@ -97,6 +116,60 @@ it.each([
     expect(projected).not.toHaveProperty("thinkingPolicyProvider");
     expect(ambient).toHaveBeenCalledOnce();
   }
+});
+
+it.each(["api-key", "subscription"] as const)(
+  "retains Google route capabilities when only the %s auth class differs",
+  (authRequirement) => {
+    vi.mocked(openAIModelCatalogRoutePolicy.resolveIdentity).mockRestore();
+    vi.mocked(openAIModelCatalogRoutePolicy.matchesRoute).mockRestore();
+    const route = {
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      authRequirement,
+      requestTransportOverrides: "none",
+    } as const;
+    const source: ModelCatalogEntry = {
+      provider: "google",
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini Flash Lite",
+      api: route.api,
+      baseUrl: route.baseUrl,
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+      compat: { supportsTools: true },
+    };
+    const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+      entry: source,
+      projection: { kind: "selected", route },
+    });
+    expect(entry).toMatchObject({
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+    });
+    expect(entry).not.toHaveProperty("authRequirement");
+    expect(entry).not.toHaveProperty("compat");
+    expect(runtimeEntry.compat).toEqual({ supportsTools: true });
+  },
+);
+
+it("keeps captured private metadata when a provider route owner returns no routes", () => {
+  vi.spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface").mockReturnValue({
+    resolveModelRoutes: () => null,
+  });
+  const captured: ModelCatalogEntry = {
+    ...platformEntry,
+    provider: "route-fixture",
+    params: { captured: true },
+  };
+  const { runtimeEntry } = project({
+    entry: { ...captured, params: { captured: true, configured: true } },
+    catalog: [captured],
+    projection: { kind: "selected", route: platformRoute },
+  });
+  expect(runtimeEntry.params).toEqual({ captured: true });
 });
 
 it("selects logical overrides from a legacy fallback", () => {

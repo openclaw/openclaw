@@ -1,4 +1,3 @@
-// Runs startup update checks and optional auto-update handoff.
 import { createHash, randomUUID } from "node:crypto";
 import {
   asDateTimestampMs,
@@ -11,23 +10,21 @@ import type {
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { RemoteCatalogPublicationResult } from "../model-catalog/remote-overlay.js";
-import {
-  refreshRemoteModelCatalog,
-  REMOTE_MODEL_CATALOG_TTL_MS,
-} from "../model-catalog/remote-refresh.js";
+import { computeNextRunAtMs } from "../cron/schedule.js";
 import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../state/config-machine-state-async.js";
+import { canWriteUpdatePackage } from "../update/package-write-access.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import type { GatewayActiveWorkInspectors } from "./gateway-active-work.js";
-import type { GatewayScheduler } from "./gateway-scheduler.js";
 import {
   EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
   isGatewayExternallySupervised,
 } from "./gateway-supervision.js";
+import { compareSemverStrings } from "./npm-registry-spec.js";
+import { detectRespawnSupervisor } from "./supervisor-markers.js";
 import { checkTelemetryUpdate } from "./telemetry.js";
 import { UpdateCampaignController } from "./update-campaign.js";
 import {
@@ -38,31 +35,23 @@ import {
   type UpdateChannel,
 } from "./update-channels.js";
 import {
-  createGatewayUpdateLifecycle,
   currentUpdateCheckLifecycle,
   type UpdateCheckLifecycle,
 } from "./update-check-lifecycle.js";
-import {
-  compareSemverStrings,
-  resolveNpmChannelTag,
-  type UpdateCheckResult,
-} from "./update-check.js";
+import { resolveNpmChannelTag, type UpdateCheckResult } from "./update-check.js";
 import { devUpdateTargetFromGitTarget } from "./update-dev-target.js";
-import {
-  prepareStartupUpdateInstall,
-  resolveStartupInstallStatus,
-  withUpdateInstallStatus,
-} from "./update-install-status.js";
+import { prepareStartupUpdateInstall, withUpdateInstallStatus } from "./update-install-status.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
+import { owesAutomaticPluginRetry, UPDATE_OWED_STEP_HISTORY } from "./update-run-owed-step.js";
+import { listUpdateRunsAsync } from "./update-run-reader.js";
 import { runCampaignUpdate, type AutoUpdateRunner } from "./update-startup-auto-run.js";
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
-  resetUpdateStatusState,
+  retireUpdateTarget,
   setUpdateAvailableCache,
   setUpdateScheduleCache,
   withoutUpdateCampaign,
-  withoutUpdateTarget,
 } from "./update-status-state.js";
 
 type UpdateCheckState = {
@@ -81,17 +70,12 @@ type UpdateCheckState = {
 };
 
 export async function getUpdateEffectiveChannel(): Promise<UpdateChannel> {
-  const { status } = await initializeGatewayUpdateStatus();
+  const { status } = await currentUpdateCheckLifecycle().initialize();
   return resolveEffectiveUpdateChannel({
     currentVersion: VERSION,
     installKind: status.installKind,
     git: status.git,
   }).channel;
-}
-
-export function resetUpdateAvailableStateForTest(scheduler: GatewayScheduler): void {
-  resetUpdateStatusState();
-  createGatewayUpdateLifecycle(scheduler);
 }
 
 const UPDATE_CHECK_STATE_KEY = "update.checkState";
@@ -100,13 +84,37 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const AUTO_STABLE_DELAY_HOURS = 6;
 const AUTO_STABLE_JITTER_HOURS = 12;
 
-function resolveCheckIntervalMs(
+function autoScheduleWindow(cfg: OpenClawConfig, nowMs: number): number | undefined {
+  const expr = cfg.update?.auto?.schedule;
+  if (!expr) {
+    return undefined;
+  }
+  const minute = Math.floor(nowMs / 60_000) * 60_000;
+  const occurrence = computeNextRunAtMs({ kind: "cron", expr }, minute - 1);
+  return occurrence !== undefined && occurrence <= nowMs && occurrence < minute + 60_000
+    ? occurrence
+    : undefined;
+}
+
+function hasRecentAutoAttempt(cfg: OpenClawConfig, lastAttemptAt: number | null, nowMs: number) {
+  if (lastAttemptAt === null || !Number.isFinite(lastAttemptAt)) {
+    return false;
+  }
+  if (!cfg.update?.auto?.schedule) {
+    return nowMs - lastAttemptAt < ONE_HOUR_MS;
+  }
+  const window = autoScheduleWindow(cfg, nowMs);
+  return window === undefined || lastAttemptAt >= window;
+}
+
+export function resolveCheckIntervalMs(
   cfg: OpenClawConfig,
   installKind?: UpdateCheckResult["installKind"],
 ): number {
   const channel = normalizeUpdateChannel(cfg.update?.channel) ?? DEFAULT_PACKAGE_CHANNEL;
-  return cfg.update?.auto?.enabled &&
-    (channel === "stable" || channel === "beta" || (channel === "dev" && installKind === "git"))
+  return (channel === "stable" && installKind === "package") ||
+    (cfg.update?.auto?.enabled &&
+      (channel === "stable" || channel === "beta" || (channel === "dev" && installKind === "git")))
     ? ONE_HOUR_MS
     : UPDATE_CHECK_INTERVAL_MS;
 }
@@ -201,9 +209,11 @@ function clearAutoState(nextState: UpdateCheckState): void {
   delete nextState.autoFirstSeenAt;
 }
 
-/** Shares local install discovery within the Gateway lifecycle. */
-export function initializeGatewayUpdateStatus(): ReturnType<typeof resolveStartupInstallStatus> {
-  return currentUpdateCheckLifecycle().initialize();
+async function readOwedPluginRetry(): Promise<boolean> {
+  return listUpdateRunsAsync({ limit: UPDATE_OWED_STEP_HISTORY }).then(
+    (runs) => owesAutomaticPluginRetry(runs, VERSION),
+    () => false,
+  );
 }
 
 async function recordAutoUpdateAttempt(version: string): Promise<void> {
@@ -252,27 +262,33 @@ async function runGatewayUpdateCheckOwned(
     return;
   }
   const updateCampaign = (lifecycle.campaign ??= new UpdateCampaignController(lifecycle.scheduler));
-  // The admitted target belongs to the applying owner until it settles.
   if (updateCampaign.getState()?.state === "applying") {
     return;
   }
   const cfg = params.getConfig();
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
+  const configuredSchedule = cfg.update?.auto?.schedule;
   const runAuto: AutoUpdateRunner = async (runParams) => {
     const { runAutoUpdateCommand } = await import("./update-startup-auto-run.js");
     return runAutoUpdateCommand(runParams, params.log);
   };
-  const announceUpdate = (
+  const announceUpdate = async (
     target: NonNullable<UpdateScheduleState["target"]>,
     installStatus: StartupInstallStatus,
     channel: "stable" | "beta" | "dev",
     tag: string,
+    retry?: { canStart: () => boolean; admit: () => Promise<boolean> },
   ) => {
     const { root, status } = installStatus;
+    const packageRoot = root ?? status.root;
+    if (!retry && packageRoot && !(await canWriteUpdatePackage(packageRoot, status.installKind))) {
+      return;
+    }
     const canApply = () => {
       const current = params.getConfig();
       return (
         current.update?.auto?.enabled === true &&
+        current.update?.auto?.schedule === configuredSchedule &&
         current.update?.checkOnStart !== false &&
         !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE) &&
         !isGatewayExternallySupervised() &&
@@ -288,6 +304,10 @@ async function runGatewayUpdateCheckOwned(
     }
     updateCampaign.announce({
       target,
+      canStart: () =>
+        canApply() &&
+        (!cfg.update?.auto?.schedule || autoScheduleWindow(cfg, Date.now()) !== undefined) &&
+        (retry?.canStart() ?? true),
       inspect: params.activeWorkInspectors,
       onChange: (campaign) => {
         const current = getUpdateSchedule();
@@ -323,8 +343,12 @@ async function runGatewayUpdateCheckOwned(
         setSchedule(campaign ? { ...current, campaign } : withoutUpdateCampaign(current));
       },
       apply: ({ forced, target: admittedTarget }) =>
-        lifecycle.run(() =>
-          runCampaignUpdate({
+        lifecycle.run(async () => {
+          if (retry && !(await retry.admit())) {
+            params.log.info("update campaign ended before applying: nothing left to retry");
+            return "failed";
+          }
+          return runCampaignUpdate({
             channel,
             mode: admittedTarget.kind === "git" ? "git" : status.packageManager,
             version:
@@ -342,8 +366,8 @@ async function runGatewayUpdateCheckOwned(
             campaign: updateCampaign,
             onUpdateRunCreated: params.onUpdateRunCreated,
             signal: params.signal,
-          }),
-        ),
+          });
+        }),
     });
   };
   const announceDevGitUpdate: NonNullable<UpdateCheckLifecycle["announceDevGitUpdate"]> = async (
@@ -355,13 +379,15 @@ async function runGatewayUpdateCheckOwned(
         const state = await readState();
         const lastAttemptAt = state.autoLastAttemptAt ? Date.parse(state.autoLastAttemptAt) : null;
         if (
-          lastAttemptAt != null &&
-          Number.isFinite(lastAttemptAt) &&
-          resolveUpdateCheckNowMs(Date.now()) - lastAttemptAt < ONE_HOUR_MS
+          hasRecentAutoAttempt(
+            params.getConfig(),
+            lastAttemptAt,
+            resolveUpdateCheckNowMs(Date.now()),
+          )
         ) {
           return;
         }
-        announceUpdate(target, installStatus, "dev", "dev");
+        await announceUpdate(target, installStatus, "dev", "dev");
       })
       .catch((error: unknown) => {
         if (!params.signal.aborted) {
@@ -373,20 +399,16 @@ async function runGatewayUpdateCheckOwned(
   const autoEnabled = Boolean(cfg.update?.auto?.enabled);
   const autoDisabledByEnv = isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE);
   if (cfg.update?.checkOnStart === false || autoDisabledByEnv) {
-    updateCampaign.clear();
-    setAvailable(null);
     const schedule = getUpdateSchedule();
     const channel = configChannel ?? schedule?.channel ?? DEFAULT_PACKAGE_CHANNEL;
     const currentSchedule =
       schedule?.channel === channel ? schedule : { channel, autoEnabled: false };
-    setSchedule(withoutUpdateTarget({ ...currentSchedule, autoEnabled: false }));
+    retireUpdateTarget({ ...currentSchedule, autoEnabled: false }, updateCampaign, params);
     return;
   }
   const autoDisabledByExternalSupervisor = isGatewayExternallySupervised();
   const initialized = await lifecycle.initialize();
   params.signal.throwIfAborted();
-  // Discovery publishes only for its current installation and channel policy.
-  // Opt-outs replace the background owner without superseding explicit discovery.
   const isCurrent = () =>
     lifecycle.isCurrent() &&
     lifecycle.announceDevGitUpdate === announceDevGitUpdate &&
@@ -410,9 +432,7 @@ async function runGatewayUpdateCheckOwned(
     return;
   }
   if (readOnlySchedule) {
-    updateCampaign.clear();
-    setAvailable(null);
-    setSchedule(readOnlySchedule);
+    retireUpdateTarget(readOnlySchedule, updateCampaign, params);
     return;
   }
   const autoDesired =
@@ -436,7 +456,6 @@ async function runGatewayUpdateCheckOwned(
     : { channel: configuredChannel, autoEnabled };
   const { root, status, installReceipt } = installStatus;
   const isDevGit = configuredChannel === "dev" && status.installKind === "git";
-  // Cached checks still publish the installation facts discovery already established.
   setSchedule(
     withUpdateInstallStatus(
       autoDesired ? initialSchedule : withoutUpdateCampaign(initialSchedule),
@@ -452,9 +471,7 @@ async function runGatewayUpdateCheckOwned(
 
   if (configuredChannel === "extended-stable") {
     if (installStatus.status.installKind !== "package") {
-      updateCampaign.clear();
-      setAvailable(null);
-      setSchedule(withoutUpdateTarget(getUpdateSchedule() ?? initialSchedule));
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
       return;
     }
   }
@@ -464,7 +481,7 @@ async function runGatewayUpdateCheckOwned(
   if (!shouldRunAutoUpdate) {
     updateCampaign.clear();
   }
-  const telemetryUpdate = await checkTelemetryUpdate(params.getConfig);
+  const telemetryUpdate = await checkTelemetryUpdate(params.getConfig, params.signal);
   params.signal?.throwIfAborted();
   const state = await readState();
   if (!isCurrent()) {
@@ -474,14 +491,27 @@ async function runGatewayUpdateCheckOwned(
   const now = resolveUpdateCheckNowMs(rawNow);
   const rawNowIsValid = asDateTimestampMs(rawNow) !== undefined;
   const lastAttemptAt = state.autoLastAttemptAt ? Date.parse(state.autoLastAttemptAt) : null;
-  const recentAttempt =
-    lastAttemptAt != null && Number.isFinite(lastAttemptAt) && now - lastAttemptAt < ONE_HOUR_MS;
+  const recentAttempt = hasRecentAutoAttempt(cfg, lastAttemptAt, now);
   const lastCheckedAt = state.lastCheckedAt ? Date.parse(state.lastCheckedAt) : null;
   const persistedAvailable = isDevGit
     ? null
     : resolvePersistedUpdateAvailable(state, configuredChannel);
   const cacheMatchesChannel = state.lastCheckedChannel === configuredChannel;
-  const shouldBypassSharedThrottle = isDevGit || !cacheMatchesChannel;
+  const hasNewTelemetryRelease =
+    !shouldRunAutoUpdate &&
+    configuredChannel === "stable" &&
+    (compareSemverStrings(
+      persistedAvailable?.latestVersion ?? VERSION,
+      telemetryUpdate?.version ?? null,
+    ) ?? 0) < 0;
+  const scheduledWindow = shouldRunAutoUpdate ? autoScheduleWindow(cfg, now) : undefined;
+  const shouldBypassSharedThrottle =
+    isDevGit ||
+    !cacheMatchesChannel ||
+    hasNewTelemetryRelease ||
+    (shouldRunAutoUpdate &&
+      scheduledWindow !== undefined &&
+      (!lastCheckedAt || lastCheckedAt < scheduledWindow));
   setAvailable(persistedAvailable);
   if (persistedAvailable) {
     setSchedule({
@@ -520,9 +550,7 @@ async function runGatewayUpdateCheckOwned(
     }
     lifecycle.installStatus = installStatus;
     if (!update) {
-      updateCampaign.clear();
-      setAvailable(null);
-      setSchedule(withoutUpdateTarget(getUpdateSchedule() ?? initialSchedule));
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
       await writeState(nextState);
       return;
     }
@@ -543,7 +571,7 @@ async function runGatewayUpdateCheckOwned(
     }
     if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
       if (!recentAttempt) {
-        announceUpdate(target, installStatus, "dev", "dev");
+        await announceUpdate(target, installStatus, "dev", "dev");
       }
     } else {
       updateCampaign.clear();
@@ -555,15 +583,13 @@ async function runGatewayUpdateCheckOwned(
   if (status.installKind !== "package") {
     clearAvailabilityState(nextState);
     clearAutoState(nextState);
-    setAvailable(null);
-    updateCampaign.clear();
-    setSchedule(withoutUpdateTarget(getUpdateSchedule() ?? initialSchedule));
+    retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
     await writeState(nextState);
     return;
   }
 
   const channel = configuredChannel;
-  const resolved =
+  const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> =
     shouldRunAutoUpdate || channel !== "stable"
       ? await resolveNpmChannelTag({ channel, signal: params.signal })
       : {
@@ -574,13 +600,16 @@ async function runGatewayUpdateCheckOwned(
   if (!isCurrent()) {
     return;
   }
+  const registryFailure =
+    resolved.error ?? (resolved.reason === "selector_missing" ? undefined : resolved.reason);
+  if (registryFailure) {
+    throw new Error(`npm ${resolved.tag} update check failed: ${registryFailure}`);
+  }
   const tag = resolved.tag;
   if (!resolved.version) {
     if (channel === "extended-stable") {
       clearAvailabilityState(nextState);
-      setAvailable(null);
-      updateCampaign.clear();
-      setSchedule(withoutUpdateTarget(getUpdateSchedule() ?? initialSchedule));
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
     }
     await writeState(nextState);
     return;
@@ -640,7 +669,7 @@ async function runGatewayUpdateCheckOwned(
           tag,
         });
       } else {
-        announceUpdate(target, installStatus, channel, tag);
+        await announceUpdate(target, installStatus, channel, tag);
       }
     }
   } else {
@@ -648,84 +677,49 @@ async function runGatewayUpdateCheckOwned(
     if (channel !== "extended-stable") {
       clearAutoState(nextState);
     }
-    setAvailable(null);
-    updateCampaign.clear();
-    setSchedule(withoutUpdateTarget(getUpdateSchedule() ?? initialSchedule));
+    const retryChannel =
+      cmp === 0 && shouldRunAutoUpdate && (channel === "stable" || channel === "beta")
+        ? channel
+        : undefined;
+    const retryOwed =
+      retryChannel !== undefined &&
+      Boolean(
+        detectRespawnSupervisor(process.env, process.platform, {
+          includeLinuxOpenClawGatewayServiceMarker: true,
+        }),
+      ) &&
+      (await readOwedPluginRetry());
+    if (retryChannel && !isCurrent()) {
+      return;
+    }
+    if (retryChannel && retryOwed) {
+      setAvailable(null);
+      const { target: _target, ...current } = getUpdateSchedule() ?? initialSchedule;
+      setSchedule(current);
+      const cooldownEndsAtMs =
+        state.autoLastAttemptVersion === VERSION &&
+        lastAttemptAt !== null &&
+        Number.isFinite(lastAttemptAt)
+          ? lastAttemptAt + ONE_HOUR_MS
+          : undefined;
+      const announced = updateCampaign.getState() !== undefined;
+      await announceUpdate(
+        { kind: "package", version: VERSION },
+        installStatus,
+        retryChannel,
+        tag,
+        {
+          canStart: () => cooldownEndsAtMs === undefined || Date.now() >= cooldownEndsAtMs,
+          admit: readOwedPluginRetry,
+        },
+      );
+      if (!announced && updateCampaign.getState()) {
+        params.log.info("automatic update will retry owed plugin steps", { version: VERSION, tag });
+      }
+    } else {
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
+    }
   }
 
   await writeState(nextState);
-}
-
-export function createGatewayUpdateCheck(params: {
-  lifecycle: UpdateCheckLifecycle;
-  getConfig: () => OpenClawConfig;
-  applyRemoteCatalogUpdate: (signal: AbortSignal) => Promise<RemoteCatalogPublicationResult>;
-  log: { info: (msg: string, meta?: Record<string, unknown>) => void };
-  isNixMode: boolean;
-  onUpdateAvailableChange?: (updateAvailable: UpdateAvailable | null) => void;
-  onUpdateScheduleChange?: (schedule: UpdateScheduleState) => void;
-  onUpdateRunCreated?: () => void;
-  activeWorkInspectors?: Partial<GatewayActiveWorkInspectors>;
-}): {
-  initialize: () => ReturnType<typeof resolveStartupInstallStatus>;
-  start: () => void;
-  stop: () => Promise<void>;
-} {
-  const { lifecycle } = params;
-  let started = false;
-  return {
-    initialize: lifecycle.initialize,
-    stop: lifecycle.stop,
-    start: () => {
-      if (started || lifecycle.signal.aborted) {
-        return;
-      }
-      started = true;
-      lifecycle.schedule("update.check", async () => {
-        try {
-          await runGatewayUpdateCheck(params, lifecycle);
-        } catch (error) {
-          // Discovery failures must not crash or retire the Gateway update loop.
-          if (!lifecycle.signal.aborted) {
-            params.log.info("update check failed; retrying at the next scheduled check", {
-              error: String(error),
-            });
-          }
-        }
-        return resolveCheckIntervalMs(params.getConfig(), getUpdateSchedule()?.install?.kind);
-      });
-      lifecycle.schedule("update.remote-model-catalog", async () => {
-        let nextCheckInMs = REMOTE_MODEL_CATALOG_TTL_MS;
-        try {
-          const result = await refreshRemoteModelCatalog({
-            config: params.getConfig(),
-            signal: lifecycle.signal,
-          });
-          if (lifecycle.signal.aborted) {
-            return REMOTE_MODEL_CATALOG_TTL_MS;
-          }
-          nextCheckInMs =
-            result.status === "fresh" ? result.nextCheckInMs : REMOTE_MODEL_CATALOG_TTL_MS;
-          if (result.status === "error") {
-            params.log.info(
-              "remote model catalog refresh failed; next check in 6 hours, or run openclaw models refresh",
-              { error: result.error },
-            );
-          } else if (result.status !== "disabled") {
-            const state = await params.applyRemoteCatalogUpdate(lifecycle.signal);
-            if (state === "published") {
-              params.log.info("remote model catalog applied");
-            } else if (state === "superseded") {
-              params.log.info("remote model catalog check superseded; deferred to the next check");
-            }
-          }
-        } catch (error) {
-          if (!lifecycle.signal.aborted) {
-            params.log.info("remote model catalog check failed", { error: String(error) });
-          }
-        }
-        return nextCheckInMs;
-      });
-    },
-  };
 }

@@ -9,7 +9,9 @@ import {
 } from "../../scripts/lib/bun-cli-launcher.mjs";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveBunGlobalInstallOwner } from "../infra/detect-package-manager.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
+import { shouldAutoApproveDoctorFix } from "./doctor-repair-mode.js";
 
 function hasPersistentNode(): boolean {
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -19,7 +21,6 @@ function hasPersistentNode(): boolean {
       if (!fs.statSync(executable).isFile()) {
         continue;
       }
-      // `bun --bun` supplies a temporary Node alias, not a future CLI runtime.
       if (
         /^bun-node-(?:[0-9a-f]+|[0-9]+-(?:[0-9a-f]+|debug)(?:-[0-9a-f]{16})?)$/u.test(
           path.basename(path.dirname(executable)),
@@ -29,17 +30,15 @@ function hasPersistentNode(): boolean {
         continue;
       }
       return true;
-    } catch {
-      // PATH lookup skips absent or nonexecutable candidates without spawning them.
-    }
+    } catch {}
   }
   return false;
 }
 
-export async function noteBunCliLauncherIssues(params: {
+function resolveBunCliLauncherOwner(params: {
   root: string | null;
-  prompter: Pick<DoctorPrompter, "confirmAutoFix" | "repairMode">;
-}): Promise<void> {
+  prompter: Pick<DoctorPrompter, "repairMode">;
+}) {
   if (
     !params.root ||
     !process.versions.bun ||
@@ -47,31 +46,68 @@ export async function noteBunCliLauncherIssues(params: {
     params.prompter.repairMode.updateInProgress ||
     hasPersistentNode()
   ) {
-    return;
+    return undefined;
   }
   const owner = resolveBunGlobalInstallOwner(params.root);
   if (!owner) {
-    return;
+    return undefined;
   }
   const entryPath = path.join(params.root, "openclaw.mjs");
   const pathIssue = getBunCliLauncherPathIssue({ bunPath: process.execPath, entryPath });
   if (pathIssue) {
     const command = `${quoteCliArg(process.execPath)} ${quoteCliArg(entryPath)}`;
-    note(`${pathIssue}. Run ${command} instead.`, "Bun CLI launcher");
+    return { pathIssue: `${pathIssue}. Run ${command} instead.` } as const;
+  }
+  return { root: params.root, owner } as const;
+}
+
+function inspectOwnedBunCliLauncher(params: {
+  root: string;
+  owner: NonNullable<ReturnType<typeof resolveBunGlobalInstallOwner>>;
+}) {
+  const binDir = resolveBunGlobalBinDir({
+    bunPath: process.execPath,
+    cwd: params.owner.globalProjectRoot,
+    env: {
+      ...process.env,
+      BUN_INSTALL_GLOBAL_DIR: params.owner.globalProjectRoot,
+      ...(params.owner.bunInstall ? { BUN_INSTALL: params.owner.bunInstall } : {}),
+    },
+  });
+  const launcher = { packageRoot: params.root, bunPath: process.execPath, binDir };
+  return { launcher, inspection: inspectBunCliLauncher(launcher) };
+}
+
+export function checkBunCliLauncherPending(params: {
+  root: string | null;
+  prompter: Pick<DoctorPrompter, "repairMode">;
+}): DoctorMaintenancePending {
+  const owned = resolveBunCliLauncherOwner(params);
+  if (!owned || "pathIssue" in owned) {
+    return "none";
+  }
+  const { inspection } = inspectOwnedBunCliLauncher(owned);
+  if (inspection.state === "current" || inspection.state === "conflict") {
+    return "none";
+  }
+  const mode = params.prompter.repairMode;
+  return shouldAutoApproveDoctorFix(mode) ? "work" : mode.canPrompt ? "undecidable" : "none";
+}
+
+export async function noteBunCliLauncherIssues(params: {
+  root: string | null;
+  prompter: Pick<DoctorPrompter, "confirmAutoFix" | "repairMode">;
+}): Promise<void> {
+  const owned = resolveBunCliLauncherOwner(params);
+  if (!owned) {
+    return;
+  }
+  if ("pathIssue" in owned) {
+    note(owned.pathIssue, "Bun CLI launcher");
     return;
   }
   try {
-    const binDir = resolveBunGlobalBinDir({
-      bunPath: process.execPath,
-      cwd: owner.globalProjectRoot,
-      env: {
-        ...process.env,
-        BUN_INSTALL_GLOBAL_DIR: owner.globalProjectRoot,
-        ...(owner.bunInstall ? { BUN_INSTALL: owner.bunInstall } : {}),
-      },
-    });
-    const launcher = { packageRoot: params.root, bunPath: process.execPath, binDir };
-    const inspection = inspectBunCliLauncher(launcher);
+    const { launcher, inspection } = inspectOwnedBunCliLauncher(owned);
     if (inspection.state === "current") {
       return;
     }

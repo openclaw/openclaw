@@ -73,6 +73,7 @@ describe("mounted runner placement freshness", () => {
       };
       try {
         await vi.dynamicImportSettled();
+        await vi.waitFor(() => expect(pane.swarm.hydrator?.hydrated).toBe(true));
         expect(getChatHistoryLoadState(pane.state).phase).toBe("in-flight");
         expect(runnerStatus()).toBe("available");
         holding = true;

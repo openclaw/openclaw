@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { expectOversizedPromptRejected } from "./translator.bridge-test-helpers.js";
 import {
   createChatEvent,
   createPendingPromptHarness,
   DEFAULT_SESSION_KEY,
 } from "./translator.prompt-harness.test-support.js";
+import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 describe("acp final chat snapshots", () => {
   it.each(["Hello", "A rewritten snapshot that is longer"])(
@@ -75,6 +77,88 @@ describe("acp final chat snapshots", () => {
       ]);
     },
   );
+
+  it("streams the committed remainder when a queued final carries no message", async () => {
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      request: (method, params) =>
+        method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
+          ? {
+              sessionId: "session-id",
+              messages: [
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "BRAVO" }],
+                  __openclaw: { runId },
+                },
+              ],
+            }
+          : {},
+    });
+    const { result, runId } = await active();
+    await chat(runId, { state: "delta", message: { content: [{ type: "text", text: "BRA" }] } });
+    // The live tail was retracted for the transcript; the queued final omits the message.
+    await chat(runId, { state: "delta", replace: true, deltaText: "", message: { content: [] } });
+    await chat(runId);
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      ),
+    ).toEqual(["BRA", "VO"]);
+  });
+});
+
+describe("acp side results", () => {
+  it.each([
+    { text: "323", isError: false, expected: "323" },
+    {
+      text: "The side question could not be answered.",
+      isError: true,
+      expected: "[OpenClaw interruption] The side question could not be answered.",
+    },
+  ])("delivers the side result before end_turn (isError=$isError)", async (answer) => {
+    const delivery = createDeferred();
+    const h = createPromptScenario({ sessionKey: "main" });
+    const { result, runId, settlement } = await h.active("session-1", "What is 17 * 19?");
+    h.sessionUpdate.mockImplementation(async ({ update }) => {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        await delivery.promise;
+      }
+    });
+    const { expected, ...payload } = { sessionKey: DEFAULT_SESSION_KEY, kind: "btw", ...answer };
+    await h.event("chat.side_result", { ...payload, runId: "a-different-run", text: "unrelated" });
+    const side = h.event("chat.side_result", { ...payload, runId });
+    try {
+      await h.chat(runId, { sessionKey: DEFAULT_SESSION_KEY });
+      await nextEventLoopTurn();
+      expect(
+        h.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+          update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+      ).toEqual([expected]);
+      expect(settlement).not.toHaveBeenCalled();
+    } finally {
+      delivery.resolve();
+      await side;
+    }
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.sessionStore.getSession("session-1")?.activeRunId).toBeNull();
+  });
+
+  it("rejects the prompt when its side answer cannot be delivered", async () => {
+    const h = createPromptScenario();
+    const { result, runId } = await h.active();
+    const rejected = expect(result).rejects.toThrow("connection closed");
+    h.sessionUpdate.mockRejectedValueOnce(new Error("connection closed"));
+    await h.event("chat.side_result", { kind: "btw", runId, text: "323", isError: false });
+    await rejected;
+    await h.chat(runId);
+    expect(h.sessionStore.getSession("session-1")?.activeRunId).toBeNull();
+  });
 });
 
 describe("acp prompt size hardening", () => {

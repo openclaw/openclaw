@@ -112,7 +112,6 @@ function createSseReconnectFixture(buildGetResponse: (getCount: number) => Respo
     eventSourceInit: { fetch: fetchMock },
   });
   const onclose = vi.fn();
-  // MCP transports expose callback properties rather than EventTarget listeners.
   // oxlint-disable-next-line unicorn/prefer-add-event-listener
   transport.onclose = onclose;
   return {
@@ -148,6 +147,20 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     const redacted = redactMcpDiagnosticError(new Error(message));
     expect(redacted).not.toContain("body-secret");
     expect(redacted).toContain("[redacted response body]");
+  });
+
+  it("keeps the HTTP status but redacts the body of a failed MCP connection", async () => {
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: async () => new Response("upstream maintenance details", { status: 503 }),
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      expect(await client.connect(transport).catch(redactMcpDiagnosticError)).toBe(
+        "Error POSTing to endpoint (HTTP 503): [redacted response body]",
+      );
+    } finally {
+      await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+    }
   });
 
   it("rejects an oversized JSON message before the SDK parses it", async () => {
@@ -222,7 +235,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       );
       const client = new Client({ name: "test", version: "1" });
       const onerror = vi.fn();
-      // MCP clients expose callback properties rather than EventTarget listeners.
       // oxlint-disable-next-line unicorn/prefer-add-event-listener
       client.onerror = onerror;
 
@@ -301,7 +313,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     let messageCount = 0;
     let lastMessage: unknown;
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onmessage = (message) => {
       messageCount += 1;
@@ -356,7 +367,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const onclose = vi.fn();
     const onerror = vi.fn();
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onclose = onclose;
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -386,7 +396,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       },
     });
     const onclose = vi.fn();
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onclose = onclose;
 
@@ -422,7 +431,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       eventSourceInit: { fetch: fetchMock },
     });
     const onclose = vi.fn();
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onclose = onclose;
 
@@ -573,7 +581,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
 
   it("keeps short-line scanning linear across a large SSE chunk", async () => {
     const encoder = new TextEncoder();
-    // LF isolates our scanner from eventsource-parser's quadratic CR path.
     const timeFlood = async (lines: number): Promise<number> => {
       const payload = `${": ping\n".repeat(lines)}event: endpoint\ndata: /messages?session_id=1\n\n: tail\n`;
       const fixture = createSseReconnectFixture(() => sseResponse(encoder.encode(payload)));
@@ -591,8 +598,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     const smaller = await timeFlood(100_000);
     const larger = await timeFlood(400_000);
     expect(larger, "a 400k short-line SSE chunk must not stall the watcher").toBeLessThan(5_000);
-    // Quadrupling the lines may cost a few multiples more (allocation, GC and
-    // scheduling slack); a per-line suffix rescan grows an order beyond that.
     expect(larger).toBeLessThan(smaller * 6 + 500);
   }, 60_000);
 
@@ -619,7 +624,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const client = new Client({ name: "test", version: "1" });
     const onclose = vi.fn();
-    // MCP clients expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     client.onclose = onclose;
 
@@ -637,7 +641,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const client = new Client({ name: "test", version: "1" });
     const onclose = vi.fn();
-    // MCP clients expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     client.onclose = onclose;
 
@@ -686,7 +689,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         }
         const baseUrl = new URL(`http://127.0.0.1:${address.port}/mcp`);
 
-        // Replace only cancellation after the real DELETE has completed.
         const cleanupFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
           const response = await fetch(input, init);
           if (init?.method !== "DELETE") {
@@ -719,7 +721,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         await expect(settlesWithin(transport.terminateSession(), 1_000)).resolves.toBe(true);
         expect(deleteCount).toBe(1);
 
-        // Marked terminated — a second call must not issue another DELETE.
         await transport.terminateSession();
         expect(deleteCount).toBe(1);
 
@@ -823,11 +824,17 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     expect(onDelete).toHaveBeenCalledTimes(3);
   });
 
-  it("does not fetch another notification stream after close returns", async () => {
+  it("does not fetch another notification stream after close returns", async (ctx) => {
+    vi.useFakeTimers();
+    ctx.onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const notificationStarted = createDeferredCore();
     let getCount = 0;
     const fetchMock = initializedFetch({
       onGet: () => {
         getCount += 1;
+        notificationStarted.resolve();
         return new Response(new ReadableStream({ start: (controller) => controller.close() }), {
           headers: { "content-type": "text/event-stream" },
         });
@@ -843,13 +850,14 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       },
     });
     const client = new Client({ name: "test", version: "1" });
+    ctx.onTestFinished(() => client.close());
     await client.connect(transport);
-    await vi.waitFor(() => expect(getCount).toBe(1));
+    await notificationStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCount).toBe(1);
 
     await client.close();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 80);
-    });
+    await vi.advanceTimersByTimeAsync(80);
     expect(getCount).toBe(1);
   });
 

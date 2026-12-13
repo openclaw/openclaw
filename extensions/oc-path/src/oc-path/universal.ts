@@ -1,20 +1,3 @@
-/**
- * Universal `setOcPath` / `resolveOcPath` / `detectInsertion`.
- * Addressing is universal; encoding is per-kind. Callers pass any AST
- * + path + value; the substrate dispatches on `ast.kind` and coerces
- * the value based on the AST shape at the resolution point. Wildcard,
- * union, and predicate expansion belong to `findOcPaths`; `resolveOcPath`
- * and `setOcPath` require concrete paths.
- *
- *   oc://FILE/section/item/field   → leaf address
- *   oc://FILE/section/+            → end-insertion
- *   oc://FILE/section/+key         → keyed insertion
- *   oc://FILE/section/+0           → indexed insertion
- *   oc://FILE/+                    → file-root insertion
- *
- * @module @openclaw/oc-path/universal
- */
-
 import { isMap, isSeq, type Node } from "yaml";
 import type { MdAst } from "./ast.js";
 import { OcPathEditError } from "./edit-error.js";
@@ -28,7 +11,7 @@ import type { JsonlAst } from "./jsonl/ast.js";
 import { appendJsonlOcPath as appendJsonlLine, setJsonlOcPath } from "./jsonl/edit.js";
 import { resolveJsonlOcPath } from "./jsonl/resolve.js";
 import type { OcPath } from "./oc-path.js";
-import { formatOcPath, isPattern, OcPathError } from "./oc-path.js";
+import { formatOcPath, isPattern, OcPathError, splitOcPathSlots } from "./oc-path.js";
 import { parseMdItemKeyValue } from "./parse.js";
 import { resolveMdOcPath } from "./resolve.js";
 import { guardSentinel } from "./sentinel.js";
@@ -40,11 +23,6 @@ import { resolveYamlOcPath } from "./yaml/resolve.js";
 
 export type OcAst = MdAst | JsoncAst | JsonlAst | YamlAst;
 
-/**
- * Universal resolve result — same shape across AST kinds. `leaf` values
- * are string-coerced (numbers/bools stringified deterministically).
- * `line` is 1-based; root/synthetic nodes use `1`.
- */
 export type OcMatch =
   | { readonly kind: "root"; readonly ast: OcAst; readonly line: number }
   | {
@@ -83,18 +61,18 @@ type SetOcPathOptions = {
   readonly valueJson?: boolean;
 };
 
-/**
- * Insertion marker on the deepest path segment: `+`, `+<key>`, or
- * `+<index>`. Returns parent path + marker; null for plain paths.
- */
 interface InsertionInfo {
   readonly parentPath: OcPath;
   readonly marker: "+" | { kind: "keyed"; key: string } | { kind: "indexed"; index: number };
 }
 
-function detectInsertion(path: OcPath): InsertionInfo | null {
+function detectInsertion(path: OcPath, kind: OcAst["kind"]): InsertionInfo | null {
   const slot = path.field !== undefined ? "field" : path.item !== undefined ? "item" : "section";
-  const value = path[slot];
+  const segments =
+    (kind === "jsonc" || kind === "yaml") && !path[slot]?.startsWith("+")
+      ? splitOcPathSlots(path[slot])
+      : [path[slot]];
+  const value = segments.pop();
   if (!value?.startsWith("+")) {
     return null;
   }
@@ -112,28 +90,27 @@ function detectInsertion(path: OcPath): InsertionInfo | null {
     ...(slot !== "section" && path.section !== undefined ? { section: path.section } : {}),
     ...(slot !== "item" && path.item !== undefined ? { item: path.item } : {}),
     ...(slot !== "field" && path.field !== undefined ? { field: path.field } : {}),
+    ...(segments.length > 0 ? { [slot]: segments.join(".") } : {}),
     ...(path.session !== undefined ? { session: path.session } : {}),
   };
   return { parentPath, marker };
 }
 
 export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
-  // Single-match verb: wildcards belong to findOcPaths. Throw with a
-  // structured code so consumers can route to the right verb.
   if (isPattern(path)) {
     throw new OcPathError(
       `resolveOcPath received a wildcard pattern; use findOcPaths instead: ${formatOcPath(path)}`,
       "OC_PATH_WILDCARD_IN_RESOLVE",
     );
   }
-  const insertion = detectInsertion(path);
+  const insertion = detectInsertion(path, ast.kind);
   if (insertion !== null) {
     if (ast.kind === "md") {
       const p = insertion.parentPath;
       if (p.section === undefined) {
         return { kind: "insertion-point", container: "md-file", line: 1 };
       }
-      if (p.section === "[frontmatter]") {
+      if (p.section === "[frontmatter]" && p.item === undefined && p.field === undefined) {
         return { kind: "insertion-point", container: "md-frontmatter", line: 1 };
       }
       if (p.item === undefined && p.field === undefined) {
@@ -149,8 +126,6 @@ export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
       return resolveJsoncInsertion(ast, insertion);
     }
     if (ast.kind === "jsonl") {
-      // jsonl insertion only makes sense at file level (`oc://FILE/+`).
-      // Surfaced line is lastLine+1 so consumers render correctly.
       if (insertion.parentPath.section !== undefined) {
         return null;
       }
@@ -208,8 +183,6 @@ export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
     if (m.kind === "line") {
       return { kind: "node", descriptor: "jsonl-line", line: m.node.line };
     }
-    // Inside-line jsonc nodes always have line=1; use the JsonlLine's
-    // file-level line instead since every inside-line node sits there.
     if (m.kind === "object-entry") {
       return jsoncValueToMatch(m.node.value, m.line);
     }
@@ -293,25 +266,25 @@ function resolveJsoncInsertion(ast: JsoncAst, info: InsertionInfo): InsertionMat
   return null;
 }
 
-/**
- * Replace or insert at `path`. Coerces value at leaves based on the
- * existing AST shape; for insertion paths value is parsed as
- * kind-appropriate content (JSON for jsonc/jsonl; raw text for md).
- * Sentinel-guard violations throw `OcEmitSentinelError`.
- */
 export function setOcPath(
   ast: OcAst,
   path: OcPath,
   value: string,
   options: SetOcPathOptions = {},
 ): OcAst {
+  if (options.valueJson === true && (ast.kind === "md" || ast.kind === "yaml")) {
+    throw new OcPathEditError(
+      "not-writable",
+      "--value-json only applies to JSON, JSONC and JSONL; pass a plain <value> without --value-json for Markdown or YAML",
+    );
+  }
   if (isPattern(path)) {
     throw new OcPathEditError(
       "wildcard-not-allowed",
       "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
     );
   }
-  const insertion = detectInsertion(path);
+  const insertion = detectInsertion(path, ast.kind);
   if (insertion !== null) {
     if (ast.kind === "md") {
       guardSentinel(value, () => formatOcPath(path));
@@ -391,12 +364,14 @@ function parseJsoncReplacement(valueText: string, existing: JsoncValue): JsoncVa
 
 function setMdInsertion(ast: MdAst, info: InsertionInfo, value: string): OcAst {
   const p = info.parentPath;
-  // file-level: append a section. Value is the heading text; body empty.
   if (p.section === undefined) {
     if (info.marker !== "+") {
       throw new OcPathEditError("not-writable", "md file-level insertion uses bare `+`");
     }
-    const gap = ast.raw.replace(/^\uFEFF/, "").length > 0 && !/\n\r?\n$/.test(ast.raw) ? "\n" : "";
+    const gap =
+      ast.raw.replace(/^\uFEFF/, "").length > 0 && !ast.raw.replace(/\r\n?/g, "\n").endsWith("\n\n")
+        ? "\n"
+        : "";
     return insertMdSource(ast, ast.raw.length, `${gap}## ${value}`, (shifted, line) => ({
       ...shifted,
       blocks: [
@@ -412,11 +387,17 @@ function setMdInsertion(ast: MdAst, info: InsertionInfo, value: string): OcAst {
     }));
   }
 
-  if (p.section === "[frontmatter]") {
+  if (p.section === "[frontmatter]" && p.item === undefined && p.field === undefined) {
     if (typeof info.marker !== "object" || info.marker.kind !== "keyed") {
       throw new OcPathEditError("not-writable", "md frontmatter insertion requires +key");
     }
     const key = info.marker.key;
+    if (!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(key)) {
+      throw new OcPathEditError(
+        "not-writable",
+        "md frontmatter keys must start with an ASCII letter or underscore and contain only ASCII letters, digits, underscores, or hyphens",
+      );
+    }
     if (ast.frontmatter.some((e) => e.key === key)) {
       throw new OcPathEditError(
         "type-mismatch",
@@ -447,7 +428,6 @@ function setMdInsertion(ast: MdAst, info: InsertionInfo, value: string): OcAst {
     );
   }
 
-  // section-level: append item. Value can be `key: value` (kv) or plain text.
   if (p.item === undefined && p.field === undefined) {
     if (info.marker !== "+") {
       throw new OcPathEditError("not-writable", "md section insertion uses bare `+`");
@@ -474,6 +454,7 @@ function setMdInsertion(ast: MdAst, info: InsertionInfo, value: string): OcAst {
                   text: value,
                   slug: slugify(kv?.key ?? value),
                   line,
+                  textLine: line,
                   ...(kv === undefined ? {} : { kv }),
                 },
               ],
@@ -493,7 +474,6 @@ function setJsoncInsertion(ast: JsoncAst, info: InsertionInfo, value: string): O
 
   const parsed = parseJsonInput(value, "jsonc insertion");
   if (containerMatch.container === "jsonc-array") {
-    // `+0` indexed; bare `+` appends; `+key` rejected for arrays.
     if (typeof info.marker === "object" && info.marker.kind === "keyed") {
       throw new OcPathEditError("type-mismatch", "cannot insert by key into array");
     }
@@ -554,8 +534,6 @@ function parseYamlInput(value: string): unknown {
   return parsed === undefined ? value : parsed;
 }
 
-// Preserve the existing source line on coerced replacements — same
-// semantic node, only the bytes change.
 function coerceJsoncLeaf(valueText: string, existing: JsoncValue): JsoncValue | null {
   const lineExt = existing.line !== undefined ? { line: existing.line } : {};
   if (existing.kind === "string") {
@@ -577,7 +555,6 @@ function coerceJsoncLeaf(valueText: string, existing: JsoncValue): JsoncValue | 
   if (existing.kind === "null") {
     return valueText === "null" ? { kind: "null", ...lineExt } : null;
   }
-  // Object/array — caller should use insertion or full-replace.
   return null;
 }
 
@@ -602,7 +579,6 @@ function parseJsonInput(value: string, operation: string): JsoncValue {
 }
 
 function jsonToJsoncValue(v: unknown): JsoncValue | null {
-  // Synthetic values omit `line` — only the parser sets line metadata.
   if (v === null) {
     return { kind: "null" };
   }
@@ -644,6 +620,5 @@ function jsonToJsoncValue(v: unknown): JsoncValue | null {
       entries,
     };
   }
-  // JSON.parse never produces undefined / function / symbol.
   throw new Error(`unsupported JSON value type: ${typeof v}`);
 }

@@ -161,11 +161,11 @@ async function bindingsFor(owner: string): Promise<SchemaBinding[]> {
         origin = imported.get(identifier(argument.object) ?? "");
         name = identifier(argument.property);
       }
-      if (!name) {
-        throw new Error(`${owner}: validator schema must be a named canonical export`);
+      if (!name || !origin) {
+        throw new Error(`${owner}: import the validator schema from its canonical schema module`);
       }
-      name = origin?.name ?? name;
-      const module = origin ? sourceModule(owner, origin.source) : owner;
+      name = origin.name ?? name;
+      const module = sourceModule(owner, origin.source);
       bindings.set(name, { name, module, schema: await schemaExport(module, name) });
     }
   }
@@ -260,7 +260,10 @@ const runtime = await compileStandaloneValidators(
 const declarations = bindings
   .map(({ name, module, schema }) => {
     const contract = authoredContracts.get(schema);
-    let source = path.relative(outputRoot, contract?.module ?? module).replace(/\.ts$/, ".js");
+    let source = path
+      .relative(outputRoot, contract?.module ?? module)
+      .replaceAll(path.sep, "/")
+      .replace(/\.ts$/, ".js");
     if (!source.startsWith(".")) {
       source = `./${source}`;
     }

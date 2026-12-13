@@ -109,7 +109,6 @@ afterEach(async () => {
   container.remove();
   await Promise.resolve();
   if (vi.isFakeTimers()) {
-    // Finish delayed download revocation while this test still owns the URL stub.
     await vi.runOnlyPendingTimersAsync();
     vi.useRealTimers();
   }
@@ -148,17 +147,22 @@ it("renders video playback, footer actions and live labels", async () => {
   expect(modal.querySelector("openclaw-modal-dialog")?.label).toBe("Video preview: Renamed video");
 });
 
+async function renderPendingVideo(gallery: boolean) {
+  const original = createDeferred<Blob>();
+  fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
+  const { modal } = await renderLightbox({
+    mediaKind: "video",
+    src: "https://example.com/demo.mp4",
+    originalSrc: "data:image/png;base64,cG5n",
+    gallery: gallery ? { index: 0, items: [async () => null, async () => null] } : undefined,
+  });
+  return { original, modal };
+}
+
 it.each([false, true])(
   "keeps video usable while its original link loads (gallery: %s)",
   async (gallery) => {
-    const original = createDeferred<Blob>();
-    fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
-    const { modal } = await renderLightbox({
-      mediaKind: "video",
-      src: "https://example.com/demo.mp4",
-      originalSrc: "data:image/png;base64,cG5n",
-      gallery: gallery ? { index: 0, items: [async () => null, async () => null] } : undefined,
-    });
+    const { original, modal } = await renderPendingVideo(gallery);
     const video = modal.querySelector("video")!;
     const pendingLink = modal.querySelector<HTMLAnchorElement>(".open-original");
     if (gallery) {
@@ -192,14 +196,7 @@ it.each([false, true])(
 it.each(["failed", "replaced", "closed"] as const)(
   "retires original-link work without hiding video: %s",
   async (outcome) => {
-    const original = createDeferred<Blob>();
-    fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
-    const { modal } = await renderLightbox({
-      mediaKind: "video",
-      src: "https://example.com/demo.mp4",
-      originalSrc: "data:image/png;base64,cG5n",
-      gallery: { index: 0, items: [async () => null, async () => null] },
-    });
+    const { original, modal } = await renderPendingVideo(true);
     expect(modal.querySelector(".open-original")?.getAttribute("aria-disabled")).toBe("true");
     const replacement = "https://example.com/replacement.mp4";
     if (outcome === "closed") {
@@ -270,6 +267,9 @@ it.each([false, true])(
         expect(button(modal, ".image-quality-status button").textContent).toBe("Retry"),
       );
       expect(image.src).toBe("blob:preview");
+      expect(modal.querySelector(".image-quality-status")?.textContent).toContain(
+        "Couldn’t load a sharper image. Try again.",
+      );
       button(modal, ".image-quality-status button").click();
     } else {
       full.resolve(original);
@@ -394,8 +394,6 @@ it.each(["open", "closed", "reopened"] as const)(
   "reports failed downloads only in their mounted view: %s",
   async (state) => {
     const toast = container.appendChild(document.createElement("openclaw-toast-host"));
-    toast.toast = null;
-    toast.active = false;
     const original = createDeferred<Blob>();
     const readOriginalBlob = vi.fn(() => original.promise);
     const { modal } = await renderLightbox({ readOriginalBlob });
@@ -423,11 +421,10 @@ it.each(["open", "closed", "reopened"] as const)(
     original.reject(new Error("Image unavailable"));
     await vi.advanceTimersByTimeAsync(0);
     flush();
-    expect(toast.active).toBe(state === "open");
-    expect(toast.toast).toEqual(
+    expect(toast.toasts.map((entry) => entry.options)).toEqual(
       state === "open"
-        ? expect.objectContaining({ message: "Could not download this image. Try again." })
-        : null,
+        ? [expect.objectContaining({ message: "Couldn’t download this image. Try again." })]
+        : [],
     );
     if (state === "open") {
       expect(download.disabled).toBe(false);
@@ -437,14 +434,15 @@ it.each(["open", "closed", "reopened"] as const)(
 );
 
 it.each([
-  ["blob:untrusted-svg", "image/svg+xml", false],
-  ["blob:safe-png", "image/png", true],
-] as const)("downloads only inert image bytes on request: %s", async (src, type, allowed) => {
+  ["blob:original-svg", "image/svg+xml", "application/octet-stream"],
+  ["blob:safe-png", "image/png", "image/png"],
+  ["blob:untrusted-html", "text/html", undefined],
+] as const)("downloads only inert bytes on request: %s", async (src, type, downloadType) => {
   fetchImage.mockResolvedValueOnce({
     ok: true,
     blob: async () => new Blob(["image"], { type }),
   });
-  const { modal } = await renderLightbox({ src });
+  const { modal } = await renderLightbox({ src, imageTitle: "parcel flow.svg" });
   expect(fetchImage).not.toHaveBeenCalled();
   expect(modal.querySelector(".open-original")).toBeNull();
   const click = interceptDownload();
@@ -453,8 +451,15 @@ it.each([
     expect(modal.querySelector(".download-image")?.hasAttribute("disabled")).toBe(false),
   );
   expect(fetchImage).toHaveBeenCalledExactlyOnceWith(src);
-  expect(createObjectUrl).toHaveBeenCalledTimes(allowed ? 1 : 0);
-  expect(click).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(createObjectUrl).toHaveBeenCalledTimes(downloadType ? 1 : 0);
+  expect(click).toHaveBeenCalledTimes(downloadType ? 1 : 0);
+  if (downloadType) {
+    expect(createObjectUrl.mock.calls[0]?.[0]).toHaveProperty("type", downloadType);
+    expect(click.mock.contexts[0]).toHaveProperty(
+      "download",
+      type === "image/svg+xml" ? "parcel flow.svg" : "parcel flow.png",
+    );
+  }
 });
 
 it.each(["url", "blob", "gallery"] as const)(

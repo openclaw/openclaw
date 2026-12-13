@@ -39,6 +39,9 @@ export type AcpEventLedger = {
     update: SessionUpdate;
   }) => Promise<void>;
   markIncomplete: (params: { sessionId: string; sessionKey: string }) => Promise<void>;
+  readSessionBinding: (
+    lookup: { sessionId: string } | { handle: string },
+  ) => Promise<{ sessionId: string; sessionKey: string } | undefined>;
   readReplay: (params: { sessionId: string; sessionKey: string }) => Promise<AcpEventLedgerReplay>;
   readReplayBySessionId: (params: { sessionId: string }) => Promise<AcpEventLedgerReplay>;
   readReplayBySessionKey: (params: { sessionKey: string }) => Promise<AcpEventLedgerReplay>;

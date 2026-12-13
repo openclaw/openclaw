@@ -5,6 +5,29 @@ import {
   type AuditMigrationRoot,
 } from "./state-migrations.audit-recovery.js";
 
+export async function secureAuditArchiveFile(params: {
+  root: AuditMigrationRoot;
+  relativePath: string;
+  label: string;
+  warnings: string[];
+}): Promise<boolean> {
+  try {
+    const opened = await params.root.openWritable(params.relativePath, {
+      writeMode: "update",
+    });
+    try {
+      await opened.handle.chmod(0o600);
+      await opened.handle.sync();
+    } finally {
+      await opened.handle.close();
+    }
+    return true;
+  } catch (error) {
+    params.warnings.push(`Failed securing ${params.label} legacy source: ${String(error)}`);
+    return false;
+  }
+}
+
 export async function writeRecoveredSanitizedAuditArchive(params: {
   sourceLabel: string;
   root: AuditMigrationRoot;
@@ -38,8 +61,6 @@ export async function writeRecoveredSanitizedAuditArchive(params: {
       );
       return false;
     }
-    // The caller already removed checkpointed raw records. For merge-intent,
-    // this sanitized prefix also contains that previously materialized batch.
     desired = Buffer.concat([
       checkpointedPrefix,
       Buffer.from(params.candidateRecordsJsonl, "utf8"),
@@ -60,8 +81,6 @@ export async function writeRecoveredSanitizedAuditArchive(params: {
       return false;
     }
   } else {
-    // A checkpointless unscrubbed raw archive is authoritative. Replacing from
-    // the complete sanitized projection is idempotent before checkpoint commit.
     desired = Buffer.from(params.allRecordsJsonl, "utf8");
     if (current?.rawBytes.equals(desired)) {
       return true;

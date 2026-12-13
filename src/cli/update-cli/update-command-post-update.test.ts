@@ -5,11 +5,12 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as updateCheck from "../../infra/update-check.js";
+import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
 import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
 import {
   createUpdateRun,
   getUpdateRun,
+  readOwedUpdateSteps,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
 import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
@@ -31,6 +32,7 @@ import {
   registerManagedInstallEnvironmentTest,
   recordVerifiedGatewayRun,
   successfulPluginUpdate,
+  runFinalizationFailureWithNativeExecutor,
   taskRecovery,
   validConfigSnapshot,
 } from "./update-command-post-update.test-support.js";
@@ -161,10 +163,11 @@ afterEach(() => {
 });
 
 describe("successful update finalization ordering", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    // These roots are package fixtures; separate process tests cover Git discovery.
-    vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockResolvedValue("package");
+    const control = tempDirs.make("post-update-native-control-");
+    await fs.chmod(control, 0o700);
+    vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
     mocks.readServiceState.mockReset();
     mocks.restartService.mockReset().mockResolvedValue("ok");
     mocks.stopService.mockReset();
@@ -191,6 +194,12 @@ describe("successful update finalization ordering", () => {
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
   });
 
+  const ownLedger = () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("post-update-ledger-") };
+    const run = { runId: createUpdateRun({ trigger: "cli" }, { env }).runId, env };
+    return { restartEnvironment: process.env, run };
+  };
+
   registerForegroundFinalizationTests({ tempDirs, mocks });
   registerMaintenanceContentionTests(() => tempDirs.make("update-maintenance-contention-"), mocks);
   registerStaleSessionReceiptUpdateTest(mocks);
@@ -201,13 +210,11 @@ describe("successful update finalization ordering", () => {
   registerServiceInstallationConvergenceTests(() => tempDirs.make("update-install-drift-"), mocks);
 
   it("refuses same-schema finalization after requester revocation", async () => {
-    const env = { OPENCLAW_STATE_DIR: tempDirs.make("finalizer-revoked-requester-") };
-    const record = createUpdateRun({ trigger: "cli" }, { env });
+    const { run } = ownLedger();
     await expect(
       finishSuccessfulPackageSwitch({
         run: {
-          runId: record.runId,
-          env,
+          ...run,
           executorFence: { assertCurrent() {} },
           requesterAuthority: { requester: {}, isCurrent: () => false },
         },
@@ -215,7 +222,7 @@ describe("successful update finalization ordering", () => {
     ).rejects.toThrow("requester-revoked");
     expect(mocks.updatePlugins).not.toHaveBeenCalled();
     expect(mocks.restartService).not.toHaveBeenCalled();
-    expect(getUpdateRun(record.runId, { env })?.status).toBe("running");
+    expect(getUpdateRun(run.runId, run)?.status).toBe("running");
   });
 
   it("does not finalize or clean an active durable run without its live executor", async () => {
@@ -255,12 +262,6 @@ describe("successful update finalization ordering", () => {
         tempDirs.make("update-convergence-order-"),
       );
       mocks.readServiceState.mockResolvedValue(managedServiceState(process.env));
-      mocks.stopService.mockResolvedValue({
-        inspected: true,
-        runtimeInspected: true,
-        running: true,
-        stopped: true,
-      });
       const events: string[] = [];
       const entered = createDeferred();
       const release = createDeferred();
@@ -289,7 +290,8 @@ describe("successful update finalization ordering", () => {
         },
       );
       const recovery = taskRecovery((phase) => events.push(phase));
-      mocks.restartService.mockImplementationOnce(async () => {
+      mocks.restartService.mockImplementationOnce(async ({ onGatewayStartAttempted }) => {
+        onGatewayStartAttempted?.();
         events.push("start");
         return "ok";
       });
@@ -320,8 +322,8 @@ describe("successful update finalization ordering", () => {
       } finally {
         identity.restore();
       }
-      expect(events.indexOf("doctor")).toBeLessThan(events.indexOf("activation-attempt"));
-      expect(events.indexOf("activation-attempt")).toBeLessThan(events.indexOf("restore"));
+      expect(events.indexOf("doctor")).toBeLessThan(events.indexOf("restore"));
+      expect(events.indexOf("restore")).toBeLessThan(events.indexOf("activation-attempt"));
       expect(events.indexOf("activation-attempt")).toBeLessThan(events.indexOf("start"));
       expect(mocks.restartService).toHaveBeenCalledOnce();
       expect(mocks.stopService).not.toHaveBeenCalled();
@@ -334,7 +336,7 @@ describe("successful update finalization ordering", () => {
       Object.assign(new Error("EACCES: completion profile read denied"), { code: "EACCES" }),
     );
 
-    await expect.soft(finishSuccessfulPackageSwitch()).resolves.toBeUndefined();
+    await expect.soft(finishSuccessfulPackageSwitch(ownLedger())).resolves.toBeUndefined();
 
     const output = vi.mocked(defaultRuntime.log).mock.calls.flat().map(String).join("\n");
     expect.soft(output).toContain("Shell completion refresh failed");
@@ -346,6 +348,32 @@ describe("successful update finalization ordering", () => {
 
   registerVerifiedActivationFailureTests({ tempDirs, mocks });
 
+  it("converges plugins for a switched Git release only after it verified", async () => {
+    const { createGitReleaseDirs, publishGitRelease } = await import("../../infra/git-release.js");
+    const { gitReleaseSlot } = await import("../../infra/git-release-paths.js");
+    const prefix = path.join(
+      await fs.realpath(tempDirs.make("git-release-finalize-")),
+      "git-install",
+    );
+    const releaseRoot = (await createGitReleaseDirs(prefix)).releaseRoot;
+    await fs.mkdir(releaseRoot, { recursive: true });
+    await publishGitRelease({ prefix, releaseRoot, trial: false });
+
+    await finishSuccessfulPackageSwitch(
+      {
+        packageRoot: gitReleaseSlot(prefix),
+        updateMode: "git",
+        sealed: true,
+        restartEnvironment: process.env,
+      },
+      { gitRelease: true },
+    );
+
+    expect(mocks.restartService).toHaveBeenCalled();
+    expect(mocks.updatePlugins).toHaveBeenCalled();
+    expectBefore(mocks.restartService, mocks.updatePlugins);
+  });
+
   it("restarts when completion cache refresh reports failure", async () => {
     const root = tempDirs.make("openclaw-completion-failure-");
     await fs.writeFile(
@@ -353,10 +381,7 @@ describe("successful update finalization ordering", () => {
       'process.stderr.write("injected completion cache failure"); process.exit(1);',
     );
 
-    await finishSuccessfulPackageSwitch({
-      packageRoot: root,
-      restartEnvironment: process.env,
-    });
+    await finishSuccessfulPackageSwitch({ ...ownLedger(), packageRoot: root });
 
     const logCalls = vi.mocked(defaultRuntime.log).mock.calls;
     const warningIndex = logCalls.findIndex((call) =>
@@ -378,9 +403,11 @@ describe("successful update finalization ordering", () => {
       usesSlowPattern: true,
     });
     mocks.ensureCompletionCache.mockResolvedValueOnce(false);
+    const ledger = ownLedger();
 
-    await finishSuccessfulPackageSwitch();
+    await finishSuccessfulPackageSwitch(ledger);
 
+    expect(readOwedUpdateSteps(ledger.run)).toMatchObject([{ id: "shell-completion" }]);
     const output = vi.mocked(defaultRuntime.log).mock.calls.flat().map(String).join("\n");
     expect(output).toContain("completion cache generation failed");
     expect(output).toContain("Resolve the reported error before retrying");
@@ -396,22 +423,34 @@ describe("successful update finalization ordering", () => {
       throw restoreError;
     });
 
-    await expectUpdateFailure(
-      finishSuccessfulPackageSwitch({
-        restartEnvironment: process.env,
-        json: true,
-        windowsTaskAutoStartRecovery: {
-          ...taskRecovery(),
-          restore,
-        },
-      }),
-      "windows-task-autostart-restore-failed",
-      { cause: restoreError, detail: expect.stringContaining(restoreError.message) },
-    );
+    const root = tempDirs.make("post-update-task-recovery-");
+    const env = { ...process.env };
+    const run: NonNullable<FinishUpdateParams["opts"]["run"]> = {
+      runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
+      env,
+    };
+    const ownerFailure = await runFinalizationFailureWithNativeExecutor(root, run, async () => {
+      await expectUpdateFailure(
+        finishSuccessfulPackageSwitch({
+          packageRoot: root,
+          run,
+          restartEnvironment: process.env,
+          json: true,
+          windowsTaskAutoStartRecovery: {
+            ...taskRecovery(),
+            restore,
+          },
+        }),
+        "windows-task-autostart-restore-failed",
+        { cause: restoreError, detail: expect.stringContaining(restoreError.message) },
+      );
 
-    expect(restore).toHaveBeenCalledOnce();
-    expect(mocks.restartService).not.toHaveBeenCalled();
-    expectReportedFailure("windows-task-autostart-restore-failed");
+      expect(restore).toHaveBeenCalledOnce();
+      expect(mocks.restartService).not.toHaveBeenCalled();
+      expectReportedFailure("windows-task-autostart-restore-failed");
+      return restoreError;
+    });
+    expect(ownerFailure).toBe(restoreError);
   });
 
   it.each([
@@ -421,12 +460,12 @@ describe("successful update finalization ordering", () => {
       verified: false,
     },
     {
-      name: "recovers and retains the package before reporting failed wrapper retirement",
+      name: "keeps the package and warns when wrapper retirement fails without a verified restart",
       denied: true,
       verified: false,
     },
     {
-      name: "keeps a verified target successful when wrapper retirement fails",
+      name: "keeps a verified target and warns when wrapper retirement fails",
       denied: true,
       verified: true,
     },
@@ -445,19 +484,9 @@ describe("successful update finalization ordering", () => {
     if (denied) {
       unlink.mockRejectedValueOnce(new Error("unlink denied"));
     }
-    const rollback = vi
-      .spyOn(rollbackModule, "rollbackFailedUpdate")
-      .mockImplementationOnce(async ({ result }) => ({ result, rolledBack: false }));
-    const retained = {
-      name: "package backup retained",
-      command: "openclaw update",
-      cwd: previousRoot,
-      durationMs: 0,
-      exitCode: 0,
-      stderrTail: "Retained previous package for recovery.",
-    };
+    const rollback = vi.spyOn(rollbackModule, "rollbackFailedUpdate");
     const complete = vi.fn<NonNullable<FinishUpdateParams["packageTransaction"]>["complete"]>(
-      async ({ activationVerified }) => (activationVerified ? undefined : retained),
+      async () => undefined,
     );
     if (verified) {
       mocks.restartService.mockImplementationOnce(async ({ onVerified }) => {
@@ -465,7 +494,7 @@ describe("successful update finalization ordering", () => {
         return "ok";
       });
     }
-    const finishing = finishSuccessfulPackageSwitch(
+    await finishSuccessfulPackageSwitch(
       {
         previousRoot,
         packageRoot: path.join(home, "package"),
@@ -476,46 +505,39 @@ describe("successful update finalization ordering", () => {
         packageTransaction: { backupRoot: previousRoot, rollback: vi.fn(), complete },
       },
     );
-    if (denied && !verified) {
-      await expectUpdateFailure(finishing, "wrapper-retirement-failed", {
-        detail: expect.stringContaining("unlink denied"),
-      });
-      expect(rollback).toHaveBeenCalledOnce();
-      expect(complete).toHaveBeenCalledExactlyOnceWith(
-        { activationVerified: false },
-        expect.any(Function),
-      );
-      expect(mocks.printResult).toHaveBeenCalledOnce();
-      expect(mocks.printResult.mock.lastCall?.[0]).toMatchObject({
-        status: "error",
-        steps: expect.arrayContaining([retained]),
-      });
-      expect(mocks.writeSentinel).toHaveBeenCalledOnce();
-      expectFailureReport(mocks.printResult, "wrapper-retirement-failed");
-      expect(mocks.markSentinelFailure).toHaveBeenCalledWith(
-        expect.objectContaining({ reason: "wrapper-retirement-failed" }),
-      );
-    } else {
-      await finishing;
-      expect(rollback).not.toHaveBeenCalled();
-      if (verified) {
-        expect(mocks.printResult.mock.lastCall?.[0]).toMatchObject({
-          status: "ok",
-          steps: expect.arrayContaining([
+    expect(rollback).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
+      { activationVerified: true },
+      expect.any(Function),
+    );
+    expect(mocks.markSentinelFailure).not.toHaveBeenCalled();
+    const reported = mocks.printResult.mock.lastCall?.[0];
+    expect(reported).toMatchObject({ status: "ok" });
+    expect(
+      reported?.steps.filter((step: { name: string }) => step.name === "git-wrapper-retirement"),
+    ).toEqual(
+      denied
+        ? [
             expect.objectContaining({
+              exitCode: 0,
               advisory: {
                 kind: "recoverable-maintenance",
-                message: expect.stringContaining("unlink denied"),
+                message: `Could not finish removing the previous Git checkout's openclaw wrapper: Could not retire ${wrapper}: Error: unlink denied. The package install is kept. If \`openclaw\` still starts the old checkout, remove its wrapper from PATH.`,
               },
             }),
-          ]),
-        });
-        expect(mocks.markSentinelFailure).not.toHaveBeenCalled();
-      }
-      expect(mocks.writeSentinel).toHaveBeenCalledTimes(2);
-      expectBefore(unlink, mocks.writeSentinel, 0, 1);
-      expectBefore(mocks.writeSentinel, mocks.printResult, 1);
-    }
+          ]
+        : [],
+    );
+    expect(mocks.writeSentinel.mock.lastCall?.[0].result).toEqual(reported);
+    await expect(
+      fs.stat(wrapper).then(
+        () => true,
+        () => false,
+      ),
+    ).resolves.toBe(denied);
+    expect(mocks.writeSentinel).toHaveBeenCalledTimes(2);
+    expectBefore(unlink, mocks.writeSentinel, 0, 1);
+    expectBefore(mocks.writeSentinel, mocks.printResult, 1);
   });
 
   registerManagedInstallEnvironmentTest({ tempDirs, mocks });
@@ -553,7 +575,6 @@ describe("successful update finalization ordering", () => {
           env: serviceEnv,
         };
         const clock = { origin: Date.now(), elapsed: 1_000 };
-        vi.spyOn(Date, "now").mockImplementation(() => clock.origin + clock.elapsed);
         const events: string[] = [];
         const windowsEvents: string[] = [];
         const oldRecovery = taskRecovery((phase) => {
@@ -572,7 +593,7 @@ describe("successful update finalization ordering", () => {
             return "restart-health-failed";
           }
           recordVerifiedGatewayRun(run);
-          params.onVerified?.(Date.now());
+          params.onVerified?.(clock.origin + clock.elapsed);
           return "ok";
         });
         const plugins = { ...successfulPluginUpdate, changed };
@@ -623,7 +644,7 @@ describe("successful update finalization ordering", () => {
                       },
               },
               rolledBack: outcome === "rolled-back",
-              ...(outcome === "rolled-back" ? { verifiedAtMs: Date.now() } : {}),
+              ...(outcome === "rolled-back" ? { verifiedAtMs: clock.origin + clock.elapsed } : {}),
             };
           },
         );
@@ -754,8 +775,7 @@ describe("successful update finalization ordering", () => {
       },
     ])("canonical sealed post-update $name", async ({ activated, unloaded }) => {
       const serviceEnv = { MANAGED_VALUE: "revalidated" };
-      const env = { OPENCLAW_STATE_DIR: tempDirs.make("update-retention-fact-") };
-      const run = { runId: createUpdateRun({ trigger: "cli" }, { env }).runId, env };
+      const { run } = ownLedger();
       mocks.readServiceState.mockResolvedValueOnce(
         managedServiceState(serviceEnv, { environment: serviceEnv }, unloaded),
       );
@@ -806,7 +826,7 @@ describe("successful update finalization ordering", () => {
         expect(mocks.markSentinelFailure).toHaveBeenCalledWith(
           expect.objectContaining({ reason: "readyz-unhealthy" }),
         );
-        expect(getUpdateRun(run.runId, { env })).toMatchObject({
+        expect(getUpdateRun(run.runId, run)).toMatchObject({
           status: "failed",
           reason: "readyz-unhealthy",
           steps: expect.arrayContaining([
@@ -844,7 +864,6 @@ describe("successful update finalization ordering", () => {
   });
 
   it.each([
-    // owner, candidate runtime, adopted finalization, parent marker, inspections run, ready
     ["original updater", false, undefined, false, true, true],
     ["migrated worker with the marker", true, undefined, true, true, true],
     ["unadopted worker from a shipped updater", true, undefined, false, false, true],
@@ -935,7 +954,9 @@ process.exitCode = 1;
       );
 
       expect(events).toEqual(["restart"]);
-      const steps = mocks.printResult.mock.lastCall?.[0].steps;
+      const steps = mocks.printResult.mock.lastCall?.[0].steps.filter(
+        (step: { name: string }) => !step.name.endsWith("-timing"),
+      );
       if (!runs) {
         await expect(fs.stat(lintLog)).rejects.toThrow();
         expect(steps).toEqual(initialSteps);

@@ -1,4 +1,3 @@
-// Doctor cleanup for per-agent OAuth profiles shadowing fresher main-agent credentials.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -51,7 +50,6 @@ async function loadRawAuthProfileStore(authPath: string): Promise<Record<string,
 
 function hasLegacyOAuthSidecarRef(raw: Record<string, unknown> | null, profileId: string): boolean {
   const profile = raw && isRecord(raw.profiles) ? raw.profiles[profileId] : undefined;
-  // Sidecar-backed profiles need legacy migration, never shadow cleanup.
   return (
     isRecord(profile) &&
     profile.type === "oauth" &&
@@ -63,8 +61,9 @@ function hasLegacyOAuthSidecarRef(raw: Record<string, unknown> | null, profileId
 async function collectCandidateAgentDirs(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): Promise<string[]> {
+): Promise<{ dirs: string[]; warnings: string[] }> {
   const dirs = new Set<string>();
+  const warnings: string[] = [];
   for (const entry of listAgentEntries(cfg)) {
     const id = entry.id?.trim();
     if (id) {
@@ -72,13 +71,21 @@ async function collectCandidateAgentDirs(
     }
   }
   const agentsRoot = path.join(resolveStateDir(env), "agents");
-  const entries = await fs.readdir(agentsRoot, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (entry.isDirectory() || entry.isSymbolicLink()) {
-      dirs.add(path.resolve(agentsRoot, entry.name, "agent"));
+  try {
+    const entries = await fs.readdir(agentsRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() || entry.isSymbolicLink()) {
+        dirs.add(path.resolve(agentsRoot, entry.name, "agent"));
+      }
+    }
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      warnings.push(
+        `Cannot list agent directories under ${shortenHomePath(agentsRoot)}; additional directory discovery was skipped. Inspect permissions and rerun doctor.`,
+      );
     }
   }
-  return [...dirs].toSorted((left, right) => left.localeCompare(right));
+  return { dirs: [...dirs].toSorted((left, right) => left.localeCompare(right)), warnings };
 }
 
 function shouldRemoveLocalOAuthShadow(params: {
@@ -107,7 +114,6 @@ function shouldRemoveLocalOAuthShadow(params: {
   return mainExpires >= localExpires;
 }
 
-/** Find local OAuth profiles that safely inherit fresher main-agent credentials instead. */
 export async function scanStaleOAuthProfileShadows(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -122,7 +128,12 @@ export async function scanStaleOAuthProfileShadows(params: {
   }
   const hits: StaleOAuthProfileShadow[] = [];
   const warnings: string[] = [];
-  for (const agentDir of await collectCandidateAgentDirs(params.cfg, env)) {
+  const { dirs: candidateDirs, warnings: dirWarnings } = await collectCandidateAgentDirs(
+    params.cfg,
+    env,
+  );
+  warnings.push(...dirWarnings);
+  for (const agentDir of candidateDirs) {
     const authPath = path.resolve(resolveAuthStorePath(agentDir));
     if (authPath === mainAuthPath) {
       continue;
@@ -196,7 +207,6 @@ function removeStaleProfilesFromStore(params: {
   return removedProfileIds;
 }
 
-/** Format warnings for stale per-agent OAuth profile shadows. */
 export function collectStaleOAuthProfileShadowWarnings(params: {
   hits: StaleOAuthProfileShadow[];
   doctorFixCommand: string;
@@ -207,7 +217,6 @@ export function collectStaleOAuthProfileShadowWarnings(params: {
   );
 }
 
-/** Remove stale per-agent OAuth profile shadows after rechecking each locked store. */
 export async function repairStaleOAuthProfileShadows(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

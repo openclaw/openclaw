@@ -309,12 +309,22 @@ export function updateEvent(
   return { kind: "edited" };
 }
 
+export function cardHasRunAttempt(card: WorkboardCard, runId: string): boolean {
+  return Boolean(card.metadata?.attempts?.some((attempt) => attempt.runId === runId));
+}
+
 export function assertCanMutateClaimedCard(
   card: WorkboardCard,
   scope: WorkboardMutationScope | undefined,
 ) {
   if (!scope) {
     return;
+  }
+  const runId = normalizeOptionalString(scope.runId);
+  if (runId && runId !== card.runId && cardHasRunAttempt(card, runId)) {
+    throw new Error(
+      `run ${runId} was superseded by a retry of this card; it can no longer change the card. Report its result in your reply instead.`,
+    );
   }
   const claim = card.metadata?.claim;
   if (!claim) {
@@ -357,8 +367,6 @@ export function computeCardDiagnostics(card: WorkboardCard, now: number): Workbo
     diagnostics.push({ ...params, firstSeenAt: now, lastSeenAt: now, count: 1 });
   };
   if (card.metadata?.archivedAt) {
-    // Archived cards intentionally skip automation. Keep nonterminal cards
-    // visible as a transient diagnostic without rewriting archived metadata.
     if (card.status !== "done") {
       addDiagnostic({
         kind: "archived_but_active",

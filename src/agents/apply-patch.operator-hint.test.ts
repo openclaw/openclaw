@@ -53,6 +53,7 @@ it.each(["config", "session", undefined, "invalid patch"] as const)(
     const tool = createApplyPatchTool({
       cwd: root,
       root,
+      workspaceOnly: true,
       containmentSource: source === "invalid patch" ? "config" : source,
     });
     const error = await captureFailure(
@@ -65,7 +66,6 @@ it.each(["config", "session", undefined, "invalid patch"] as const)(
     if (source === "config") {
       expectFailure(error, /Path escapes sandbox root/, configHint);
       expect(hint).toContain("tools.fs.workspaceOnly");
-      // The model sees the rejection, never the way to lift it.
       expect(error).not.toMatchObject({ message: expect.stringContaining("workspaceOnly") });
     } else if (source === "session") {
       expect(hint).toContain("full permission mode");
@@ -85,7 +85,6 @@ it.each(["host path", "bridge", "declared mapping"] as const)(
       bridge.pathMappings = [];
     } else {
       bridge.resolvePath = ({ filePath }) => {
-        // A bridge can use the same wording without the host-owned escape marker.
         if (boundary === "bridge") {
           throw new Error(sandboxEscape);
         }
@@ -124,7 +123,11 @@ it.runIf(process.platform !== "win32")(
     await fs.writeFile(path.join(outside, "note.md"), "original\n");
     const link = path.join(root, "link");
     await fs.symlink(outside, link, "dir");
-    const tool = createApplyPatchTool({ cwd: root, containmentSource: "config" });
+    const tool = createApplyPatchTool({
+      cwd: root,
+      workspaceOnly: true,
+      containmentSource: "config",
+    });
     const update = (target: string) =>
       `*** Begin Patch\n*** Update File: ${target}\n@@\n-original\n+changed\n*** End Patch`;
     const escaped = await captureFailure(tool, update("link/note.md"));
@@ -152,6 +155,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
     const clearAfterDelete = vi.fn();
     const tool = createApplyPatchTool({
       cwd: root,
+      workspaceOnly: true,
       containmentSource: "config",
       memoryWriteProvenance: {
         classifies: async () => {

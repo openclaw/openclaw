@@ -21,17 +21,17 @@ import {
   resolveRuntimeFileRelocator,
 } from "./update-runtime-relocation.js";
 
-const isLinkUnsupported = (error: unknown) =>
-  ["EXDEV", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS"].some((code) =>
+const linkUnsupportedCode = (error: unknown) =>
+  ["EXDEV", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS"].find((code) =>
     hasNodeErrorCode(error, code),
   );
 
-/**
- * Retain the admitted tree by hard-linking its files into the private directory.
- *
- * Same-inode source edits remain best effort. Changed identities (including
- * filesystem copy-up) must match inventory before this generation can be used.
- */
+export type RetainedRuntimeCounts = {
+  linked: number;
+  copied: number;
+  linkFallback?: { count: number; code: string };
+};
+
 export async function linkUpdateCandidatePluginTrees(
   plan: UpdateCandidatePluginTreePlan,
   params: {
@@ -39,7 +39,7 @@ export async function linkUpdateCandidatePluginTrees(
     candidateRoot: string;
     assertCurrent: () => void;
   },
-): Promise<{ linked: number; copied: number } | { unusableReason: string }> {
+): Promise<RetainedRuntimeCounts | { unusableReason: string }> {
   const targets = resolveUpdateCandidatePluginTreeTargets(plan, params);
   const { privateRoot, candidateRoot, hostLinks, relocations, destinationFor } = targets;
   const pluginFiles = collectPluginSafetyInspectedFiles(plan.entries);
@@ -77,13 +77,12 @@ export async function linkUpdateCandidatePluginTrees(
       await fs.chmod(destination, entry.mode);
     }
   };
-  const counts = { linked: 0, copied: 0 };
+  const counts: RetainedRuntimeCounts = { linked: 0, copied: 0 };
   let unusableReason: string | undefined;
   const directories: Array<Extract<UpdateCandidatePluginEntry, { kind: "directory" }>> = [];
   const materialize = async (entry: UpdateCandidatePluginEntry) => {
     const destination = destinationFor(entry.path);
     const directory = entry.kind === "directory" ? destination : path.dirname(destination);
-    // A file may precede its parent's inventory entry; reuse only completed creation.
     await prepareDirectory(directory, entry.kind === "directory" ? entry.mode | 0o700 : 0o700);
     if (entry.kind === "directory") {
       directories.push(entry);
@@ -103,16 +102,22 @@ export async function linkUpdateCandidatePluginTrees(
         { privateRoot, candidateRoot },
       );
     } else {
-      let copy = pluginFiles.has(entry.path) || Boolean(resolveRuntimeFileRelocator(destination));
+      let copy =
+        (entry.mode & 0o077) === 0 ||
+        pluginFiles.has(entry.path) ||
+        Boolean(resolveRuntimeFileRelocator(destination));
       if (!copy) {
         params.assertCurrent();
         try {
           await fs.link(entry.path, destination);
         } catch (error) {
-          if (!isLinkUnsupported(error)) {
+          const code = linkUnsupportedCode(error);
+          if (!code) {
             throw error;
           }
           copy = true;
+          counts.linkFallback ??= { count: 0, code };
+          counts.linkFallback.count += 1;
         }
       }
       if (copy) {

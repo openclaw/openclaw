@@ -6,12 +6,10 @@ import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { hasKind } from "./slots.js";
 
-/** Select active root contributions while leaving path validation and publication to consumers. */
 export function* iteratePluginRootContributions(params: {
   metadataSnapshot: Pick<PluginMetadataSnapshot, "manifestRegistry" | "normalizePluginId">;
   config?: OpenClawConfig;
-  contribution: "skills" | "hooks";
-  /** Availability is checked after activation and before claiming a memory slot. */
+  contribution: "skills" | "hooks" | "agentSkillsDir";
   isAvailable?: (record: PluginManifestRecord) => boolean;
 }): IterableIterator<{ record: PluginManifestRecord; roots: string[] }> {
   const normalizedPlugins = normalizePluginsConfigWithResolverCore(
@@ -21,7 +19,12 @@ export function* iteratePluginRootContributions(params: {
   const memorySlot = normalizedPlugins.slots.memory;
   let selectedMemoryPluginId: string | null = null;
   for (const record of params.metadataSnapshot.manifestRegistry.plugins) {
-    const roots = record[params.contribution];
+    const roots =
+      params.contribution === "agentSkillsDir"
+        ? record.agentSkillsDir
+          ? [record.agentSkillsDir]
+          : []
+        : record[params.contribution];
     if (!roots || roots.length === 0) {
       continue;
     }
@@ -31,8 +34,7 @@ export function* iteratePluginRootContributions(params: {
       channelIds: record.channels,
       config: normalizedPlugins,
       rootConfig: params.config,
-      // Skill roots honor manifest defaults; hook roots leave that activation input unset.
-      ...(params.contribution === "skills" ? { enabledByDefault: record.enabledByDefault } : {}),
+      ...(params.contribution !== "hooks" ? { enabledByDefault: record.enabledByDefault } : {}),
     });
     if (!activationState.activated || (params.isAvailable && !params.isAvailable(record))) {
       continue;

@@ -132,8 +132,6 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     if (dryRun) {
       runtime.log("[dry-run] remove gateway service");
     } else if (!(await stopGatewayForCleanup(runtime, "uninstall"))) {
-      // Service removal may prevent relaunch even when runtime termination is
-      // uncertain; preserve mutable user data until teardown can be verified.
       serviceSafe = false;
       failed = true;
     }
@@ -155,18 +153,22 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     const { workspaceDirs } = cleanupPlan;
     if (!scopes.has("workspace")) {
       const retiredWorkspace = await attemptCleanup("Retired workspace state cleanup failed", () =>
-        removeWorkspaceDirs(workspaceDirs, runtime, { dryRun, preserveWorkspace: true }),
+        removeWorkspaceDirs(workspaceDirs, runtime, {
+          dryRun,
+          preserveWorkspace: true,
+          retainedState: cleanupPlan,
+        }),
       );
       if (retiredWorkspace && retiredWorkspace.length > 0) {
         runtime.error(`Retired workspace state cleanup incomplete: ${retiredWorkspace.join(", ")}`);
         failed = true;
       }
     }
-    // Preserve workspaces when state-only uninstall is requested; workspace scope removes them explicitly.
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
+        removeCompletionHooks: true,
       }),
     );
     stateRemoved = state ?? false;
@@ -180,7 +182,8 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     const workspace = await attemptCleanup("Workspace cleanup failed", () =>
       removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
         dryRun,
-        removeStateRows: !scopes.has("state") || !stateRemoved,
+        removeStateRows: !stateRemoved,
+        retainedState: stateRemoved ? undefined : cleanupPlan,
       }),
     );
     if (workspace && workspace.length > 0) {

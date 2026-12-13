@@ -154,7 +154,7 @@ function liveCount(refs: readonly WeakRef<object>[]): number {
 function cleanupMailboxes(): void {
   for (const mailbox of mailboxes) {
     mailbox.recentSources.clear();
-    clearSessionControllerMailbox(mailbox, completeFollowupRunLifecycle);
+    clearSessionControllerMailbox(mailbox, completeFollowupRunLifecycle, "reset");
     mailbox.wake();
   }
   mailboxes.clear();

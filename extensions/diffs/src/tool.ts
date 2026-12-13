@@ -222,8 +222,9 @@ export function createDiffsTool(params: {
           context: artifactContext,
         });
         let fileBytes: number;
+        let renderedScale: number;
         try {
-          await screenshotter.screenshotHtml({
+          renderedScale = await screenshotter.screenshotHtml({
             html,
             outputPath: artifactFile.filePath,
             theme,
@@ -254,12 +255,11 @@ export function createDiffsTool(params: {
               ...(artifactContext ? { context: artifactContext } : {}),
             }),
             filePath: artifactFile.filePath,
-            // `path` mirrors filePath so the message tool can send the artifact directly.
             path: artifactFile.filePath,
             fileBytes,
             fileFormat: image.format,
             fileQuality: image.qualityPreset,
-            fileScale: image.scale,
+            fileScale: renderedScale,
             fileMaxWidth: image.maxWidth,
           },
         );

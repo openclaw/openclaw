@@ -3,19 +3,16 @@ import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { describe, expect, it } from "vitest";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { materializeRuntimeConfig } from "../../config/materialize.js";
-import type {
-  ModelCompatConfig,
-  ModelDefinitionConfig,
-  ModelProviderConfig,
-} from "../../config/types.models.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import { resolveAgentToolSurfacePlan } from "../tool-surface-plan.js";
+import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
 import { createEmptyPreparedModelRuntimeFixture } from "./model.fixture.test-support.js";
 import { buildInlineProviderModels } from "./model.inline-provider.js";
 import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "./model.js";
@@ -269,8 +266,6 @@ describe("model route compatibility", () => {
     expect(clampThinkingLevel(resolved.model!, testCase.requestedLevel)).toBe(
       testCase.requestedLevel,
     );
-    // Exercise the real outbound request path with a local transport response.
-    // Retain only allowlisted request settings; never persist prompt or auth data.
     const requests: Array<{ model?: string; reasoning?: { effort?: string; enabled?: boolean } }> =
       [];
     const host = getAiTransportHost();
@@ -339,7 +334,6 @@ describe("model route compatibility", () => {
         const source = providerConfig(route, [
           { ...configuredModel, ...(authored ? { compat: authored } : {}) },
         ]);
-        // Both config-file loads and callers with already normalized inline rows use this resolver.
         for (const config of configVariants(source, fixture)) {
           const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
             ...createResolutionOptions(config, fixture),

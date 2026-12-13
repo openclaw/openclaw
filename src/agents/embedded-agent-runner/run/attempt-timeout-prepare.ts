@@ -1,9 +1,10 @@
-/** Owns the execution deadline, approval pauses, and one compaction grace. */
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { createChangeListeners } from "../../../shared/listeners.js";
+import { monotonicNow } from "../../../shared/monotonic-time.js";
 import { observeAgentRunApprovalWait } from "../../agent-run-approval-wait.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { log } from "../logger.js";
+import { isAcceptedTurnHandoff } from "./attempt-sessions-yield.js";
 import {
   resolveRunTimeoutDuringCompaction,
   shouldFlagCompactionTimeout,
@@ -23,7 +24,13 @@ type ExecutionDeadline =
 
 type EmbeddedAttemptTimeoutParams = Pick<
   EmbeddedRunAttemptParams,
-  "onAttemptDeadlineChanged" | "onAttemptTimeoutArmed" | "runId" | "sessionId" | "timeoutMs"
+  | "abortSignal"
+  | "oneShotCliRun"
+  | "onAttemptDeadlineChanged"
+  | "onAttemptTimeoutArmed"
+  | "runId"
+  | "sessionId"
+  | "timeoutMs"
 >;
 
 export function prepareEmbeddedAttemptTimeout(input: {
@@ -43,29 +50,44 @@ export function prepareEmbeddedAttemptTimeout(input: {
   let abortWarnTimer: NodeJS.Timeout | undefined;
   const deadlineChanged = createChangeListeners();
   const approvalWait = observeAgentRunApprovalWait(attempt);
+  const oneShotStop = attempt.oneShotCliRun ? new AbortController() : undefined;
+  const isYieldHandoff = () => oneShotStop && isAcceptedTurnHandoff(runAbortSignal.reason);
+  const onRunAbort = () => {
+    if (isYieldHandoff()) {
+      return;
+    }
+    oneShotStop?.abort(runAbortSignal.reason);
+    clearTimers();
+  };
   const clearTimers = () => {
     deadline = { kind: "closed" };
     approvalWait.dispose();
-    runAbortSignal.removeEventListener("abort", clearTimers);
+    runAbortSignal.removeEventListener("abort", onRunAbort);
     clearTimeout(abortTimer);
     clearTimeout(abortWarnTimer);
     deadlineChanged.publish();
     deadlineChanged.clear();
   };
   const timeout = {
+    ...(oneShotStop && {
+      oneShotStopSignal: attempt.abortSignal
+        ? AbortSignal.any([oneShotStop.signal, attempt.abortSignal])
+        : oneShotStop.signal,
+    }),
     getRunAbortDeadlineAtMs: () =>
       deadline.kind === "bounded" ? deadline.deadlineAtMs : undefined,
     onRunAbortDeadlineChanged: deadlineChanged.subscribe,
     clearTimers,
   };
-  if (runAbortSignal.aborted) {
+  if (runAbortSignal.aborted && !isYieldHandoff()) {
+    oneShotStop?.abort(runAbortSignal.reason);
     clearTimers();
     return timeout;
   }
-  runAbortSignal.addEventListener("abort", clearTimers, { once: true });
+  runAbortSignal.addEventListener("abort", onRunAbort, { once: true });
 
   const scheduleAbortTimer = (delayMs: number, compactionGraceUsed: boolean) => {
-    const monotonicDeadlineMs = performance.now() + Math.max(1, delayMs);
+    const monotonicDeadlineMs = monotonicNow() + Math.max(1, delayMs);
     const armed = {
       kind: "bounded" as const,
       deadlineAtMs: Date.now() + Math.max(1, delayMs),
@@ -97,8 +119,6 @@ export function prepareEmbeddedAttemptTimeout(input: {
           return;
         }
 
-        // Close scheduling before abort callbacks can resolve approvals or dispose
-        // the attempt. Arm the warning first so synchronous cleanup can clear it.
         clearTimers();
         abortWarnTimer = setTimeout(() => {
           if (activeSession.isStreaming && !input.isProbeSession) {
@@ -117,8 +137,8 @@ export function prepareEmbeddedAttemptTimeout(input: {
         if (shouldFlagCompactionTimeout({ isTimeout: true, ...compaction })) {
           input.markTimedOutDuringCompaction();
         }
-        // Settlement revalidates timeout ownership before publishing partial output.
         input.markTimedOutByRunBudget();
+        oneShotStop?.abort();
         input.abortRun(true);
       },
       Math.max(1, delayMs),
@@ -129,13 +149,9 @@ export function prepareEmbeddedAttemptTimeout(input: {
 
   approvalWait.onChange = (pending) => {
     if (pending && deadline.kind === "bounded") {
-      // Human review preserves the unused execution or compaction-grace budget;
-      // the lane and async-task waiter must not retain its old wall-clock deadline.
-      // Compute remaining on the monotonic clock so a wall-clock jump during the
-      // approval pause cannot shrink or stretch the remaining budget.
       deadline = {
         kind: "paused",
-        remainingMs: Math.max(1, deadline.monotonicDeadlineMs - performance.now()),
+        remainingMs: Math.max(1, deadline.monotonicDeadlineMs - monotonicNow()),
         compactionGraceUsed: deadline.compactionGraceUsed,
       };
       clearTimeout(abortTimer);

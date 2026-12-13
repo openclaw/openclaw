@@ -4,7 +4,6 @@ import type {
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/request-budget.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -25,7 +24,6 @@ export type CompletedAgentAuthSelection = Pick<
   "authProfileId" | "authProfileIdSource"
 >;
 
-/** One attempted runtime fallback candidate and its failure reason. */
 export type RuntimeFallbackAttempt = {
   provider: string;
   model: string;
@@ -35,7 +33,6 @@ export type RuntimeFallbackAttempt = {
   code?: string;
 };
 
-/** Presentation counts include target-less events; only captured durable facts may be persisted. */
 export type AgentTurnCompaction = {
   count: number;
   durable: Array<Extract<CompactionAccountingFact, { kind: "durable" }>>;
@@ -48,7 +45,6 @@ type AbortedAgentTurn = {
   compaction?: AgentTurnCompaction;
 };
 
-/** Internal execution may reject before producing a settled turn. */
 export type AgentTurnInternalResult =
   | AbortedAgentTurn
   | SettledAgentTurn
@@ -62,20 +58,15 @@ export type AgentTurnInternalResult =
 
 export type SettledAgentTurn = {
   kind: "settled";
-  /** Captured before terminal event settlement consumes the invocation. */
   automation?: { result?: AutomationResult; includeReasoning: boolean };
-  /** The runtime's claimed writer, independent of whether it compacted. */
   sessionWriter?: CompactionAccountingTarget;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
-  compactionRequestBudget?: CompactionRequestBudget;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   resolved: { provider: string; model: string };
   fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
-  /** Captured before cleanup; late settlements remain in the live receipts below. */
   hasDirectlySentBlockReply?: true;
-  /** Delivery receipts for direct tool-flush payloads, including retry custody. */
   directBlockDeliveries?: DirectBlockDelivery[];
 } & (
   | {
@@ -90,7 +81,6 @@ export type SettledAgentTurn = {
     }
 );
 
-/** Closed result shared by foreground and queued agent-turn callers. */
 export type AgentTurnExecutionResult = {
   runId: string;
   outcome:
@@ -106,7 +96,6 @@ export type AgentTurnExecutionResult = {
       };
 };
 
-/** Reply inputs shared by admission and runtime execution. */
 export type ReplyAgentTurnContext = {
   commandBody: string;
   transcriptCommandBody?: string;
@@ -124,11 +113,10 @@ export type ReplyAgentTurnContext = {
   toolProgressDetail?: "explain" | "raw";
 };
 
-/** Inputs shared by direct and queued agent-turn execution. */
 export type AgentTurnParams = ReplyAgentTurnContext & {
-  /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
+  resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
   recoveryMemoryFlushAttempted?: boolean;
-  /** The admitted queued delivery owner settles every terminal outcome. */
+  implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];
   resolveVisibleReplyDelivery?: () => Promise<boolean>;
@@ -142,7 +130,6 @@ export type AgentTurnParams = ReplyAgentTurnContext & {
   activeSessionStore?: Record<string, SessionEntry>;
   replyMediaContext?: ReplyMediaContext;
   onCompactionNoticePayload?: (payload: ReplyPayload) => Promise<void> | void;
-  isRestartRecoveryArmed?: () => Promise<boolean>;
 };
 
 export type EmbeddedAgentRunResult = Awaited<ReturnType<typeof runEmbeddedAgent>>;

@@ -89,6 +89,32 @@ struct BrowserControlSettingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func `a reload started during a save does not undo the click`(saveFirst: Bool) async throws {
+        let config = RevisionedConfig(enabled: true)
+        try await self.withConfig(SelectedGateway(config)) {
+            let setting = BrowserControlSetting()
+            config.holdReads = true
+            defer { config.release() }
+            setting.toggle()
+            try await self.waitUntil { config.held.count == 1 }
+            let reload = Task { await setting.load() }
+            try await self.waitUntil { config.held.count == 2 }
+
+            config.held.remove(at: saveFirst ? 0 : 1).resume()
+            if saveFirst {
+                try await self.waitUntil { config.revision == 1 }
+            } else {
+                await reload.value
+            }
+            config.release()
+            await reload.value
+            try await self.waitUntil { config.revision == 1 }
+            #expect(!config.enabled)
+            #expect(!setting.enabled)
+        }
+    }
+
     @Test func `a click queued on one Gateway is never written to its replacement`() async throws {
         let gatewayA = RevisionedConfig(enabled: true)
         let gatewayB = RevisionedConfig(enabled: false)
@@ -214,19 +240,15 @@ struct BrowserControlSettingTests {
         env: [String: String?] = [:],
         _ body: () async throws -> Void) async throws
     {
-        // ConfigStore overrides are process-wide; hold the shared lease as ConfigStoreTests does.
         try await TestIsolation.withIsolatedState(env: env) {
-            await ConfigStore._testSetOverrides(.init(
-                isRemoteMode: { true },
+            let state = AppStateStore.shared
+            let previousMode = state.connectionMode
+            state.connectionMode = .remote
+            defer { state.connectionMode = previousMode }
+            let overrides = ConfigStore.Overrides(
                 loadRemote: { await selected.config.read() },
-                saveRemote: { try await selected.config.write($0) }))
-            do {
-                try await body()
-            } catch {
-                await ConfigStore._testClearOverrides()
-                throw error
-            }
-            await ConfigStore._testClearOverrides()
+                saveRemote: { try await selected.config.write($0) })
+            try await ConfigStore.$scopedOverrides.withValue(overrides) { try await body() }
         }
     }
 
@@ -237,6 +259,6 @@ struct BrowserControlSettingTests {
         for _ in 0..<400 where !condition() {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
-        #expect(condition(), sourceLocation: sourceLocation)
+        try #require(condition(), sourceLocation: sourceLocation)
     }
 }

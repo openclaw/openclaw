@@ -1,4 +1,3 @@
-// Opt-in real-provider proof. All barriers, principals, state and sockets are fixture-owned.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
@@ -47,7 +46,6 @@ type HeldRequest = {
   release: ReturnType<typeof createDeferred<void>>;
 };
 
-// TLS verification remains enabled upstream. The relay delays, but never rewrites, model traffic.
 async function providerRelay(signal: AbortSignal) {
   const claim = await acquireTestPortBlock({ offsets: [0] });
   const holds: HeldRequest[] = [];
@@ -65,8 +63,6 @@ async function providerRelay(signal: AbortSignal) {
       const body = Buffer.concat(chunks);
       const parsed: Record<string, unknown> = JSON.parse(body.toString("utf8"));
       requests.push(parsed);
-      // No-tool preparation completions can precede the receiving agent's request.
-      // Hold only its foreground tool-capable request, not the preparation phase.
       const hold = Array.isArray(parsed.tools) ? holds.shift() : preparationHolds.shift();
       if (hold) {
         hold.entered.resolve(parsed);
@@ -203,7 +199,6 @@ describeLive("quiet steering with real caller authority", () => {
     };
     const frontClaim = await acquireTestPortBlock({ offsets: [0] });
     const sockets = new Set<net.Socket>();
-    // A normal TLS-terminating trusted edge, not an insecure-client exception.
     const front = createTlsServer({ key: TEST_TLS_KEY_PEM, cert: TEST_TLS_CERT_PEM }, (socket) => {
       const upstream = net.connect(instance.port, "127.0.0.1");
       for (const stream of [socket, upstream]) {
@@ -284,9 +279,6 @@ describeLive("quiet steering with real caller authority", () => {
             baseUrl: relay.url,
             apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
             request: { allowPrivateNetwork: true },
-            // Loopback is classified as a compatible endpoint, but this unchanged-body
-            // relay reaches OpenAI. Declare its actual schema support so optional
-            // arguments stay optional through an explicit strict:false payload.
             models: [
               buildCatalogModel("gpt-5.4", {
                 reasoning: true,
@@ -830,7 +822,6 @@ describeLive("quiet steering with real caller authority", () => {
         const root = await send(high, key, "Do not use tools. Reply STRICT_ROOT.");
         await withinTest(gate.entered.promise, signal);
         const rejected = await send(third, key, "STRICT_REJECTED_INPUT");
-        // A strict rejection is a visible terminal disposition, not queued work.
         expect(await withinTest(terminalFor(rejected.runId).promise, signal)).toEqual({
           state: "final",
         });
@@ -853,7 +844,6 @@ describeLive("quiet steering with real caller authority", () => {
         );
         return { rejected: rejected.runId, receipt: before.inputReceipts };
       });
-      // The public personal default, not an explicitly enabled collaboration override.
       await restartQueue(undefined, "queue");
       for (const highIncumbent of [true, false]) {
         await caseRun(

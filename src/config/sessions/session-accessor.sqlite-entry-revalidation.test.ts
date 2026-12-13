@@ -223,7 +223,6 @@ it.each(["none", "authority", "row", "connection"] as const)(
   async (changed) => {
     using other = new DatabaseSync(database.path);
     const valid = changed === "none";
-    // Bound the defective synchronous path without a timer or timing assertion.
     if (valid) {
       setSqliteBusyTimeout(requireNativeSqliteDatabase(database.db), 250);
     }
@@ -300,7 +299,6 @@ function currentFacts(native: OpenClawAgentReadOnlyDatabase) {
 it.each(["fresh", "sibling", "same-connection"] as const)(
   "refreshes owner facts after a %s write and discards rolled-back facts",
   (writer) => {
-    // Fresh admission must first install its lazy revision tracker inside the transaction.
     using fresh = writer === "fresh" ? openNodeSqliteDatabase(database.path) : undefined;
     if (fresh) {
       registerOpenClawAgentDatabaseIdentity(fresh);
@@ -321,7 +319,7 @@ it.each(["fresh", "sibling", "same-connection"] as const)(
     const update = (db: DatabaseSync) =>
       updateEntryJson(
         db,
-        "json_set(entry_json, '$.lifecycleRunId', ?, '$.subagentRecovery.lastRunId', ?)",
+        "json_set(entry_json, '$.lifecycleRunId', ?, '$.lastRunId', ?)",
         "next-lifecycle",
         "hidden-successor",
       );
@@ -332,7 +330,7 @@ it.each(["fresh", "sibling", "same-connection"] as const)(
     const observe = () =>
       expect(currentFacts(native)).toMatchObject({
         lifecycleRunId: "next-lifecycle",
-        subagentRecovery: { lastRunId: "hidden-successor" },
+        lastRunId: "hidden-successor",
       });
     if (writer === "sibling") {
       observe();
@@ -363,7 +361,7 @@ it("preserves parser values and last duplicate owner fields through native admis
     updateEntryJson(
       other,
       "substr(entry_json, 1, length(entry_json) - 1) || ?",
-      ',"lifecycleRevision":42,"lifecycleRunId":"old","lifecycleRunId":null,"activeWriterRunId":false,"deviceFolder":{"deviceId":"paired-host","path":"/home/example/project"},"subagentRecovery":{"lastRunId":23,"sessionLifecycleRunId":null}}',
+      ',"lifecycleRevision":42,"lifecycleRunId":"old","lifecycleRunId":null,"activeWriterRunId":false,"deviceFolder":{"deviceId":"paired-host","path":"/home/example/project"},"lastRunId":23}',
     );
   }
   const entry = currentFacts(database);
@@ -374,7 +372,7 @@ it("preserves parser values and last duplicate owner fields through native admis
     deviceFolder: { deviceId: "paired-host", path: "/home/example/project" },
     lifecycleRunId: null,
     activeWriterRunId: false,
-    subagentRecovery: { lastRunId: 23, sessionLifecycleRunId: null },
+    lastRunId: 23,
   };
   expect(entry).toEqual(expected);
   const source = sourceFor(database);
@@ -448,7 +446,6 @@ it.each([
   } else {
     await expect(patched).rejects.toThrow("openclaw doctor --fix");
   }
-  // Invalid stores must be repaired without admission after host eviction.
   if (mode === "evict") {
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
     using cleanup = new DatabaseSync(database.path);

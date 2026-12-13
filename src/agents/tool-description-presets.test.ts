@@ -13,10 +13,18 @@ import {
 it("keeps ask_user native-control requirements visible to the model", () => {
   const description = describeAskUserTool();
 
+  expect(description).toContain("only the actual question or human-action request");
+  expect(description).toContain("preamble, progress, context, commands, and explanatory prose");
+  expect(description).toContain("regular assistant message BEFORE calling this tool");
   expect(description).toContain("exactly one question per call");
   expect(description).toContain("native controls");
   expect(description).toContain("Put every selectable choice in `options`");
   expect(description).toContain("Use `multiSelect` only");
+  expect(description).toContain("observed external prerequisite");
+  expect(description).toContain("try supported recovery within current permissions before asking");
+  expect(description).toContain("Do not invent approval or manual prerequisites");
+  expect(description).toContain("not the current user-requested turn");
+  expect(description).toContain("finish the turn first");
 });
 
 it("distinguishes secret config references from egress permission without offering plaintext", () => {
@@ -49,21 +57,35 @@ it.each([describeSessionsListTool, describeSessionsHistoryTool, describeSessions
   },
 );
 
+it.each([describeSessionsHistoryTool, describeSessionsSearchTool])(
+  "describes exact memory session-hit follow-up in %s",
+  (describe) => {
+    const description = describe();
+    expect(description).toContain("sessionKey, messageId and sessionId");
+    expect(description).toContain("Search line numbers are not history offsets");
+    expect(description).toContain("never read raw transcript files");
+  },
+);
+
+it("describes the dashboard filter and distinguishes absence from unknown", () => {
+  const description = describeSessionsListTool();
+  expect(description).toContain("hasBoard, kind/agent/activity/archive");
+  expect(description).toContain(
+    "hasBoard reports saved dashboard presence without content; omitted means unknown, not empty.",
+  );
+});
+
 it("distinguishes sessions_send local context selection from exact external addressing", () => {
   const description = describeSessionsSendTool();
   expect(SESSIONS_SEND_TOOL_DISPLAY_SUMMARY).toContain("same-Gateway");
 
   expect(description).toContain("on this Gateway");
   expect(description).toContain("not an external address");
-  expect(description).toContain("When a new turn starts, its reply reaches you once");
   expect(description).toContain("Continue with another sessions_send");
   expect(description).toContain("post to channels with message");
   expect(description).toContain('`targetDisposition: "queued"` or `"steered"`');
   expect(description).toContain("neither proves target completion");
-  expect(description).toContain("Ordinary peer sends start a separate turn.");
-  expect(description).toContain(
-    "A zero-wait send to your own busy child or an eligible run-scoped target may use its active input queue.",
-  );
+  expect(description).toContain("A timeoutSeconds:0 send to a busy session joins its active run");
   expect(description).toContain("An idle recipient or a default self-send starts a new turn");
   expect(description).toContain(
     "mode:followup always starts a separate turn and preserves its independent reply",
@@ -80,6 +102,13 @@ it("bounds sessions_spawn API investigation handoffs without delegating quick lo
   expect(description).toContain(
     "A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session. A request for a subagent does not request a separate session. No spawn for quick lookup/single read.",
   );
+  expect(description).toContain(
+    "Brief each child with objective, output, write scope, and verification",
+  );
+  expect(description).toContain("taskName is a stable handle; label is for UI");
+  expect(description).toContain("collectors require explicit collection, not completion events");
+  expect(description).toContain("announcing children use sessions_yield when available");
+  expect(description).toContain("Never loop-poll subagents list or sessions_list");
   expect(description).not.toContain("trial-and-error");
   expect(description).not.toContain("auth probing");
 });

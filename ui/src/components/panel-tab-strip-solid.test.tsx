@@ -77,7 +77,7 @@ it("disables both close gestures without disabling selection", () => {
   tab.dispatchEvent(new MouseEvent("auxclick", { button: 1 }));
   tab.click();
   expect(onClose).not.toHaveBeenCalled();
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(second.id);
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(second.id, expect.any(MouseEvent));
   update([first, { ...second, label: "Renamed second" }], "b");
   expect(button("b")).toBe(tab);
   expect(tab).toMatchObject({ textContent: expect.stringContaining("Renamed second") });
@@ -96,7 +96,6 @@ it.each(["ltr", "rtl"])("uses the same %s edge for drag preview and reorder", (d
   const { button, query } = mountStrip(undefined, onReorder);
   const [source, target] = [button("a"), button("b")] as const;
   vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 80, 0));
-  // jsdom does not resolve inherited direction through custom elements.
   target.style.direction = direction;
   const dataTransfer = createDataTransferStub();
   const drag = (element: HTMLElement, type: string) => {

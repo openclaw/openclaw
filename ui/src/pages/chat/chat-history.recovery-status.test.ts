@@ -26,7 +26,7 @@ it.each([
           fallbackStepToModel: "example/fallback",
           fallbackStepFinalOutcome: "next_fallback",
         });
-  const expectedLabel = kind === "retrying" ? "Retrying…" : "Trying fallback model…";
+  const expectedLabel = kind === "retrying" ? "Retrying" : "Trying fallback model";
   const state = createState(history);
   const label = () =>
     chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null);
@@ -58,7 +58,6 @@ it.each([
   if (reconnect) {
     expect(text()).toEqual(["The resumed answer."]);
   }
-  // Older assistant snapshots cannot clear a recovery with a newer agent sequence.
   handleAgentEvent(state, { ...recovery, seq: 4 });
   await loadChatHistory(state);
   expect(label()).toBe(expectedLabel);

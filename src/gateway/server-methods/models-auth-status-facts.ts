@@ -21,6 +21,7 @@ import { resolveProviderConfigSecretInput } from "../../agents/model-auth-provid
 import {
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
 } from "../../agents/model-auth.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -38,12 +39,12 @@ const apiKeyUsageStatusProviders = new Set<UsageProviderId>(["clawrouter", "deep
 
 type ModelAuthStatusFacts = ReturnType<typeof buildModelAuthStatusFacts>;
 const authStatusFacts = new WeakMap<
-  OpenClawConfig,
+  PreparedGatewayModelCatalogSnapshot["isCurrent"],
   Map<
     string,
     {
       profiles: AuthProfileStore["profiles"];
-      owner: PreparedGatewayModelCatalogSnapshot["isCurrent"];
+      config: OpenClawConfig;
       metadata: PreparedGatewayModelCatalogSnapshot["metadataSnapshot"];
       agentDir: string;
       workspaceDir: string;
@@ -63,8 +64,6 @@ function buildModelAuthStatusFacts(
   now: number,
 ) {
   const { config: cfg, authStore: store, workspaceDir } = preparedSnapshot;
-  // Generic auth helpers may consult provider metadata indirectly. Carry this owner's exact
-  // snapshot through them so a global miss cannot rediscover plugins on the event loop.
   const authAliasLookupParams = {
     config: cfg,
     workspaceDir,
@@ -84,6 +83,7 @@ function buildModelAuthStatusFacts(
     ...listProviderEnvAuthLookupKeys(lookupMaps),
   ]);
   const apiKeys = new Map<string, ModelAuthStatusProvider["apiKey"]>();
+  const explicitConfigApiKeyProviders = new Set<string>();
   for (const rawProvider of providerIds) {
     const provider = normalizeProviderId(rawProvider);
     if (!provider) {
@@ -116,6 +116,9 @@ function buildModelAuthStatusFacts(
                 ? rawKey
                 : resolveEnvVarName(available.source);
           apiKeys.set(provider, envVar ? { source: "env", envVar } : { source: "config" });
+          if (shouldPreferExplicitConfigApiKeyAuth(cfg, provider)) {
+            explicitConfigApiKeyProviders.add(provider);
+          }
           continue;
         }
       }
@@ -157,7 +160,6 @@ function buildModelAuthStatusFacts(
     }
     includeConfiguredAuthProvider(normalized, mode);
   }
-  // auth.profiles opt in via `mode: oauth | token`; API-key profiles have no lifecycle.
   for (const profile of Object.values(cfg.auth?.profiles ?? {})) {
     const provider = profile?.provider;
     const mode = profile?.mode;
@@ -183,23 +185,23 @@ function buildModelAuthStatusFacts(
       statusProviderIds.add(provider);
     }
   }
-  const readAuthHealth = (): AuthHealthSummary =>
+  const readAuthHealth = (
+    oauthRefreshConfigured: PreparedGatewayModelCatalogSnapshot["oauthRefreshConfigured"],
+  ): AuthHealthSummary =>
     buildAuthHealthSummary({
       store,
       cfg,
+      oauthRefreshConfigured,
       providers: statusProviderIds.size > 0 ? [...statusProviderIds] : undefined,
       authAliasLookupParams,
     });
-  const authHealth = readAuthHealth();
-  // File-backed bootstrap can change without a Gateway publication. Its reader owns freshness.
+  const authHealth = readAuthHealth(preparedSnapshot.oauthRefreshConfigured);
   const readsExternalAuth = authHealth.profiles.some(
     (profile) =>
       profile.type === "oauth" &&
       isExternalCliAuthProfileInScope({ store, profileId: profile.profileId }),
   );
 
-  // Usage queries usually need refreshable credentials. Keep API-key status
-  // enrichment explicit so static auth providers are not polled by default.
   const usageProviderIds = [
     ...new Set(
       authHealth.profiles.flatMap((profile) => {
@@ -224,8 +226,6 @@ function buildModelAuthStatusFacts(
       .map(([profileId]) => profileId),
   );
   const configBoundProfileIds = resolveConfigBoundProfileIds(cfg, store, authAliasLookupParams);
-  // Priority mutations cover the whole auth owner, including profiles under aliases.
-  // Every alias must advertise that same lock while profile source/logout stays individual.
   const configBoundAuthProviders = new Set(
     Object.entries(store.profiles)
       .filter(([profileId]) => configBoundProfileIds.has(profileId))
@@ -241,7 +241,6 @@ function buildModelAuthStatusFacts(
     workspaceDir,
     metadataSnapshot: preparedSnapshot.metadataSnapshot,
   }).capabilities;
-  // Credential warning/expiry boundaries are semantic invalidations, not a polling TTL.
   let refreshAt = Infinity;
   for (const profile of authHealth.profiles) {
     if (profile.expiresAt === undefined) {
@@ -257,6 +256,7 @@ function buildModelAuthStatusFacts(
   return {
     authAliasLookupParams,
     apiKeys,
+    explicitConfigApiKeyProviders,
     expectsOAuth,
     authHealth,
     readAuthHealth: readsExternalAuth ? readAuthHealth : undefined,
@@ -275,7 +275,7 @@ export function readModelAuthStatusFacts(
   refresh: boolean,
   now: number,
 ) {
-  const agents = getOrCreateWeakOwnerMap(authStatusFacts, snapshot.config);
+  const agents = getOrCreateWeakOwnerMap(authStatusFacts, snapshot.isCurrent);
   const revision = getRuntimeAuthProfileStoreSnapshotsRevision();
   const cached = agents.get(snapshot.agentId);
   if (
@@ -283,22 +283,23 @@ export function readModelAuthStatusFacts(
     cached &&
     cached.revision === revision &&
     cached.profiles === snapshot.authStore.profiles &&
-    cached.owner === snapshot.isCurrent &&
+    cached.config === snapshot.config &&
     cached.metadata === snapshot.metadataSnapshot &&
     cached.agentDir === snapshot.agentDir &&
     cached.workspaceDir === snapshot.workspaceDir &&
     now < cached.facts.refreshAt
   ) {
     return cached.facts.readAuthHealth
-      ? { ...cached.facts, authHealth: cached.facts.readAuthHealth() }
+      ? {
+          ...cached.facts,
+          authHealth: cached.facts.readAuthHealth(snapshot.oauthRefreshConfigured),
+        }
       : cached.facts;
   }
-  // Preparation is synchronous after acquiring the published owner: concurrent connections
-  // reuse this result before another request can begin the same computation.
   const facts = buildModelAuthStatusFacts(snapshot, now);
   agents.set(snapshot.agentId, {
     profiles: snapshot.authStore.profiles,
-    owner: snapshot.isCurrent,
+    config: snapshot.config,
     metadata: snapshot.metadataSnapshot,
     agentDir: snapshot.agentDir,
     workspaceDir: snapshot.workspaceDir,

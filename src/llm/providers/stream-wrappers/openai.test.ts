@@ -5,16 +5,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const logger = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn() }));
 
-vi.mock("../../../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => logger,
-}));
+// mock-isolation: Capture wrapper diagnostics without installing process log transports.
+vi.mock("../../../logging/subsystem.js", async () => {
+  const { createMockSubsystemLogger } =
+    await import("../../../../test/helpers/mock-subsystem-logger.js");
+  return {
+    createSubsystemLogger: (subsystem: string) => createMockSubsystemLogger(subsystem, logger),
+  };
+});
 
 import {
   createOpenAIAttributionHeadersWrapper,
   createOpenAICompletionsStrictMessageKeysWrapper,
   createOpenAICompletionsToolsCompatWrapper,
   createOpenAIFastModeWrapper,
-  createOpenAIResponsesContextManagementWrapper,
   resolveOpenAIFastMode,
   createOpenAIThinkingLevelWrapper,
   createCodexNativeWebSearchWrapper,
@@ -94,27 +98,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each([
-  { payloadTier: undefined, fastMode: "ultrafast" as const, expected: 260_000 },
-  { payloadTier: "priority", fastMode: "ultrafast" as const, expected: 700_000 },
-  { payloadTier: "ultrafast", fastMode: false, expected: 260_000 },
-])("uses the actual request tier $payloadTier/$fastMode", ({ payloadTier, fastMode, expected }) => {
-  const { baseStreamFn, payloads } = createPayloadCapture({
-    payload: () => (payloadTier === undefined ? {} : { service_tier: payloadTier }),
-  });
-  const wrapped = createOpenAIResponsesContextManagementWrapper(
-    createOpenAIFastModeWrapper(baseStreamFn, fastMode),
-    { fastMode, responsesCompactThreshold: 700_000 },
-  );
-  void wrapped(
-    { ...openaiModel, contextWindow: 1_050_000, contextTokens: 922_000 },
-    { messages: [] },
-    {},
-  );
-  expect(payloads[0]?.context_management).toEqual([
-    { type: "compaction", compact_threshold: expected },
-  ]);
-});
 describe("createOpenAIFastModeWrapper", () => {
   it.each(["https://api.openai.com/v1", "https://proxy.example/v1"])(
     "preserves Ultrafast on the API boundary at %s",

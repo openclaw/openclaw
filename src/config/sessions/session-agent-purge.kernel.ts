@@ -18,6 +18,7 @@ import type {
   SessionAgentPurgeResult,
   SessionAgentPurgeSelection,
 } from "./session-agent-purge.types.js";
+import { deleteAgentToolUsageInDatabase } from "./tool-usage.kernel.js";
 
 function isDeletedAgentEntry(input: SessionAgentPurgeSelection, sessionKey: string): boolean {
   return (
@@ -49,7 +50,6 @@ export function prepareSessionAgentPurgeInDatabase(
       collectSessionStateIdsForEntry(expectedEntry),
     ),
   });
-  // Agent retirement selects entry references only. Historical windows remain under retention ownership.
   const deletePlans = entryRemovals.flatMap(({ expectedEntry: entry }) =>
     planSessionStateAfterEntryRemoval({
       archiveDirectory: input.archiveDirectory,
@@ -84,5 +84,8 @@ export function commitSessionAgentPurgeInDatabase(
     new Set(plannedSessionKeys),
   );
   deletePlannedLifecycleArtifactEntries(database, input.entryRemovals);
+  if (database.agentId === input.agentId) {
+    deleteAgentToolUsageInDatabase(database.db);
+  }
   return { archivedTranscripts, maintenancePlans: [applyMaintenance(database)] };
 }

@@ -60,8 +60,6 @@ afterEach(async () => {
 async function createFixture(
   hold: "relay" | "blocked-relay" | "anchor" | "anchor-kill-fails" = "relay",
 ) {
-  // These faults target the retained two-process POSIX relay. The inherited
-  // native owner takes precedence over platform detection and has no relay to hold.
   vi.spyOn(processLineage, "getInheritedNativeProcessOwner").mockReturnValue(undefined);
   mockProcessPlatform("darwin");
   const root = tempDirs.make("mcp-relay-retirement-");
@@ -71,13 +69,11 @@ async function createFixture(
   await fs.writeFile(
     preload,
     hold === "relay" || hold === "blocked-relay"
-      ? // The real relay disconnects only after reaping its real anchor. Hold that last step.
-        hold === "blocked-relay"
+      ? hold === "blocked-relay"
         ? "process.disconnect = () => { while (true) {} };"
         : "process.disconnect = () => { setInterval(() => {}, 1000); };"
       : `import cp from "node:child_process";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 ${fixtureReceiptClientSource(receipts.endpoint)}
 if (process.argv.some(arg => arg.includes("service-child-group-anchor"))) {
   const exit = process.exit;
@@ -98,7 +94,6 @@ if (process.argv.some(arg => arg.includes("service-child-group-anchor"))) {
     if (anchor && ${hold === "anchor-kill-fails"}) child.kill = () => false;
     return child;
   };
-  syncBuiltinESMExports();
 }`,
   );
   fixture.preload = pathToFileURL(preload).href;
@@ -145,7 +140,6 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
 
       if (signalReport === "reported failure") {
         const kill = relay.kill.bind(relay);
-        // Report failed delivery while the native exit is still on its way to the owner.
         vi.spyOn(relay, "kill").mockImplementation((signal) => {
           kill(signal);
           return false;
@@ -175,7 +169,6 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
 
   it("retains timing and closure evidence when SIGKILL cannot be delivered", async () => {
     const { client, relay } = await createFixture();
-    // A real process cannot ignore SIGKILL. Fault only delivery; native pipes and joins remain real.
     const kill = vi.spyOn(relay, "kill").mockReturnValue(false);
     await expect(client.stop()).rejects.toMatchObject({
       message: "unavailable: proxy cleanup could not be confirmed",
@@ -203,7 +196,6 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
       await withinTest(
         Promise.race([
           receipts.waitFor(heldPath, "held-exit"),
-          // The PID record precedes the receipt; relay exit can beat its delivery.
           stopping.then(
             async () => {
               expect(Number(await fs.readFile(heldPath, "utf8"))).toBeGreaterThan(0);
@@ -225,7 +217,6 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
       );
       const anchorPid = Number(await fs.readFile(heldPath, "utf8"));
       expect(anchorPid).toBeGreaterThan(0);
-      // This is a real still-live process group, not a mocked absence result.
       expect(() => process.kill(-anchorPid, 0)).not.toThrow();
       await withinTest(stopping, signal);
       await withinTest(exited, signal);

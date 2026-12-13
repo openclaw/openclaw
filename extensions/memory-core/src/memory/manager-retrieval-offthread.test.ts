@@ -16,7 +16,6 @@ const now = Date.parse("2026-09-01T00:00:00Z");
 
 function seedCorpus(db: DatabaseSync, chunks: number): void {
   const curated = Math.min(1024, chunks / 2);
-  // Ten chunks per source exercise the published schema and FTS without 50,000 file writes.
   db.exec(`CREATE TEMP TABLE retrieval_fixture (n INTEGER PRIMARY KEY, path TEXT, source TEXT);
     WITH RECURSIVE numbers(n) AS (
       SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n + 1 < ${chunks}
@@ -75,8 +74,7 @@ it("offloads ranked retrieval and session-only metadata together", async () => {
     sessionMemory: true,
     minScore: 0,
   });
-  // Reconcile before seeding synthetic rows, which have no source transcripts.
-  const manager = await fixture.getFreshManager(cfg, "cli");
+  const manager = await fixture.getFreshManager(cfg, "default");
   await manager.sync({ reason: "test" });
   expect(manager.status().fts?.available).toBe(true);
   const db = (manager as unknown as { db: DatabaseSync }).db;
@@ -101,7 +99,6 @@ it("offloads ranked retrieval and session-only metadata together", async () => {
   const golden: Record<string, unknown> = {};
   try {
     for (const operation of operations) {
-      // Warm the existing worker and prepared statements before timing steady state.
       observer.reset();
       const results = await operation.run();
       const warmupIterations = benchmark ? 10 : 1;

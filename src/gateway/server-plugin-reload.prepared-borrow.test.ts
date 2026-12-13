@@ -323,8 +323,6 @@ function writeFixturePlugin(root: string, id: string, manifest: object, register
   return file;
 }
 
-// Protect prepared-turn custody of Gateway-owned instances through the real loader, auth
-// republication, and reload owners. Existing reload fixtures substitute their own loaders.
 it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
   "borrows unchanged Gateway instances into prepared turns across %s",
   (change) =>
@@ -376,13 +374,14 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         assert(record);
         return record;
       };
-      const expectProbe = async (lease: PreparedModelRuntimeLease, generation = 1) => {
-        const tool = fixture.tools(toolName, lease).find(({ name }) => name === toolName);
-        assert(tool, "the Gateway plugin tool must resolve for the prepared turn");
-        await expect(tool.execute("borrow-probe", {})).resolves.toMatchObject({
-          content: [{ type: "text", text: `generation ${generation}` }],
+      const expectProbe = (lease: PreparedModelRuntimeLease, generation = 1) =>
+        lease.run(async () => {
+          const tool = fixture.tools(toolName, lease).find(({ name }) => name === toolName);
+          assert(tool, "the Gateway plugin tool must resolve for the prepared turn");
+          await expect(tool.execute("borrow-probe", {})).resolves.toMatchObject({
+            content: [{ type: "text", text: `generation ${generation}` }],
+          });
         });
-      };
       let lease: PreparedModelRuntimeLease | undefined;
       await fixture.publish();
       lease = await fixture.acquireTurn();
@@ -391,14 +390,12 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
       const oldRecord = gatewayRecord(initial.pluginRegistry);
       const oldInstance = getPluginInstance(oldRecord);
       assert(oldInstance);
-      // The prepared turn lists the Gateway instance; only the provider owner the Gateway lacks loads.
       expect(gatewayRecord(prepared)).toBe(oldRecord);
       expect(initial.pluginRegistry.plugins.some(({ id }) => id === providerPluginId)).toBe(false);
       expect(prepared.plugins.find(({ id }) => id === providerPluginId)?.status).toBe("loaded");
       await expectProbe(lease);
 
       if (change === "auth refresh") {
-        // Credential changes republish the owner while reusing its plugin generation.
         const before = await loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" });
         assert(before);
         upsertAuthProfile({
@@ -414,7 +411,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         assert(republished);
         expect(gatewayRecord(republished)).toBe(oldRecord);
         await expectProbe(next);
-        // Retiring every prepared generation leaves the Gateway-owned instance live.
         await lease[Symbol.asyncDispose]();
         lease = undefined;
         await next[Symbol.asyncDispose]();
@@ -423,7 +419,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         return;
       }
 
-      // plugins.reload queues behind the admitted turn instead of disposing its instance.
       const startReload = () =>
         fixture.reload(config, [], {
           pluginIds: [toolPluginId],
@@ -440,7 +435,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         const cleanup = createDeferredCore();
         const resumed = createDeferredCore<string>();
         const handler: GatewayRequestHandler = async ({ respond }) => {
-          // Provider catalog refresh may still retain the plugin after this turn closes.
           expect(lease).toBeUndefined();
           await startReload();
           respond(true, { ok: true, runtime: { generation: 2, pluginIds: [toolPluginId] } });
@@ -516,7 +510,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
       await disposed.promise;
       expect(oldInstance).toMatchObject({ disposing: true, acceptingCalls: false });
 
-      // The refreshed prepared runtime borrows the reloaded Gateway instance.
       const nextRecord = gatewayRecord(registryOwner.registry);
       await fixture.refresh(config);
       lease = await fixture.acquireTurn();
@@ -527,10 +520,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
     }),
 );
 
-// Protect the service-to-agent-tool contract through the actual replacement loader.
-// Existing visitor tests only start an already-enabled plugin; registry recovery
-// fixtures substitute their own candidate loader and do not resolve agent tools.
-it.for(["cold start", "hot enable"] as const)(
+it.for(["cold start", "hot enable", "hot limits"] as const)(
   "%s lets a published agent runtime use the visitor service",
   (mode, { signal }) =>
     withOpenClawTestState({ label: "plugin-hot-runtime-store" }, async (state) => {
@@ -556,22 +546,15 @@ it.for(["cold start", "hot enable"] as const)(
         },
         tools: { allow: [visitorToolName] },
       });
-      let config = configFor(mode === "cold start");
+      let config = configFor(mode !== "hot enable");
       await using fixture = await createPublishedPluginFixture(state, config);
       const { initial, registryOwner, runtime, log } = fixture;
-      // Match post-attach startup: publish configured model owners, start services,
-      // then deliver gateway_start before admitting the first owner turn.
       await fixture.publish();
       await fixture.startServices();
-      const settled = Promise.resolve();
       await runGatewayStartupObservers({
         registry: initial.pluginRegistry,
         resolveGatewayContext: () => undefined,
-        loadSubagentRegistryActivation: () => () => ({
-          initial: settled,
-          pending: new Map(),
-          settled,
-        }),
+        loadSubagentRegistryActivation: () => async () => {},
         createHookRunner: async (...args) =>
           (await import("../plugins/hooks.js")).createHookRunner(...args),
         refreshLatestUpdateRestartSentinel: async () => null,
@@ -598,17 +581,30 @@ it.for(["cold start", "hot enable"] as const)(
         });
         await fixture.refresh(config);
       }
-      // Use the published owner and the same acquisition as Gateway agent admission.
       const published = await loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" });
       assert(published);
       const record = registryOwner.registry.plugins.find((entry) => entry.id === pluginId);
       assert(record);
       const gatewayInstance = getPluginInstance(record);
       assert(gatewayInstance);
-      // Settle startup/catalog work before measuring the independent agent-run lease.
+      if (mode === "hot limits") {
+        const held = await fixture.acquireTurn(published);
+        config = {
+          ...config,
+          plugins: {
+            ...config.plugins,
+            entries: {
+              [pluginId]: { enabled: true, config: { ...visitorConfig, maxVisitors: 75 } },
+            },
+          },
+        };
+        setRuntimeConfigSnapshot(config);
+        await fixture.refresh(config);
+        await held[Symbol.asyncDispose]();
+      }
       await gatewayInstance.waitForRetainedWork(signal);
       const retainedBeforeRun = gatewayInstance.retainedWorkCount;
-      const runLease = await fixture.acquireTurn(published);
+      const runLease = await fixture.acquireTurn(mode === "hot limits" ? undefined : published);
       const tool = fixture
         .tools(visitorToolName, runLease, config)
         .find(({ name }) => name === visitorToolName);
@@ -624,6 +620,9 @@ it.for(["cold start", "hot enable"] as const)(
           },
         ],
       });
+      expect(runLease.snapshot.pluginRegistry?.plugins.find(({ id }) => id === pluginId)).toBe(
+        record,
+      );
       expect(gatewayInstance.retainedWorkCount).toBeGreaterThan(retainedBeforeRun);
       await runLease[Symbol.asyncDispose]();
       await gatewayInstance.waitForRetainedWork(runtime.requestEntryLifetime.signal);

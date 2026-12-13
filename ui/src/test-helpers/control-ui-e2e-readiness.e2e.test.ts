@@ -6,6 +6,7 @@ import { createControlUiE2eSuite } from "../e2e/control-ui-e2e-suite.test-suppor
 import { openChatPanels } from "./chat-layout-menu.ts";
 import { waitForConfirmModal, waitForControlUiGatewayReady } from "./control-ui-e2e-readiness.ts";
 import {
+  controlUiE2eWaitTimeoutMs as timeout,
   defaultControlUiFeatureMethods,
   installMockGateway,
   navigateToControlUiSession,
@@ -28,8 +29,6 @@ suite.define(() => {
     "waits for delayed %s confirmation content rather than an unrelated open modal",
     async (contentClass) => {
       await suite.withPage({}, async ({ page }) => {
-        // Exercise the helper's rendered-host contract without booting an unrelated page.
-        // DOM order is not modal ownership: an existing detail dialog may follow the confirm host.
         await page.setContent(
           '<div id="pending-confirm"></div>' +
             '<openclaw-modal-dialog id="details"><dialog open>Channel details</dialog></openclaw-modal-dialog>' +
@@ -109,7 +108,6 @@ suite.define(() => {
             : pane.locator(".sidebar-region__panels-toggle");
         expect(await target.count()).toBe(0);
         const opened = openChatPanels(page, mode);
-        // The caller owns the intended presentation; an old control can remain visible until commit.
         await page.getByRole("button", { name: "Render panel controls", exact: true }).click();
         const trigger = await opened;
         expect(await trigger.getAttribute("aria-expanded")).toBe("true");
@@ -174,6 +172,23 @@ suite.define(() => {
     });
   });
 
+  it("lets navigation finish before a forever-delayed roster is released", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const key = "agent:main:method-delayed-roster";
+      const gateway = await installMockGateway(page, {
+        methodDelays: { "sessions.list": "forever" },
+        sessions: [{ key, label: "Method-delayed roster", kind: "direct", updatedAt: 1 }],
+      });
+      const row = page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await gateway.waitForRequest("sessions.list");
+      expect(await row.count()).toBe(0);
+      await gateway.setMethodDelay("sessions.list", null);
+      await row.waitFor();
+      await waitForControlUiGatewayReady(page);
+    });
+  });
+
   it("navigates through a lazily loaded readiness hook after reload", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const key = "agent:main:lazy-readiness-navigation";
@@ -214,13 +229,12 @@ suite.define(() => {
         await page.getByText("Ready before diagnostics.", { exact: true }).waitFor();
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator("openclaw-terminal-panel");
-        await terminal.locator(".tp-session.is-current").click();
         await terminal.locator(".tp-host canvas").waitFor();
         if (offline) {
           await gateway.setOnline(false);
           await page
             .locator(".sidebar-shell__connection .gateway-status")
-            .getByText("Reconnecting…", { exact: true })
+            .getByText("Reconnecting", { exact: true })
             .waitFor();
         }
         expect(requests).toEqual([]);
@@ -228,18 +242,17 @@ suite.define(() => {
         if (!offline) {
           await navigateToControlUiSession(page, key);
         }
-        await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready === true);
-        const snapshot = await page.evaluate(() => window.openclawControlUi?.snapshot());
-        expect(snapshot).toMatchObject({
-          booted: true,
-          gatewayPhase: offline ? "reconnecting" : "connected",
-          sessionKey: key,
-          terminalActivationReady: true,
-          route: { matches: [{ routeId: "chat" }] },
-        });
-        if (!offline) {
-          expect(snapshot).toMatchObject({ routeReady: true, rosterReady: true });
-        }
+        await expect
+          .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot()), { timeout })
+          .toMatchObject({
+            ready: true,
+            booted: true,
+            gatewayPhase: offline ? "reconnecting" : "connected",
+            sessionKey: key,
+            terminalActivationReady: true,
+            route: { matches: [{ routeId: "chat" }] },
+            ...(offline ? {} : { routeReady: true, rosterReady: true }),
+          });
         expect(requests).toHaveLength(1);
       });
     },

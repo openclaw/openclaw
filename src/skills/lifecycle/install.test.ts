@@ -15,6 +15,7 @@ import { addTestHook, createMockPluginRegistry } from "../../plugins/hooks.test-
 import { captureEnv } from "../../test-utils/env.js";
 import { createFixtureSuite } from "../../test-utils/fixture-suite.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
+import { pinConfigDir } from "../../utils.js";
 import { buildWorkspaceSkillStatus } from "../discovery/status.js";
 import { hasBinary } from "../loading/config.js";
 import { loadWorkspaceSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
@@ -24,17 +25,21 @@ import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { readSkillResourceFiles } from "../runtime/resources.js";
 import { recordSkillFileHost } from "../skill-file-host.js";
 import { runCommandWithTimeoutMock as runCommand } from "../test-support/install-test-mocks.js";
+import { resolveWorkshopSkillsDir } from "../test-support/workshop-config.test-support.js";
 import type { SkillEntry, SkillInstallSpec } from "../types.js";
-import { resolveWorkshopSkillsDir } from "../workshop/skills-root.js";
+import { recordClawHubSkillInstall } from "./clawhub-store.js";
 import { installSkill, installSkillDependencies } from "./install.js";
+import { installSkillFromSource } from "./source-install.js";
 
 // mock-isolation: Keep package-manager commands synthetic; never invoke host installers.
 vi.mock("../../process/exec.js", () => ({
   runCommandWithTimeout: (...args: unknown[]) => runCommand(...args),
 }));
 
-vi.mock("../loading/plugin-skills.js", () => ({
+vi.mock("../loading/plugin-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../loading/plugin-skills.js")>()),
   resolvePluginSkillRoots: () => [],
+  resolvePluginAgentSkillsDirs: () => ["workshop-skills"],
 }));
 
 vi.mock("../loading/config.js", { spy: true });
@@ -182,6 +187,7 @@ beforeEach(async () => {
   });
   workspaceEnv = captureEnv(["OPENCLAW_STATE_DIR"]);
   process.env.OPENCLAW_STATE_DIR = stateDir;
+  pinConfigDir();
 });
 afterEach(async () => {
   try {
@@ -189,6 +195,7 @@ afterEach(async () => {
   } finally {
     vi.restoreAllMocks();
     workspaceEnv.restore();
+    pinConfigDir();
   }
 });
 
@@ -211,6 +218,89 @@ describe("installSkill before_install hooks", () => {
       killed: false,
     });
   });
+
+  it.each([
+    { source: "extra", label: "openclaw-extra", trusted: false },
+    { source: "local", label: "openclaw-managed", trusted: false },
+    { source: "untracked", label: "openclaw-managed", trusted: false },
+    { source: "clawhub", label: "openclaw-managed", trusted: true },
+    { source: "skills.sh", label: "openclaw-managed", trusted: false },
+    { source: "custom registry", label: "openclaw-managed", trusted: false },
+    { source: "bundled", label: "openclaw-bundled", trusted: true },
+  ] as const)(
+    "handles dependency installs from $source skills",
+    async ({ source, label, trusted }) => {
+      const managedRoot = stateDir;
+      const bundledRoot = path.join(workspaceDir, "bundled");
+      const extraRoot = path.join(workspaceDir, "extra");
+      const skillName = "recipe-test";
+      if (source === "local") {
+        const sourceDir = await writeInstallableSkill(path.join(workspaceDir, "import"), skillName);
+        vi.mocked(fs.mkdir).mockRestore();
+        if (process.getuid) {
+          vi.spyOn(process, "getuid").mockReturnValue(501);
+        }
+        await installSkillFromSource({ workspaceDir: managedRoot, spec: sourceDir });
+      } else {
+        const root =
+          source === "bundled" ? bundledRoot : source === "extra" ? extraRoot : managedRoot;
+        const skillDir = await writeInstallableSkill(root, skillName);
+        if (source === "clawhub" || source === "skills.sh" || source === "custom registry") {
+          await recordClawHubSkillInstall({
+            workspaceDir: managedRoot,
+            skillDir,
+            origin: {
+              version: 1,
+              registry:
+                source === "custom registry"
+                  ? "https://registry.example.com"
+                  : "https://clawhub.ai",
+              slug: skillName,
+              installedVersion: source === "skills.sh" ? "a".repeat(40) : "1.0.0",
+              installedAt: 1,
+              ...(source === "skills.sh"
+                ? {
+                    requestedReference: `skills-sh:example/recipes/${skillName}`,
+                    trustState: "not-scanned-by-clawhub",
+                  }
+                : {}),
+            },
+          });
+        }
+      }
+      vi.mocked(prepareWorkspaceSkills).mockImplementation((dir, options) =>
+        originalPrepareWorkspaceSkills(dir, {
+          ...options,
+          bundledSkillsDir: path.join(bundledRoot, "skills"),
+        }),
+      );
+      const hook = vi.fn(() => ({ block: true, blockReason: "Dependency recipe denied" }));
+      installHook(hook);
+
+      const result = await installTest(skillName, {
+        config: { skills: { load: { extraDirs: [path.join(extraRoot, "skills")] } } },
+      });
+
+      if (trusted) {
+        expect(result.ok).toBe(true);
+        expect(result.warnings ?? []).not.toEqual(
+          expect.arrayContaining([expect.stringContaining("non-bundled source")]),
+        );
+        expect(hook).not.toHaveBeenCalled();
+        expectNpmInstall("example-package");
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          message: "Dependency recipe denied",
+          warnings: expect.arrayContaining([
+            expect.stringContaining(`non-bundled source "${label}"`),
+          ]),
+        });
+        expect(hook).toHaveBeenCalledOnce();
+        expect(runCommand).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("installs the current host recipe for a hidden skill through the Gateway", async () => {
     const { skillsHandlers } = await import("../../gateway/server-methods/skills.js");

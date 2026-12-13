@@ -6,6 +6,7 @@ import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
 import { resolveStateDir } from "../config/paths.js";
+import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   executeSqliteQuerySync,
@@ -31,6 +32,7 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { readStateSchemaPublicationBlocker } from "../state/openclaw-state-schema-publication.js";
+import { assertGatewayServiceSchemaMigrationAllowed } from "../state/openclaw-state-service-installation.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
 import { VERSION } from "../version.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
@@ -38,6 +40,7 @@ import {
   prepareDoctorDatabasePreflight,
   type DoctorDatabasePreflight,
 } from "./doctor-database-preflight.js";
+import { resolveDoctorUpdateAdmission } from "./doctor-maintenance-admission.js";
 import { createDoctorRehearsalDatabaseCoverage } from "./doctor-rehearsal-databases.js";
 import {
   recordUpdateDoctorRefusal,
@@ -47,7 +50,6 @@ import { isUpdatePackageSwapInProgress } from "./doctor/shared/update-phase.js";
 
 type DrivingUpdater = NonNullable<Awaited<ReturnType<typeof readDrivingUpdater>>>;
 
-// Unknown file IDs cannot prove that a recovery image covers the pending live mutation.
 function sameSnapshotFile(
   left: Pick<BigIntStats, "dev" | "ino">,
   right: Pick<BigIntStats, "dev" | "ino">,
@@ -56,8 +58,6 @@ function sameSnapshotFile(
 }
 
 async function readDrivingUpdater(sharedContentUpgrade = false) {
-  // The runtime ledger reader consults quarantine state. This diagnostic must
-  // not open any live database, including a quarantine store needing recovery.
   const snapshot = await prepareSqliteReadOnlyLocation(resolveOpenClawStateSqlitePath(), {
     preserveSourceArtifacts: true,
   });
@@ -104,8 +104,6 @@ async function readDrivingUpdater(sharedContentUpgrade = false) {
           ) {
             continue;
           }
-          // 9.4 requires the candidate content version, then its retained Windows
-          // handoff callback reopens that content with the old schema-17 reader.
           return {
             runId: row.run_id,
             version: before.data.version,
@@ -156,25 +154,20 @@ async function readDrivingUpdater(sharedContentUpgrade = false) {
   }
 }
 
-/** Prepare reusable fleet facts and refuse before CLI bootstrap or Doctor can write state. */
 export async function guardUpdateDoctorSchemaUpgrade(options: {
   schemas?: DoctorDatabasePreflight;
   runtime?: RuntimeEnv;
   json?: boolean;
   signal?: AbortSignal;
-  /** These entry points run before a shipped parent can delegate Doctor. */
   entry?: "cli-bootstrap" | "package-lifecycle";
   postCoreSchemaRepair?: UpdateDoctorWriteAuthority["postCoreSchemaRepair"];
   onVerifiedBackup?: (snapshots: readonly BackupSqliteSnapshotFact[]) => void;
-  /** Read-only pre-capture publication check; never authorizes an agent repair. */
   statePublicationOnly?: boolean;
   preserveSourceArtifacts?: true;
 }): Promise<DoctorDatabasePreflight | undefined> {
   if (process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
     return undefined;
   }
-  // Mode flags and retained captures are not live mutation authority. Only the
-  // current maintenance owner can exempt physically owned disposable core images.
   const rehearsal = options.statePublicationOnly
     ? undefined
     : createDoctorRehearsalDatabaseCoverage(process.env);
@@ -204,9 +197,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
     );
   try {
     updater = await readDrivingUpdater(sharedContentUpgrade);
-  } catch {
-    // A missing or unreadable run cannot prove that the driver writes the ledger.
-  }
+  } catch {}
   rehearsal?.assertCurrent();
   if (options.entry === "package-lifecycle" && !updater?.requiresReadableSharedContent) {
     return schemas;
@@ -263,8 +254,6 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
       });
     const authority = options.postCoreSchemaRepair;
     const maintenance = getOpenClawDatabaseMaintenanceScope();
-    // Phase flags are only facts: the fresh child must still own its current
-    // executor and schema-maintenance scope throughout backup and live repair.
     if (
       authority?.runId === updater.runId &&
       updater.postCoreStarted &&
@@ -327,8 +316,6 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
           `the retained archive at ${backup.archivePath} has no captured database image for these agent databases.`,
         );
       }
-      // A mixed fleet's archive also captures disposable agents. Bind every
-      // captured agent image before later migrations, not just the blocked subset.
       const migrationSnapshots = snapshotFacts.filter((snapshot) => snapshot.role === "agent");
       await verifyBackupArchive(backup.archivePath, migrationSnapshots);
       assertCurrent();
@@ -343,8 +330,6 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
           ),
         });
       }
-      // Carry verified coverage through later Doctor awaits to the canonical
-      // versioned-write/commit owner, without fencing ordinary cleanup or rebuilds.
       maintenance.addAgentSchemaMigrationCheck((migration) => {
         authority.assertCurrent();
         const identity = statSync(migration.path, { bigint: true, throwIfNoEntry: false });
@@ -369,12 +354,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
       options.onVerifiedBackup?.(requiredSnapshots);
       return schemas;
     }
-    // 2026.9.2 invokes this Doctor before discarding its package rollback.
-    // Deferring only the shared header still changes its catalog, so rehearse
-    // shared and agent migrations before the package rollback can be discarded.
     if (!recovery && earlyPackageDoctor) {
-      // Refuse a known unsupported backup route while the shipped package driver
-      // can still restore its old package. Post-core requires actual archive proof.
       const pending = capturePending();
       const registered = schemas.agentDatabaseMigrationDiscovery?.registeredAgentDatabases ?? [];
       const uncovered = pending.filter(
@@ -414,25 +394,27 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
   throw error;
 }
 
-/** Complete a private CLI validation before bootstrap can reach any live writer. */
 export async function preflightUpdateDoctorCli(options: {
   json?: boolean;
   fullIntegrityCheck?: boolean;
 }) {
-  // Pin the invoking parent before schema admission can yield or reparent us.
   const parent = readUpdateRunDriver(process.ppid);
   if (resolveUpdateRehearsalRoot(process.env)) {
-    // This is only read admission. The real Doctor maintenance owner must run
-    // the full guard before original capture, relocation, or any repair writer.
     await guardUpdateDoctorSchemaUpgrade({
       ...options,
       entry: "cli-bootstrap",
       statePublicationOnly: true,
     });
-    // State-only facts must never replace the later complete fleet inspection.
     return undefined;
   }
-  const schemas = await guardUpdateDoctorSchemaUpgrade({ ...options, entry: "cli-bootstrap" });
+  const serviceSchemas = getGatewayServiceInstallation()
+    ? await prepareDoctorDatabasePreflight()
+    : undefined;
+  const schemas = await guardUpdateDoctorSchemaUpgrade({
+    ...options,
+    schemas: serviceSchemas,
+    entry: "cli-bootstrap",
+  });
   if (schemas?.updateSchemaRehearsal) {
     await rehearseDeferredUpdateDoctorSchemaForParent(
       schemas,
@@ -440,13 +422,27 @@ export async function preflightUpdateDoctorCli(options: {
       parent,
       options.fullIntegrityCheck,
     );
-    // The existing one-shot owner joins cleanup and drains the warning before exit.
     exitCliAfterOutput(defaultRuntime, 0);
   }
-  return schemas;
+  const pending = serviceSchemas?.pendingMigrations?.find(
+    (database) => database.foundVersion > 0 && database.foundVersion < database.supportedVersion,
+  );
+  if (pending) {
+    const managedUpdate =
+      process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" &&
+      Boolean(process.env.OPENCLAW_UPDATE_RUN_ID?.trim()) &&
+      resolveDoctorUpdateAdmission(process.env).readContinuation() !== undefined;
+    if (!managedUpdate) {
+      assertGatewayServiceSchemaMigrationAllowed(
+        resolveOpenClawStateSqlitePath(),
+        pending.foundVersion,
+        pending.supportedVersion,
+      );
+    }
+  }
+  return schemas ?? serviceSchemas;
 }
 
-/** The shipped Windows driver can still discard a failed npm stage before entering repair. */
 export async function preflightUpdatePackageLifecycle(): Promise<void> {
   if (process.platform !== "win32" || process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
     return;
@@ -454,9 +450,7 @@ export async function preflightUpdatePackageLifecycle(): Promise<void> {
   let updater: DrivingUpdater | undefined;
   try {
     updater = await readDrivingUpdater(true);
-  } catch {
-    // Unavailable legacy-driver evidence does not expand package admission.
-  }
+  } catch {}
   if (!updater?.requiresReadableSharedContent) {
     return;
   }
@@ -466,7 +460,6 @@ export async function preflightUpdatePackageLifecycle(): Promise<void> {
   });
 }
 
-/** The shipped package validator may still roll back; it must never reach live Doctor writers. */
 export function rehearseDeferredUpdateDoctorSchema(
   schemas: DoctorDatabasePreflight,
   runtime: RuntimeEnv = defaultRuntime,
@@ -549,7 +542,6 @@ async function rehearseDeferredUpdateDoctorSchemaForParent(
     config: snapshot.sourceConfig ?? snapshot.config,
     stateDir: resolveStateDir(),
   });
-  // Capture all producer-owned roots before an awaited inventory can retarget them.
   const cleanupRoots = new Map(
     rehearsal.cleanupDirectories.map((directory) => {
       const identity = lstatSync(directory, { bigint: true });
@@ -583,7 +575,6 @@ async function rehearseDeferredUpdateDoctorSchemaForParent(
   let resourceWarnings: import("../plugins/doctor-contract-module.js").PluginDoctorMigrationBackupWarning[] =
     [];
   try {
-    // Schema-only legacy admission retains its shipped isolated layout.
     await rehearsal.prepareRuntime(assertParent);
     const env = { ...rehearsal.env, OPENCLAW_UPDATE_IN_PROGRESS: "0" };
     const { inspectPreparedDoctorRehearsal } =
@@ -627,8 +618,6 @@ async function rehearseDeferredUpdateDoctorSchemaForParent(
       ).timeoutMs,
       killProcessTree: true,
       requireProcessTreeExtinction: true,
-      // Doctor's exit owns validation; verbose diagnostics must not turn a
-      // successful migration into an update refusal on a large agent fleet.
       outputCapture: { stdout: "discard", stderr: "tail" },
       maxOutputBytes: { stderr: 20_000 },
     });
@@ -649,8 +638,6 @@ async function rehearseDeferredUpdateDoctorSchemaForParent(
   }
   if (settled || !writerStarted) {
     try {
-      // Refuse the whole cleanup if ownership was already lost; the producer
-      // rechecks each root again immediately before its individual removal.
       for (const directory of cleanupRoots.keys()) {
         assertCleanupDirectory(directory);
       }

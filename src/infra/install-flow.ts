@@ -1,6 +1,7 @@
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveUserPath } from "../utils.js";
 import {
   type ArchiveExtractLimits,
@@ -58,14 +59,13 @@ export async function withExtractedArchiveRoot<
     const extractDir = path.join(tmpDir, "extract");
     await fs.mkdir(extractDir, { recursive: true });
 
-    params.logger?.info?.(`Extracting ${params.archivePath}…`);
+    params.logger?.info?.(terminalText`Extracting ${params.archivePath}…`);
     try {
       await withInstallActivity(params.logger, "extract", () =>
         extractArchive({
           archivePath: params.archivePath,
           destDir: extractDir,
           stripComponents: 0,
-          // fs-safe uses zero for an extraction without an elapsed deadline.
           timeoutMs: resolveInstallWorkTimeoutMs(params.workTimeoutMs, params.timeoutMs) ?? 0,
           logger: params.logger,
           limits: params.verification?.limits ?? params.limits,
@@ -80,7 +80,6 @@ export async function withExtractedArchiveRoot<
       return { ok: false, error: `failed to extract archive: ${String(err)}` };
     }
 
-    // Verify the entire archive before root selection can hide sibling files.
     const verificationFailure = await params.verification?.verify(extractDir);
     if (verificationFailure) {
       return verificationFailure;

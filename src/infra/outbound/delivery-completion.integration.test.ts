@@ -89,7 +89,11 @@ describe("pending-final durable delivery completion", () => {
       expect(results).toMatchObject([{ messageId: "ops-final-message" }]);
       expect(sendMatrix).toHaveBeenCalledOnce();
       expect(loadSessionEntry(ops)?.pendingFinalDelivery?.deliveries).toEqual([
-        { id: completion.deliveryId, state: "delivered" },
+        {
+          id: completion.deliveryId,
+          state: "delivered",
+          receipt: { platformMessageId: "ops-final-message", resultCount: 1 },
+        },
       ]);
       await expect(deliverOutboundPayloads(params)).resolves.toEqual([]);
       expect(sendMatrix).toHaveBeenCalledOnce();
@@ -134,7 +138,11 @@ describe("pending-final durable delivery completion", () => {
     expect(sendMatrix).toHaveBeenCalledOnce();
     expect(queuedAuthority).toEqual(authority);
     expect(loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries).toEqual([
-      { id: completion.deliveryId, state: "delivered" },
+      {
+        id: completion.deliveryId,
+        state: "delivered",
+        receipt: { platformMessageId: "rendered-final-message", resultCount: 1 },
+      },
     ]);
     expect(await loadPendingDeliveries(tmpDir())).toEqual([]);
     custody.release();
@@ -247,20 +255,23 @@ describe("pending-final durable delivery completion", () => {
     },
   );
 
-  it("keeps an uncertainty notice owed when a live send returns no delivery identity", async () => {
+  it("keeps the final unknown when a live send returns no delivery identity", async () => {
     const { completion, entry } = pendingFinal(
       "unknown-live",
       "delivery identity may have been lost",
       "agent:main:matrix:direct:unknown-live",
     );
     const { sessionKey, storePath, deliveryId } = completion;
-    const context = destination;
     await replaceSessionEntry(
       { sessionKey, storePath },
       {
         ...entry,
         updatedAt: Date.now(),
-        pendingFinalDelivery: { ...entry.pendingFinalDelivery, context, createdAt: Date.now() },
+        pendingFinalDelivery: {
+          ...entry.pendingFinalDelivery,
+          context: destination,
+          createdAt: Date.now(),
+        },
       },
     );
     const sendMatrix = vi.fn().mockResolvedValue({});
@@ -285,11 +296,6 @@ describe("pending-final durable delivery completion", () => {
     expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({
       pendingFinalDelivery: {
         deliveries: [{ id: deliveryId, state: "unknown" }],
-      },
-      pendingDeliveryNotice: {
-        intentId: completion.intentId,
-        state: "owed",
-        context,
       },
     });
     expect(auditEvents.map((event) => event.outcome)).toEqual(["queued", "platform_started"]);

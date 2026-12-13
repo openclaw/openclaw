@@ -45,6 +45,67 @@ describe("prepared worker intent admission", () => {
     return { owner, provider, projectPath, prepareNodeArtifacts, prepare, create };
   }
 
+  it("retains public source facts across callers and profiles until config publication", async () => {
+    const f = await fixture();
+    support.testState.config.agents = { entries: { main: {} } };
+    const commit = "a".repeat(40);
+    const tree = "b".repeat(40);
+    const url = "https://github.com/acme/public-source.git";
+    const fetches = vi.fn<typeof fetch>(async (input) => {
+      const pathname = new URL(input instanceof Request ? input.url : input).pathname;
+      if (pathname.includes("/git/commits/")) {
+        return Response.json({ sha: commit, tree: { sha: tree } });
+      }
+      if (pathname.includes("/git/trees/")) {
+        return Response.json({ sha: tree, truncated: false, tree: [] });
+      }
+      return Response.json({ node_id: "R_public_source", clone_url: url, private: false });
+    });
+    vi.stubGlobal("fetch", fetches);
+    try {
+      const request = {
+        repository: { agentId: "main", url, baseCommit: commit },
+        readNativeCredential: async () => undefined,
+      };
+      let firstCallerActive = true;
+      await f.owner.prepareIntent("development", {
+        ...request,
+        assertCurrent: () => {
+          if (!firstCallerActive) {
+            throw new Error("First caller closed");
+          }
+        },
+      });
+      firstCallerActive = false;
+      fetches.mockClear();
+      const reused = await f.owner.prepareIntent("development", request);
+      expect(fetches.mock.calls.length).toBe(0);
+      f.owner.assertPreparedIntentCurrent("development", reused);
+      support.testState.config.cloudWorkers!.profiles!.other = structuredClone(
+        support.testState.config.cloudWorkers!.profiles!.development!,
+      );
+      await f.owner.prepareIntent("other", request);
+      expect(fetches).toHaveBeenCalled();
+      fetches.mockClear();
+      await f.owner.prepareIntent("development", request);
+      expect(fetches.mock.calls.length).toBe(0);
+      support.testState.config = structuredClone(support.testState.config);
+      await f.owner.prepareIntent("development", request);
+      expect(fetches).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("honors profile setup opt-out over an explicit preparation request", async () => {
+    const f = await fixture(true);
+    support.testState.config.cloudWorkers!.profiles!.development!.settings!.runSetupScript = false;
+    const intent = await f.prepare({ runSetupScript: true });
+    expect(intent.profileSnapshot.project).toMatchObject({
+      preparation: { runSetupScript: false },
+    });
+  });
+
   it("keeps empty workspaces cold on providers with only setup commands", async () => {
     const f = await fixture();
     f.provider.supportsProjectPreparation = () => false;
@@ -58,7 +119,12 @@ describe("prepared worker intent admission", () => {
   it("admits exact local source and OS without allocating, and retains reusable facts after caller abort", async () => {
     const f = await fixture();
     const controller = new AbortController();
-    const options = { machineClass: "large", os: "linux", signal: controller.signal };
+    const options = {
+      machineClass: "large",
+      os: "linux",
+      signal: controller.signal,
+      assertCurrent: () => controller.signal.throwIfAborted(),
+    };
     const intent = await f.prepare(options);
     expect(intent.profileSnapshot.project?.preparation?.target).toMatchObject({
       machineClass: "large",

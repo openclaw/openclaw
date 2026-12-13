@@ -1,5 +1,7 @@
 import { toErrorObject } from "@openclaw/normalization-core";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { showToast } from "../../../lib/toast.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
 import {
   captureSessionWorkspaceNavigation,
@@ -22,21 +24,21 @@ export type PreviewRead = {
 const previewReads = new WeakMap<SessionWorkspacePreview, PreviewRead>();
 let nextReadOrder = 0;
 
-export function openWorkspaceItem<T>(
+type WorkspaceItem = { content: SidebarContent | null; canonicalKey?: string; label?: string };
+
+export function openWorkspaceItem(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   itemId: string,
-  load: (signal: AbortSignal) => Promise<T | null | undefined>,
-  render: (result: T) => SidebarContent | null,
+  load: (signal: AbortSignal) => Promise<WorkspaceItem | null | undefined>,
   missingMessage: string,
   options: {
     disposition?: "pinned" | "preview";
     intent?: "navigate";
     line?: number | null;
     revalidate?: boolean;
+    revalidateBeforeSelect?: boolean;
     label: string;
-    resolveLabel?: (result: T) => string | undefined;
-    resolveKey?: (result: T) => string | undefined;
     resolveError?: (error: unknown) => string | undefined;
   },
 ): Promise<SessionWorkspacePreview | undefined> | undefined {
@@ -65,7 +67,6 @@ export function openWorkspaceItem<T>(
       ];
     }),
   );
-  // Unknown aliases resolve through the existing authorized loader before any temporary tab retires.
   const begin = (readResult: typeof load, resolvedKey?: string) => {
     const request = {
       kind: "loading",
@@ -99,7 +100,6 @@ export function openWorkspaceItem<T>(
       }
       workspace.previews = [...workspace.previews];
     }
-    // Reopening an unavailable file retries its read without creating another tab.
     if (preview.content.kind === "unavailable") {
       preview.content = request;
       workspace.previews = [...workspace.previews];
@@ -148,14 +148,11 @@ export function openWorkspaceItem<T>(
         const resultPromise = readResult(controller.signal);
         const [result, applyPreview] = await Promise.all([
           resultPromise,
-          import("./chat-session-workspace-preview.runtime.ts").then(
+          retryControlUiImport(() => import("./chat-session-workspace-preview.runtime.ts")).then(
             ({ applyWorkspacePreview }) => applyWorkspacePreview,
           ),
         ]);
-        const content = result == null ? null : render(result);
-        const label = result == null ? undefined : options.resolveLabel?.(result);
-        const canonicalKey = result == null ? undefined : options.resolveKey?.(result);
-        if (!content) {
+        if (!result?.content) {
           fail(missingMessage);
           return undefined;
         }
@@ -167,9 +164,9 @@ export function openWorkspaceItem<T>(
             previewReads,
             candidates,
             selectionId,
-            canonicalKey,
-            content,
-            label,
+            canonicalKey: result.canonicalKey,
+            content: result.content,
+            label: result.label,
             revalidate: options.revalidate,
           });
         }
@@ -187,7 +184,8 @@ export function openWorkspaceItem<T>(
     sessionWorkspaceForHost(state).publish();
     return read.settled;
   };
-  if (options.disposition && !known) {
+  if ((options.disposition && !known) || options.revalidateBeforeSelect) {
+    const previousActiveId = workspace.activeId;
     workspace.pendingPreview = intent;
     workspace.activeId = itemId;
     setSessionWorkspaceError(workspace, null);
@@ -204,12 +202,21 @@ export function openWorkspaceItem<T>(
         if (workspace.pendingPreview !== intent || !isCurrentSessionWorkspace(state, workspace)) {
           return undefined;
         }
-        return begin(
-          () => Promise.resolve(result),
-          result == null ? undefined : options.resolveKey?.(result),
-        );
+        if (options.revalidateBeforeSelect && result == null) {
+          throw new Error(missingMessage);
+        }
+        return begin(() => Promise.resolve(result), result?.canonicalKey);
       } catch (error) {
         if (workspace.pendingPreview !== intent || !isCurrentSessionWorkspace(state, workspace)) {
+          return undefined;
+        }
+        if (options.revalidateBeforeSelect) {
+          workspace.pendingPreview = undefined;
+          workspace.activeId = previousActiveId;
+          const message = options.resolveError?.(error) ?? formatUiError(error);
+          setSessionWorkspaceError(workspace, message, read);
+          sessionWorkspaceForHost(state).publish();
+          showToast({ message, severity: "error" });
           return undefined;
         }
         return begin(() => Promise.reject(toErrorObject(error, formatUiError(error))));

@@ -29,6 +29,8 @@ export type ResolvedCliBackend = Pick<
   | "manualCompaction"
   | "prepareExecution"
   | "resolveExecutionArgs"
+  | "encodeInput"
+  | "validateExecution"
   | "resolveModelId"
   | "parseJsonlEvent"
   | "classifyErrorCode"
@@ -36,6 +38,7 @@ export type ResolvedCliBackend = Pick<
   | "toolAvailabilityEnforcement"
   | "projectNativeToolAuthority"
   | "resolveManagedNativeTools"
+  | "nativeToolSearch"
   | "nativeToolMode"
   | "hostOwnedTools"
   | "sideQuestionToolMode"
@@ -58,7 +61,6 @@ type CliRuntimeModelBackendBinding = {
   runtime: string;
 };
 
-/** Match a profile's declared provider to a CLI binding without reading credential stores. */
 export function resolveCliRuntimeProfileAlias(params: {
   cfg?: OpenClawConfig;
   metadataSnapshot?: ProviderAuthAliasLookupParams["metadataSnapshot"];
@@ -84,7 +86,6 @@ export function resolveCliRuntimeProfileAlias(params: {
   })?.runtime;
 }
 
-/** Exact caps require both a selectable tool surface and its declared execution adapter. */
 export function cliBackendSupportsExactToolAvailability(
   backend: Pick<
     CliBackendPlugin,
@@ -155,11 +156,12 @@ export function listCliRuntimeProviderIds(
     includeSetupRegistry?: boolean;
   } = {},
 ): string[] {
-  // Only CLI backends with a canonical modelProvider are runtime aliases that
-  // should be hidden from model-provider pickers. Standalone CLI backends own
-  // direct refs such as acme-cli/model and must remain selectable.
   return [
-    ...new Set(listCliRuntimeModelBackendBindings(params).map((binding) => binding.runtime)),
+    ...new Set(
+      listCliRuntimeModelBackendBindings(params)
+        .filter((binding) => binding.runtime !== binding.provider)
+        .map((binding) => binding.runtime),
+    ),
   ].toSorted();
 }
 
@@ -249,7 +251,6 @@ export function resolveCliBackendLiveTest(provider: string): ResolvedCliBackendL
   };
 }
 
-/** Whether the backend can branch a native session at a recorded checkpoint. */
 export function cliBackendSupportsSessionFork(provider: string, cfg?: OpenClawConfig): boolean {
   const config = resolveCliBackendConfig(provider, cfg)?.config;
   return Boolean(config?.forkArg && config.resumeAtArg);
@@ -300,6 +301,8 @@ export function resolveCliBackendConfig(
     manualCompaction: backend.manualCompaction,
     prepareExecution: backend.prepareExecution,
     resolveExecutionArgs: backend.resolveExecutionArgs,
+    encodeInput: backend.encodeInput,
+    validateExecution: backend.validateExecution,
     resolveModelId: backend.resolveModelId,
     parseJsonlEvent: backend.parseJsonlEvent,
     classifyErrorCode: backend.classifyErrorCode,
@@ -307,6 +310,7 @@ export function resolveCliBackendConfig(
     toolAvailabilityEnforcement: backend.toolAvailabilityEnforcement,
     projectNativeToolAuthority: backend.projectNativeToolAuthority,
     resolveManagedNativeTools: backend.resolveManagedNativeTools,
+    nativeToolSearch: backend.nativeToolSearch,
     nativeToolMode: backend.nativeToolMode,
     hostOwnedTools: backend.hostOwnedTools,
     sideQuestionToolMode: backend.sideQuestionToolMode,

@@ -9,11 +9,18 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { CONFIG_AUDIT_SCOPE, type ConfigAuditRecord } from "../../config/io.audit.js";
 import { consumeRootOptionToken, FLAG_TERMINATOR } from "../../infra/cli-root-options.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteAuditRecordReader } from "../../infra/sqlite-audit-record-store.async.js";
 import type { SequencedSqliteAuditRecordEntry } from "../../infra/sqlite-audit-record.kernel.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE, type SystemAgentAuditEntry } from "../../system-agent/audit.js";
+import type { SubsystemLogger } from "../../logging/subsystem.js";
+import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
+import {
+  appendSystemAgentAuditEntry,
+  SYSTEM_AGENT_AUDIT_SCOPE,
+  type SystemAgentAuditEntry,
+} from "../../system-agent/audit.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 const DEFAULT_CHANGE_LIMIT = 50;
@@ -29,6 +36,40 @@ const CONFIG_WRITE_PREFIXES = new Map<SystemChangeEntry["source"], string>([
   ["system-agent", "OpenClaw updated configuration"],
   ["cli", "CLI updated configuration"],
 ]);
+
+const ROLE_ASSIGNMENT_OPERATION = "users.setRole";
+
+export async function recordRoleAssignmentChange(
+  change: UserProfileRoleChange,
+  client: GatewayClient | null,
+  log: Pick<SubsystemLogger, "warn">,
+): Promise<void> {
+  const profileId =
+    client?.internal?.operatorRunAuthority?.profileId ??
+    client?.authenticatedUserProfile?.profileId;
+  const deviceId = client?.connect?.device?.id;
+  const actor = profileId
+    ? { kind: "profile", id: profileId }
+    : deviceId
+      ? { kind: "device", id: deviceId }
+      : { kind: "client", id: client?.connect?.client?.id ?? "unknown" };
+  const by = `${actor.kind} ${actor.id}`;
+  const from = change.previousRole === null ? "no role" : JSON.stringify(change.previousRole);
+  try {
+    await appendSystemAgentAuditEntry({
+      operation: ROLE_ASSIGNMENT_OPERATION,
+      summary:
+        change.role === null
+          ? `Role for profile ${change.profileId} cleared (was ${from}) by ${by}`
+          : `Role for profile ${change.profileId} changed from ${from} to ${JSON.stringify(change.role)} by ${by}`,
+      details: { ...change, actor },
+    });
+  } catch (error) {
+    log.warn(
+      `users.setRole committed, but its change-history record failed: ${formatErrorMessage(error)}`,
+    );
+  }
+}
 
 type PendingCollapse = {
   transition: string;
@@ -163,7 +204,7 @@ function toSystemAgentCandidate(
       id: `${SYSTEM_AGENT_AUDIT_SCOPE}:${record.sequence}`,
       at: parseDateStringTimestampMs(record.value.timestamp) ?? record.createdAt,
       kind: "operation",
-      source: "system-agent",
+      source: record.value.operation === ROLE_ASSIGNMENT_OPERATION ? "config-rpc" : "system-agent",
       summary: record.value.summary,
     },
     transition: transitionKey(record.value.configHashBefore, record.value.configHashAfter),
@@ -218,7 +259,6 @@ async function scanCandidates<T>(params: {
   let beforeSequence = params.beforeSequence;
   let exhausted = false;
   let loadedRawEntries = 0;
-  // Bound each scope even when most rows are observations or failed writes.
   while (
     entries.length < params.target &&
     loadedRawEntries < SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE
@@ -238,7 +278,6 @@ async function scanCandidates<T>(params: {
     loadedRawEntries += page.length;
     for (let index = 0; index < page.length; index += 1) {
       const entry = page[index]!;
-      // The cursor tracks every scanned raw row, including filtered records.
       beforeSequence = entry.sequence;
       const candidate = params.project(entry);
       if (candidate) {
@@ -308,7 +347,6 @@ function planConfigMatches(
 }
 
 function compareCandidates(left: ChangeCandidate, right: ChangeCandidate): number {
-  // History is insertion-ordered; display time may differ if a producer's clock skewed.
   if (left.recordedAt !== right.recordedAt) {
     return right.recordedAt - left.recordedAt;
   }
@@ -375,8 +413,6 @@ export async function listSystemChanges(
     ? decodeCursor(params.beforeCursor)
     : {
         version: 1 as const,
-        // Freeze both journal heads before scanning so page two cannot admit a
-        // record inserted into the untouched scope after page one was read.
         systemAgentBefore: await initialBefore(systemStore.latest),
         configBefore: await initialBefore(configStore.latest),
       };
@@ -396,8 +432,6 @@ export async function listSystemChanges(
   });
   const systemCandidates = systemScan.entries;
   const configCandidates = configScan.entries;
-  // A visible write can enrich the operation immediately. Its cursor position
-  // stays in the config stream and is suppressed only when that stream reaches it.
   const plannedMatches = planConfigMatches(systemCandidates, configCandidates);
   const unseenConfigMaxSequence = configScan.exhausted
     ? undefined
@@ -454,7 +488,6 @@ export async function listSystemChanges(
       systemIndex += 1;
       if (system.pendingCollapse) {
         collapseMarkers.push(system.pendingCollapse);
-        // Dropped markers can reveal duplicate config rows, never hide newer history.
         if (collapseMarkers.length > MAX_PENDING_COLLAPSES) {
           collapseMarkers.shift();
         }
@@ -467,8 +500,6 @@ export async function listSystemChanges(
 
   const hasBufferedSystemEntries = systemIndex < systemCandidates.length;
   const hasBufferedConfigEntries = configIndex < configCandidates.length;
-  // Payload timestamps can move backwards, so only discard markers after every
-  // remaining config record has passed the cursor and none was a partner.
   const pendingCollapse = configScan.exhausted && !hasBufferedConfigEntries ? [] : collapseMarkers;
   const next = {
     ...cursor,

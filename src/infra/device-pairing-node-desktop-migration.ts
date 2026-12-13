@@ -1,4 +1,3 @@
-// Preserve shipped Gateway opt-outs while moving desktop access to pairing approval.
 import { randomUUID } from "node:crypto";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -26,7 +25,6 @@ import { recordLegacyMigrationRun } from "./state-migrations.receipts.js";
 
 const MIGRATION_ID = "node-desktop-stream-pairing-defaults-v1";
 
-/** Also applies to old file-backed surfaces imported after the SQLite migration completed. */
 export function preserveLegacyDesktopStreamOptOut(
   device: PairedDevice,
   cfg: OpenClawConfig,
@@ -74,14 +72,12 @@ export function preserveLegacyDesktopStreamOptOut(
   return true;
 }
 
-/** Commit narrowed approvals and the once-per-database receipt together before node admission. */
 export async function migrateLegacyDesktopStreamOptOuts(
   cfg: OpenClawConfig,
   baseDir?: string,
 ): Promise<number> {
-  return await withDevicePairingLock(async () =>
-    // The lock may await; boot admission covers only the acquired synchronous database work.
-    withEngineStoreAdmission(() => {
+  return await withDevicePairingLock(async () => {
+    return withEngineStoreAdmission(() => {
       const options = baseDir ? { env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } } : {};
       if (isArtifactPreservingStateRead("agent", resolveDatabasePath(options))) {
         throw new Error(
@@ -129,6 +125,6 @@ export async function migrateLegacyDesktopStreamOptOuts(
         { ...options, database },
         { operationLabel: "preserve legacy desktop stream opt-outs" },
       );
-    }),
-  );
+    });
+  }, "preserve legacy desktop stream opt-outs");
 }

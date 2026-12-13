@@ -1,4 +1,8 @@
-type NativeErrorValue = NativeWorkerError | { kind: "value"; value: unknown };
+import { stringifyNonErrorCause } from "@openclaw/normalization-core/error-coercion";
+
+type NativeErrorValue =
+  | NativeWorkerError
+  | { kind: "value"; value: string | number | boolean | bigint | null | undefined };
 
 type NativeWorkerError = {
   kind: "error";
@@ -23,12 +27,22 @@ const errorConstructors = new Map<string, new (message: string) => Error>(
   ),
 );
 
-/** Node's Worker error events use prototype-only Errors that a second clone would erase. */
 export function encodeNativeWorkerFailure(value: unknown): NativeWorkerFailure {
   const seen = new Map<Error, NativeWorkerError>();
   const encode = (current: unknown): NativeErrorValue => {
     if (!(current instanceof Error)) {
-      return { kind: "value", value: current };
+      return {
+        kind: "value",
+        value:
+          current === null ||
+          current === undefined ||
+          typeof current === "string" ||
+          typeof current === "number" ||
+          typeof current === "boolean" ||
+          typeof current === "bigint"
+            ? current
+            : stringifyNonErrorCause(current),
+      };
     }
     const prior = seen.get(current);
     if (prior) {
@@ -49,9 +63,15 @@ export function encodeNativeWorkerFailure(value: unknown): NativeWorkerFailure {
       stack: current.stack,
     };
     seen.set(current, node);
-    const code: unknown = Object.getOwnPropertyDescriptor(current, "code")?.value;
-    if (typeof code === "string" || typeof code === "number") {
-      node.code = code;
+    for (let owner: object | null = current; owner; owner = Object.getPrototypeOf(owner)) {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, "code");
+      if (descriptor) {
+        const code: unknown = descriptor.value;
+        if (typeof code === "string" || typeof code === "number") {
+          node.code = code;
+        }
+        break;
+      }
     }
     for (const key of ["errcode", "errno"] as const) {
       const field: unknown = Object.getOwnPropertyDescriptor(current, key)?.value;
@@ -62,12 +82,10 @@ export function encodeNativeWorkerFailure(value: unknown): NativeWorkerFailure {
     if (Object.hasOwn(current, "cause")) {
       node.cause = encode(current.cause);
     }
-    // Node reconstructs AggregateError with Error.prototype while retaining its errors field.
     const errors: unknown = Object.getOwnPropertyDescriptor(current, "errors")?.value;
     if (Array.isArray(errors)) {
       node.errors = errors.map(encode);
     }
-    // Downlevel async disposal uses a named Error with the same two failure fields.
     if (current instanceof SuppressedError || current.name === "SuppressedError") {
       for (const key of ["error", "suppressed"] as const) {
         const field = Object.getOwnPropertyDescriptor(current, key);

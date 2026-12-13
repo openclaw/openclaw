@@ -1,6 +1,5 @@
 import { randomUUID, X509Certificate } from "node:crypto";
-// Real authenticated Gateway, agent/tool dispatch and persisted creator effects.
-// Only provider HTTP is replayed; authorization and storage use production owners.
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
@@ -11,6 +10,7 @@ import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -47,7 +47,6 @@ it(
         VITEST: process.env.VITEST,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        // The replay server is local; retain the ambient proxy for external traffic.
         NO_PROXY: "127.0.0.1,localhost,::1",
         no_proxy: "127.0.0.1,localhost,::1",
       },
@@ -210,10 +209,28 @@ it(
       { timeoutMs: 65_000 },
     );
     await awaitGateBeforeSettlement(entered.promise, terminal, "model did not request creation");
+    const participants = expectDefined(
+      getSessionControllerOperation(parent.key)?.personalToolParticipants,
+      "active turn participants",
+    );
+    const steerAccepted = createDeferredCore();
+    const acceptParticipant = participants.accept.bind(participants);
+    const participantAcceptance = vi.spyOn(participants, "accept").mockImplementation((input) => {
+      acceptParticipant(input);
+      if (input.operatorAuthority?.profileId === people.selected!.id) {
+        steerAccepted.resolve();
+      }
+    });
+    cleanup.defer(() => participantAcceptance.mockRestore());
     const steer = await send(
       selected,
       "Use my selected execution identity for this request.",
       "steer",
+    );
+    await awaitGateBeforeSettlement(
+      steerAccepted.promise,
+      terminal,
+      "selected steering did not reach participant acceptance",
     );
     release.resolve();
     expect(await terminal).toMatchObject({ status: "ok" });
@@ -225,9 +242,8 @@ it(
     const child = receipt!;
     const entry = () => loadSessionEntryReadOnly({ agentId: "main", sessionKey: child.sessionKey });
     expect(entry()?.createdActor).toEqual({
-      type: "human",
-      source: "profile",
-      id: people.selected!.id,
+      type: "agent",
+      id: "main",
       delegatedBy: { type: "human", source: "profile", id: people.causal!.id },
     });
     const shareParams = { sessionKey: child.sessionKey, expectedSessionId: child.sessionId };
@@ -247,8 +263,6 @@ it(
     await share(creator, false);
     expect(entry()?.publicShare).toBeUndefined();
 
-    // Pause only after the real sharing owner has admitted this request. Revoke via
-    // the real administration RPC, then let the unchanged handler reach its effect.
     const admitted = createDeferredCore();
     const resume = createDeferredCore();
     const settled = createDeferredCore();

@@ -16,13 +16,20 @@ const faultImport = pathToFileURL(
 ).href;
 const runNode = (args: string[], env: NodeJS.ProcessEnv = {}) =>
   runProcess(process.execPath, args, { ...process.env, ...env }, 10_000);
-function faultFixture(cut: "publication-complete" | "verification", preload: string[] = []) {
+function faultFixture(
+  cut: "publication-complete" | "verification" | "verification-rollback",
+  preload: string[] = [],
+) {
   const root = fs.realpathSync(dirs.make("package-activation-fault-"));
   const evidence = path.join(root, "cut.json");
   const journal = path.join(root, "operation.sqlite");
   const previousRoot = path.join(root, "previous");
   const spec = path.join(root, "fault.json");
-  writeJson(spec, { cut, evidence, ...(cut === "verification" ? { previousRoot } : { journal }) });
+  writeJson(spec, {
+    cut,
+    evidence,
+    ...(cut.startsWith("verification") ? { previousRoot } : { journal }),
+  });
   const run = (code: string, ...args: string[]) =>
     runNode([...preload, "--import", faultImport, "--input-type=module", "-e", code, ...args], {
       OPENCLAW_SURVIVOR_PACKAGE_FAULT: spec,
@@ -36,14 +43,17 @@ function writePackage(root: string, version: string, build: { buildId: string })
 }
 
 it.each([
-  "package-publication-recovery",
-  "package-verification-recovery",
-  "package-stranded-first-hop",
-])("keeps %s live package journals on runtime storage, not the artifact mount", (scenario) => {
+  ["package-publication-recovery", "/tmp/package-recovery-paths/runtime/npm-prefix"],
+  ["package-verification-recovery", "/tmp/package-recovery-paths/runtime/npm-prefix"],
+  ["package-stranded-first-hop", "/tmp/package-recovery-paths/runtime/npm-prefix"],
+  ["auth-profile-v2026-7-2-beta-5", "/tmp/package-recovery-paths/runtime/npm-prefix"],
+  ["projects-doctor", "/tmp/openclaw-upgrade-survivor-package"],
+  ["projects-startup-migration", "/tmp/openclaw-upgrade-survivor-package"],
+])("keeps %s live package journals on native storage", (scenario, expectedPrefix) => {
   const paths = readUpgradeSurvivorPaths("/tmp/package-recovery-paths", {
     OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: scenario,
   });
-  expect(paths.npmPrefix).toBe(path.join(paths.runtimeRoot, "npm-prefix"));
+  expect(paths.npmPrefix).toBe(expectedPrefix);
   expect(paths.summaryJson).toBe(path.join(paths.artifactRoot, "summary.json"));
 });
 
@@ -103,17 +113,29 @@ it.each(["run", "all"])("kills only after the selected real SQLite commit throug
     db.close();
   }
 });
-it("changes retained rollback bytes inside the Doctor child before reporting failure", () => {
-  const { evidence, previousRoot, run } = faultFixture("verification");
-  fs.mkdirSync(previousRoot);
-  const manifest = path.join(previousRoot, "package.json");
-  fs.writeFileSync(manifest, '{"version":"2026.9.8"}');
-  fs.writeFileSync(evidence, "{}");
-  const result = run("throw new Error('Doctor body must not run')", "doctor");
-  expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
-  expect(fs.readFileSync(manifest, "utf8")).toBe('{"version":"2026.9.8"}\n');
-  expect(readJson(`${evidence}.doctor`)).toMatchObject({ exitCode: 1 });
-});
+it.each([
+  ["verification", "doctor"],
+  ["verification-rollback", "doctor"],
+  ["verification", "--doctor"],
+  ["verification-rollback", "--doctor"],
+] as const)(
+  "fails the real Doctor child with the selected %s rollback policy through %s",
+  (cut, doctorArg) => {
+    const { evidence, previousRoot, run } = faultFixture(cut);
+    fs.mkdirSync(previousRoot);
+    const manifest = path.join(previousRoot, "package.json");
+    fs.writeFileSync(manifest, '{"version":"2026.9.8"}');
+    fs.writeFileSync(evidence, "{}");
+    const result = run("throw new Error('Doctor body must not run')", "--", doctorArg);
+    expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
+    const expected = '{"version":"2026.9.8"}' + (cut === "verification" ? "\n" : "");
+    expect(fs.readFileSync(manifest, "utf8")).toBe(expected);
+    expect(readJson(`${evidence}.doctor`)).toMatchObject({
+      exitCode: 1,
+      manifestDigest: createHash("sha256").update(expected).digest("hex"),
+    });
+  },
+);
 
 it("rejects repair receipts after non-manifest bytes change in either package tree", () => {
   const artifacts = fs.realpathSync(dirs.make("package-recovery-tree-"));
@@ -194,7 +216,7 @@ it("rejects repair receipts after non-manifest bytes change in either package tr
 
 const packageIdentity = (version: string, buildId: string) => ({ version, build: { buildId } });
 function completeEvidence() {
-  const installed = { ...packageIdentity("2026.9.11", "next"), manifest: "next-manifest" };
+  const expected = packageIdentity("2026.9.11", "next");
   const preserved = { exitCode: 0, retainedBytesPreserved: true, settingsPreserved: true };
   return {
     status: "passed",
@@ -208,15 +230,45 @@ function completeEvidence() {
     },
     repair: { ...preserved, candidateUnchanged: true },
     repeatRepair: { exitCode: 0, settingsPreserved: true },
-    nextUpdate: { ...preserved, expected: installed, installed },
+    nextUpdate: {
+      ...preserved,
+      expected,
+      repairRunId: "repair-run",
+      run: {
+        runId: "next-run",
+        status: "running",
+        phase: "activating",
+        target: { version: "2026.9.11" },
+        before: { version: "2026.9.10" },
+        steps: [
+          { step: "prepare:pack", status: "completed" },
+          { step: "prepare:install", status: "completed" },
+          { step: "candidate-release-check", status: "completed" },
+          { step: "activating", status: "in_progress" },
+        ],
+      },
+      serving: packageIdentity("2026.9.10", "candidate"),
+      servingUnchanged: true,
+    },
+    activation: {
+      run: {
+        runId: "next-run",
+        status: "succeeded",
+        phase: "finished",
+        after: { version: "2026.9.11" },
+      },
+      serving: { version: "2026.9.11", buildId: "next" },
+      retainedBytesPreserved: true,
+      settingsPreserved: true,
+    },
     targetSelector: "installed-candidate",
   };
 }
 
-it("requires a distinct real next update and preservation, not just successful repair", () => {
+it("requires preparation beside the unchanged serving package, then verified activation", () => {
   expect(() => assertPackageRecoveryEvidence(completeEvidence())).not.toThrow();
   let evidence = completeEvidence();
-  evidence.nextUpdate.installed = { ...evidence.nextUpdate.installed, version: "2026.9.10" };
+  evidence.nextUpdate.serving.version = "2026.9.11";
   expect(() => assertPackageRecoveryEvidence(evidence)).toThrow();
   evidence = completeEvidence();
   evidence.nextUpdate.retainedBytesPreserved = false;
@@ -241,4 +293,90 @@ it("requires a distinct real next update and preservation, not just successful r
   expect(() => assertPackageRecoveryEvidence(stranded)).not.toThrow();
   stranded.firstHop.reason = "package-install-failed";
   expect(() => assertPackageRecoveryEvidence(stranded)).toThrow();
+});
+
+const validEvidence = completeEvidence();
+type RecoveryEvidence = typeof validEvidence;
+
+it.each([
+  [
+    "repair run reuse",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.runId = "repair-run";
+    },
+  ],
+  [
+    "premature success",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.status = "succeeded";
+    },
+  ],
+  [
+    "wrong pending phase",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.phase = "finished";
+    },
+  ],
+  [
+    "wrong target",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.target.version = "2026.9.10";
+    },
+  ],
+  [
+    "incomplete preparation",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.map((step) =>
+        step.step === "prepare:install" ? { ...step, status: "in_progress" } : step,
+      );
+    },
+  ],
+  [
+    "missing candidate check",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.filter(
+        (step) => step.step !== "candidate-release-check",
+      );
+    },
+  ],
+  [
+    "changed serving bytes",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.servingUnchanged = false;
+    },
+  ],
+  [
+    "changed settings",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.settingsPreserved = false;
+    },
+  ],
+  [
+    "wrong serving release",
+    (value: RecoveryEvidence) => {
+      value.activation.serving.version = "2026.9.10";
+    },
+  ],
+  [
+    "unrelated activation receipt",
+    (value: RecoveryEvidence) => {
+      value.activation.run.runId = "another-run";
+    },
+  ],
+  [
+    "unfinished activation",
+    (value: RecoveryEvidence) => {
+      value.activation.run.phase = "activating";
+    },
+  ],
+  [
+    "failed activation",
+    (value: RecoveryEvidence) => {
+      value.activation.run.status = "failed";
+    },
+  ],
+] as const)("rejects %s in recovery evidence", (_label, corrupt) => {
+  const evidence = completeEvidence();
+  corrupt(evidence);
+  expect(() => assertPackageRecoveryEvidence(evidence)).toThrow();
 });

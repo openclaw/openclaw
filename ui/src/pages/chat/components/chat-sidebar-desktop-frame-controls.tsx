@@ -49,7 +49,6 @@ export function DesktopFrameControls(
         (mainSlot === "desktop" && side.slot === "conversation")
       )
     ) {
-      // Dashboard owns its floating action; this menu swaps only Chat and Desktop.
       return undefined;
     }
     const main = props.panelDefinitions.find((definition) => definition.slot === mainSlot);
@@ -61,7 +60,6 @@ export function DesktopFrameControls(
         }
       : undefined;
   });
-  // Replacing content siblings reparents the retained position group and drops its focus.
   const positionEntries: MenuEntry[] = [
     {
       kind: "content",
@@ -136,7 +134,7 @@ export function DesktopFrameControls(
         label={t("chat.sidePanel.panelPosition")}
         panelClass="side-panel-position-menu"
         placement="bottom-end"
-        triggerClass="rail-header__action side-panel__frame-action"
+        triggerClass="oc-icon-button oc-icon-button--28 rail-header__action side-panel__frame-action"
         triggerAttributes={{ title: t("chat.sidePanel.panelPosition") }}
         trigger={<Icon name="moreHorizontal" />}
         disabled={!props.callbacks}
@@ -162,7 +160,6 @@ export function DesktopFrameControls(
           }
           const position = positions.find((entry) => entry.dock === item.id);
           if (position) {
-            // Return focus through the native menu before its frame moves.
             event.preventDefault();
             menu?.close();
             props.callbacks?.setDock(position.dock);
@@ -171,7 +168,7 @@ export function DesktopFrameControls(
       />
       <button
         type="button"
-        class="rail-header__action side-panel__frame-action"
+        class="oc-icon-button oc-icon-button--28 rail-header__action side-panel__frame-action"
         title={expandLabel()}
         aria-label={expandLabel()}
         disabled={!props.callbacks}
@@ -182,8 +179,8 @@ export function DesktopFrameControls(
       <Show when={sidebarDock(props.layout) === "bottom"}>
         <button
           type="button"
-          class="rail-header__action side-panel__frame-action"
-          title={t("chat.sidePanel.minimize")}
+          class="oc-icon-button oc-icon-button--28 rail-header__action side-panel__frame-action"
+          title={t("chat.sidePanel.minimizeTooltip")}
           aria-label={t("chat.sidePanel.minimize")}
           disabled={!props.callbacks}
           onClick={() => props.callbacks?.setOpen(false)}

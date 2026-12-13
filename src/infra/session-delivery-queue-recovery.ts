@@ -1,4 +1,3 @@
-// Recovers queued session deliveries after process crashes.
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import {
   createDeliveryRecoveryCoordinator,
@@ -18,6 +17,7 @@ import {
   moveSessionDeliveryToFailed,
 } from "./session-delivery-queue-storage.js";
 import {
+  isProducedSessionDelivery,
   SessionDeliveryAcknowledgementFinalizeError,
   SessionDeliveryAttemptStartError,
   SessionDeliveryDeadLetteredError,
@@ -147,13 +147,10 @@ async function processPendingSessionDelivery(opts: {
   try {
     context.queueContext.admission.assertCurrent();
     await context.deliver(entry, { queueContext: context.queueContext });
-    // Keep metadata pending until owner cleanup succeeds. Recovery sees this
-    // marker and finalizes without replaying the external side effect.
     await markSessionDeliverySettlement(entry, "recovered", context.queueContext);
     result = "recovered";
   } catch (err) {
     if (err instanceof SessionDeliveryDeadLetteredError) {
-      // Terminal receipts retain no error, and settlement can fail; record the decision first.
       context.log.warn(
         `${context.logLabel}: dead-letter decision for entry ${entry.id}: ${formatErrorMessage(err)}`,
       );
@@ -186,8 +183,6 @@ async function processPendingSessionDelivery(opts: {
         if (getErrnoCode(failErr) === "ENOENT") {
           return { status: "already-gone" };
         }
-        // Retry metadata did not advance, so swallowing this would redrive the
-        // entry forever without progressing toward the terminal retry limit.
         throw failErr;
       }
       return { status: "failed" };
@@ -201,13 +196,12 @@ async function processPendingSessionDelivery(opts: {
   return { status: result, finalized };
 }
 
-/** Drain one exact queued session delivery and return its final pending state. */
 export async function drainPendingSessionDelivery(
   opts: SessionDeliveryDrainContext & { id: string; bypassBackoff?: boolean },
 ): Promise<QueuedSessionDelivery | null> {
   const claim = await recoveryCoordinator.withClaim(opts.id, async () => {
     const entry = await loadPendingSessionDelivery(opts.id, opts.queueContext);
-    if (!entry) {
+    if (!entry || !isProducedSessionDelivery(entry)) {
       return null;
     }
     const result = await processPendingSessionDelivery({
@@ -243,7 +237,6 @@ export async function drainPendingSessionDelivery(
   return claim.value;
 }
 
-/** Replay pending session deliveries until the recovery budget is exhausted. */
 export async function recoverPendingSessionDeliveries(opts: {
   deliver: DeliverSessionDeliveryFn;
   log: SessionDeliveryRecoveryLogger;
@@ -253,7 +246,9 @@ export async function recoverPendingSessionDeliveries(opts: {
   maxEnqueuedAt?: number;
 }): Promise<DeliveryRecoverySummary> {
   const pending = (await loadPendingSessionDeliveries(opts.queueContext)).filter(
-    (entry) => opts.maxEnqueuedAt == null || entry.enqueuedAt <= opts.maxEnqueuedAt,
+    (entry) =>
+      isProducedSessionDelivery(entry) &&
+      (opts.maxEnqueuedAt == null || entry.enqueuedAt <= opts.maxEnqueuedAt),
   );
   if (pending.length === 0) {
     return createEmptyDeliveryRecoverySummary();

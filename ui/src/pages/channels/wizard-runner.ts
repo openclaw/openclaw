@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { WizardStartResult } from "../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -7,8 +9,6 @@ import { isWizardNotFoundError } from "../../lib/gateway-errors.ts";
 
 type WizardGatewayClient = Pick<GatewayBrowserClient, "request">;
 
-// Keep the wire request alive behind a local ceiling: protocol-level timeouts
-// discard late responses, but wizard.start carries the session id needed for cleanup.
 async function requestWithTimeout<T>(
   client: WizardGatewayClient,
   method: string,
@@ -32,8 +32,6 @@ function cancelRunningWizardResult(client: WizardGatewayClient, result: WizardSt
   if (!result.sessionId || result.done) {
     return;
   }
-  // A start response can outlive its owning UI generation. Release only live
-  // sessions; the gateway already purges terminal results before responding.
   void client.request("wizard.cancel", { sessionId: result.sessionId }).catch(() => {});
 }
 
@@ -55,8 +53,6 @@ export type ChannelWizardState =
     }
   | { phase: "error"; channel: string | null; message: string };
 
-// Long ceiling: a single step can wrap a slow gateway-side effect such as a
-// catalog plugin install; the modal stays interactive via the busy flag.
 const WIZARD_STEP_TIMEOUT_MS = 120_000;
 
 export function createChannelWizard(
@@ -133,8 +129,6 @@ export function createChannelWizard(
         validationError: result.error ? formatUiExternalText(result.error) : null,
       });
       if (gatewayOwned) {
-        // Gateway-owned steps cannot consume an answer; next long-polls for
-        // progress or completion while keeping this generation cancellable.
         void advance(currentGeneration);
       }
       return;
@@ -142,8 +136,6 @@ export function createChannelWizard(
     wizardSessionId = null;
     abortController = null;
     if (result.status === "done") {
-      // The gateway reports what the flow actually configured; the initially
-      // requested channel is only a preselection and may have been skipped.
       const channels = result.channels ?? [];
       setState({
         phase: "done",
@@ -202,8 +194,6 @@ export function createChannelWizard(
           (lateResult) => cancelRunningWizardResult(client, lateResult),
         );
         if (currentGeneration !== generation) {
-          // The modal was closed/superseded mid-start, but the gateway already
-          // created a running session; cancel it or later starts get rejected.
           cancelRunningWizardResult(client, result);
           return;
         }
@@ -212,6 +202,17 @@ export function createChannelWizard(
       } catch (err) {
         if (currentGeneration !== generation) {
           return;
+        }
+        if (
+          isGatewayProtocolResponseError(err) &&
+          err.gatewayCode === ErrorCodes.UNAVAILABLE &&
+          err.retryable &&
+          asNullableRecord(err.details)?.reason === "request-start-timeout"
+        ) {
+          currentChannel = null;
+          abortController = null;
+          setState({ phase: "idle" });
+          throw err;
         }
         setState({ phase: "error", channel, message: formatUiError(err) });
       }
@@ -238,12 +239,9 @@ export function createChannelWizard(
       currentChannel = null;
       setState({ phase: "idle" });
       if (client && sessionId) {
-        // Replacement starts await this settlement, so it needs the same ceiling as wizard.start.
         const completion = Promise.resolve()
           .then(() => requestWithTimeout(client, "wizard.cancel", { sessionId, closeInput: true }))
-          .catch(() => {
-            // Session may already be finished/purged; closing the modal wins.
-          });
+          .catch(() => {});
         pendingCancellation = { client, completion };
         await completion;
         if (pendingCancellation?.completion === completion) {

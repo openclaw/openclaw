@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { captureSessionStoreEnvironment } from "../config/sessions/session-store-target-inventory.js";
+import { captureSessionStoreEnvironment } from "../config/sessions/session-store-target-routing.js";
 import type { SessionObserverDeps, SessionObserverRead } from "./session-observer-model.js";
 import { defaultPersistDigest } from "./session-observer-model.js";
 import { captureSessionMutationRouting } from "./session-sharing-preparation.js";
@@ -11,7 +11,6 @@ import {
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import type { GatewaySessionStoreTargetWithStore } from "./session-utils-store.types.js";
 
-/** One observation retains its physical sources; every read still fetches current rows. */
 export function captureSessionObserverRead(
   deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest">,
   sessionKey: string,
@@ -49,7 +48,6 @@ export function captureSessionObserverRead(
         ) {
           throw new Error("Session observer source changed during observation");
         }
-        // Keep only locators between reads; acceptance retains the live reader and writer FIFO.
         target = { ...loaded, store: {} };
         selection ??= selected;
         return consume(findCanonicalStoreMatch(loaded.store, loaded.storeKeys)?.entry);
@@ -83,7 +81,6 @@ export function captureSessionObserverRead(
         return deps.persistDigest(params);
       }
       if (!target) {
-        // Legacy event admission is synchronous; its asynchronous write still prepares the source.
         await reader.withRead(() => undefined);
         assertCurrent();
       }

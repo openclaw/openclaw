@@ -26,13 +26,6 @@ import { resolveActiveSessionRunId } from "../../../sessions/session-controller.
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
-export { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
-export { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
-export { resolveBoundDeliveryDestination } from "../../../infra/outbound/bound-delivery-router.js";
-export { resolveConversationIdFromTargets } from "../../../infra/outbound/conversation-id.js";
-export { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-export { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
-export { sendMessage as sendSubagentAnnounceMessage } from "../../../infra/outbound/message.js";
 
 type RequesterSessionEntryResult = {
   cfg: ReturnType<typeof getRuntimeConfig>;
@@ -148,7 +141,6 @@ export async function loadRequesterSessionEntry(
   );
 }
 
-/** Retain requester identity; run metadata writes do not replace its lifecycle. */
 export async function captureRequesterSessionEntryCurrent(
   requesterSessionKey: string,
   explicitAgentId?: string,
@@ -206,7 +198,6 @@ export async function captureRequesterSessionEntryCurrent(
   );
 }
 
-/** Selected requesters retain their actor through all consumers and accepted settlement. */
 export function withSubagentRequesterSource<T>(
   requesterSessionKey: string,
   explicitAgentId: string | undefined,
@@ -249,7 +240,6 @@ export function withSubagentRequesterSource<T>(
   );
 }
 
-/** Compose requester authority with the caller's guards without replacing either owner. */
 export function withSubagentRequesterDelivery<
   T extends {
     requesterAgentId?: string;

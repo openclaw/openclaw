@@ -80,7 +80,11 @@ describeLive("cron tool allowlists through live harnesses", () => {
               },
               entries: { probe: { workspace } },
             },
-            tools: { exec: { host: "gateway", security: "full", ask: "off" } },
+            tools: {
+              codeMode: false,
+              toolSearch: false,
+              exec: { host: "gateway", security: "full", ask: "off" },
+            },
             models: {
               mode: "merge",
               providers: {
@@ -126,7 +130,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
           expect(job.payload).toMatchObject({ toolsAllow: [] });
           const sessionKeys = new Set<string>();
           for (const cap of ["", "read", "group:fs", "r*", "bash"]) {
-            // The random contents never appear in the prompt or a previous run.
             const marker = `CRON_FILE_${randomUUID()}`;
             const file = path.join(workspace, `probe-${randomUUID()}.txt`);
             await fs.writeFile(file, `${marker}\n`);
@@ -169,7 +172,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
             );
             sessionKeys.add(sessionKey);
 
-            // Completed runs retire their alias; the stable row owns this transcript generation.
             const history = (await cliJson(instance, [
               "gateway",
               "call",
@@ -196,9 +198,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
             const results = history.messages.filter((message) => message.role === "toolResult");
             expect(assistants.length, JSON.stringify(history)).toBeGreaterThan(0);
             if (cap === "") {
-              // Codex model metadata (`tool_mode: code_mode_only`) outranks the thread's
-              // `features.code_mode=false`, so Codex always registers `exec`/`wait` with an
-              // empty nested catalog. Allow only those inert probes; any other tool is a leak.
               const inertProbes = new Set(runtime === "codex" ? ["exec", "wait"] : []);
               expect(calls.filter((call) => !inertProbes.has(call.name))).toEqual([]);
               expect(results.filter((result) => !inertProbes.has(result.toolName))).toEqual([]);

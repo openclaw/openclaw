@@ -12,22 +12,53 @@ import {
 } from "./local-workspace-projection.js";
 import type { projectionOperations } from "./local-workspace-state.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
-import { OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX } from "./workspace-manifest-comparison.js";
+import {
+  OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX,
+  workspaceSizeRecoveryPaths,
+} from "./workspace-manifest-comparison.js";
+import { parseWorkspaceManifestPair } from "./workspace-manifest-worker.js";
 import { manifestPath, MAX_RECONCILIATION_FILE_BYTES } from "./workspace-manifest.js";
 import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
 import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
 
-type RecoveryState = Pick<ReturnType<typeof projectionOperations>, "current" | "canonicalPaths">;
+type RecoveryState = Pick<
+  ReturnType<typeof projectionOperations>,
+  "current" | "canonicalPaths" | "baselineDocument" | "buildCacheInputs" | "capture"
+>;
 
 function recoveryPath(value: string) {
   const selectedPath = manifestPath(value);
   if (
     selectedPath.split("/").some((part) => part.toLowerCase() === ".git") ||
-    isDerivedWorkspacePath(selectedPath)
+    isDerivedWorkspacePath(selectedPath, false, true)
   ) {
     throw new Error("Select a retained workspace file and a UUID recovery ID");
   }
   return selectedPath;
+}
+
+async function hasAggregateOverflow(state: RecoveryState): Promise<boolean> {
+  const baseline = await state.baselineDocument();
+  const retained = await state.buildCacheInputs();
+  const current = await state.capture("canonical");
+  try {
+    await parseWorkspaceManifestPair({
+      baseRaw: baseline.rawManifest,
+      baseRef: baseline.manifestRef,
+      currentRaw: current.rawManifest,
+      currentRef: current.manifestRef,
+      buildCacheInputs: retained,
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX)
+    ) {
+      return true;
+    }
+    throw error;
+  }
+  return false;
 }
 
 async function openRecoverableFile(
@@ -35,6 +66,7 @@ async function openRecoverableFile(
   state: RecoveryState,
   stateRoot: Root,
   selectedPath: string,
+  advice?: { aggregateOverflow: boolean; inCanonical?: boolean },
 ) {
   const selected = state.current();
   if (
@@ -50,52 +82,61 @@ async function openRecoverableFile(
       "Recovery requires an unstaged guest checkpoint; existing receipts were preserved",
     );
   }
-  if ((await state.canonicalPaths()).has(selectedPath)) {
+  if (advice?.inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
     throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
   }
   const source = path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
   const file = await stateRoot.open(source);
-  if (file.stat.size <= MAX_RECONCILIATION_FILE_BYTES) {
+  try {
+    if (
+      file.stat.size <= MAX_RECONCILIATION_FILE_BYTES &&
+      (file.stat.size === 0 || !(advice?.aggregateOverflow ?? (await hasAggregateOverflow(state))))
+    ) {
+      throw new Error(
+        "Selected file does not exceed the 64 MiB limit and no aggregate overflow requires recovery",
+      );
+    }
+  } catch (error) {
     await file[Symbol.asyncDispose]();
-    throw new Error("Selected file does not exceed the 64 MiB reconciliation limit");
+    throw error;
   }
   return file;
 }
 
-/** Advice uses the same eligibility checks as relocation, under the existing workspace lease. */
 export async function describeLocalWorkspaceRecovery(
   error: Error,
   owner: LocalWorkspaceOwner,
-  state: RecoveryState,
+  state: RecoveryState & Pick<ReturnType<typeof projectionOperations>, "oversizedFileIsCanonical">,
 ): Promise<Error> {
-  try {
-    // Worker errors retain their message but not custom fields. Only the shared
-    // size-error prefix is decoded; the recovery owner validates the path again.
-    const selectedPath = recoveryPath(
-      error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length),
-    );
-    const stateRoot = await root(resolveStateDir(owner.env), {
-      symlinks: "reject",
-      hardlinks: "reject",
-    });
-    const file = await openRecoverableFile(owner, state, stateRoot, selectedPath);
-    await file[Symbol.asyncDispose]();
-    state.current();
-    return new Error(
-      error.message +
-        "\nPending workspace changes were preserved. Ask a Gateway administrator to run:\n" +
-        `openclaw sandbox recover --session ${shellEscape(owner.sessionKey)} --path ${shellEscape(selectedPath)}` +
-        "\nRun this command in Bash or zsh on the Gateway host, then retry the session. The selected file is preserved outside workspace synchronization.",
-      { cause: error },
-    );
-  } catch {
-    // Ineligible or no longer inspectable files must not advertise a recovery
-    // command. Leave the original failure and all pending bytes untouched.
-    return error;
+  const paths = workspaceSizeRecoveryPaths(error);
+  for (const candidate of paths) {
+    try {
+      const selectedPath = recoveryPath(candidate);
+      const stateRoot = await root(resolveStateDir(owner.env), {
+        symlinks: "reject",
+        hardlinks: "reject",
+      });
+      const file = await openRecoverableFile(owner, state, stateRoot, selectedPath, {
+        aggregateOverflow: error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
+        inCanonical: state.oversizedFileIsCanonical(selectedPath),
+      });
+      await file[Symbol.asyncDispose]();
+      state.current();
+      return new Error(
+        error.message +
+          "\nPending workspace changes were preserved. Ask a Gateway administrator to run:\n" +
+          "openclaw sandbox recover --session " +
+          shellEscape(owner.sessionKey) +
+          " --path " +
+          shellEscape(selectedPath) +
+          "\nRun this command in Bash or zsh on the Gateway host, then retry the session. The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.",
+        { cause: error },
+      );
+    } catch {}
   }
+  return error;
 }
 
-/** Explicit operator recovery, before settlement: never discard or ignore a guest file. */
 export async function recoverLocalWorkspaceFile(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -139,8 +180,6 @@ export async function recoverLocalWorkspaceFile(params: {
       });
       const source =
         path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
-      // Outside projection expiry as well as synchronization. The operator owns these
-      // named recovery artifacts; no automatic retention/deletion policy is added.
       const destination =
         "workspace-recovery/" + owner.worktree.id + "/" + params.recoveryId + "/" + selectedPath;
       const recoveredPath = path.join(stateRoot.rootReal, destination);
@@ -149,8 +188,6 @@ export async function recoverLocalWorkspaceFile(params: {
         current();
         return { path: recoveredPath, bytes: file.stat.size };
       };
-      // A lost response may follow a completed move. Never overwrite a recovery or
-      // replay removal when both names survive a partial filesystem operation.
       if (await stateRoot.exists(destination)) {
         if (await stateRoot.exists(source)) {
           throw new Error("Both file names exist; inspect retained artifact at " + recoveredPath);
@@ -194,13 +231,9 @@ export async function recoverLocalWorkspaceFile(params: {
           ) {
             throw new Error("Recovery copy does not match the retained file", { cause: error });
           }
-          // A crash before source removal leaves both names; the existing both-names
-          // error surfaces those copies for operator inspection on retry.
           await stateRoot.remove(source);
         }
       } catch (error) {
-        // Filesystem rejection after dispatch may have preserved either/both names.
-        // Always disclose the stable recovery path, never infer non-publication.
         throw new Error(
           "Recovery move did not finish; inspect " + recoveredPath + " before retrying",
           { cause: error },

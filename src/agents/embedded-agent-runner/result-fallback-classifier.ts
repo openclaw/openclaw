@@ -1,9 +1,10 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { readAgentTerminalPayloadSnapshot } from "../agent-terminal-snapshot.js";
 import { classifyFailoverReason, isProviderRequestSizeCeilingError } from "../failover/classify.js";
 import type { FailoverReason } from "../failover/signal.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
-import type { ModelFallbackResultClassification } from "../model-fallback-attempt.js";
+import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
 import { resolveReplyExpectation } from "../reply-completion.js";
 import {
   hasCommittedOutboundDeliveryEvidence,
@@ -19,7 +20,6 @@ function isEmbeddedAgentRunResult(value: unknown): value is EmbeddedAgentRunResu
   return asOptionalObjectRecord(asOptionalObjectRecord(value)?.meta) !== undefined;
 }
 
-/** Keeps final-candidate bookkeeping while surfacing the best trusted terminal payload. */
 export function mergeEmbeddedAgentRunResultForModelFallbackExhaustion(params: {
   latestResult: EmbeddedAgentRunResult;
   preferredResult: EmbeddedAgentRunResult;
@@ -42,6 +42,7 @@ export function mergeEmbeddedAgentRunResultForModelFallbackExhaustion(params: {
     meta: {
       ...params.latestResult.meta,
       error: params.preferredResult.meta.error,
+      agentTerminal: params.preferredResult.meta.agentTerminal,
       suppressErrorNotice: params.preferredResult.meta.suppressErrorNotice,
       terminalReply: params.preferredResult.meta.terminalReply,
       finalAssistantRawText: params.preferredResult.meta.finalAssistantRawText,
@@ -111,6 +112,7 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
     case "billing":
     case "rate_limit":
     case "server_error":
+    case "route_unavailable":
     case "overloaded":
     case "timeout":
       return failoverReason;
@@ -119,7 +121,6 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
   }
 }
 
-/** Delivered output, deliberate silence, hook blocks, and aborts must not trigger another model. */
 export function classifyEmbeddedAgentRunResultForModelFallback(params: {
   provider: string;
   model: string;
@@ -134,6 +135,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (
+    params.result.meta.yielded === true ||
     params.result.meta.intentionalTerminalCompletion === "tool-batch" ||
     params.result.meta.aborted ||
     params.hasDirectlySentBlockReply === true ||
@@ -151,16 +153,13 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (params.result.meta.error?.kind === "hook_block") {
-    // Hook blocks intentionally suppress normal agent output. Retrying on another model would
-    // bypass a policy decision rather than recover a malformed model result.
     return null;
   }
   const terminalError = params.result.meta.error;
-  if (
-    (terminalError?.kind === "context_overflow" || terminalError?.kind === "compaction_failure") &&
-    !isProviderRequestSizeCeilingError(terminalError.message)
-  ) {
-    // The embedded recovery owner has already compacted/truncated, or found input it cannot shrink.
+  if (terminalError?.kind === "context_overflow" || terminalError?.kind === "compaction_failure") {
+    if (isProviderRequestSizeCeilingError(terminalError.message)) {
+      return null;
+    }
     return {
       message: terminalError.message,
       reason: "context_overflow",
@@ -203,22 +202,8 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       rawError: singlePayloadText,
     };
   }
-  if (hasDeliverableAssistantPayload(params.result)) {
+  if (!fallbackSafeIncompleteTurn && hasDeliverableAssistantPayload(params.result)) {
     return null;
-  }
-  if (fallbackSafeIncompleteTurn) {
-    const terminalErrorText = payloads.find(
-      (payload) => payload.isError === true && typeof payload.text === "string",
-    )?.text;
-    return {
-      message:
-        terminalErrorText ??
-        `${params.provider}/${params.model} ended with an incomplete terminal response`,
-      reason: "format",
-      code: "incomplete_result",
-      preserveResultOnExhaustion: true,
-      preserveResultPriority: params.result.meta.error?.terminalPresentation === true ? 1 : 0,
-    };
   }
   const errorPayloads = payloads.filter((payload) => payload?.isError === true);
   const errorText = errorPayloads
@@ -227,14 +212,10 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
   const providerFailure = errorPayloads
     .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
     .find((failure) => failure && providerErrorPayloadReason(failure.reason));
-  // External and serialized payloads may carry only the original error text.
-  // A classified native payload (including a null reason) must not be reinterpreted as copy changes.
   const unclassifiedErrorText = errorPayloads
     .filter((payload) => !getReplyPayloadMetadata(payload)?.providerFailure)
     .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
     .join("\n");
-  // Provider error payloads are auth/profile health signals even when they arrive as an
-  // embedded result rather than a transport exception.
   const failoverReason = providerErrorPayloadReason(
     providerFailure?.reason ??
       (unclassifiedErrorText.trim()
@@ -249,10 +230,36 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       code: "embedded_error_payload",
       rawError,
       rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
+      rateLimitResetAt: providerFailure?.rateLimitResetAt,
+    };
+  }
+  if (fallbackSafeIncompleteTurn) {
+    const terminalErrorPayload = payloads.find(
+      (payload) => payload.isError === true && typeof payload.text === "string",
+    );
+    const terminalErrorText = terminalErrorPayload?.text;
+    const agentTerminal =
+      !params.result.meta.failureSignal &&
+      !params.result.meta.terminalToolFailure &&
+      !params.result.meta.error?.terminalPresentation
+        ? terminalErrorPayload
+          ? readAgentTerminalPayloadSnapshot(terminalErrorPayload)
+          : !payloads.some((payload) => payload.isError === true)
+            ? params.result.meta.agentTerminal
+            : undefined
+        : undefined;
+    return {
+      message:
+        terminalErrorText ??
+        `${params.provider}/${params.model} ended with an incomplete terminal response`,
+      ...(agentTerminal ? { agentTerminal } : {}),
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+      preserveResultPriority: params.result.meta.error?.terminalPresentation === true ? 1 : 0,
     };
   }
 
-  // Only an explicitly optional turn may complete with an empty result.
   if (
     params.result.meta.terminalReply?.disposition === "silent" ||
     (params.result.meta.terminalReply?.disposition === "empty" &&

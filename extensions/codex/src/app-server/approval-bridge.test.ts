@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { reviewExecRequestWithConfiguredModel } from "openclaw/plugin-sdk/agent-harness-exec-review-runtime";
 import {
+  embeddedAgentLog,
   hasNativeHookRelayInvocation,
   invokeNativeHookRelay,
   resolveNativeHookRelayDeferredToolApproval,
@@ -285,6 +286,55 @@ describe("Codex app-server approval bridge", () => {
     });
   });
 
+  it.each(["allow-once", "allow-always", "deny"] as const)(
+    "shows complete, distinct network destinations before %s",
+    async (decision) => {
+      const hosts = [
+        "acme-build-artifacts.s3.eu-central-1.cloudhost.example",
+        "acme-build-artifacts.s3.eu-central-1.cloudhost-cdn.test",
+        `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(61)}`,
+        `*.${"a".repeat(63)}.${"b".repeat(63)}.example.test`,
+      ];
+      for (const [index, host] of hosts.entries()) {
+        mockApprovalDecision(`plugin:network-${index}`, decision);
+        const result = await approve({
+          networkApprovalContext: { host, protocol: "https" },
+          proposedNetworkPolicyAmendments: [{ host, action: "allow" }],
+          availableDecisions: ["accept", "acceptForSession", "cancel"],
+        });
+        expect(result).toEqual({
+          decision:
+            decision === "allow-once"
+              ? "accept"
+              : decision === "allow-always"
+                ? "acceptForSession"
+                : "decline",
+        });
+        const request = requestApproval.mock.calls[index]?.[0];
+        expect(request?.description.split("\n")[0]).toBe(`Network: https://${host}`);
+        expect(request?.description.length).toBeLessThanOrEqual(512);
+        expect(request?.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
+      }
+    },
+  );
+
+  it("keeps the complete persistent network target ahead of the bounded preview", async () => {
+    const host = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.example.test`;
+    const decision = {
+      applyNetworkPolicyAmendment: { network_policy_amendment: { host, action: "allow" } },
+    };
+    mockApprovalDecision("plugin:network-persistent", "allow-always");
+    expect(
+      await approve({
+        networkApprovalContext: { host, protocol: "https" },
+        proposedNetworkPolicyAmendments: [{ host, action: "allow" }],
+        availableDecisions: ["accept", decision, "cancel"],
+      }),
+    ).toEqual({ decision });
+    expect(gatewayRequestPayload().description).toContain(`Network host: "${host}"`);
+    expect(String(gatewayRequestPayload().description).length).toBeLessThanOrEqual(512);
+  });
+
   it("passes the exact native command cwd to the host policy capability", async () => {
     params.cwd = "/attempt/worktree";
     const runBeforeToolCall: AgentHarnessHostCapabilities["runBeforeToolCall"] = vi.fn(
@@ -357,9 +407,10 @@ describe("Codex app-server approval bridge", () => {
         rawPayload: {
           hook_event_name: "PreToolUse",
           tool_use_id: "cmd",
-          tool_name: "exec_command",
+          tool_name: "Bash",
           openclaw_approval_mode: "report",
           cwd: "/workspace",
+          session_id: "thread-1",
           turn_id: "turn-1",
           tool_input: {
             command: requestParams.command,
@@ -656,6 +707,32 @@ describe("Codex app-server approval bridge", () => {
     });
   });
 
+  it("reports why a command approval could not bind instead of a silent denial", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
+    const onNativeToolFailureDisposition = vi.fn();
+    const reason =
+      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command";
+    try {
+      const result = await approve(
+        { command: "/bin/bash -c 'touch /tmp/openclaw-probe && echo created'" },
+        { onNativeToolFailureDisposition },
+      );
+      expect(result).toEqual({ decision: "decline" });
+      expectNoHumanApproval();
+      expect(beforeToolCall).not.toHaveBeenCalled();
+      expect(onNativeToolFailureDisposition).toHaveBeenCalledWith("cmd", "failed");
+      expect(warn).toHaveBeenCalledWith(
+        "codex app-server command approval could not bind the command",
+        { itemId: "cmd", reason },
+      );
+      const event = approvalEvent(params, { status: "unavailable" });
+      expect(event.message).toContain(reason);
+      expect(event.message).toContain("ask an operator");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("fails closed when waitDecision reports a stale approval id", async () => {
     requestApproval.mockResolvedValueOnce({ id: "plugin:approval-stale" });
     waitForApproval.mockRejectedValueOnce(new Error("approval expired or not found"));
@@ -791,7 +868,7 @@ describe("Codex app-server approval bridge", () => {
       command: [`${"\u0000".repeat(4095)}😀tail`],
     });
 
-    const event = approvalEvent(params, { status: "denied" });
+    const event = approvalEvent(params, { status: "unavailable" });
     expect(event.commandPreviewOmitted).toBe(true);
     expect(event.command).toBeUndefined();
     expectNoHumanApproval();

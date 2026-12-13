@@ -156,13 +156,31 @@ describe("projectSessionDisplayMessage", () => {
     );
   });
 
-  test("flattens links before bounding a preview", () => {
+  test("flattens links and fences before bounding a preview", () => {
     const longUrl = `https://example.com/${"x".repeat(SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS)}`;
-    const preview = projectSessionDisplayMessage(
-      assistant(`Read the [report](${longUrl}) and then deploy.`),
-      { flattenMarkdown: true },
+    const content = `[report](${longUrl})\n~~~~\n${longUrl}\n~~~~\ndeploy.`;
+    const message = assistant(content);
+    expect(projectSessionDisplayMessage(message, { flattenMarkdown: true })?.text).toBe(
+      "report deploy.",
     );
-
-    expect(preview?.text).toBe("Read the report and then deploy.");
+    expect(projectSessionDisplayMessage(message, { maxChars: 800 })?.text).toBe(content);
   });
+});
+
+test("hides the internal notices chat history hides", () => {
+  const notice = (text: string, kind: string, sourceTool: string) =>
+    user(text, { provenance: { kind, sourceTool } });
+  expect(
+    [
+      notice("Exec completed (job, code 0) :: private output", "internal_system", "exec"),
+      notice("Gateway restarted; continue.", "internal_system", "restart"),
+      notice("private child settlement", "inter_session", "subagent_settle"),
+      notice(
+        'Session "agent:main:x" changed (other actor). Reconcile before acting: session_status sessionKey "agent:main:x" changesSince 4.',
+        "internal_system",
+        "session",
+      ),
+      user("Hello"),
+    ].map((message) => projectSessionDisplayMessage(message)),
+  ).toEqual([null, null, null, null, visible("Hello", "user")]);
 });

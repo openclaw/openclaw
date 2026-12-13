@@ -3,12 +3,18 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
+  SessionCatalogProfileRelation,
   SessionCatalogSession,
   SessionCatalogTranscriptItem,
   SessionsCatalogReadResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { i18n } from "../../i18n/index.ts";
+import {
+  captureI18nStateForTesting,
+  createI18nManagerForTesting,
+} from "../../i18n/lib/translate.test-support.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { buildCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -54,6 +60,24 @@ function createCatalogPane(request: ReturnType<typeof vi.fn>, key = catalogKey, 
   return { ...fixture, client, key, sessions };
 }
 
+async function startCatalogRead(relation?: SessionCatalogProfileRelation) {
+  const read = createDeferred<SessionsCatalogReadResult>();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(catalogList(catalogKey, [catalogSession]))
+    .mockImplementationOnce(() => read.promise);
+  const { pane, state, key } = createCatalogPane(request, catalogKey, true);
+  state.assistantAgentId = "main";
+  pane.catalogProfileRelation = relation;
+  const pending = pane.loadCatalogSession(key, false);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  const finish = () => {
+    read.resolve({ ...key, items: [{ id: "u1", type: "userMessage", text: "Answer" }] });
+    return pending;
+  };
+  return { pane, state, finish };
+}
+
 function createCatalogContinuationPane(request: ReturnType<typeof vi.fn>) {
   const fixture = createCatalogPane(request, catalogKey, true);
   const { pane, state } = fixture;
@@ -67,16 +91,15 @@ function createCatalogContinuationPane(request: ReturnType<typeof vi.fn>) {
   return fixture;
 }
 
-function startContinuation() {
+async function startContinuation() {
   const continued = createDeferred<{ sessionKey: string }>();
   const request = vi.fn(() => continued.promise);
   const fixture = createCatalogContinuationPane(request);
-  return {
-    ...fixture,
-    request,
-    continued,
-    pending: fixture.pane.continueCatalogSession(fixture.key),
-  };
+  fixture.state.assistantAgentId = "main";
+  const { chatMessage, chatAttachments } = fixture.state;
+  const pending = fixture.pane.continueCatalogSession(fixture.key);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  return { ...fixture, request, continued, pending, chatMessage, chatAttachments };
 }
 
 function expectNoContinuation({ pane, state }: ReturnType<typeof createCatalogContinuationPane>) {
@@ -87,6 +110,72 @@ function expectNoContinuation({ pane, state }: ReturnType<typeof createCatalogCo
 }
 
 describe("chat pane catalog", () => {
+  it("localizes the source handoff gate and clears it after handoff", async () => {
+    onTestFinished(captureI18nStateForTesting());
+    const localized = "原始发布者必须在原始会话中运行移交命令，才能在此继续。";
+    const manager = createI18nManagerForTesting(async () => ({
+      chat: { catalog: { sourceHandoffRequired: localized } },
+    }));
+    await manager.setLocale("zh-CN");
+    const translate = vi.spyOn(i18n, "t").mockImplementation(manager.t.bind(manager));
+    onTestFinished(() => translate.mockRestore());
+    const { pane, state } = createRefreshChatPane(createGatewayBrowserClientFixture());
+    Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
+    pane.sessionKey = state.sessionKey = buildCatalogSessionKey(catalogKey, "main");
+    pane.history.catalogSession = {
+      ...catalogSession,
+      canContinue: false,
+      continuationUnavailableReasonCode: "source-handoff-required",
+      continuationUnavailableReason: "Untranslated source explanation.",
+    };
+
+    pane.render();
+    expect(pane.chatProps?.disabledReason).toBe(localized);
+
+    pane.history.catalogSession.canContinue = true;
+    pane.render();
+    expect(pane.chatProps?.disabledReason).toBeNull();
+  });
+
+  it("preserves provider explanations without a known localization code", () => {
+    const { pane, state } = createRefreshChatPane(createGatewayBrowserClientFixture());
+    Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
+    pane.sessionKey = state.sessionKey = buildCatalogSessionKey(catalogKey, "main");
+    pane.history.catalogSession = {
+      ...catalogSession,
+      canContinue: false,
+      continuationUnavailableReason: "Release this source before continuing.",
+    };
+
+    pane.render();
+    expect(pane.chatProps?.disabledReason).toBe("Release this source before continuing.");
+  });
+
+  it("does not dispatch a continuation after its owner changes during action loading", async () => {
+    const held = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    vi.doMock("./chat-pane-catalog-continuation.runtime.ts", async (importOriginal) => {
+      started.resolve();
+      await held.promise;
+      return importOriginal();
+    });
+    const request = vi.fn();
+    const fixture = createCatalogContinuationPane(request);
+    const pending = fixture.pane.continueCatalogSession(fixture.key);
+    onTestFinished(async () => {
+      fixture.pane.connectionGeneration += 1;
+      held.resolve();
+      vi.doUnmock("./chat-pane-catalog-continuation.runtime.ts");
+      await pending;
+    });
+    await started.promise;
+    fixture.pane.connectionGeneration += 1;
+    held.resolve();
+    await pending;
+    expect(request).not.toHaveBeenCalled();
+    expectNoContinuation(fixture);
+  });
+
   it("reuses catalog history while admitting an older page", async () => {
     installTranscriptDomMocks();
     onTestFinished(resetTranscriptTestDom);
@@ -168,7 +257,6 @@ describe("chat pane catalog", () => {
     draw();
     expect(build).toHaveBeenCalledTimes(2);
     await flushDeferredRowPrune();
-    expect(container.textContent).toContain("Older catalog answer");
     expect(container.textContent).toContain("Saved catalog answer");
     expect(container.textContent).not.toContain("Unrelated live tool");
   });
@@ -216,31 +304,20 @@ describe("chat pane catalog", () => {
     expect(pane.history.catalogSession).toEqual(selectedSession);
   });
 
+  it("accepts a pending read after an equivalent relationship input replaces its reference", async () => {
+    const relation = { relationship: "involving", target: { type: "me" } } as const;
+    const { pane, finish } = await startCatalogRead(relation);
+    pane.catalogProfileRelation = structuredClone(relation);
+    await expect(finish()).resolves.toBe(true);
+    expect(pane.history.catalogMessages).toHaveLength(1);
+    expect(pane.history.catalogLoading).toBe(false);
+  });
+
   it("discards a catalog read when the pane owner changes", async () => {
-    const key = catalogKey;
-    const read = createDeferred<SessionsCatalogReadResult>();
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(
-        catalogList(key, [{ ...catalogSession }], {
-          capabilities: { continueSession: false, archive: false },
-        }),
-      )
-      .mockImplementationOnce(() => read.promise);
-    const { pane, state } = createCatalogPane(request, key, true);
-    state.assistantAgentId = "main";
-
-    const pending = pane.loadCatalogSession(key, false);
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-    state.sessionKey = buildCatalogSessionKey(key, "other");
+    const { pane, state, finish } = await startCatalogRead();
+    state.sessionKey = buildCatalogSessionKey(catalogKey, "other");
     pane.sessionKey = state.sessionKey;
-    read.resolve({
-      hostId: key.hostId,
-      threadId: key.threadId,
-      items: [{ id: "u1", type: "userMessage", text: "stale" }],
-    });
-
-    await expect(pending).resolves.toBe(false);
+    await expect(finish()).resolves.toBe(false);
     expect(pane.history.catalogMessages).toEqual([]);
   });
 
@@ -329,6 +406,11 @@ describe("chat pane catalog", () => {
     const pending = pane.loadCatalogSession(key, true);
     const continuing = pane.continueCatalogSession(key);
     await vi.waitFor(() => expect(reads).toBe(1));
+    await vi.waitFor(() =>
+      expect(request.mock.calls.some(([method]) => method === "sessions.catalog.continue")).toBe(
+        true,
+      ),
+    );
     pane.presented = false;
     expect(signal?.aborted).toBe(true);
     expect(
@@ -340,7 +422,6 @@ describe("chat pane catalog", () => {
     pane.presented = true;
     await expect(pane.loadCatalogSession(key, true)).resolves.toBe(true);
     expect(pane.history.catalogCursor).toBe("cursor-2");
-    // A fresh presentation read must not invalidate the in-flight adopted-send owner.
     await pane.loadCatalogSession(key, false);
     continued.resolve({ sessionKey: "agent:main:continued" });
     await continuing;
@@ -483,12 +564,8 @@ describe("chat pane catalog", () => {
   it.each(["conversation", "pane owner", "connection epoch", "Gateway client"])(
     "does not adopt or send a catalog continuation after changing the %s",
     async (changed) => {
-      const continued = createDeferred<{ sessionKey: string }>();
-      const request = vi.fn(() => continued.promise);
-      const fixture = createCatalogContinuationPane(request);
-      const { key, pane, state, sessions } = fixture;
-      state.assistantAgentId = "main";
-      const pending = pane.continueCatalogSession(key);
+      const fixture = await startContinuation();
+      const { key, pane, state, sessions, request, pending, continued } = fixture;
       const replacement = { request: vi.fn() } as unknown as GatewayBrowserClient;
       if (changed === "conversation" || changed === "pane owner") {
         state.sessionKey =
@@ -528,7 +605,7 @@ describe("chat pane catalog", () => {
   );
 
   it("does not clear a newer scoped send when a stale catalog continuation resolves", async () => {
-    const { pane, state, continued, pending } = startContinuation();
+    const { pane, state, continued, pending } = await startContinuation();
     state.sessionKey = "agent:main:different-conversation";
     pane.sessionKey = state.sessionKey;
     pane.catalogLoadGeneration += 1;
@@ -543,19 +620,14 @@ describe("chat pane catalog", () => {
   });
 
   it("allows only the latest overlapping catalog continuation to adopt and send", async () => {
-    const first = createDeferred<{ sessionKey: string }>();
+    const { key, pane, state, request, continued, pending } = await startContinuation();
     const second = createDeferred<{ sessionKey: string }>();
-    const request = vi
-      .fn()
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
-    const { key, pane, state } = createCatalogContinuationPane(request);
-
-    const staleContinuation = pane.continueCatalogSession(key);
+    request.mockReturnValueOnce(second.promise);
     state.chatMessage = "Only send the latest catalog draft";
     const currentContinuation = pane.continueCatalogSession(key);
-    first.resolve({ sessionKey: "agent:main:stale-continuation" });
-    await staleContinuation;
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    continued.resolve({ sessionKey: "agent:main:stale-continuation" });
+    await pending;
 
     expect(state.handleSendChat).not.toHaveBeenCalled();
     expect(state.chatSending).toBe(true);
@@ -577,7 +649,8 @@ describe("chat pane catalog", () => {
   it.each([false, true])(
     "scopes catalog continuation failure to its conversation (stale=%s)",
     async (stale) => {
-      const { pane, state, continued, pending } = startContinuation();
+      const fixture = await startContinuation();
+      const { pane, state, continued, pending } = fixture;
       if (stale) {
         state.sessionKey = "agent:main:different-conversation";
         pane.sessionKey = state.sessionKey;
@@ -587,11 +660,14 @@ describe("chat pane catalog", () => {
       }
       continued.reject(new Error("Catalog continuation failed"));
       await pending;
-      expect(state).toMatchObject({
-        lastError: stale ? "Current conversation error" : "Catalog continuation failed",
-        chatSending: false,
-      });
-      expect(state.handleSendChat).not.toHaveBeenCalled();
+      expect(state.lastError).toBe(
+        stale ? "Current conversation error" : "Catalog continuation failed",
+      );
+      expect(state.chatMessage).toBe(
+        stale ? "Draft belonging to the selected conversation" : fixture.chatMessage,
+      );
+      expect(state.chatAttachments).toBe(fixture.chatAttachments);
+      expectNoContinuation(fixture);
     },
   );
 });

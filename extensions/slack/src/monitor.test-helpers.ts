@@ -19,6 +19,7 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { vi } from "vitest";
 import type { Mock } from "vitest";
+import { createSlackTestChannelRuntime } from "./monitor/channel-runtime.test-support.js";
 import { setSlackRuntime } from "./runtime.js";
 import type { sendMessageSlack } from "./send.js";
 
@@ -91,7 +92,6 @@ type SlackTestState = {
   dispatches: Set<{ controller: AbortController; run: Promise<void> }>;
 };
 
-// The runner resets this module between files, retiring Bolt clients and their mocks together.
 const { state: slackTestState, transport: slackTestTransport } = vi.hoisted(
   (): {
     state: SlackTestState;
@@ -144,7 +144,6 @@ export function useShortSlackStartupAuthClientOnce(): void {
     (token, options) =>
       new WebClient(token, {
         ...options,
-        // Production timeout and retry policy are pinned in client owner tests.
         retryConfig: {
           retries: 2,
           factor: 1,
@@ -186,7 +185,6 @@ export async function waitForSlackTestApp(
   monitor: { run: Promise<unknown> },
   phase: "constructed" | "started",
 ): Promise<void> {
-  // These events belong to the fixture's App; callers reset between monitors.
   const ready = phase === "constructed" ? slackTestState.appConstructed : slackTestState.appStarted;
   await Promise.race([
     ready.promise,
@@ -294,7 +292,7 @@ export function startSlackMonitor(
     appToken: opts?.appToken ?? "app-token",
     abortSignal: controller.signal,
     config: slackTestState.config,
-    channelRuntime: opts?.channelRuntime,
+    channelRuntime: opts?.channelRuntime ?? createSlackTestChannelRuntime(),
     runtime: opts?.runtime,
     setStatus: opts?.setStatus,
   });
@@ -317,8 +315,6 @@ export async function stopSlackMonitor(params: {
   await flush();
   params.controller.abort();
   await params.run;
-  // A stopped provider's handlers must not satisfy the next start's
-  // waitForSlackEvent — see the reset-time clear above.
   slackTestTransport.handlers?.clear();
 }
 
@@ -329,8 +325,6 @@ export async function runSlackMessageOnce(
 ) {
   const { controller, run } = startSlackMonitor(monitorSlackProvider, opts);
   const handler = await getSlackHandlerOrThrow("message");
-  // Normal Bolt handlers return after queue admission. Terminal-state tests use the
-  // durable-ingress lifecycle so this helper can await the actual dispatch boundary.
   try {
     if (opts?.awaitDispatch) {
       await runSlackHandlerWithDispatch(handler, args);
@@ -363,14 +357,9 @@ let lastSlackTestStateDir: string | undefined;
 export async function resetSlackTestState(
   config: Record<string, unknown> = defaultSlackTestConfig(),
 ) {
-  // Fresh persistent state per test: the dispatch-dedupe guard writes logical
-  // message keys to the state DB, and fixture ts values repeat across tests,
-  // so a carried-over DB would dedupe unrelated test messages. realpath keeps
-  // macOS /var vs /private/var symlinks out of resolver assertions.
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
-  // Retire the previous monitor's handlers before another start can observe them.
   slackTestTransport.handlers?.clear();
   if (lastSlackTestStateDir) {
     fs.rmSync(lastSlackTestStateDir, { recursive: true, force: true });

@@ -38,10 +38,13 @@ import {
   readDeferredPluginMigrations,
   type DeferredPluginMigration,
 } from "../infra/deferred-plugin-migrations.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
+import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { UPDATE_DOCTOR_DISPOSAL_WARNING_PREFIX } from "../infra/update-doctor-lint.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   withArtifactPreservingStateReads,
   withOpenClawStateDatabaseReadSnapshot,
@@ -85,10 +88,17 @@ type DoctorLintStateRunner = <T>(run: () => Promise<T>) => Promise<T>;
 const RUNTIME_TOOL_SCHEMA_CHECK_ID = "core/doctor/runtime-tool-schemas";
 const PROJECT_CLONE_SHAPE_CHECK_ID = "core/doctor/project-clone-shape";
 const SKILLS_READINESS_CHECK_ID = "core/doctor/skills-readiness";
-const AUTH_PROFILE_CHECK_ID = "core/doctor/auth-profiles";
-const HEARTBEAT_CADENCE_CHECK_ID = "core/doctor/heartbeat-cadence-migration";
+const HEARTBEAT_SOURCE_CHECK_IDS = new Set([
+  "core/doctor/heartbeat-cadence-migration",
+  "core/doctor/heartbeat-scratch-migration",
+]);
+const SOURCE_STATE_CHECK_IDS = new Set([
+  "core/doctor/auth-profiles",
+  "core/doctor/device-pairing",
+  "core/doctor/gateway-health",
+  ...HEARTBEAT_SOURCE_CHECK_IDS,
+]);
 
-/** Only the rehearsal worker reports before disposal and inherits its CLI's budget anchor. */
 export async function runDoctorLintCliInProcess(
   runtime: RuntimeEnv,
   opts: DoctorLintCliOptions,
@@ -100,15 +110,20 @@ export async function runDoctorLintCliInProcess(
     reported = execution;
   };
   try {
-    const execution = await withArtifactPreservingStateReads(
+    const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
+    const execution = await withSqliteReadOnlyWorkerScope(
       () =>
-        prepareDoctorLintExecution(
-          runtime,
-          opts,
-          worker ? report : undefined,
-          worker?.commandStartedAtMs,
+        withArtifactPreservingStateReads(
+          () =>
+            prepareDoctorLintExecution(
+              runtime,
+              opts,
+              worker ? report : undefined,
+              worker?.commandStartedAtMs,
+            ),
+          { agentDatabases: true },
         ),
-      { agentDatabases: true },
+      signal ? { signal, deadlineOwnedByCaller: false } : undefined,
     );
     if (!reported) {
       report(execution);
@@ -127,13 +142,17 @@ export async function runDoctorLintCliInProcess(
   }
 }
 
-/** Collect advisory doctor findings without writing output or repairing operator state. */
 export async function collectDoctorFindings(
   runtime: RuntimeEnv,
 ): Promise<readonly HealthFinding[]> {
-  const execution = await withArtifactPreservingStateReads(
-    () => prepareDoctorLintExecution(runtime, { severityMin: "info" }),
-    { agentDatabases: true },
+  const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
+  const execution = await withSqliteReadOnlyWorkerScope(
+    () =>
+      withArtifactPreservingStateReads(
+        () => prepareDoctorLintExecution(runtime, { severityMin: "info" }),
+        { agentDatabases: true },
+      ),
+    signal ? { signal, deadlineOwnedByCaller: false } : undefined,
   );
   return execution.findings;
 }
@@ -152,9 +171,6 @@ async function prepareDoctorLintExecution(
   maybeLoadDotEnvForConfig(process.env);
   const sourceEnv = { ...process.env };
   if (resolveUpdateRehearsalRoot(sourceEnv) && !opts.onlyIds?.length) {
-    // The preceding repair and following config/plugin/startup gates own required
-    // admission. Lint is advisory inspection; admit it before plugin registration
-    // or private inspection snapshots consume the old driver's shared budget.
     const snapshot = await createConfigIO({
       env: sourceEnv,
       observe: false,
@@ -203,7 +219,6 @@ async function prepareDoctorLintExecution(
         }
       }
     }
-    // The copied repair and readiness gates do not need optional agent tool projections.
     const prepareRuntimeValidation =
       !deferredCheckIds.has(RUNTIME_TOOL_SCHEMA_CHECK_ID) &&
       (pluginStateMode === "isolated" ||
@@ -272,7 +287,6 @@ async function prepareDoctorLintExecution(
               checksReported = onChecksComplete !== undefined;
               return execution;
             } finally {
-              // This join stays inside the private state/env scope, including when output fails.
               for (const dispose of disposals) {
                 try {
                   await dispose();
@@ -307,6 +321,7 @@ async function prepareDoctorLintExecution(
       {
         env: sourceEnv,
         lazy: Boolean(opts.onlyIds?.length),
+        preferLiveOwner: true,
       },
     );
   } catch (error) {
@@ -437,7 +452,6 @@ async function executeDoctorLint(
     : listExtensionHealthChecksForDoctor(coreChecks, availabilityFindings);
   const runWithPrivateStateSnapshot: DoctorLintStateRunner = async (run) =>
     await stateView.runWithPluginStateSnapshot(async () => await run());
-  // Update readiness keeps every declared check private until restart.
   const runWithSourceState: DoctorLintStateRunner = async (run) =>
     opts.updateReadiness ? run() : withDoctorLintStateEnv(sourceEnv, run, "captured");
   const coreCtx = {
@@ -454,7 +468,7 @@ async function executeDoctorLint(
     stateSchemaHealthCheck,
     ...coreChecks.map((check): HealthCheck => {
       const checkCtx =
-        legacyHeartbeatConfig && check.id === HEARTBEAT_CADENCE_CHECK_ID
+        legacyHeartbeatConfig && HEARTBEAT_SOURCE_CHECK_IDS.has(check.id)
           ? { ...coreCtx, cfg: legacyHeartbeatConfig }
           : coreCtx;
       return {
@@ -478,7 +492,6 @@ async function executeDoctorLint(
             }
           };
           if (check.id === SKILLS_READINESS_CHECK_ID) {
-            // Discovery needs source-profile eligibility; generated links use the private install roots.
             return inspectPrivate(() => checkCtx.runWithSourceState(detect));
           }
           if (
@@ -487,8 +500,7 @@ async function executeDoctorLint(
           ) {
             return inspectPrivate(detect);
           }
-          // Source-bound loaders must keep the launch selectors of their retained read owner.
-          return check.id === AUTH_PROFILE_CHECK_ID || check.id === HEARTBEAT_CADENCE_CHECK_ID
+          return SOURCE_STATE_CHECK_IDS.has(check.id)
             ? checkCtx.runWithSourceState(detect)
             : detect();
         },
@@ -506,21 +518,6 @@ async function executeDoctorLint(
     ...(opts.onlyIds && opts.onlyIds.length > 0 ? { onlyIds: opts.onlyIds } : {}),
   };
   const result = await runDoctorLintChecks(ctx, runOpts);
-  const detectedFindings: readonly HealthFinding[] = [
-    ...result.findings,
-    ...coreChecks
-      .filter((check) => stateView.deferredCheckIds?.has(check.id))
-      .map((check): HealthFinding => ({
-        checkId: check.id,
-        source: "doctor",
-        severity: "warning",
-        errorCode: "update-inspection-deferred",
-        requirement: "update-validation-scope",
-        message:
-          "Advisory inspection deferred until after update activation; required migration, config, plugin, and Gateway readiness checks remain enabled.",
-        fixHint: `Run \`openclaw doctor --lint --only ${check.id}\` after activation to complete this inspection.`,
-      })),
-  ];
   const advisoryChecks = new Set(
     coreChecks
       .filter(
@@ -530,12 +527,12 @@ async function executeDoctorLint(
       .map((check) => check.id),
   );
   const findings = isUpdateDoctorLintPass(stateView.sourceEnv)
-    ? detectedFindings.map((finding) =>
+    ? result.findings.map((finding) =>
         finding.severity === "error" && advisoryChecks.has(finding.checkId)
           ? { ...finding, severity: "warning" as const }
           : finding,
       )
-    : detectedFindings;
+    : result.findings;
   const databaseStores = findings.flatMap((finding) =>
     finding.checkId === "core/doctor/database-engine" && finding.details ? [finding.details] : [],
   );
@@ -547,7 +544,7 @@ async function executeDoctorLint(
         (isUpdateDoctorLintPass(stateView.sourceEnv) && finding.severity === "warning")),
   );
   const exitCode = exitCodeFromFindings(findings, sevMin);
-  const recoveryCopies = collectRecoveryDiskUsage({ cfg, env: stateView.sourceEnv });
+  const recoveryCopies = await collectRecoveryDiskUsage({ cfg, env: stateView.sourceEnv });
   return {
     checksRun: result.checksRun,
     checksSkipped: result.checksSkipped,
@@ -566,7 +563,6 @@ async function executeDoctorLint(
           findings: visible,
           databaseStores: databaseStores.length ? databaseStores : undefined,
           recoveryCopies,
-          // Ordinary reports include settled cleanup warnings; rehearsal workers report before disposal.
           warnings: [...warnings, ...(stateView.cleanupWarnings ?? [])],
         });
         return;

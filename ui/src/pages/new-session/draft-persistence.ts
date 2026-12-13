@@ -1,5 +1,6 @@
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import type {
+  DurableComposerDraft,
   DurableComposerDraftScope,
   DurableDraftModelSelection,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
@@ -20,6 +21,7 @@ type NewSessionDraftState = {
   mentions?: readonly HumanMention[];
   attachments: ChatAttachment[];
   incognito: boolean;
+  permissionMode?: DurableComposerDraft["permissionMode"];
 };
 
 type DraftRetirement = { revision: number; writeId?: string };
@@ -47,7 +49,6 @@ const createMutation = (): DraftMutation => ({
   writes: new Set(),
 });
 
-// Reuse the settled promise so later persistence operations retain their existing ordering.
 let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
 const loadDurableComposerStore = () =>
   (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
@@ -64,7 +65,7 @@ export class NewSessionDraftPersistence {
     | undefined;
   private restorePromise: Promise<boolean> | undefined;
   private contentReconciled = false;
-  private pendingModelSelectionMutation = false;
+  private readonly pendingSelectionMutations = new Set<"model" | "permission">();
   private gatewayOwner = "";
   private recoveryScope = "";
   private routeKey = "";
@@ -75,27 +76,19 @@ export class NewSessionDraftPersistence {
   private disconnected = false;
   private pendingHandoffMutation: DraftMutation | null = null;
   private submittedMutation: DraftMutation | null = null;
-  // Mutation counter at the last programmatic content replacement (reset,
-  // handoff, restore). A generation beyond it means the composer holds text
-  // the user typed; a restore must never apply over that, and `revision`
-  // cannot arbitrate because `selectRoute` zeroes it after late owner setup.
   private pristineMutationBaseline = 0;
   private restoreGeneration = 0;
   private restoredIdentity = "";
   private pending: PendingDraftSnapshot | null = null;
   private timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private readonly lineageByScope = new Map<string, DraftLineage>();
-  // Mounted views are projections of the durable draft. A departed submitter
-  // can retire their restored copy without owning their newer edits.
   private static readonly active = new Set<NewSessionDraftPersistence>();
 
   constructor(
     private readonly read: () => NewSessionDraftState,
     private readonly apply: (
-      message: string,
-      attachments: ChatAttachment[],
+      state: Omit<NewSessionDraftState, "incognito">,
       resetVisibility?: boolean,
-      mentions?: readonly HumanMention[],
     ) => void,
     private readonly onStorageError: () => void,
   ) {}
@@ -118,10 +111,9 @@ export class NewSessionDraftPersistence {
     this.gatewayOwner = gatewayOwner;
     this.recoveryScope = recoveryScope;
     if (currentOwner && !preserveCurrent) {
-      this.pendingModelSelectionMutation = false;
-      this.apply("", [], true);
+      this.pendingSelectionMutations.clear();
+      this.apply({ message: "", attachments: [], permissionMode: undefined }, true);
     }
-    // The route may win the startup race; activate it as soon as its owner exists.
     if (!preserveCurrent) {
       this.activateRoute(routeKey);
     }
@@ -140,7 +132,6 @@ export class NewSessionDraftPersistence {
   transitionIncognito(wasIncognito: boolean, incognito: boolean, publish: () => void) {
     const transition = this.setIncognito(incognito);
     if (wasIncognito && !incognito) {
-      // Capture this route's input before navigation can replace the composer.
       this.noteUserMutation();
       void transition.finally(publish);
       return;
@@ -155,7 +146,7 @@ export class NewSessionDraftPersistence {
     if (this.routeKey !== routeKey) {
       this.persistNow();
       if (this.routeKey) {
-        this.pendingModelSelectionMutation = false;
+        this.pendingSelectionMutations.clear();
       }
       this.routeKey = routeKey;
       this.contentReconciled = false;
@@ -210,7 +201,7 @@ export class NewSessionDraftPersistence {
         if (this.restorePromise === restoring) {
           this.restorePromise = undefined;
           this.contentReconciled = reconciled;
-          this.flushModelSelectionMutation();
+          this.flushSelectionMutations();
         }
       },
       () => {
@@ -233,26 +224,24 @@ export class NewSessionDraftPersistence {
     this.pristineMutationBaseline = this.mutationGeneration;
   }
 
-  noteModelSelectionMutation() {
-    // A pristine submission cancels content hydration; a rejected create must not
-    // let the next model-only edit CAS-write the still-empty composer over that content.
+  noteSelectionMutation(field: "model" | "permission") {
     const rehydrate =
       !this.contentReconciled &&
       this.mutationGeneration === this.pristineMutationBaseline &&
       (this.submittedMutation === this.mutation || !this.restorePromise);
     this.submittedMutation = null;
-    this.pendingModelSelectionMutation = true;
+    this.pendingSelectionMutations.add(field);
     if (rehydrate) {
       this.restoredIdentity = "";
       this.activateRoute(this.routeKey);
     } else {
-      this.flushModelSelectionMutation();
+      this.flushSelectionMutations();
     }
   }
 
-  private flushModelSelectionMutation() {
+  private flushSelectionMutations() {
     if (
-      this.pendingModelSelectionMutation &&
+      this.pendingSelectionMutations.size > 0 &&
       !this.restorePromise &&
       this.restoredIdentity &&
       (this.contentReconciled || this.mutationGeneration > this.pristineMutationBaseline) &&
@@ -260,11 +249,12 @@ export class NewSessionDraftPersistence {
       this.submittedMutation !== this.mutation
     ) {
       this.noteUserMutation();
+      this.persistNow();
     }
   }
 
   noteUserMutation() {
-    this.pendingModelSelectionMutation = false;
+    this.pendingSelectionMutations.clear();
     this.mutationGeneration += 1;
     this.mutation = createMutation();
     this.pendingHandoffMutation = null;
@@ -293,7 +283,6 @@ export class NewSessionDraftPersistence {
       return Promise.resolve();
     }
     const lineage = this.lineage(scope);
-    // Revoke delayed writes immediately, including older edits of this route.
     lineage.localWriteIds.clear();
     lineage.retirement = (async () => {
       const { retireDurableComposerDraft } = await loadDurableComposerStore();
@@ -312,11 +301,9 @@ export class NewSessionDraftPersistence {
   }
 
   captureSubmission() {
-    this.pendingModelSelectionMutation = false;
+    this.pendingSelectionMutations.clear();
     this.reconcileHandoffCommit();
     this.submittedMutation = this.mutation;
-    // Freeze pristine restoration; a dirty draft must still finish its CAS
-    // retry under the captured mutation until acceptance retires that work.
     if (this.mutationGeneration === this.pristineMutationBaseline) {
       if (this.restorePromise) {
         this.contentReconciled = false;
@@ -331,6 +318,7 @@ export class NewSessionDraftPersistence {
       mutation: this.mutation,
       revision: this.revision,
       incognito: this.read().incognito,
+      permissionMode: this.read().permissionMode,
       pendingEdit:
         this.mutationGeneration > this.pristineMutationBaseline &&
         this.mutation.committedRevision === 0,
@@ -365,15 +353,11 @@ export class NewSessionDraftPersistence {
       this.modelSelection?.retire();
       consume?.();
     }
-    // Fence retries before waiting: already-started writes settle before the CAS,
-    // while delayed conflict restores can no longer republish this mutation.
     await Promise.all(submitted.mutation.writes);
     if (!scope) {
       return;
     }
     const { readDurableComposerDraft } = await loadDurableComposerStore();
-    // Retire captured writes, including the store's text-only oversized-file
-    // projection. A newer edit has a different write ID even when its text matches.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const current = await readDurableComposerDraft(scope);
       if (current.status === "storage-failed") {
@@ -428,8 +412,6 @@ export class NewSessionDraftPersistence {
       return;
     }
     this.pending = null;
-    // Start each captured write before teardown; native transactions and CAS
-    // order writes without delaying attachments behind a promise chain.
     const writing = (async () => {
       try {
         const retirement = snapshot.retirement ? await snapshot.retirement : undefined;
@@ -526,8 +508,6 @@ export class NewSessionDraftPersistence {
     const state = this.read();
     const lineage = this.lineage(scope);
     const expectedWriteIds = [...lineage.localWriteIds];
-    // A CAS retry republishes this mutation, not a new user edit. Keep its
-    // identity stable so a captured submission can retire the successful retry.
     const writeId = this.mutation.writeId;
     lineage.localWriteIds.add(writeId);
     return {
@@ -543,6 +523,7 @@ export class NewSessionDraftPersistence {
         ? { mentions: state.mentions.map((mention) => ({ ...mention })) }
         : {}),
       modelSelection: this.modelSelection?.read(),
+      permissionMode: state.permissionMode,
       storedAttachments: captureDurableChatAttachments(state.attachments),
       writeId,
     };
@@ -562,7 +543,6 @@ export class NewSessionDraftPersistence {
     const storedRevision = result.status === "found" ? result.draft.revision : result.revision;
     const storedWriteId = result.status === "found" ? result.draft.writeId : result.writeId;
     const lineage = this.lineage(scope);
-    // An absent authoritative row clears committed facts, never in-flight IDs.
     lineage.revision = storedRevision ?? 0;
     lineage.writeId = storedWriteId;
     if (!isCurrent()) {
@@ -572,10 +552,6 @@ export class NewSessionDraftPersistence {
     if (this.submittedMutation === this.mutation && this.mutation.committedRevision > 0) {
       return false;
     }
-    // Restore only into a pristine composer: anything the user typed on this
-    // route wins over the stored draft, even when the stored revision is
-    // higher (after a reload `revision` restarts at 0, so revision order
-    // cannot arbitrate against live input).
     if (
       storedRevision === undefined ||
       storedRevision < this.revision ||
@@ -584,8 +560,6 @@ export class NewSessionDraftPersistence {
       if (storedRevision !== undefined && storedRevision >= this.revision) {
         this.revision = nextDraftRevision(storedRevision);
       } else if (this.revision <= 0 && mutationGeneration > this.pristineMutationBaseline) {
-        // Text typed before route activation: selectRoute zeroed its revision,
-        // so mint one or the snapshot below is empty and the draft never lands.
         this.revision = nextDraftRevision(0);
       }
       this.pending = this.snapshot();
@@ -605,11 +579,16 @@ export class NewSessionDraftPersistence {
       return false;
     }
     this.revision = storedRevision;
-    if (result.status === "found" && result.draft.mentions) {
-      this.apply(result.draft.text, attachments, undefined, result.draft.mentions);
-    } else {
-      this.apply(result.status === "found" ? result.draft.text : "", attachments);
-    }
+    const draft = result.status === "found" ? result.draft : undefined;
+    const permissionMode = this.pendingSelectionMutations.has("permission")
+      ? this.read().permissionMode
+      : draft?.permissionMode;
+    this.apply({
+      message: draft?.text ?? "",
+      attachments,
+      mentions: draft?.mentions,
+      permissionMode,
+    });
     this.modelSelection?.restore(
       result.status === "found" ? result.draft.modelSelection : undefined,
     );
@@ -623,8 +602,6 @@ export class NewSessionDraftPersistence {
       this.mutation.committedRevision > 0 &&
       this.submittedMutation !== this.mutation
     ) {
-      // A transferred write can settle after adoption. Once saved, the handoff
-      // is a cache again; later durable edits win unless this view has submitted it.
       this.revision = Math.max(this.revision, this.mutation.committedRevision);
       this.pristineMutationBaseline = this.mutationGeneration;
       this.pendingHandoffMutation = null;

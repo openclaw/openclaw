@@ -8,7 +8,11 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { ModelProviderConfig, OpenClawConfig } from "../config/types.js";
+import * as currentPluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import { connectUserModelAccount } from "../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -48,16 +52,14 @@ import {
   resolveEnvApiKey,
 } from "./model-auth.js";
 
-const authStateOptions = {
-  layout: "state-only",
-  prefix: "openclaw-auth-",
-  agentEnv: "main",
-} as const;
 function withAuthState(
   run: Parameters<typeof withOpenClawTestState>[1],
   options: Partial<Parameters<typeof withOpenClawTestState>[0]> = {},
 ) {
-  return withOpenClawTestState({ ...authStateOptions, ...options }, run);
+  return withOpenClawTestState(
+    { layout: "state-only", prefix: "openclaw-auth-", agentEnv: "main", ...options },
+    run,
+  );
 }
 
 function model(id: string, api: Model["api"], extra: Partial<Model> = {}): Model {
@@ -113,7 +115,6 @@ vi.mock("./model-auth-env-vars.js", () => {
 
 vi.mock("../plugins/plugin-metadata-snapshot-required.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot-required.js")>()),
-  // Marker caches must read the same fixture policy as auth lookup from their first use.
   listKnownProviderAuthEnvVarNamesRuntime: () => [
     ...new Set(Object.values(providerEnvCandidates).flat()),
   ],
@@ -124,22 +125,24 @@ vi.mock("../plugins/provider-external-auth-core.js", async () =>
   (await import("../plugins/provider-external-auth.test-support.js")).createExternalAuthMock(),
 );
 
+// mock-isolation: OAuth fixtures use stored credentials without loading installed provider runtimes.
+vi.mock("../plugins/provider-runtime.runtime.js", () => ({
+  formatProviderAuthProfileApiKeyWithPlugin: async () => undefined,
+  resolveProviderOAuthCredentialWithPlugin: async () => ({ status: "unhandled" as const }),
+  resolveProviderOAuthRefreshCapabilityWithPlugin: async () => ({ status: "unhandled" as const }),
+}));
+
+// mock-isolation: Profile precedence fixtures control provider policy without loading installed plugins.
 vi.mock("../plugins/provider-runtime.js", () => ({
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
-  formatProviderAuthProfileApiKeyWithPlugin: async () => undefined,
-  refreshProviderOAuthCredentialWithPlugin: async () => null,
   resolveProviderDeprecatedAuthProfileIds: ({ provider }: { provider: string }) =>
     provider === "anthropic" || provider === "claude-cli" ? ["anthropic:claude-cli"] : [],
-  prepareProviderExternalAuthWithPlugin: async () => undefined,
   prepareProviderSyntheticAuthWithPlugin: async () => undefined,
   resolveProviderSyntheticAuthWithPlugin: () => undefined,
   shouldDeferProviderSyntheticProfileAuthWithPlugin: (params: {
     provider: string;
     context: { resolvedApiKey?: string };
-  }) => {
-    const expectedMarker = params.provider === "demo-local" ? "demo-local" : undefined;
-    return Boolean(expectedMarker && params.context.resolvedApiKey?.trim() === expectedMarker);
-  },
+  }) => params.provider === "demo-local" && params.context.resolvedApiKey?.trim() === "demo-local",
 }));
 
 vi.mock("../plugins/providers.js", () => ({
@@ -208,6 +211,104 @@ const BEDROCK_PROVIDER_CFG_WITH_PROFILE = {
     },
   },
 } satisfies OpenClawConfig;
+
+describe("explicit profile provider binding", () => {
+  it.each([
+    [
+      "API key",
+      keyCredential("personal-provider", "synthetic-personal-key"),
+      { apiKey: "synthetic-personal-key" },
+    ],
+    [
+      "OAuth",
+      createOAuthRefreshCredential(oauthFixture),
+      { apiKey: oauthFixture.access, accountId: oauthFixture.accountId },
+    ],
+  ] as const)(
+    "resolves personal %s identity without a shared-store credential",
+    async (_mode, credential, expected) => {
+      await withAuthState(async (state) => {
+        const owner = ensureProfileForEmail("person@example.test");
+        const { authProfileId } = connectUserModelAccount({
+          ownerProfileId: owner.id,
+          credential,
+          assertCurrent() {},
+        });
+        const params = {
+          profileId: authProfileId,
+          lockedProfile: true,
+          cfg: {},
+          agentDir: state.agentDir(),
+          store: authStore({}),
+        };
+        await expect(
+          resolveAuth({ ...params, provider: credential.provider }),
+        ).resolves.toMatchObject({ ...expected, profileId: authProfileId });
+        await expect(resolveAuth({ ...params, provider: "foreign-provider" })).rejects.toThrow(
+          `Auth profile "${authProfileId}" is not compatible`,
+        );
+        expect(params.store.profiles).not.toHaveProperty(authProfileId);
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "rejects a foreign profile before resolving its secret (locked=%s)",
+    async (lockedProfile) => {
+      await expect(
+        resolveAuth({
+          provider: "target-provider",
+          profileId: "foreign:default",
+          lockedProfile,
+          cfg: configFor("target-provider", "https://target.example.test/v1", {
+            apiKey: "synthetic-config-fallback",
+          }),
+          store: authStore({
+            "foreign:default": {
+              type: "api_key",
+              provider: "foreign-provider",
+              keyRef: { source: "env", provider: "default", id: "UNMATERIALIZED_FOREIGN_KEY" },
+            },
+            "target:default": keyCredential("target-provider", "synthetic-compatible-key"),
+          }),
+        }),
+      ).rejects.toThrow('Auth profile "foreign:default" is not compatible');
+    },
+  );
+
+  it.each(["target-provider", "cloud-alias"])(
+    "keeps compatible explicit %s profiles",
+    async (provider) => {
+      const snapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "target-provider",
+            origin: "global",
+            providerAuthAliases: { "cloud-alias": "target-provider" },
+          },
+        ],
+      });
+      const metadata = vi
+        .spyOn(currentPluginMetadata, "getCurrentPluginMetadataSnapshot")
+        .mockReturnValue(snapshot);
+      try {
+        await expect(
+          resolveAuth({
+            provider,
+            profileId: "target:default",
+            lockedProfile: true,
+            cfg: {},
+            store: authStore({
+              "target:default": keyCredential("target-provider", "synthetic-selected-key"),
+            }),
+          }),
+        ).resolves.toMatchObject({ apiKey: "synthetic-selected-key", profileId: "target:default" });
+      } finally {
+        metadata.mockRestore();
+      }
+    },
+  );
+});
 
 it.each(["amazon-bedrock:default", undefined])(
   "resolves config-only AWS SDK auth with explicit profile %s",
@@ -698,7 +799,6 @@ describe("resolveApiKeyForProviderCore — per-entry apiKey as profile ID refere
   });
 
   it("resolves profile reference even when provider sets auth: api-key explicitly (regression for clawsweeper P3)", async () => {
-    // Regression: explicit API-key mode must not send the profile ID as the bearer.
     const resolved = await resolveAuth({
       provider: "openrouter-minimax",
       cfg: {

@@ -1,14 +1,19 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ProviderModelRouteResolution } from "../../plugin-sdk/provider-model-types.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture as metadataSnapshot } from "../../plugins/plugin-metadata.test-support.js";
+import * as providerRoutes from "../../plugins/provider-model-routes.js";
 import {
   createApiKeyCredential as apiKey,
   createAuthProfileStoreFixture as authStore,
   createOAuthRefreshCredential as oauth,
 } from "../auth-profiles/credential-fixtures.test-support.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { createModelAuthAvailabilityResolver } from "../model-auth-availability.js";
 import { configFor } from "../model-auth.fixtures.test-support.js";
+import { projectProviderModelRouteConfig } from "../provider-model-route.js";
 import { prepareAgentRuntimeAuth } from "./prepare-auth.js";
 
 function billingFixture(primary: string, apiProfile: string, oauthProfile: string) {
@@ -186,5 +191,110 @@ it.each(["user-link", "binding", "empty"] as const)(
     }
     expect(prepared.plan.forwardedAuthProfileCandidateIds).toEqual([profileId]);
     expect(prepared.attempts.map((attempt) => attempt.profileId)).toEqual([profileId]);
+  },
+);
+
+it.each(["ready", "cooldown", "expired", "plan-only"] as const)(
+  "keeps Google-shaped route selection consistent for %s plan auth",
+  (state) => {
+    const apiRoute = {
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      authRequirement: "api-key",
+      requestTransportOverrides: "none",
+      runtimePolicy: { compatibleIds: ["openclaw"] },
+    } as const;
+    const planRoute = { ...apiRoute, authRequirement: "subscription" } as const;
+    const resolution: ProviderModelRouteResolution = {
+      kind: "routes",
+      routes: state === "plan-only" ? [planRoute] : [apiRoute, planRoute],
+      preferredAuthRequirement: "subscription",
+      keepAuthRequirement: true,
+    };
+    const resolveRoutes = vi
+      .spyOn(providerRoutes, "createProviderModelRoutesResolver")
+      .mockImplementation(
+        ({ provider }) =>
+          () =>
+            provider === "google" ? resolution : null,
+      );
+    onTestFinished(() => resolveRoutes.mockRestore());
+    const config = captureRuntimeConfig({});
+    const store: AuthProfileStore = authStore({
+      "google:key": apiKey("google", "fixture-api-key"),
+      ...(state === "plan-only"
+        ? {}
+        : {
+            "google:plan": oauth({
+              provider: "google",
+              access: "fixture-access",
+              refresh: "fixture-refresh",
+              expires: Date.now() + 3_600_000,
+              ...(state === "expired" ? { refreshExpiresAt: Date.now() - 1 } : {}),
+            }),
+          }),
+    });
+    if (state === "cooldown") {
+      store.usageStats = {
+        "google:plan": {
+          cooldownUntil: Date.now() + 60_000,
+          cooldownReason: "rate_limit",
+        },
+      };
+    }
+    const params = {
+      provider: "google",
+      modelId: "gemini-3.5-flash-lite",
+      modelApi: apiRoute.api,
+      modelBaseUrl: apiRoute.baseUrl,
+      config,
+      authProfileStore: store,
+      env: { GEMINI_API_KEY: "fixture-env-key" },
+      metadataSnapshot: metadataSnapshot(),
+    };
+    const availability = createModelAuthAvailabilityResolver({
+      cfg: config,
+      authStore: store,
+      env: params.env,
+      metadataSnapshot: params.metadataSnapshot,
+      preparedRuntimeAuthMaterializations: [
+        {
+          provider: "google",
+          modelId: params.modelId,
+          authMode: state === "expired" ? "oauth" : "api-key",
+          authProfileId: state === "expired" ? "google:plan" : "google:key",
+          runtimeOwnerId: "openclaw",
+          modelApi: apiRoute.api,
+          modelBaseUrl: apiRoute.baseUrl,
+          requestTransportOverrides: "none",
+        },
+      ],
+    }).evaluateModelAuth("google", { modelId: params.modelId });
+    expect(availability).toMatchObject({
+      availability: state === "ready",
+      selectedRoute: planRoute,
+    });
+    if (state === "ready") {
+      const prepared = prepareAgentRuntimeAuth(params);
+      expect(
+        prepared.attempts.map((attempt) => [
+          attempt.profileId,
+          attempt.plan.modelRoute?.authRequirement,
+        ]),
+      ).toEqual([["google:plan", "subscription"]]);
+      const projected = (route: typeof apiRoute | typeof planRoute) =>
+        projectProviderModelRouteConfig({ provider: "google", config, route });
+      expect(projected(planRoute).models?.providers?.google?.auth).toBe("oauth");
+      expect(projected(apiRoute).models?.providers?.google?.auth).toBe("api-key");
+      expect(projected(planRoute)).not.toBe(projected(apiRoute));
+    } else {
+      expect(() => prepareAgentRuntimeAuth(params)).toThrow(
+        state === "cooldown"
+          ? /temporarily unavailable/
+          : state === "expired"
+            ? /expired.*Sign in again/
+            : /requires subscription authentication.*profiles support api-key authentication/,
+      );
+    }
   },
 );

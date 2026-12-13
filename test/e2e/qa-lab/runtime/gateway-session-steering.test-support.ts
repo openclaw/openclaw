@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../../../../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
+import type { QueueConfig } from "../../../../src/config/types.messages.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../../../src/gateway/client.js";
 import {
@@ -31,8 +34,6 @@ import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../../helpers/tls-fixtur
 import { isolatedGatewayEnv, messageText } from "./gateway-recovery.test-support.js";
 
 const MODEL_ID = "qa-session-steering";
-const SUMMARY_INSTRUCTIONS =
-  /context summarization assistant[\s\S]*structured summary[\s\S]*do not continue/i;
 const TITLE_INSTRUCTIONS = "Generate a concise session title";
 
 type ProviderInputItem = {
@@ -161,10 +162,13 @@ async function startScriptedModel() {
         replyText(response, "Session steering proof");
         return;
       }
-      if (SUMMARY_INSTRUCTIONS.test(instructions)) {
+      // Warm and cold checkpoint requests carry the session's own prompt and end with the one
+      // checkpoint instruction as a user item.
+      if (userTexts(body).at(-1)?.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
         summaryRequests += 1;
         await (
-          summaryTurn ?? (async (_body, res) => replyText(res, "## Decisions\n- Summarized."))
+          summaryTurn ??
+          (async (_body, res) => replyText(res, checkpointText({ Done: "- Summarized." })))
         )(body, response);
         return;
       }
@@ -326,7 +330,7 @@ function applySteeringConfig(config: OpenClawConfig, model: ScriptedModel): Open
           },
         },
         // Recovery compaction must find older history to summarize in a short conversation.
-        compaction: { mode: "default", memoryFlush: { enabled: false }, keepRecentTokens: 1_000 },
+        compaction: { memoryFlush: { enabled: false }, keepRecentTokens: 1_000 },
       },
     },
     messages: {
@@ -588,7 +592,7 @@ function personHeaders(email: string) {
  * Shared-token Gateways have one owner identity, so these scenarios need their own.
  */
 export async function withPeopleGateway(
-  options: { allowCollaborativeSteering?: boolean },
+  options: Pick<QueueConfig, "allowCollaborativeSteering" | "collaborativeSteeringFallback">,
   run: (
     gateway: SteeringApi & {
       alice: GatewayClient;
@@ -637,6 +641,8 @@ export async function withPeopleGateway(
         config.agents!.defaults!.workspace = workspaceDir;
         config.agents!.entries = { main: {} };
         config.messages!.queue!.allowCollaborativeSteering = options.allowCollaborativeSteering;
+        config.messages!.queue!.collaborativeSteeringFallback =
+          options.collaborativeSteeringFallback;
         const gatewayConfig: NonNullable<OpenClawConfig["gateway"]> = {
           trustedProxies: ["127.0.0.1"],
           auth: {

@@ -18,12 +18,6 @@ import {
   type PreparedRequesterCronAuthority,
 } from "../requester-cron-authority.js";
 import {
-  ensureCompletionState,
-  ensureDeliveryState,
-  getDeliveryLastError,
-} from "./subagent-delivery-state.js";
-import { shouldSuppressSubagentRecoverySessionEffects } from "./subagent-recovery-state.js";
-import {
   resumeAncestorCleanup,
   startSubagentAnnounceCleanupFlow,
 } from "./subagent-registry-lifecycle-announce-cleanup.js";
@@ -36,14 +30,11 @@ import type {
   RequesterSettleWakeWait,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import { refreshFrozenResultFromSession } from "./subagent-registry-lifecycle-delivery.js";
 import {
   finalizeResumedAnnounceGiveUp,
-  finalizeResumedAnnounceGiveUpInBackground,
   resumeSubagentAfterDrain,
 } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import {
-  hasPendingRequesterSettlement,
   retireSubagentObligationsInContext,
   scheduleRequesterSettleWake,
 } from "./subagent-registry-lifecycle-wake.js";
@@ -54,6 +45,7 @@ import {
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wake-mutation.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
   commitRequesterTransfer,
@@ -66,11 +58,13 @@ import type {
   SubagentRunRecord,
   SubagentSessionEffects,
 } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 export type { SubagentLifecycleOptions } from "./subagent-registry-lifecycle-context.js";
 
@@ -78,15 +72,13 @@ export class SubagentSessionCleanupRevocationChangedError extends SubagentRegist
   override name = "SubagentSessionCleanupRevocationChangedError";
 }
 
-// Recovery and detached cleanup must leave worker-task admission available to client reads.
 const BACKGROUND_LIFECYCLE_CONCURRENCY = 2;
 
 const COMPLETION_SETTLING_ERROR = "Subagent completion is still settling; retry the session reset.";
 
-/** Terminal rows still carrying session effects must revoke them before a reset. */
 const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   entry.execution.status === "terminal" &&
-  entry.pauseReason !== "sessions_yield" &&
+  !isSubagentPausedByYield(entry) &&
   entry.execution.suppressSessionEffects !== true;
 
 export class SubagentLifecycleController {
@@ -194,7 +186,7 @@ export class SubagentLifecycleController {
     return (
       (current !== undefined && !isSameSubagentRunOwner(current, entry)) ||
       this.newerGenerationOwnsSession(entry) ||
-      shouldSuppressSubagentRecoverySessionEffects(current ?? entry)
+      shouldSuppressSubagentSessionEffects(current ?? entry)
     );
   }
 
@@ -246,7 +238,6 @@ export class SubagentLifecycleController {
     };
   }
 
-  /** Persist revocation before reset prepares its synchronous successor guard. */
   async revokeTerminalSessionEffects(
     entries: Iterable<SubagentRunRecord>,
     assertCurrent?: () => void,
@@ -342,14 +333,13 @@ export class SubagentLifecycleController {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
     return (
       current !== undefined &&
-      current.pauseReason !== "sessions_yield" &&
+      !isSubagentPausedByYield(current) &&
       this.isCleanupGeneration(entry, generation)
     );
   };
   isCleanupAttemptCurrent = (entry: SubagentRunRecord, generation: number): boolean =>
     getCurrentSubagentRunOwner(this.options.runs, entry)?.cleanupHandled === true &&
     this.isCleanupGenerationCurrent(entry, generation);
-  /** Completion hands cleanup off synchronously, so these spans cover the whole live tail. */
   isTerminalTailActive = (entry: SubagentRunRecord): boolean => {
     const identity = getSubagentRunRuntimeKey(entry);
     return (
@@ -362,7 +352,7 @@ export class SubagentLifecycleController {
     const current = this.liveRow(entry);
     return (
       (current === undefined || isSameSubagentRunOwner(current, entry)) &&
-      (current ?? entry).pauseReason !== "sessions_yield"
+      !isSubagentPausedByYield(current ?? entry)
     );
   };
   isEndedHookOwnerCurrent = (entry: SubagentRunRecord): boolean =>
@@ -370,11 +360,10 @@ export class SubagentLifecycleController {
 
   isTerminalExecutionCurrent = (entry: SubagentRunRecord): boolean => {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
-    // Same-outcome metadata updates are best-effort; actual cancellation/replacement still wins.
     return (
       current !== undefined &&
       current.execution.status === "terminal" &&
-      current.pauseReason !== "sessions_yield" &&
+      !isSubagentPausedByYield(current) &&
       !current.killIntent &&
       current.endedReason === entry.endedReason &&
       current.execution.outcome?.status === entry.execution.outcome?.status &&
@@ -394,8 +383,6 @@ export class SubagentLifecycleController {
         this.pruneRetiredRuns([entry.runId]);
       }
     };
-    // Restored work shares the Gateway's recovery capacity. Reserve its root before
-    // waiting, then revalidate authority when capacity becomes available.
     return withoutGatewayToolCallerIdentity(() =>
       runWithGatewayDetachedWorkContinuation(() => {
         if (!this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
@@ -406,13 +393,11 @@ export class SubagentLifecycleController {
     );
   };
 
-  /** Delivery releases preparation capacity on admission; its lifecycle still owns settlement. */
   runBackgroundWork = <T>(
     entry: SubagentRunRecord,
     run: (releasePreparation: () => void) => Promise<T>,
   ): Promise<T> => {
     const resolve = getGatewayContextResolver(entry);
-    // Native caller wrappers share a Gateway budget; retired owners cannot consume its replacement's.
     const owner = (resolve && getCanonicalGatewayContextResolver(resolve)) ?? resolve ?? this;
     let limit = this.backgroundWorkLimits.get(owner);
     if (!limit) {
@@ -430,10 +415,6 @@ export class SubagentLifecycleController {
   };
 
   completeSubagentRun = async (completeParams: SubagentCompletionRequest) => {
-    // Task finalization can make the run disappear from suspension blockers
-    // before browser/MCP retirement and cleanup delivery hand off. Own this
-    // entire transition as an independent root so that boundary stays atomic.
-    // Callers can detach while retaining parent ALS, so nesting is intentional.
     await runWithGatewayIndependentRootWorkContinuation(async () => {
       const entry = completeParams.expectedEntry
         ? getCurrentSubagentRunOwner(this.options.runs, completeParams.expectedEntry)
@@ -464,52 +445,14 @@ export class SubagentLifecycleController {
   resumeAncestorCleanup = (settledEntry: SubagentRunRecord): void =>
     resumeAncestorCleanup(this, settledEntry);
 
-  static discardTerminalDelivery(this: void, entry: SubagentRunRecord, completedAt: number): void {
-    const delivery = ensureDeliveryState(entry);
-    const payload = delivery.payload;
-    delivery.discardedAt = completedAt;
-    delivery.discardReason = "expired";
-    delivery.discardedPayloadSummary = {
-      requesterSessionKey: payload?.requesterSessionKey ?? entry.requesterSessionKey,
-      childSessionKey: payload?.childSessionKey ?? entry.childSessionKey,
-      childRunId: payload?.childRunId ?? entry.runId,
-      endedAt: payload?.endedAt ?? entry.execution.endedAt,
-      status: payload?.outcome?.status ?? entry.execution.outcome?.status,
-      lastError: getDeliveryLastError(entry) ?? null,
-    };
-    Object.assign(delivery, {
-      status: "discarded",
-      queueId: undefined,
-      payload: undefined,
-      createdAt: undefined,
-      lastError: undefined,
-      announcedAt: undefined,
-      suspendedAt: undefined,
-      suspendedReason: undefined,
-    });
-    Object.assign(entry, { wakeOnDescendantSettle: undefined, cleanupHandled: true });
-    const completion = ensureCompletionState(entry);
-    Object.assign(completion, { fallbackResultText: undefined, fallbackCapturedAt: undefined });
-    entry.cleanupCompletedAt = completedAt;
-  }
-
   finalizeResumedAnnounceGiveUp = (params: Parameters<typeof finalizeResumedAnnounceGiveUp>[1]) =>
     finalizeResumedAnnounceGiveUp(this, params);
-
-  finalizeResumedAnnounceGiveUpInBackground = (
-    runId: string,
-    entry: SubagentRunRecord,
-    reason: "expiry" | "permanent_failure",
-  ) => finalizeResumedAnnounceGiveUpInBackground(this, runId, entry, reason);
 
   resumeAfterDrain = (
     runId: string,
     entry: SubagentRunRecord,
     stateContext: OpenClawStateWorkerContext,
   ) => resumeSubagentAfterDrain(this, runId, entry, stateContext);
-
-  refreshFrozenResultFromSession = (sessionKey: string) =>
-    refreshFrozenResultFromSession(this, sessionKey);
 
   markRequesterSettleWakeRestored = (entry: SubagentRunRecord): void => {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
@@ -564,13 +507,11 @@ export class SubagentLifecycleController {
     assertCurrent?: () => void,
     stateContext = captureOpenClawStateWorkerContext(),
   ): RequesterInitialTransfer {
-    // Logical settlement retains run or reply-operation authority beyond individual tool calls.
     return async (params) => {
       const identities = params.entries.map(getSubagentRunRuntimeKey);
       if (identities.some((identity) => this.pendingRequesterTransfers.has(identity))) {
         throw new Error("Another requester transfer is already pending");
       }
-      // Retain the cohort before preparation can yield or consume its authority.
       for (const identity of identities) {
         this.pendingRequesterTransfers.add(identity);
       }

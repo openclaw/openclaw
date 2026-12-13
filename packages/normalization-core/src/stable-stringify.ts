@@ -1,15 +1,8 @@
-/**
- * Stable stringify helper.
- * Serializes arbitrary values with deterministic key ordering and explicit
- * handling for errors, binary data, bigint, non-finite numbers, and cycles.
- */
-
 type StableStringNormalizer = (value: string) => string;
 type StableStringWriter = (chunk: string) => void;
 
 const preserveString = (value: string) => value;
 
-/** Deterministically stringifies values, optionally normalizing strings before key ordering. */
 export function stableStringify(
   value: unknown,
   normalizeString: StableStringNormalizer = preserveString,
@@ -17,7 +10,6 @@ export function stableStringify(
   return stringifyStableValue(value, new WeakSet(), normalizeString);
 }
 
-/** Writes the same deterministic text without retaining completed container strings. */
 export function writeStableStringify(
   value: unknown,
   write: StableStringWriter,
@@ -53,24 +45,23 @@ function stringifyStableValue(
 
   stack.add(value);
   try {
-    if (value instanceof Error) {
-      return stringifyStableValue(
-        {
-          name: value.name,
-          message: value.message,
-          stack: value.stack,
-        },
-        stack,
-        normalizeString,
-        write,
-      );
+    if (value instanceof Date) {
+      return `Date(${Number.isNaN(value.getTime()) ? "null" : JSON.stringify(normalizeString(value.toISOString()))})`;
     }
-    if (value instanceof Uint8Array) {
+    if (value instanceof RegExp) {
+      return `RegExp(${JSON.stringify(normalizeString(value.toString()))})`;
+    }
+    if (value instanceof Set || value instanceof Map) {
+      const entries = Array.from(value, (entry: unknown) =>
+        stringifyStableValue(entry, stack, normalizeString),
+      ).toSorted(compareStableStrings);
+      return `${value instanceof Set ? "Set" : "Map"}([${entries.join(",")}])`;
+    }
+    if (value instanceof Error || value instanceof Uint8Array) {
       return stringifyStableValue(
-        {
-          type: "Uint8Array",
-          data: encodeBase64(value),
-        },
+        value instanceof Error
+          ? { name: value.name, message: value.message, stack: value.stack }
+          : { type: "Uint8Array", data: encodeBase64(value) },
         stack,
         normalizeString,
         write,
@@ -88,11 +79,7 @@ function stringifyStableValue(
         write("]");
         return "";
       }
-      const serializedEntries: string[] = [];
-      for (const entry of value) {
-        serializedEntries.push(stringifyStableValue(entry, stack, normalizeString));
-      }
-      return `[${serializedEntries.join(",")}]`;
+      return `[${Array.from(value, (entry: unknown) => stringifyStableValue(entry, stack, normalizeString)).join(",")}]`;
     }
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record);
@@ -104,7 +91,6 @@ function stringifyStableValue(
             // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private entry array.
             .sort((left, right) => {
               const normalizedOrder = compareStableStrings(left.normalizedKey, right.normalizedKey);
-              // Distinct source keys can normalize alike; preserve deterministic ordering without loss.
               return normalizedOrder || compareStableStrings(left.key, right.key);
             });
     write?.("{");
