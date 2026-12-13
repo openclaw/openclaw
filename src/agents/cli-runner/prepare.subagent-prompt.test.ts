@@ -57,7 +57,7 @@ it.each(["run", "session"] as const)(
       ownerNumbers: ["+15550001"],
     });
     const later = [];
-    for (const params of [
+    const rows: Array<{ trigger: "event" | "user"; ownerNumbers?: string[] }> = [
       { trigger: "event" },
       { trigger: "event", ownerNumbers: [] },
       { trigger: "user", ownerNumbers: ["+15550001"] },
@@ -66,8 +66,9 @@ it.each(["run", "session"] as const)(
       { trigger: "event", ownerNumbers: ["+15550002"] },
       { trigger: "user", ownerNumbers: [] },
       { trigger: "event" },
-    ] as const) {
-      later.push(await turn({ ...params, ownerNumbers: params.ownerNumbers?.slice() }));
+    ];
+    for (const params of rows) {
+      later.push(await turn(params));
     }
 
     expect(later).toEqual(Array.from({ length: 8 }, () => spawn));
