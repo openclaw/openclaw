@@ -60,10 +60,14 @@ extension OpenClawChatViewModel {
     }
 
     public func messageReactions(for message: OpenClawChatMessage) -> [OpenClawChatReactionSummary] {
-        guard let target = self.reactionState.target, self.isCurrentReactionTarget(target),
-              let messageID = self.savedReactionMessageID(message)
+        guard let target = self.reactionState.target,
+              let messageID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID)
         else { return [] }
-        return self.reactionState.message(messageID).summaries
+        let summaries = self.reactionState.message(messageID).summaries
+        guard !summaries.isEmpty, self.isCurrentReactionTarget(target),
+              self.savedReactionMessageID(message) != nil
+        else { return [] }
+        return summaries
     }
 
     public func isReactionPending(for message: OpenClawChatMessage, emoji: String) -> Bool {
@@ -73,7 +77,8 @@ extension OpenClawChatViewModel {
     }
 
     public func reactionError(for message: OpenClawChatMessage) -> String? {
-        message.transcriptMessageID.flatMap { self.reactionState.message($0).error }
+        guard self.reactionState.target != nil else { return nil }
+        return message.transcriptMessageID.flatMap { self.reactionState.message($0).error }
     }
 
     public func canReact(to message: OpenClawChatMessage) -> Bool {
