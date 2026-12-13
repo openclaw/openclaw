@@ -43,7 +43,6 @@ export type { ConversationRecord } from "./conversation-registry.types.js";
 
 export type ConversationRegistryScope = {
   agentId: string;
-  /** Physical schema owner captured with an exact store locator. */
   databaseAgentId?: string;
   env?: NodeJS.ProcessEnv;
   storePath?: string;
@@ -150,7 +149,6 @@ function readConversationsAsync(
   );
 }
 
-/** Capture once; final effects consume the conversation writer's published current bindings. */
 export async function captureConversationBindingFacts(
   scope: ConversationRegistryScope,
   conversationRefs: readonly string[],
@@ -268,8 +266,6 @@ function selectConversationRows(
   const readRows = (database: OpenClawAgentReadOnlyDatabase): ConversationRecord[] =>
     selectConversationRowsFromDatabase(database, options);
   const held = getOpenClawAgentDatabaseIfOpen(databaseOptions);
-  // Commit guards must see the owning transaction's rows without opening a
-  // separate connection that would hide uncommitted conversation changes.
   if (held?.db.isTransaction) {
     return readRows(held);
   }
@@ -277,7 +273,6 @@ function selectConversationRows(
   return read.found ? read.value : [];
 }
 
-/** Catalogs routable addresses in the existing agent writer without creating sessions. */
 export async function registerConversationAddresses(
   scope: ConversationRegistryScope,
   identities: readonly ConversationIdentity[],
@@ -385,7 +380,6 @@ export async function registerConversationAddresses(
       if (input.identities.length === 0) {
         return undefined;
       }
-      // Reuse the acknowledged native generation; the write still refreshes under BEGIN.
       if (!execution.capturePreparedGenerationClaim()) {
         await execution.prepare(source);
       }
@@ -393,7 +387,6 @@ export async function registerConversationAddresses(
         {
           ...source,
           createAdmission(binding) {
-            // Preparation commits schema facts before a catalogue generation can be claimed.
             return withConversationPublication(
               source.createAdmission(binding),
               () => binding.assertCurrent(),
@@ -422,7 +415,6 @@ export async function registerConversationAddresses(
   }
 }
 
-/** Initiate under the writer grant; settle network work after releasing its transaction and FIFO. */
 export async function withConversationAuthority<T>(
   scope: ConversationRegistryScope,
   query: AgentDatabaseOperations["conversation.authority"]["input"],
@@ -544,7 +536,6 @@ export async function withConversationAuthority<T>(
   return outcome.value;
 }
 
-/** Lists stable external addresses for one agent, newest activity first. */
 export function listConversations(
   scope: ConversationRegistryScope,
   options: { channel?: string; limit?: number } = {},
@@ -559,7 +550,6 @@ export async function readConversation(
   return (await readConversationsAsync(scope, { conversationRef, limit: 1 }))[0];
 }
 
-/** Reads only an authoritative association on an address's current session window. */
 export function resolveCurrentConversationSession(
   scope: ConversationRegistryScope,
   conversationRef: string,
@@ -576,7 +566,6 @@ export function resolveCurrentConversationSession(
     : undefined;
 }
 
-/** Reads an address's current binding through the existing session reader worker. */
 export async function resolveCurrentConversationSessionAsync(
   scope: ConversationRegistryScope,
   conversationRef: string,
@@ -591,7 +580,6 @@ export async function resolveCurrentConversationSessionAsync(
     : undefined;
 }
 
-/** Finds the one chat session (inbound or exact route bound) for recorded delivery coordinates. */
 export async function resolveCurrentConversationByDelivery(
   scope: ConversationRegistryScope,
   address: { channel: string; accountId: string; target: string; threadId?: string },
@@ -627,8 +615,6 @@ export async function resolveCurrentConversationByDelivery(
         candidate.conversationRef !== conversation?.conversationRef,
     )
   ) {
-    // Only an exact channel route can distinguish a group or channel from a stale DM hint.
-    // Two primary bindings, two DMs, or an observed participant are genuinely ambiguous.
     const primary = conversations.find((row) => row.role === "primary" && row.kind !== "direct");
     if (
       primary &&
@@ -641,7 +627,6 @@ export async function resolveCurrentConversationByDelivery(
   return { conversation };
 }
 
-/** Reads only the primary address bound to this exact current session window. */
 export async function resolveCurrentSessionPrimaryConversation(
   scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
 ): Promise<ConversationRecord | undefined> {
