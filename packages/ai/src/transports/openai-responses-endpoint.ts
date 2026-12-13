@@ -24,3 +24,16 @@ export function supportsNativeOpenAIResponsesEndpoint(params: {
     isOfficialOpenAIResponsesBaseUrl(params.baseUrl)
   );
 }
+
+export function supportsPersistentResponsesEndpoint(model: {
+  provider: string;
+  id: string;
+  api?: string;
+  baseUrl?: string;
+}): boolean {
+  return (
+    model.api === "openai-responses" &&
+    ((model.provider === "clawrouter" && model.id === "openai/gpt-6.3-astra") ||
+      supportsNativeOpenAIResponsesEndpoint({ ...model, api: model.api }))
+  );
+}

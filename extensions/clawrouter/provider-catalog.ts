@@ -469,6 +469,17 @@ function buildRoutedModel(
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
     }
   }
+  const parameters = asOptionalRecord(asOptionalRecord(row?.requestParameters)?.responses);
+  const thinkingLevels =
+    provider.id === "openai" &&
+    api === "openai-responses" &&
+    parameters?.persistentReasoningDeadline === "24h" &&
+    supportedReasoningEfforts
+      ? [
+          ...supportedReasoningEfforts.map((effort) => (effort === "none" ? "off" : effort)),
+          "persistent",
+        ]
+      : undefined;
   const permittedTiers =
     provider.id === "openai" && api === "openai-responses"
       ? provider.httpOffers.find(
@@ -491,6 +502,7 @@ function buildRoutedModel(
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
   const compat = {
     ...nativeFacts?.compat,
+    ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
       ? { ...MISTRAL_MODEL_TRANSPORT_PATCH, supportsReasoningEffort: false }
       : {}),

@@ -1,4 +1,4 @@
-import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { supportsPersistentResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -355,12 +355,10 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
     (runtime === "codex"
       ? model.compat?.supportedReasoningEfforts?.includes("persistent")
       : runtime === "openclaw" &&
-        model.compat?.thinkingLevels?.includes("persistent") &&
-        supportsNativeOpenAIResponsesEndpoint({
-          provider: model.provider,
-          api: model.api ?? "",
-          baseUrl: model.baseUrl,
-        }))
+        supportsPersistentResponsesEndpoint(model) &&
+        (model.compat?.thinkingLevels?.includes("persistent") ??
+          (model.provider === "clawrouter" &&
+            model.compat?.supportedReasoningEfforts?.includes("max"))))
   ) {
     appendProfileLevel(profile, "persistent");
   }
