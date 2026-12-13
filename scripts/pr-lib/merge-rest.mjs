@@ -99,6 +99,12 @@ function read(repo, endpoint, paginate = false) {
   );
 }
 
+function readWriterResponse(repo, endpoint) {
+  return parseGithubResponse(
+    execPrGh(apiArgs(repo, endpoint, ["--include"]), { encoding: "utf8" }, "plain"),
+  );
+}
+
 function readRetentionEvidence(repo, pr, head) {
   const current = read(repo, `/pulls/${pr}`);
   requireEvidence(current.head?.sha === head, "retention PR head changed");
@@ -114,10 +120,12 @@ function readRetentionEvidence(repo, pr, head) {
   const branchName = current.head.ref;
   requireEvidence(nonemptyString(branchName), "retention branch identity unavailable");
   const branchPath = `/branches/${encodeURIComponent(branchName)}`;
-  const metadata = read(headRepo, "");
+  const metadataResponse = readWriterResponse(headRepo, "");
+  const metadata = metadataResponse.body;
   const branch = read(headRepo, branchPath);
   requireEvidence(
-    metadata.id === headRepo.id &&
+    metadataResponse.status === "200" &&
+      metadata?.id === headRepo.id &&
       metadata.full_name === headRepo.nameWithOwner &&
       branch.name === branchName &&
       branch.commit?.sha === head &&
@@ -149,9 +157,11 @@ function readRetentionEvidence(repo, pr, head) {
           positiveInteger(entry.ruleset_id),
       );
       requireEvidence(rule, "retention deletion ruleset authority unsupported");
-      const policy = read(headRepo, `/rulesets/${rule.ruleset_id}`);
+      const policyResponse = readWriterResponse(headRepo, `/rulesets/${rule.ruleset_id}`);
+      const policy = policyResponse.body;
       requireEvidence(
-        policy.id === rule.ruleset_id &&
+        policyResponse.status === "200" &&
+          policy?.id === rule.ruleset_id &&
           policy.source === headRepo.nameWithOwner &&
           policy.source_type === "Repository" &&
           policy.target === "branch" &&
@@ -297,9 +307,7 @@ function* mergePolicySteps(repo) {
 
 function readPullRequest(repo, authority, pr) {
   // Mergeability depends on the writer; pooled readers can see a different policy projection.
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(repo, `/pulls/${pr}`, ["--include"]), { encoding: "utf8" }, "plain"),
-  );
+  const response = readWriterResponse(repo, `/pulls/${pr}`);
   return validatePullRequest(repo, authority, pr, response);
 }
 
@@ -386,9 +394,7 @@ function beginRead(repo, pr, observe) {
   const startedAtMs = Date.now();
   // Included headers select the protected writer route, so pooled-reader
   // permissions cannot establish the actor's repository write access.
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(repo, "", ["--include"]), { encoding: "utf8" }, "plain"),
-  );
+  const response = readWriterResponse(repo, "");
   const authority = repositoryAuthority(repo, response);
   const mainSha = readMain(repo);
   const record = readPullRequest(repo, authority, pr);

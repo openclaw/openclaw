@@ -11,7 +11,6 @@ vi.mock(${JSON.stringify(import.meta.resolve("../src/infra/runtime-worker-url.ts
 });
 `;
 
-// Literal resolver calls keep generated imports visible to CI's dependency graph.
 export function sqliteLifecycleFixtureFiles(): Record<string, string> {
   const readPoolFixture = `
 const readPool = vi.hoisted(() => ({ close: vi.fn(async () => {}) }));

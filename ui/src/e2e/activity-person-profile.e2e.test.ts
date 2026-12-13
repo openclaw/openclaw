@@ -826,6 +826,64 @@ suite.define(() => {
       },
     ));
 
+  it("recovers a timed-out report instead of showing zero for an active creator", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await gateway.deferNext("sessions.usage");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await gateway.waitForRequest("sessions.usage");
+        const { usage } = fixture(Date.now());
+        await gateway.resolveDeferred("sessions.usage", {
+          ...usage,
+          partial: { reason: "time-budget", message: "Incomplete usage" },
+          aggregates: { ...usage.aggregates, byCreator: [] },
+        });
+        const summary = page.locator(".activity-profile__usage-summary");
+        await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
+        const reads = await gateway.getRequests("sessions.usage");
+        expect(reads.at(-1)?.params).toMatchObject({
+          creatorKey: JSON.stringify(["profile", priya.id]),
+        });
+        await page.locator(".activity-profile__curve-line").waitFor();
+      },
+    ));
+
+  it("keeps a person's search in place and shows sessions before usage arrives", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 400, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const match = { involvingProfileId: priya.id, includePeople: true };
+        await gateway.deferNext("sessions.list", match);
+        await gateway.deferNext("sessions.usage");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await gateway.waitForRequest("sessions.list", { match });
+        const profile = page.locator(".activity-profile");
+        await profile.locator(".activity-profile__toolbar + .activity-feed__loading").waitFor();
+        const search = profile.getByRole("searchbox");
+        const top = () => search.evaluate((input) => input.getBoundingClientRect().top);
+        const initial = await top();
+        const data = fixture(Date.now());
+        await gateway.resolveDeferred("sessions.list", {
+          ...chatSessionListResponse(
+            data.sessions.filter((row) => row.createdActor.id === priya.id),
+          ),
+          involvingProfileId: priya.id,
+        });
+        await gateway.waitForRequest("sessions.usage");
+        await profile.locator("[data-activity-session]").first().waitFor();
+        expect(await profile.locator(".activity-profile__curve").count()).toBe(0);
+        expect(await top()).toBe(initial);
+        await gateway.resolveDeferred("sessions.usage", data.usage);
+        await settleUsage(page);
+        expect(await top()).toBe(initial);
+      },
+    ));
+
   it("retries a failed usage read without leaving the profile", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },

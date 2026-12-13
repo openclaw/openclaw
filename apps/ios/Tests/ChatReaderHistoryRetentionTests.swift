@@ -67,6 +67,44 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(visible.map(\.id), [kept.id, new.id])
     }
 
+    func testCachedReaderPinsOnlyConfirmedRowsEvenWhenDeletionRevisionIsUnchanged() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let old = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let kept = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Kept")], timestamp: 2)
+        let last = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Last")], timestamp: 3)
+        let reading = ChatScrollFollowState()
+        model.replaceMessages([old, kept])
+        reading.pinHistory(from: model)
+        let previous = try XCTUnwrap(reading.pinnedHistory)
+        model.replaceMessages([])
+        model.paintCachedTranscript([old, kept], session: model.currentSessionSnapshot())
+        XCTAssertTrue(model.isShowingCachedTranscript)
+        let firstSwipe = ChatScrollFollowState()
+        firstSwipe.pinHistory(from: model)
+        XCTAssertNil(firstSwipe.pinnedHistory)
+
+        let payload = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: false)
+        XCTAssertTrue(model.applyHistoryPayload(
+            payload,
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: [kept, last]))
+        XCTAssertFalse(model.isShowingCachedTranscript)
+        XCTAssertEqual(previous.deletionRevision, model.readerHistoryDeletionRevision)
+        for scroll in [firstSwipe, reading] {
+            scroll.pinHistory(from: model, refreshing: true)
+            let confirmed = try XCTUnwrap(scroll.pinnedHistory)
+            XCTAssertEqual(confirmed.messages.map(\.id), [kept.id, last.id])
+            let visible = confirmed.presentation(current: [last], deletionRevision: model.readerHistoryDeletionRevision)
+            XCTAssertEqual(visible.map(\.id), [kept.id, last.id])
+            scroll.releaseHistory()
+            XCTAssertNil(scroll.pinnedHistory)
+        }
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [
