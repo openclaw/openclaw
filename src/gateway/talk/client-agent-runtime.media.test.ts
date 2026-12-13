@@ -26,19 +26,37 @@ import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
 import { createTalkClientAgentRuntime } from "./client-agent-runtime.js";
 
 const model = vi.hoisted(() => ({ run: vi.fn() }));
+const managedRecords = vi.hoisted(() => ({ fail: undefined as (() => never) | undefined }));
 // mock-isolation: command-owner stand-in that writes the consult's final transcript message, then
 // settles terminal delivery and runs the real command cleanup; Talk runtime wiring, media custody and transcript storage stay real.
 vi.mock("../../agents/agent-command.js", () => ({ agentCommandFromGatewayIngress: model.run }));
+// mock-isolation: fault injection for the managed-record write; the real attach runs otherwise.
+vi.mock("../managed-image-attachments.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../managed-image-attachments.js")>();
+  return {
+    ...actual,
+    attachManagedOutgoingMediaToMessage: (
+      ...args: Parameters<typeof actual.attachManagedOutgoingMediaToMessage>
+    ) => managedRecords.fail?.() ?? actual.attachManagedOutgoingMediaToMessage(...args),
+  };
+});
 
 afterEach(() => {
   testing.resetSessionControllerForTest();
   model.run.mockReset();
+  managedRecords.fail = undefined;
 });
 
 async function runMediaOnlyTalkConsult(
   state: Parameters<Parameters<typeof withOpenClawTestState>[1]>[0],
   media: ReadonlyArray<{ path: string; precedingInputAnswer?: true }>,
-  caller: { tools?: OpenClawConfig["tools"]; senderId?: string; senderName?: string } = {},
+  caller: {
+    tools?: OpenClawConfig["tools"];
+    senderId?: string;
+    senderName?: string;
+    caption?: string;
+    abortSignal?: AbortSignal;
+  } = {},
 ) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: { workspace: state.workspaceDir } } },
@@ -71,7 +89,12 @@ async function runMediaOnlyTalkConsult(
             message: attachSessionTranscriptRunId(
               makeAgentAssistantMessage({
                 content: [
-                  { type: "text", text: media.map((entry) => `MEDIA:${entry.path}`).join("\n") },
+                  {
+                    type: "text",
+                    text: [caller.caption, ...media.map((entry) => `MEDIA:${entry.path}`)]
+                      .filter(Boolean)
+                      .join("\n"),
+                  },
                 ],
               }),
               runId,
@@ -88,8 +111,8 @@ async function runMediaOnlyTalkConsult(
     } finally {
       await lifecycle.dispose();
     }
-    const payloads = media.map((entry) => {
-      const payload = { text: "", mediaUrls: [entry.path] };
+    const payloads = media.map((entry, index) => {
+      const payload = { text: index === 0 ? (caller.caption ?? "") : "", mediaUrls: [entry.path] };
       return entry.precedingInputAnswer
         ? setReplyPayloadMetadata(payload, { precedingInputAnswer: true })
         : payload;
@@ -113,7 +136,11 @@ async function runMediaOnlyTalkConsult(
     return { payloads, meta: { durationMs: 0, terminalReply: { disposition: "visible" } } };
   });
 
-  const runtime = createTalkClientAgentRuntime({ config: cfg });
+  const delivered: string[] = [];
+  const runtime = createTalkClientAgentRuntime({
+    config: cfg,
+    onChatMediaDelivered: (deliveredRunId) => delivered.push(deliveredRunId),
+  });
   const result = await runtime.runEmbeddedAgent({
     runId,
     sessionId,
@@ -127,6 +154,7 @@ async function runMediaOnlyTalkConsult(
     senderName: caller.senderName,
     senderUsername: caller.senderName,
     timeoutMs: 5_000,
+    abortSignal: caller.abortSignal,
   });
 
   expect(model.run).toHaveBeenCalledOnce();
@@ -137,6 +165,7 @@ async function runMediaOnlyTalkConsult(
   );
   return {
     result,
+    chatMediaDelivered: delivered.includes(runId),
     displayContent: final?.openclawDisplayContent,
     managedImages: await listManagedImageRecordEntries({ sessionKey }),
   };
@@ -148,9 +177,10 @@ it("delivers a media-only Talk consult answer to the chat as a managed image", (
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
 
-    const { result, displayContent, managedImages } = await runMediaOnlyTalkConsult(state, [
-      { path: imagePath },
-    ]);
+    const { chatMediaDelivered, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }],
+    );
 
     expect(displayContent).toEqual(
       expect.arrayContaining([
@@ -162,7 +192,7 @@ it("delivers a media-only Talk consult answer to the chat as a managed image", (
     );
     expect(JSON.stringify(displayContent)).not.toContain("MEDIA:");
     expect(managedImages).toHaveLength(1);
-    expect(result.chatMediaDelivered).toBe(true);
+    expect(chatMediaDelivered).toBe(true);
   }));
 
 it("does not report chat media delivery when the attachment fails", () =>
@@ -170,13 +200,14 @@ it("does not report chat media delivery when the attachment fails", () =>
     await fs.mkdir(state.workspaceDir, { recursive: true });
     const imagePath = path.join(state.workspaceDir, "missing.png");
 
-    const { result, displayContent, managedImages } = await runMediaOnlyTalkConsult(state, [
-      { path: imagePath },
-    ]);
+    const { chatMediaDelivered, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }],
+    );
 
     expect(displayContent).toEqual([expect.objectContaining({ type: "attachment_error" })]);
     expect(managedImages).toEqual([]);
-    expect(result.chatMediaDelivered).toBeUndefined();
+    expect(chatMediaDelivered).toBe(false);
   }));
 
 async function runSteeredTalkConsult(
@@ -197,7 +228,7 @@ async function runSteeredTalkConsult(
 
 it("does not report chat media delivery when only an earlier steered input's image is stored", () =>
   withOpenClawTestState({ label: "talk-consult-media-steered-earlier" }, async (state) => {
-    const { result, displayContent, managedImages } = await runSteeredTalkConsult(
+    const { chatMediaDelivered, displayContent, managedImages } = await runSteeredTalkConsult(
       state,
       "preceding",
     );
@@ -209,12 +240,15 @@ it("does not report chat media delivery when only an earlier steered input's ima
         expect.objectContaining({ type: "attachment_error" }),
       ]),
     );
-    expect(result.chatMediaDelivered).toBeUndefined();
+    expect(chatMediaDelivered).toBe(false);
   }));
 
 it("reports chat media delivery when the current steered input's image is stored", () =>
   withOpenClawTestState({ label: "talk-consult-media-steered-current" }, async (state) => {
-    const { result, displayContent, managedImages } = await runSteeredTalkConsult(state, "current");
+    const { chatMediaDelivered, displayContent, managedImages } = await runSteeredTalkConsult(
+      state,
+      "current",
+    );
 
     expect(managedImages).toHaveLength(1);
     expect(displayContent).toEqual(
@@ -223,7 +257,7 @@ it("reports chat media delivery when the current steered input's image is stored
         expect.objectContaining({ type: "image" }),
       ]),
     );
-    expect(result.chatMediaDelivered).toBe(true);
+    expect(chatMediaDelivered).toBe(true);
   }));
 
 it.each([
@@ -236,13 +270,59 @@ it.each([
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
 
-    const { result, managedImages } = await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
-      tools: { toolsBySender: { [sender]: { deny: ["read"] } } },
-      senderId: "talk-device",
-      senderName: "Blocked Talker",
-    });
+    const { chatMediaDelivered, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }],
+      {
+        tools: { toolsBySender: { [sender]: { deny: ["read"] } } },
+        senderId: "talk-device",
+        senderName: "Blocked Talker",
+      },
+    );
 
     expect(managedImages).toEqual([]);
-    expect(result.chatMediaDelivered).toBeUndefined();
+    expect(chatMediaDelivered).toBe(false);
   }),
 );
+
+it("keeps a captioned Talk reply when the managed media record cannot be written", () =>
+  withOpenClawTestState({ label: "talk-consult-media-record-failed" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    const recordWrite = vi.fn(() => {
+      throw new Error("managed media record write failed");
+    });
+    managedRecords.fail = recordWrite;
+
+    const { result, chatMediaDelivered } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }],
+      { caption: "Here is the chart." },
+    );
+
+    expect(recordWrite).toHaveBeenCalledOnce();
+    expect(result.payloads?.[0]?.text).toBe("Here is the chart.");
+    expect(chatMediaDelivered).toBe(false);
+  }));
+
+it("still fails the Talk consult when media settlement fails after cancellation", () =>
+  withOpenClawTestState({ label: "talk-consult-media-cancelled" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    const controller = new AbortController();
+    const recordWrite = vi.fn(() => {
+      controller.abort();
+      throw new Error("managed media record write failed");
+    });
+    managedRecords.fail = recordWrite;
+
+    await expect(
+      runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
+        caption: "Here is the chart.",
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow("managed media record write failed");
+    expect(recordWrite).toHaveBeenCalledOnce();
+  }));

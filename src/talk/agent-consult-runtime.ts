@@ -334,13 +334,21 @@ export function consultRealtimeVoiceAgent(params: ConsultRealtimeVoiceAgentParam
 }
 
 /** Gateway-only entry point; deliberately not re-exported by the plugin SDK. */
-export function consultRealtimeVoiceAgentInSessionRuntime(params: ConsultRealtimeVoiceAgentParams) {
-  return consultRealtimeVoiceAgentInternal(params, true);
+export function consultRealtimeVoiceAgentInSessionRuntime(
+  params: ConsultRealtimeVoiceAgentParams,
+  receipts: RealtimeVoiceAgentConsultSessionReceipts = {},
+) {
+  return consultRealtimeVoiceAgentInternal(params, true, receipts);
 }
+
+type RealtimeVoiceAgentConsultSessionReceipts = {
+  chatMediaDelivered?: (runId: string) => boolean;
+};
 
 async function consultRealtimeVoiceAgentInternal(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
+  receipts: RealtimeVoiceAgentConsultSessionReceipts = {},
 ): Promise<RealtimeVoiceAgentConsultResult> {
   const admission = tryBeginGatewayRootWorkAdmission("realtime-voice-agent-consult");
   if (!admission) {
@@ -348,7 +356,7 @@ async function consultRealtimeVoiceAgentInternal(
   }
   try {
     return await admission.run(() =>
-      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime),
+      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime, receipts),
     );
   } finally {
     admission.release();
@@ -358,6 +366,7 @@ async function consultRealtimeVoiceAgentInternal(
 async function runRealtimeVoiceAgentConsult(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
+  receipts: RealtimeVoiceAgentConsultSessionReceipts,
 ): Promise<RealtimeVoiceAgentConsultResult> {
   params.abortSignal?.throwIfAborted();
   const runsAgentTurn = params.runner === "agent-turn";
@@ -797,11 +806,7 @@ async function runRealtimeVoiceAgentConsult(
         }),
       );
       if (!text) {
-        if (
-          dispatchesInSessionRuntime &&
-          "chatMediaDelivered" in result &&
-          result.chatMediaDelivered === true
-        ) {
+        if (receipts.chatMediaDelivered?.(runId) === true) {
           return { text: REALTIME_VOICE_MEDIA_ONLY_ACK };
         }
         params.logger.warn(

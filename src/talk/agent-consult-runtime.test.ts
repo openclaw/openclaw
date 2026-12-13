@@ -122,8 +122,13 @@ function runConsult(
   runtime: TestRuntime,
   params: Partial<ConsultParams> = {},
   sessionRuntime = false,
+  receipts: Parameters<typeof consultRealtimeVoiceAgentInSessionRuntime>[1] = {},
 ) {
-  return (sessionRuntime ? consultRealtimeVoiceAgentInSessionRuntime : consultRealtimeVoiceAgent)({
+  const consult = sessionRuntime
+    ? (consultParams: ConsultParams) =>
+        consultRealtimeVoiceAgentInSessionRuntime(consultParams, receipts)
+    : consultRealtimeVoiceAgent;
+  return consult({
     agentRuntime: runtime as never,
     cfg: {},
     logger: { warn: vi.fn() },
@@ -591,20 +596,23 @@ describe("realtime voice agent consult runtime", () => {
 
   it("acknowledges a media-only Talk reply only when the chat attachment was delivered", async () => {
     const warn = vi.fn();
-    const delivered = createAgentRuntime();
-    const deliveredResult = {
-      payloads: [{ text: "", mediaUrls: ["/tmp/chart.png"] }],
-      meta: { durationMs: 0 },
-      chatMediaDelivered: true,
-    } satisfies Awaited<ReturnType<ConsultParams["agentRuntime"]["runEmbeddedAgent"]>>;
-    delivered.runtime.runEmbeddedAgent.mockResolvedValueOnce(deliveredResult);
-    await expect(runConsult(delivered.runtime, { logger: { warn } }, true)).resolves.toEqual({
-      text: "I've put it in the chat.",
+    const delivered = createAgentRuntime([{ text: "MEDIA:/tmp/chart.png" }]);
+    const deliveredRuns: string[] = [];
+    delivered.runtime.runEmbeddedAgent.mockImplementationOnce(async (runParams) => {
+      deliveredRuns.push(runParams.runId);
+      return { payloads: [{ text: "", mediaUrls: ["/tmp/chart.png"] }], meta: { durationMs: 0 } };
     });
+    await expect(
+      runConsult(delivered.runtime, { logger: { warn } }, true, {
+        chatMediaDelivered: (runId) => deliveredRuns.includes(runId),
+      }),
+    ).resolves.toEqual({ text: "I've put it in the chat." });
     expect(warn).not.toHaveBeenCalled();
 
     const failed = createAgentRuntime([{ text: "MEDIA:/tmp/missing.png" }]);
-    await expect(runConsult(failed.runtime, { logger: { warn } }, true)).resolves.toEqual({
+    await expect(
+      runConsult(failed.runtime, { logger: { warn } }, true, { chatMediaDelivered: () => false }),
+    ).resolves.toEqual({
       text: "I couldn't find an answer to that.",
     });
     expect(warn).toHaveBeenCalledWith(

@@ -3,6 +3,7 @@ import type {
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
@@ -25,6 +26,8 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { GatewayContextResolver } from "../server-methods/types.js";
 import type { TalkClientRunAuthority } from "./client-run-authority.js";
 import { isTalkConsultSourceCurrent } from "./run-ownership.js";
+
+const talkLog = createSubsystemLogger("gateway/talk");
 
 const loadTalkAgentExecution = createLazyRuntimeModule(async () => {
   const [
@@ -65,6 +68,7 @@ export function createTalkClientAgentRuntime(params: {
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
+  onChatMediaDelivered?: (runId: string) => void;
 }) {
   const agentRuntime = createPluginRuntime().agent;
   if (params.assertCurrent) {
@@ -266,6 +270,15 @@ export function createTalkClientAgentRuntime(params: {
                 },
               }),
             };
+            const isMediaCurrent = () => {
+              try {
+                params.assertCurrent?.();
+                assertSourceCurrent();
+                return runParams.abortSignal?.aborted !== true;
+              } catch {
+                return false;
+              }
+            };
             const media = await execution.createAgentRunMediaCustody({
               options: commandOptions,
               incognito: false,
@@ -288,18 +301,25 @@ export function createTalkClientAgentRuntime(params: {
               }),
               accountId: runParams.agentAccountId,
               getRunId: () => runParams.runId,
-              isCurrent: () => {
-                try {
-                  params.assertCurrent?.();
-                  assertSourceCurrent();
-                  return runParams.abortSignal?.aborted !== true;
-                } catch {
-                  return false;
-                }
-              },
+              isCurrent: isMediaCurrent,
               abortSignal: runParams.abortSignal,
-              logGateway: createSubsystemLogger("gateway/talk"),
+              logGateway: talkLog,
             });
+            const finalizeMedia: typeof media.finalize = async (reply) => {
+              try {
+                await media.finalize(reply);
+              } catch (error) {
+                if (
+                  error instanceof SessionTranscriptWriterClaimReboundError ||
+                  !isMediaCurrent()
+                ) {
+                  throw error;
+                }
+                talkLog.warn(
+                  `Talk consult reply media was not attached to the chat: ${error instanceof Error ? error.name : "unknown error"}`,
+                );
+              }
+            };
             const result = await execution.withTalkConsultPublishedRuntime(
               {
                 agentId,
@@ -314,7 +334,7 @@ export function createTalkClientAgentRuntime(params: {
                     {
                       ...commandOptions,
                       prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage,
-                      beforeTerminalDelivery: media.finalize,
+                      beforeTerminalDelivery: finalizeMedia,
                     },
                     execution.defaultRuntime,
                     undefined,
@@ -335,11 +355,11 @@ export function createTalkClientAgentRuntime(params: {
             ) {
               params.onCommandCompleted?.(operationalRunInstance);
             }
+            if (media.finalMediaDelivered()) {
+              params.onChatMediaDelivered?.(runParams.runId);
+            }
             // SAFETY: the command owner returns the embedded run result shape (payloads + meta) it received from the runner.
-            const embedded = result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;
-            return media.finalMediaDelivered()
-              ? { ...embedded, chatMediaDelivered: true }
-              : embedded;
+            return result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;
           } finally {
             try {
               await drainAgentRunTerminalWrites(operationalRunInstance);
