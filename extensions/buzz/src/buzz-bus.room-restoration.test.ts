@@ -381,6 +381,34 @@ it.each(["before", "after"] as const)(
   },
 );
 
+it("replays the confirmed rejoin across pages and keeps messages sent during confirmation", async () => {
+  const { roomId } = fixture;
+  const { createdAt } = skipped;
+  const bus = await startBus();
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  fixture.sendMessage("before removal", createdAt + 1);
+  memberChange("member_removed", 2);
+  memberChange("member_joined", 3);
+  publishBotRole(roomId, "bot", createdAt + 3);
+  fixture.sendMessage("first after rejoin", createdAt + 3);
+  const page = Array.from({ length: 100 }, (_, index) => `recent ${index}`);
+  for (const text of page) {
+    fixture.sendMessage(text, createdAt + 4);
+  }
+
+  const snapshot = await restoreToReconciliation(bus);
+  fixture.sendMessage("during confirmation", createdAt + 5);
+  await bus.refreshDirectory();
+  snapshot.release();
+  await vi.waitFor(() => expect(messages).toContain("first after rejoin"), { timeout: 8000 });
+  await bus.sendText({ channelId: roomId, text: "after replay" });
+  expect(messages.toSorted()).toEqual(
+    [...page, "first after rejoin", "during confirmation"].toSorted(),
+  );
+  expect(fatal).toEqual([]);
+});
+
 it.each(["before history", "during reconciliation", "after reconciliation"] as const)(
   "keeps a pending removal denied across archive until a confirmed rejoin %s",
   async (phase) => {

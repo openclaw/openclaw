@@ -63,7 +63,12 @@ export async function createBuzzRoomMembershipTracker(params: {
     lastAttemptedGeneration: number;
     promise: Promise<void>;
   };
-  type RestoringRoom = { historical: boolean; generation: number; until?: number };
+  type RestoringRoom = {
+    phase: "history" | "confirming" | "replaying";
+    changes: Map<string, ExpectedMembership>;
+    generation: number;
+    until?: number;
+  };
   type RecoveryRange = { since?: number; until?: number };
 
   type Room = {
@@ -265,7 +270,8 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const pending = pendingMemberships.get(channelId) ?? new Map<string, ExpectedMembership>();
     const present = change.type === "member_joined";
-    if (restoring?.historical) {
+    const historical = restoring?.phase === "history";
+    if (historical) {
       const previous = pending.get(change.targetPublicKey);
       if (
         previous &&
@@ -275,14 +281,14 @@ export async function createBuzzRoomMembershipTracker(params: {
         return undefined;
       }
     }
+    const expected = { present, createdAt: event.created_at };
     if (restoring) {
+      restoring.changes.set(change.targetPublicKey, expected);
       restoring.generation += 1;
     }
-    // System events invalidate membership; the relay-signed roster decides the
-    // final state. Removals deny immediately, while joins wait for confirmation.
-    pending.set(change.targetPublicKey, { present, createdAt: event.created_at });
+    pending.set(change.targetPublicKey, expected);
     pendingMemberships.set(channelId, pending);
-    if (!present || restoring?.historical) {
+    if (!present || historical) {
       const denied = deniedMembers.get(channelId) ?? new Set<string>();
       denied.add(change.targetPublicKey);
       deniedMembers.set(channelId, denied);
@@ -291,7 +297,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       blockedRooms.add(channelId);
     }
     params.onMembershipsChanged?.(effectiveMemberships());
-    return restoring?.historical ? undefined : refreshMembershipOnce(room);
+    return historical ? undefined : refreshMembershipOnce(room);
   };
   const handleRoomEvent = (
     room: Room,
@@ -310,18 +316,15 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const { restoring } = room;
     if (restoring && isBuzzInboundMessageKind(event.kind)) {
-      const pending = pendingMemberships.get(room.channelId)?.get(event.pubkey);
-      if (
-        deniedMembers.get(room.channelId)?.has(event.pubkey) &&
-        (!restoring.historical || !pending?.present || event.created_at < pending.createdAt)
-      ) {
-        // A later rejoin must not admit this message through the recovery query.
+      const change = restoring.changes.get(event.pubkey);
+      if (change && (!change.present || event.created_at < change.createdAt)) {
         rememberEvent(event.id);
         return;
       }
-      // Re-query this bounded range after roster reconciliation; do not commit it to replay yet.
-      restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
-      return;
+      if (restoring.phase !== "replaying") {
+        restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
+        return;
+      }
     }
     if (event.kind === BUZZ_ROOM_MEMBERSHIP_KIND) {
       const membership = parseBuzzRoomMembershipEvent(event, params.relayPublicKey);
@@ -438,7 +441,7 @@ export async function createBuzzRoomMembershipTracker(params: {
             },
             oneose: () => {
               if (room.restoring) {
-                room.restoring.historical = false;
+                room.restoring.phase = "confirming";
               }
               finish();
               if (signal.aborted) {
@@ -733,7 +736,11 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
       replaceMembership(refreshed);
       signal.throwIfAborted();
-      const restoring: RestoringRoom = { historical: true, generation: 0 };
+      const restoring: RestoringRoom = {
+        phase: "history",
+        changes: new Map(pendingMemberships.get(channelId)),
+        generation: 0,
+      };
       room.restoring = restoring;
       await subscribeRoom(room);
       while (!signal.aborted) {
@@ -759,10 +766,10 @@ export async function createBuzzRoomMembershipTracker(params: {
         confirmPendingChanges(confirmed);
         replaceMembership(confirmed);
         signal.throwIfAborted();
-        room.restoring = undefined;
-        // Apply pending denials to replay now, without holding messages until a later rejoin.
+        restoring.phase = "replaying";
         resumePendingRefresh(room);
         await catchUpHistory([room], { until: restoring.until });
+        room.restoring = undefined;
         return;
       }
       return;
