@@ -318,7 +318,6 @@ it.for([false, true])(
       expect(Buffer.byteLength(modifiedRaw)).toBe((await fs.stat(raw)).size);
     }
     await fs.writeFile(raw, modifiedRaw);
-    // The rewrite keeps its old hash despite matching cheap metadata; legacy rows have a verified hash.
     await refreshCheckpoint(
       audit,
       legacy
@@ -712,7 +711,6 @@ it("completes verified partial sanitized tails", async ({ audit }) => {
   const firstLater = event("first later row", "02");
   const secondLater = event("second later row");
   await audit.appendJsonLines(raw, [firstLater, secondLater]);
-  // Stop after one complete candidate row beyond the durable checkpoint prefix.
   await audit.appendJsonLines(sanitized, [firstLater]);
   await migrateClean(audit);
   await expectSystemArchive(audit, ["before archive", "first later row", "second later row"]);
