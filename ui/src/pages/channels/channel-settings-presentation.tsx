@@ -36,7 +36,6 @@ export type ChannelSettingsHooks = {
   getConnection: () => GatewayPageBinding;
 };
 
-/** Encode identifiers exactly once; URL normalization must never escape the declared owner. */
 function channelSettingsPath(channelId: string, accountId: string, path: readonly string[]) {
   const segments = [channelId, accountId, ...path];
   if (!path.length || segments.some((part) => !part || part === "." || part === "..")) {
@@ -51,7 +50,6 @@ function channelSettingsPath(channelId: string, accountId: string, path: readonl
   return url.pathname;
 }
 
-/** A channel editor belongs to this page, not the detail modal or a transport epoch. */
 export function createChannelSettingsPresentation(
   hooks: ChannelSettingsHooks,
 ): ChannelSettingsPresentation {
@@ -67,7 +65,6 @@ export function createChannelSettingsPresentation(
   };
   const entries = new Map<string, Entry>();
   const slots = new Map<string, HTMLElement>();
-  // DOM visibility is presentation state; entry and request authority stay synchronous.
   const [presented, setPresented] = createStore<Record<string, boolean>>({});
   let disposed = false;
   const has = (channelId: string) =>
@@ -197,8 +194,6 @@ export function createChannelSettingsPresentation(
     }
     entry.fail = fail;
     if (!has(channelId)) {
-      // Native fields can hold text that is not yet a valid config edit. Keep their original
-      // controls in this page-owned entry, just as we do for plugin-provided editors.
       queueMicrotask(() => {
         if (!entry.abort.signal.aborted) {
           entry.dispose = mountConfig(entry.node);
@@ -439,8 +434,6 @@ export function createChannelSettingsPresentation(
   }
   function reset(nativeEditor?: string) {
     if (nativeEditor !== undefined) {
-      // Explicit Discard clears unfinished native controls too. A plugin's separate editor
-      // (such as a Nostr profile) is not part of that config draft.
       if (!has(nativeEditor)) {
         retire(nativeEditor);
         sync();
@@ -489,7 +482,6 @@ export function ChannelSettingsSlot(props: {
   onSettled(() => {
     const presentation = props.presentation;
     const detach = presentation.attach(props.channelId, container);
-    // Locale receipts refresh the separately mounted channel settings presentation.
     const stopLocale = locale.subscribe(presentation.sync);
     return () => {
       stopLocale();

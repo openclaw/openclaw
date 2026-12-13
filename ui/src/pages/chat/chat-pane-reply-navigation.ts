@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -105,12 +106,12 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       return;
     }
     const { sessionKey, currentSessionId } = state;
-    if (!route && this.active && this.presented && currentSessionId) {
+    if (!route && this.active && this.presented && currentSessionId && this.routeFace) {
       const destination = new URL(window.location.href);
       destination.searchParams.set("message", messageId);
       destination.searchParams.set("transcript", currentSessionId);
       destination.hash = "";
-      this.context.replace("chat", destination);
+      this.context.replace(this.routeFace, destination);
       return;
     }
     const navigation = Symbol("message-navigation");
@@ -123,7 +124,9 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
       state.currentSessionId === currentSessionId;
     try {
-      const { revealOriginalMessage } = await import("./reveal-original-message.ts");
+      const { revealOriginalMessage } = await retryControlUiImport(
+        () => import("./reveal-original-message.ts"),
+      );
       await revealOriginalMessage(this, state, messageId, route, current, () =>
         this.loadOlderMessages(),
       );

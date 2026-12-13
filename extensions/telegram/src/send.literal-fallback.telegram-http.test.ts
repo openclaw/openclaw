@@ -77,7 +77,6 @@ describe("literal recap fallback over Telegram HTTP", () => {
       if (!rich) {
         expect(fixture.requests[0]?.fields.parse_mode).toBe("HTML");
       }
-      // Rich pre blocks omit the fence terminator; legacy HTML retains its newline.
       const fallbackText = copied + (rich ? "" : "\n");
       expect(fixture.requests[1]).toEqual({
         method: "sendMessage",

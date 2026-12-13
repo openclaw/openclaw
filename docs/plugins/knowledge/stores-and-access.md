@@ -126,7 +126,7 @@ default, or `$OPENCLAW_STATE_DIR`):
   registry.sqlite             # store identities, bindings, assignment journal, conversation grants, maintenance schedule
   registry.id                 # sentinel: a missing or emptied registry needs recovery
   stores/<vaultId>/
-    state.sqlite              # journal, history, search index, Git queue, Recent projection
+    state.sqlite              # journal, history, search index, Git queue, Recent projection, scribe progress
     vault/
       vault.json              # store manifest
       .git/                   # local history, created automatically in writable mode

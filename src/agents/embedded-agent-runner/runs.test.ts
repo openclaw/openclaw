@@ -55,7 +55,10 @@ import {
   getActiveNativeAttempt,
   getEmbeddedRunAttachment,
 } from "./run-state.js";
-import { createEmbeddedRunPermissionChanges } from "./run/permission-change.js";
+import {
+  createEmbeddedRunPermissionChanges,
+  withAuthorizedPermissionChange,
+} from "./run/permission-change.js";
 import {
   resolveActiveEmbeddedRunSessionIdBySessionFile as resolveRunByFile,
   abortAndDrainEmbeddedAgentRun,
@@ -129,6 +132,25 @@ afterEach(() => {
 });
 
 describe("embedded run ownership", () => {
+  it("retains explicit selection provenance through permission restart and clears it on tightening", async () => {
+    const changes = createEmbeddedRunPermissionChanges({});
+    const first = changes.forAttempt();
+    const pending = withAuthorizedPermissionChange(
+      first.owner,
+      "full",
+      () => first.request("full"),
+      "selected-session",
+    );
+    expect(changes.prepareRestart()).toBe(true);
+    const next = changes.forAttempt();
+    expect(next.fullAccessConsentSessionId).toBe("selected-session");
+    expect(next.applied()).toBe(true);
+    await expect(pending).resolves.toBe(true);
+    withAuthorizedPermissionChange(next.owner, "guarded", () => next.recordApplied("guarded"));
+    expect(next.fullAccessConsentSessionId).toBeUndefined();
+    changes.close();
+  });
+
   it.each([
     { sameOwner: true, successor: false },
     { sameOwner: false, successor: false },
@@ -189,7 +211,6 @@ describe("embedded run ownership", () => {
     expect(queued.phase).toBe("queued");
     expect(prepareEmbeddedRunPermissionChange(target).kind).toBe("idle");
     queued.complete();
-    // A started run without live permission support finishes on its mode; the next turn reads the saved one.
     const running = setActiveEmbeddedRun(sessionId, createRunHandle());
     const runningTarget = getSessionControllerEntryForOperation(running).target;
     assert(runningTarget, "expected a physical permission target");
@@ -271,7 +292,6 @@ describe("embedded run ownership", () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
-    // Reentrant user abort must not replace the watchdog's failure attribution.
     const handle = createEmbeddedRunHandle({
       abort: () => {
         operation.abortByUser();

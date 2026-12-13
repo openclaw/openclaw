@@ -6,6 +6,7 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 
 async function listRuntimeGenerationProviders(
   kind: "image" | "video" | "music",
@@ -24,11 +25,6 @@ async function listRuntimeGenerationProviders(
   return (await import("../../media-generation/registry.js")).listMusicGenerationProviders(cfg);
 }
 
-/**
- * Lists generation providers in the order the generation runtime would try them. `available`
- * means the runtime selector would use the provider (explicitly configured or ready); `selected`
- * marks the first one it would try.
- */
 export async function listGenerationProviders(
   kind: "image" | "video" | "music",
   cfg: OpenClawConfig,
@@ -44,7 +40,6 @@ export async function listGenerationProviders(
     agentDir: resolveAgentDir(cfg, agentId),
     listProviders: () => providers,
   });
-  // Candidates keep the configured provider id, which can be an alias; rows use canonical ids.
   const order = [
     ...new Set(
       candidates.map(
@@ -88,11 +83,6 @@ export async function listGenerationProviders(
     });
 }
 
-/**
- * Renders the runner's own attempt list: providers in the order it tries them, `available` when
- * its readiness check passes, `selected` for the provider of the first usable attempt (none when
- * that attempt is a local command).
- */
 export async function listUnderstandingProviders(
   kind: "audio" | "video",
   cfg: OpenClawConfig,
@@ -112,6 +102,10 @@ export async function listUnderstandingProviders(
       agentId,
       agentDir: resolveAgentDir(cfg, agentId),
       capability: kind,
+      resolveModelBearerToken:
+        kind === "audio"
+          ? createAudioModelBearerResolver(cfg, agentId, "infer audio providers")
+          : undefined,
       providerRegistry,
     })
   )

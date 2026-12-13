@@ -98,13 +98,11 @@ it.each([
       let page: Awaited<ReturnType<typeof readChatHistoryPageKernel>>;
       try {
         page = await readChatHistoryPageKernel(params, { readers, readOnly: true });
-        // Scanning needs a byte-limit decision, not a discarded display response.
         expect(compose).not.toHaveBeenCalled();
       } finally {
         compose.mockRestore();
       }
       const response = prepareChatHistoryResponsePage(page, params);
-      // A full response needs less than one source chunk, independent of the requested count.
       expect(readRows).toBeLessThan(hiddenHead ? 300 : 200);
       expect(response.messages.length).toBeGreaterThan(50);
       expect(response.messagesBytes).toBeLessThanOrEqual(params.responseHistoryBytes);
@@ -255,8 +253,6 @@ it("does not serialize transcript batches when the extended sparse byte guard is
   await withHistoryState(async (state) => {
     const sessionId = "history-byte-accounting";
     const readScope = historyTarget(state, sessionId);
-    // Wide records exceed the initial 1 MiB byte cap, so the ordinary window
-    // needs additional pages even though it stays below the message-count limit.
     const events = Array.from({ length: 400 }, (_, index) =>
       messageEvent(
         `row-${index}`,
@@ -303,7 +299,6 @@ it.each(["offset", "sparse"] as const)(
   async (kind) => {
     await withHistoryState(async (state) => {
       const readScope = historyTarget(state, `bounded-wide-${kind}`);
-      // Stay below the 4 MiB asynchronous rebuild threshold; this fixture tests reader chunking.
       const ids = Array.from({ length: 18 }, (_, index) => `row-${index}`);
       await replaceTranscriptEvents(readScope, [
         { type: "session", version: 3, id: readScope.sessionId },

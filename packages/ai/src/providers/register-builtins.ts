@@ -1,4 +1,3 @@
-// Built-in provider registration installs lazy protocol adapters.
 import type { ApiProvider, ApiRegistry } from "../api-registry.js";
 import type {
   Api,
@@ -18,10 +17,8 @@ type ProviderStreams<TApi extends Api, TOptions extends StreamOptions> = Omit<
 
 type RegisterBuiltIn = (registry: ApiRegistry) => void;
 
-/** Source id used for built-in API provider registrations. */
 export const BUILT_IN_API_PROVIDER_SOURCE_ID = "core:built-in";
 
-// Provider modules load on first use, while callers still receive a stream synchronously.
 function createLazyStream<TApi extends Api, TOptions extends StreamOptions, TStreams>(
   load: () => Promise<TStreams>,
   select: (streams: TStreams) => StreamFunction<TApi, TOptions>,
@@ -72,7 +69,6 @@ function createLazyRegistration<TApi extends Api, TOptions extends StreamOptions
 }
 
 const registerBuiltIns: RegisterBuiltIn[] = [
-  // Registration is transport-free; each lazy adapter owns its fetch or construction unwrap.
   createLazyRegistration(
     "anthropic-messages",
     () => import("./anthropic.js"),
@@ -138,14 +134,12 @@ const registerBuiltIns: RegisterBuiltIn[] = [
   ),
 ];
 
-/** Registers every built-in API provider in one runtime registry. */
 export function registerBuiltInApiProviders(registry: ApiRegistry): void {
   for (const register of registerBuiltIns) {
     register(registry);
   }
 }
 
-/** Restores the built-in provider registry state for tests. */
 export function resetApiProviders(registry: ApiRegistry): void {
   registry.unregisterApiProviders(BUILT_IN_API_PROVIDER_SOURCE_ID);
   registerBuiltInApiProviders(registry);

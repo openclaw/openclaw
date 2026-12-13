@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import type { NativeDeviceSettingsSnapshot } from "../app/native-device-settings.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
   createNativeDeviceSettingsSnapshot,
@@ -18,7 +18,7 @@ import { installNativeEmbed, installNativeWebChrome } from "./native-nav.test-su
 type DeviceSettingsTestWindow = Window & {
   __OPENCLAW_NATIVE_DEVICE_SETTINGS__?: NativeDeviceSettingsSnapshot;
   nativeDeviceSettingsMessages?: unknown[];
-  nativeDeviceSettingsReplies?: Array<(snapshot: NativeDeviceSettingsSnapshot) => void>;
+  nativeDeviceSettingsReplies?: PromiseWithResolvers<NativeDeviceSettingsSnapshot>[];
 };
 
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
@@ -29,7 +29,7 @@ async function installDeviceSettingsBridge(page: Page, snapshot: NativeDeviceSet
   }
   await page.addInitScript((initial: NativeDeviceSettingsSnapshot) => {
     const messages: unknown[] = [];
-    const replies: Array<(snapshot: NativeDeviceSettingsSnapshot) => void> = [];
+    const replies: PromiseWithResolvers<NativeDeviceSettingsSnapshot>[] = [];
     const nativeWindow = window as DeviceSettingsTestWindow;
     Object.assign(nativeWindow, {
       __OPENCLAW_NATIVE_DEVICE_SETTINGS__: initial,
@@ -49,9 +49,9 @@ async function installDeviceSettingsBridge(page: Page, snapshot: NativeDeviceSet
                 "type" in message &&
                 message.type === "set"
               ) {
-                return new Promise<NativeDeviceSettingsSnapshot>((resolve) => {
-                  replies.push(resolve);
-                });
+                const reply = Promise.withResolvers<NativeDeviceSettingsSnapshot>();
+                replies.push(reply);
+                return reply.promise;
               }
               return Promise.resolve(nativeWindow["__OPENCLAW_NATIVE_DEVICE_SETTINGS__"]);
             },
@@ -62,15 +62,19 @@ async function installDeviceSettingsBridge(page: Page, snapshot: NativeDeviceSet
   }, snapshot);
 }
 
-async function replyToDeviceSetting(page: Page, snapshot: NativeDeviceSettingsSnapshot) {
-  await page.evaluate((next: NativeDeviceSettingsSnapshot) => {
+async function replyToDeviceSetting(page: Page, snapshot: NativeDeviceSettingsSnapshot | string) {
+  await page.evaluate((next) => {
     const nativeWindow = window as DeviceSettingsTestWindow;
     const reply = nativeWindow.nativeDeviceSettingsReplies?.shift();
     if (!reply) {
       throw new Error("No native settings request is waiting for a reply");
     }
-    nativeWindow["__OPENCLAW_NATIVE_DEVICE_SETTINGS__"] = next;
-    reply(next);
+    if (typeof next === "string") {
+      reply.reject(new Error(next));
+    } else {
+      nativeWindow["__OPENCLAW_NATIVE_DEVICE_SETTINGS__"] = next;
+      reply.resolve(next);
+    }
   }, snapshot);
 }
 
@@ -80,6 +84,125 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("recovers an interrupted Talk trigger draft without automatic replay", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1440, height: 1200 } },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          featureMethods: ["voicewake.get", "voicewake.set"],
+          methodResponses: { "voicewake.get": { triggers: ["openclaw"] } },
+          deferredMethods: ["voicewake.set"],
+        });
+        await page.goto(`${suite.server.baseUrl}settings/talk`);
+        const triggers = page.getByRole("textbox", { name: "Trigger words", exact: true });
+        await expect.poll(() => triggers.inputValue()).toBe("openclaw");
+        await page.clock.install();
+        await pauseVirtualClock(page);
+        await triggers.fill("retained phrase");
+        await gateway.setOnline(false);
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+          undefined,
+          { polling: 50 },
+        );
+        await page.clock.fastForward(2_000);
+        await gateway.setOnline(true);
+        await page.clock.resume();
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+        );
+        await page.locator('a[href="/settings/updates"]').click();
+        await page.locator('a[href="/settings/talk"]').click();
+        await expect.poll(() => triggers.inputValue()).toBe("retained phrase");
+        expect(await gateway.getRequests("voicewake.set")).toHaveLength(0);
+        if (captureUiProof) {
+          const dir = createControlUiE2eArtifactDir("talk-interrupted-trigger-recovery");
+          await triggers
+            .locator("xpath=ancestor::section[1]")
+            .screenshot({ path: path.join(dir, "recovery.png") });
+        }
+        const notice = page
+          .getByRole("alert")
+          .filter({ hasText: "Trigger words have not been saved" });
+        expect(await notice.count()).toBe(1);
+        await notice.getByRole("button", { name: "Retry", exact: true }).click();
+        expect((await gateway.waitForRequest("voicewake.set")).params).toEqual({
+          triggers: ["retained phrase"],
+        });
+        await gateway.resolveDeferred("voicewake.set", { triggers: ["retained phrase"] });
+        await page
+          .getByRole("status")
+          .filter({ hasText: /^Saved$/ })
+          .waitFor();
+        expect(await notice.count()).toBe(0);
+        expect(await gateway.getRequests("voicewake.set")).toHaveLength(1);
+      },
+    );
+  });
+
+  it("retries only the rejected native Talk language field", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1440, height: 1200 } },
+      async ({ page }) => {
+        const snapshot = createNativeDeviceSettingsSnapshot();
+        snapshot.voice.locale.additional = ["de-DE"];
+        await installDeviceSettingsBridge(page, snapshot);
+        await installMockGateway(page, { methodResponses: { "voicewake.get": { triggers: [] } } });
+        await page.goto(`${suite.server.baseUrl}settings/talk`);
+        const primary = page.getByRole("combobox", { name: "Primary language", exact: true });
+        await expect.poll(() => primary.inputValue()).toBe("en-US");
+        const writes = () =>
+          page.evaluate(() =>
+            (window as DeviceSettingsTestWindow).nativeDeviceSettingsMessages?.filter(
+              (message) =>
+                typeof message === "object" &&
+                message !== null &&
+                "type" in message &&
+                message.type === "set",
+            ),
+          );
+        await primary.selectOption("de-DE");
+        await expect.poll(writes).toEqual([
+          { type: "set", key: "voice.locale.additional", value: [] },
+          { type: "set", key: "voice.locale.primary", value: "de-DE" },
+        ]);
+        snapshot.voice.locale.additional = [];
+        await replyToDeviceSetting(page, snapshot);
+        await replyToDeviceSetting(page, "Native language write unavailable");
+        await page
+          .getByText("Native language write unavailable", { exact: true })
+          .first()
+          .waitFor();
+        await page.locator('a[href="/settings/updates"]').click();
+        await page.locator('a[href="/settings/talk"]').click();
+        await expect.poll(() => primary.inputValue()).toBe("de-DE");
+        expect(await writes()).toHaveLength(2);
+        if (captureUiProof) {
+          const dir = createControlUiE2eArtifactDir("talk-native-language-recovery");
+          await primary
+            .locator("xpath=ancestor::section[1]")
+            .screenshot({ path: path.join(dir, "recovery.png") });
+        }
+        const notice = page
+          .getByRole("note")
+          .filter({ hasText: "Native language write unavailable" })
+          .filter({ has: page.getByRole("button", { name: "Retry", exact: true }) });
+        expect(await notice.count()).toBe(1);
+        await notice.getByRole("button", { name: "Retry", exact: true }).click();
+        await expect.poll(writes).toHaveLength(3);
+        expect((await writes())?.at(-1)).toEqual({
+          type: "set",
+          key: "voice.locale.primary",
+          value: "de-DE",
+        });
+        snapshot.voice.locale.primary = "de-DE";
+        await replyToDeviceSetting(page, snapshot);
+        await notice.waitFor({ state: "hidden" });
+        expect(await primary.inputValue()).toBe("de-DE");
+      },
+    );
+  });
+
   it.each([true, false])(
     "saves native Talk chimes without changing the reply preference in Live (reply available: %s)",
     async (canReply) => {

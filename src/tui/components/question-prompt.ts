@@ -1,4 +1,3 @@
-// Interactive question input keeps answer drafts out of the chat composer and history.
 import {
   CURSOR_MARKER,
   Input,
@@ -22,7 +21,6 @@ function safeText(value: string): string {
   );
 }
 
-/** A secret editor has no undo/kill ring and never passes its value to a renderer. */
 class MaskedQuestionInput {
   private characters: string[] = [];
   private cursor = 0;
@@ -91,7 +89,6 @@ type PromptRow =
   | { kind: "option"; index: number; label: string }
   | { kind: "other" | "confirm" | "skip" | "back"; label: string };
 
-/** One step at a time, with a separate masked editor for secret answers. */
 export class QuestionPrompt implements Component, Focusable {
   focused = false;
   private step = 0;
@@ -231,8 +228,6 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.closed || isKeyRelease(data)) {
       return;
     }
-    // A paste may arrive in several terminal reads. Its newlines and escape bytes
-    // are text, never submit/collapse shortcuts.
     if (this.editing && (this.pasteBuffer !== null || data.includes("\x1b[200~"))) {
       this.pasteBuffer = (this.pasteBuffer ?? "") + data.replace("\x1b[200~", "");
       const end = this.pasteBuffer.indexOf("\x1b[201~");

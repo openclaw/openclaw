@@ -24,7 +24,6 @@ const renderSessionActivityViewSolid = mountSolid<SessionActivityTestProps>(
 let container: HTMLDivElement;
 
 beforeEach(() => {
-  // Own the root: other browser suites may replace the shared body children.
   container = document.createElement("div");
   document.body.append(container);
 });

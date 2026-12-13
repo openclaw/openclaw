@@ -91,9 +91,14 @@ async function restartFixture(jobs: Partial<CronJob> | CronJob[]) {
 }
 
 describe("CronService restart catch-up", () => {
-  it.each(["due", "force"] as const)(
-    "keeps expired one-shot delivery stale for catch-up but fresh for Run now (%s)",
-    async (mode) => {
+  it.each([
+    ["isolated", "due"],
+    ["isolated", "force"],
+    ["current", "due"],
+    ["current", "force"],
+  ] as const)(
+    "keeps expired %s one-shot delivery stale for catch-up but fresh for Run now (%s)",
+    async (sessionTarget, mode) => {
       const restartedAt = Date.now();
       const scheduledAt = restartedAt - 4 * 60 * 60_000;
       let stale: string | undefined;
@@ -101,7 +106,8 @@ describe("CronService restart catch-up", () => {
         [
           job({
             schedule: { kind: "at", at: new Date(scheduledAt).toISOString() },
-            sessionTarget: "isolated",
+            sessionTarget,
+            sessionKey: "agent:main:main",
             payload: { kind: "agentTurn", message: "Appointment starts now" },
             delivery: { mode: "announce", channel: "telegram", to: "123" },
             state: { nextRunAtMs: scheduledAt },

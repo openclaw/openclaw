@@ -54,10 +54,6 @@ export function isCurrentJournalOwner(
   if (placement.state !== "draining" || placement.generation !== owner.placementGeneration + 1) {
     return false;
   }
-  // A pending result retains its original active generation while a lifecycle
-  // drain closes admission. That exact durable fence alone may keep the older
-  // journal owner valid through the one-generation drain transition.
-  // Projection callers supply pending facts from the placement's own read snapshot.
   const pending = pendingResults
     ? pendingResults.get(owner.sessionId)
     : executeSqliteQuerySync(
@@ -85,8 +81,6 @@ function assertJournalOwner(
 ) {
   const placement = getRequired(db, owner.sessionId);
   const isCurrentOwner = isCurrentJournalOwner(db, placement, owner);
-  // Forced teardown advances the exact owner to failed before best-effort
-  // rollback. Admit that state without weakening the manifest checks below.
   const isAllowedFailedOwner =
     options.allowFailedOwner === true &&
     placement.state === "failed" &&
@@ -206,7 +200,6 @@ export function createPlacementWorkspaceJournalOps(
           if (stillOwned || retainedFailedOwner) {
             continue;
           }
-          // Generation and owner epoch only advance, so a mismatched exact owner cannot rebind.
           const deleted = executeSqliteQuerySync(
             db,
             query(db)
@@ -283,8 +276,6 @@ export function createPlacementWorkspaceJournalOps(
           sessionChanges.emit(change, db);
           return { owners: [owner], changes: [change] };
         }
-        // Forced teardown owns this exact durable journal even when placement
-        // state advanced after a failed recovery sweep.
         const result = executeSqliteQuerySync(
           db,
           query(db)

@@ -16,7 +16,7 @@ Extended-stable requires a visible **SDK/config backport warning** whenever a
 candidate changes the public plugin SDK or a config/default/schema/migration
 surface. Prefer an adaptation that uses the SDK and configuration already
 shipped on that line. If a contract change remains necessary, record its
-published impact and the maintainer decision in the release ledger.
+published impact and the release agent's decision in the release ledger.
 Read `extended-stable-backports.md`; a clean cherry-pick, green
 release checks, or a regenerated baseline does not by itself explain the
 maintenance risk.
@@ -48,7 +48,9 @@ or candidate backport, never a moving-main fallback.
    trusted-main preflight described in `release-openclaw-ci`; that validation-only
    run does not replace the integrated publication artifact. Any candidate
    branch change invalidates both gates.
-4. Require the tip still equals the frozen SHA, then create signed `vYYYY.M.P`.
+4. Require the tip still equals the frozen SHA and run
+   `node scripts/check-release-notes-range.mts <tag> <frozen-sha> openclaw/openclaw`
+   before creating signed `vYYYY.M.P`.
    Never move or delete a final tag; later source changes need a new patch.
 5. Require the saved validation run to be complete and successful, bind its
    manifest target SHA and attempt to the tag, and require the canonical
@@ -119,6 +121,7 @@ or candidate backport, never a moving-main fallback.
 10. Verify the non-Latest GitHub Release and its dependency, validation, and
     postpublish evidence. Do not publish macOS, Windows, mobile, website,
     ClawHub, regular npm `latest`, or private dist-tag artifacts from this path.
+11. Open the required [retrospective](retrospective.md) PR.
 
 ## Trusted-main npm recovery
 

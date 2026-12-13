@@ -509,7 +509,11 @@ export async function refreshControlUiBuildOutput(
       ...new Set([
         ...selectedBootAssets,
         ...publicAssets.filter(
-          (asset) => /\.(?:css|woff2)$/u.test(asset) && isControlUiVersionedPublicAsset(asset),
+          (asset) =>
+            // The native palette is versioned but only iOS embeds request it.
+            asset !== "themes/native-ios.css" &&
+            /\.(?:css|woff2)$/u.test(asset) &&
+            isControlUiVersionedPublicAsset(asset),
         ),
       ]),
     ]
@@ -604,7 +608,7 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         ),
         ...routes.chat,
         ...routes.new,
-        ...routes.login,
+        ...routes.offline,
       ]);
       const logger = this.environment.logger;
       let completed = 0;
@@ -748,7 +752,7 @@ function controlUiBuildOutputPlugin(
         const deferred = await refreshControlUiBuildOutput(
           buildOutDir,
           buildInfo,
-          [...bootAssets.chat, ...bootAssets.new, ...bootAssets.login],
+          [...bootAssets.chat, ...bootAssets.new, ...bootAssets.offline],
           publicDir,
           copiedInputs,
         );

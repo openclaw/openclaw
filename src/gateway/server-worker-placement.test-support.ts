@@ -69,7 +69,6 @@ export function setDispatchMock(
   });
 }
 
-// The caller supplies the runtime after its module mocks have been installed.
 export function createRuntimeFactory(
   factory: RuntimeFactory,
   getCommittedRuntimeConfig: RuntimeOptions["getCommittedRuntimeConfig"],

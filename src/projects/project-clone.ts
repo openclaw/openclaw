@@ -41,6 +41,7 @@ const PROJECT_CLONE_WAIT_MS = 30_000;
 type ProjectCloneOperationOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
   signal?: AbortSignal;
   timeoutMs?: number;
+  leaseWaitMs?: number;
   token?: string;
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
@@ -67,13 +68,7 @@ function projectLeaseStarter(
 /** Materializes and registers a project from an accepted GitHub remote. */
 export async function materializeProjectClone(
   input: { cfg: OpenClawConfig; gitUrl: string; name?: string; requiredCommit?: string },
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
-    signal?: AbortSignal;
-    timeoutMs?: number;
-    token?: string;
-    assertCurrent?: () => void;
-    startRun?: GitOperationStarter;
-  } = {},
+  options: ProjectCloneOperationOptions = {},
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
@@ -93,7 +88,7 @@ export async function materializeProjectClone(
       scope: "projects.clone",
       key: fingerprint,
       leaseMs: PROJECT_CLONE_LEASE_MS,
-      waitMs: PROJECT_CLONE_WAIT_MS,
+      waitMs: options.leaseWaitMs ?? PROJECT_CLONE_WAIT_MS,
       ...(signal ? { signal } : {}),
       leaseLabel: "project clone lease",
       operationLabel: "projects.clone.lease",

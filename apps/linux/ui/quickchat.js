@@ -1371,7 +1371,7 @@ async function send(openDashboard) {
       for (const payload of pendingChatEvents) {
         applyChatEvent(payload);
       }
-      if (result.status === "ok" && (!activeReply.terminalState || activeReply.textIncomplete)) {
+      if (result.recoveredMessages && (!activeReply.terminalState || activeReply.textIncomplete)) {
         applyRecoveredReply(result, result.recoveredMessages);
       }
       if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {

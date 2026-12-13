@@ -4,7 +4,10 @@ import {
   hasSessionRestartResume,
   isRestartRecoveryPending,
 } from "../../../config/sessions/session-restart-recovery.js";
-import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import {
+  resolvePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../../config/sessions/session-store-path.js";
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
@@ -44,10 +47,6 @@ type CompleteRun = ReturnType<
 >["completeSubagentRunWithRecovery"];
 type SweepReadScope = ReturnType<typeof createSubagentSweepContext>;
 
-/**
- * Settles a yielded run that no continuation can reach (see
- * `resolveYieldedRunContinuation`) through the completion owner. Returns whether it did.
- */
 export async function settleUnreachableYieldedSubagentRun(params: {
   runId: string;
   entry: SubagentRunRecord;
@@ -59,8 +58,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   const processStartedAt = params.processStartedAt ?? performance.timeOrigin;
   let requesterEnded = false;
   if (isYieldedSubagentRun(entry) && entry.waitForMessage) {
-    // An unclaimed wait belongs to the session across turns. Only a real
-    // continuation claim makes the requester's committed turn end close it.
     const requester = await loadSessionEntryByKey(
       entry.requesterSessionKey,
       entry.requesterAgentId,
@@ -76,8 +73,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   }
   const retired = subagentRuns.isCompletionAuthorityRetired(entry);
   if (requesterEnded && !retired && isYieldedSubagentRun(entry) && entry.waitForMessage) {
-    // The parent may finish before its retained send replays after a plugin reload.
-    // Both lifecycle events and periodic sweeps consume that handoff owner's live fact.
     const { hasRetainedSessionSendForSubagent } =
       await import("../../tools/sessions-send-self-hold.js");
     if (hasRetainedSessionSendForSubagent(entry)) {
@@ -100,7 +95,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     !entry.collect &&
     !resolveSubagentYieldWaitSource(entry)
   ) {
-    // Fresh requester custody owns the notice; the retired process cannot send it.
     if (retired && entry.expectsCompletionMessage === true) {
       return false;
     }
@@ -121,8 +115,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     reason: continuation.error,
     yieldedAt: entry.execution.endedAt,
   });
-  // An outcome the yield already recorded is kept, as a collector that yields now ends with its
-  // yielded turn as its result; only a run with no recorded outcome takes the diagnostic error.
   const outcome = entry.execution.outcome ?? {
     status: "error" as const,
     error: continuation.error,
@@ -132,7 +124,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       runId,
       expectedEntry: entry,
       recoveryCurrent: readScope?.completionCurrent,
-      // The run ended when it yielded; settling now must not rewrite that time.
       endedAt: entry.execution.endedAt,
       outcome,
       reason:
@@ -144,8 +135,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     },
     "sweeper-unreachable-yield",
   );
-  // A restored task has no live continuation owner. Close only its exact parked
-  // lifecycle through the system projection; never revive its execution or tools.
   if (fromPreviousProcess) {
     const authority = resolveSubagentChildAuthority(entry);
     const settled = subagentRuns.get(runId);
@@ -173,7 +162,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
 const SUBAGENT_RESTART_INTERRUPTED_ERROR =
   "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
 
-/** A child marked for restart resume stays open: its resumed run takes over or a refusal settles it. */
 export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise<boolean> {
   const agentId = resolveSubagentChildAgentId(entry);
   const sessionId = entry.childSessionIdentity?.sessionId;
@@ -192,10 +180,6 @@ export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise
   );
 }
 
-/**
- * Startup restart recovery still owns an earlier process's child until it rules on the child's
- * orphaned run and the accepted resume input takes over the row.
- */
 async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<boolean> {
   if (await hasRestartResumeCustody(entry)) {
     return true;
@@ -206,7 +190,7 @@ async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<bool
     return false;
   }
   const sessionKey = entry.childSessionKey;
-  const storePath = resolvePhysicalSessionStorePath({ agentId, sessionKey }, getRuntimeConfig());
+  const storePath = resolveSessionStorePathForScope({ agentId, sessionKey }, getRuntimeConfig());
   if (
     isSessionControllerWorkActive(storePath, [sessionKey, sessionId], agentId) ||
     hasSessionControllerQueuedWork(storePath, [sessionKey, sessionId], agentId)
@@ -223,12 +207,6 @@ async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<bool
   return isRestartRecoveryPending(session, { runId: entry.runId, sessionId });
 }
 
-/**
- * Settles a running row hydrated from an earlier Gateway process. Restore retires its
- * completion authority and no process reconstructs child execution, so without a
- * terminal outcome its requester would wait for a completion that never arrives.
- * Returns whether it did.
- */
 export async function settleRestartInterruptedSubagentRun(params: {
   runId: string;
   entry: SubagentRunRecord;
@@ -241,12 +219,9 @@ export async function settleRestartInterruptedSubagentRun(params: {
   if (
     hasSubagentRunEnded(entry) ||
     isYieldedSubagentRun(entry) ||
-    // Fresh requester custody owns the notice; the retired process cannot send it.
     (subagentRuns.isCompletionAuthorityRetired(entry) && entry.expectsCompletionMessage === true) ||
-    // Wall-clock time alone cannot turn this Gateway's registered child into a crash orphan.
     (entry.execution.lifecycleGeneration !== undefined &&
       isAgentEventLifecycleGenerationCurrent(entry.execution.lifecycleGeneration)) ||
-    // Only an earlier process could have owned this execution; this process never did.
     !(entry.createdAt < processStartedAt) ||
     isSubagentRunLive(entry) ||
     isSubagentRunQueued(entry) ||

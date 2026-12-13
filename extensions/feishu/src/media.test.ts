@@ -539,7 +539,6 @@ describe("saveMessageResourceFeishu", () => {
         });
         expect(stalled.destroyed).toBe(true);
       } finally {
-        // Join the writer and its isolated HOME cleanup before restoring timers.
         stalled.destroy();
         await downloadSettled;
       }

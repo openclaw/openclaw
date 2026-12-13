@@ -140,29 +140,13 @@ export function schedulePluginMaintenance(): void {
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, step);
         wakeUpdateRunWatcher(lastRun.runId);
-      } else if (step.detail) {
+      } else if (step.detail || step.failureFacts) {
         // A successful child can defer repair. With no writable history step,
-        // its warning detail is the operator's only recovery guidance.
+        // its warning and retry advice are the operator's only recovery guidance.
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
     }, getAsyncWorkSignal()),
   );
-}
-
-// IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
-if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
-  process.on("message", (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.stop"
-    ) {
-      process.kill(process.pid, "SIGTERM");
-    }
-  });
-  // The listener must receive stop requests without keeping a settled Gateway alive.
-  process.channel?.unref();
 }
 
 /** Both trial formats attach only after the candidate has established core readiness. */
@@ -185,7 +169,13 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   // Ready releases prune by owned path; stale updater records do not gate preparation.
-  void collectReleases(prefix).catch(() => undefined);
+  void collectReleases(prefix)
+    .then(({ warnings }) => {
+      for (const warning of warnings) {
+        log.warn(warning);
+      }
+    })
+    .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
   // An app-published trial has no ledger run; its app reports the outcome.
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
@@ -295,6 +285,14 @@ export async function announceReady(buildId: string | null): Promise<void> {
       }
     });
     const confirmed = await promise;
+    if (confirmed?.phase === "committed" && confirmed.outcome?.status === "succeeded") {
+      try {
+        const { recordCommittedTrialConvergence } = await import("../state/state-upgrade.js");
+        await recordCommittedTrialConvergence();
+      } catch (error) {
+        log.warn(`Could not record committed startup convergence: ${String(error)}`);
+      }
+    }
     await settleRunFromTrial(confirmed ?? (await readTrial()));
   } finally {
     process.off("message", onMessage);

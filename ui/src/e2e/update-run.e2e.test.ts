@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { openChatTaskProgress } from "./chat-details.test-support.ts";
 import { configResponse } from "./chat-flow-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -138,32 +138,200 @@ suite.define(() => {
           ...running,
           phase: "finished",
           status: "failed",
-          reason: "preflight-no-good-commit",
+          reason: "deps-install-failed",
+          origin: {
+            ...running.origin,
+            cause: "install-failed",
+            nextAction: "Synthetic unstructured next action",
+          },
+          steps: [{ step: "staging", status: "failed", detail: "Synthetic installer output" }],
           updatedAtMs: running.updatedAtMs + 1,
         } as const;
         await gateway.setMethodResponse("update.runs.get", { run: failed });
         await gateway.setMethodResponse("update.status", { lastRun: failed });
         await gateway.closeLatest();
-        await toast.getByText("OpenClaw update failed").waitFor();
+        await toast.getByText("OpenClaw couldn’t finish the update.").waitFor();
         await page.screenshot({
           path: path.join(suite.artifactDir, "update-toast-failed.png"),
           animations: "disabled",
         });
-        await page.clock.install();
-        await page.clock.fastForward(60_000);
-        await toast.getByText("OpenClaw update failed").waitFor();
+        expect(await toast.locator(".app-toast__description").textContent()).toBe(
+          "Couldn’t install dependencies. Fix the install error and retry.",
+        );
+        expect(await toast.locator(".app-toast__action, details, summary").count()).toBe(0);
+        expect(await toast.textContent()).not.toMatch(/Synthetic|deps-install-failed/);
         await toast.getByRole("button", { name: "Dismiss" }).click();
         await toast.waitFor({ state: "detached" });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
-        await page
-          .locator(".updates-timeline > .updates-event")
-          .first()
-          .getByText("Couldn’t update to", { exact: false })
-          .waitFor();
+        const report = page.locator(".updates-timeline > .updates-event").first();
+        await report.getByText("Couldn’t update to", { exact: false }).waitFor();
+        await report.getByText("The new version didn’t install.", { exact: false }).waitFor();
         expect(await toast.count()).toBe(0);
       },
     );
   });
+
+  it("expires an app update failure after ten unpaused seconds without acknowledging its report", async () => {
+    await suite.withPage(
+      {
+        locale: "en-US",
+        reducedMotion: "reduce",
+        serviceWorkers: "block",
+        viewport: { height: 900, width: 1440 },
+      },
+      async ({ page }) => {
+        const initial = createUpdateRunFixture();
+        const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
+        const gateway = await installMockGateway(page, {
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const toast = page.locator(".app-toast-lane--top-right .app-toast");
+        await toast.getByText("Updating OpenClaw…").waitFor();
+        await page.clock.install();
+        await pauseVirtualClock(page);
+        await page.clock.fastForward(12_000);
+        expect(await toast.getByText("Updating OpenClaw…").isVisible()).toBe(true);
+
+        const failed = {
+          ...run,
+          phase: "finished",
+          status: "failed",
+          reason: "deps-install-failed",
+          origin: { ...run.origin, cause: "install-failed" },
+          steps: [{ step: "staging", status: "failed", detail: "Synthetic installer output" }],
+          updatedAtMs: run.updatedAtMs + 1,
+          finishedAtMs: run.updatedAtMs + 1,
+        } as const;
+        await gateway.setMethodResponse("update.runs.get", { run: failed });
+        await gateway.setMethodResponse("update.status", { lastRun: failed });
+        const after = await gateway.deferNext("update.runs.get");
+        await gateway.emitGatewayEvent("update.run.changed", {
+          runId: failed.runId,
+          phase: failed.phase,
+          status: failed.status,
+          updatedAtMs: failed.updatedAtMs,
+        });
+        await gateway.waitForRequest("update.runs.get", { after });
+        await gateway.resolveDeferred("update.runs.get", { run: failed });
+        const error = toast.getByText("OpenClaw couldn’t finish the update.");
+        await error.waitFor();
+        await page.clock.fastForward(4_000);
+        await toast.hover();
+        await page.clock.fastForward(12_000);
+        expect(await error.isVisible()).toBe(true);
+        await toast.focus();
+        await page.mouse.move(8, 8);
+        await page.clock.fastForward(12_000);
+        expect(await error.isVisible()).toBe(true);
+        await toast.blur();
+
+        await page.clock.fastForward(5_999);
+        const screenshot = (name: string) =>
+          page.screenshot({ path: path.join(suite.artifactDir, name), animations: "disabled" });
+        await screenshot("update-expiry-09999ms.png");
+        expect(await error.isVisible()).toBe(true);
+        await page.clock.fastForward(2);
+        await screenshot("update-expiry-10001ms.png");
+        expect(await toast.count()).toBe(0);
+
+        await page.clock.resume();
+        const connections = (await gateway.getRequests("connect")).length;
+        const statusReads = (await gateway.getRequests("update.status")).length;
+        await gateway.closeLatest();
+        await gateway.waitForRequest("connect", { after: connections });
+        await gateway.waitForRequest("update.status", { after: statusReads });
+        await page.locator(".sidebar-issues-button:visible").click();
+        const card = page.locator('[data-attention-kind="updateAvailable"]');
+        await card.locator("summary").click();
+        await card.getByRole("button", { name: "View update details", exact: true }).click();
+        const inboxReport = page.locator('openclaw-modal-dialog [data-run-status="failed"]');
+        await inboxReport.waitFor();
+        expect(await inboxReport.textContent()).toContain("Synthetic installer output");
+        expect(await toast.count()).toBe(0);
+        await screenshot("update-expiry-inbox-report.png");
+        await page.goto(suite.server.baseUrl + "settings/updates");
+        const settingsFailure = page.locator(".updates-timeline > .updates-event").first();
+        await settingsFailure
+          .getByText("The new version didn’t install.", { exact: false })
+          .waitFor();
+      },
+    );
+  });
+
+  it.each([
+    ["rolled-back", "OpenClaw update rolled back", "Update to 2.0.0 rolled back"],
+    ["skipped", "OpenClaw update skipped", "1 check with no new version"],
+  ] as const)(
+    "expires an app update warning (%s) without removing its report",
+    async (status, message, report) => {
+      await suite.withPage(
+        {
+          locale: "en-US",
+          reducedMotion: "reduce",
+          serviceWorkers: "block",
+          viewport: { height: 900, width: 1440 },
+        },
+        async ({ page }) => {
+          const initial = createUpdateRunFixture();
+          const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
+          const gateway = await installMockGateway(page, {
+            featureMethods: ["update.status", "update.runs.get", "update.runs.list"],
+            operatorScopes: ["operator.read", "operator.admin"],
+            methodResponses: {
+              "update.status": { activeRun: run },
+              "update.runs.get": { run },
+              "update.runs.list": { runs: [] },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          const toast = page.locator(".app-toast-lane--top-right .app-toast");
+          await toast.getByText("Updating OpenClaw…").waitFor();
+          await page.clock.install();
+          await pauseVirtualClock(page);
+          const finished = {
+            ...run,
+            phase: "finished",
+            status,
+            steps: [],
+            updatedAtMs: run.updatedAtMs + 1,
+            finishedAtMs: run.updatedAtMs + 1,
+          } as const;
+          await gateway.setMethodResponse("update.runs.get", { run: finished });
+          await gateway.setMethodResponse("update.status", { lastRun: finished });
+          await gateway.setMethodResponse("update.runs.list", { runs: [finished] });
+          const after = await gateway.deferNext("update.runs.get");
+          await gateway.emitGatewayEvent("update.run.changed", {
+            runId: finished.runId,
+            phase: finished.phase,
+            status: finished.status,
+            updatedAtMs: finished.updatedAtMs,
+          });
+          await gateway.waitForRequest("update.runs.get", { after });
+          await gateway.resolveDeferred("update.runs.get", { run: finished });
+          const warning = toast.getByText(message, { exact: true });
+          await warning.waitFor();
+          await page.clock.fastForward(9_999);
+          expect(await warning.isVisible()).toBe(true);
+          await page.clock.fastForward(2);
+          if (status === "rolled-back") {
+            await page.screenshot({
+              path: path.join(suite.artifactDir, "update-rollback-after-ten-seconds.png"),
+              animations: "disabled",
+            });
+          }
+          expect(await toast.count()).toBe(0);
+
+          await page.clock.resume();
+          await page.goto(suite.server.baseUrl + "settings/updates?tab=history");
+          await page.locator(".updates-timeline").getByText(report, { exact: true }).waitFor();
+        },
+      );
+    },
+  );
 
   it("keeps an unread update failure in the Inbox after the Gateway build changes", async () => {
     await suite.withPage(

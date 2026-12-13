@@ -6,7 +6,13 @@ import {
   type NormalizedLocation,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { isRecord, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  isRecord,
+  readNonBlankString,
+  uniqueStrings,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveComparableIdentity, type WhatsAppReplyContext } from "../identity.js";
 import { jidToE164 } from "../targets-runtime.js";
 import { parseVcard } from "../vcard.js";
@@ -119,8 +125,6 @@ function extractContextInfoFromMessage(message: proto.IMessage): proto.IContextI
         return candidateContext;
       }
     }
-    // Search the normalized inner message directly. Re-projecting here repeats
-    // the same subtree search for every overlapping projected wrapper.
     if ("message" in value) {
       const inner = normalizeMessageContent((value as { message?: proto.IMessage }).message);
       if (inner) {
@@ -147,7 +151,6 @@ export function extractContextInfo(
 }
 
 export function extractMentionedJids(message: WhatsAppInboundMessageSource): string[] | undefined {
-  // Context ownership already follows Baileys envelopes without entering quoted messages.
   const mentionedJids = extractContextInfo(message)?.mentionedJid?.filter(Boolean);
   if (!mentionedJids?.length) {
     return undefined;
@@ -162,17 +165,8 @@ function extractNativeFlowResponseText(
   if (!paramsJson) {
     return undefined;
   }
-  try {
-    const params: unknown = JSON.parse(paramsJson);
-    if (!isRecord(params)) {
-      return undefined;
-    }
-    return [params.title, params.id].find(
-      (value): value is string => typeof value === "string" && Boolean(value.trim()),
-    );
-  } catch {
-    return undefined;
-  }
+  const params = asOptionalRecord(safeParseJson(paramsJson));
+  return readNonBlankString(params?.title) ?? readNonBlankString(params?.id);
 }
 
 export function extractText(source: WhatsAppInboundMessageSource): string | undefined {
@@ -251,7 +245,8 @@ export function extractExternalAdReplyContext(source: WhatsAppInboundMessageSour
   const message = unwrapMessage(source);
   const adReply =
     message?.imageMessage?.contextInfo?.externalAdReply ??
-    message?.videoMessage?.contextInfo?.externalAdReply;
+    message?.videoMessage?.contextInfo?.externalAdReply ??
+    message?.extendedTextMessage?.contextInfo?.externalAdReply;
   if (!adReply) {
     return undefined;
   }
@@ -272,7 +267,6 @@ export function extractMediaKind(
     return "image";
   }
   if (message.videoMessage || message.ptvMessage) {
-    // GIF playback is a video transport detail; no downstream behavior needs a new GIF kind.
     return "video";
   }
   if (message.audioMessage) {
@@ -393,7 +387,6 @@ export function describeReplyContext(
     label: senderJid ? (jidToE164(senderJid) ?? senderJid) : "unknown sender",
   });
   if (!quoted) {
-    // Baileys may preserve a real reply ID while omitting its private quoted payload.
     return {
       id: contextInfo?.stanzaId || undefined,
       body: "[quoted message unavailable]",
@@ -420,24 +413,17 @@ export function describeReplyContext(
     id: contextInfo?.stanzaId || undefined,
     body,
     media,
+    contact: extractContactContext(quotedProjection),
     sender,
   };
 }
 
-/**
- * Fast check that a Baileys message carries user-visible inbound content
- * (text, media, contact, location, button/list selection). Returns false for
- * protocol/receipt/typing notifications that arrive on the same
- * `messages.upsert` stream as real messages but should not trigger pairing
- * access-control side effects.
- */
 export function hasInboundUserContent(source: WhatsAppInboundMessageSource): boolean {
   const projection = resolveWhatsAppInboundMessageProjection(source);
   return Boolean(
     extractText(projection) ||
     extractMediaKind(projection) ||
     extractLocationData(projection) ||
-    // Interactive choices can be nested in wrappers and carry no extractable text.
     projection.some(
       (message) =>
         message.buttonsResponseMessage ||

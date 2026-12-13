@@ -7,8 +7,6 @@ import {
   markOwnedTranscriptPayload,
 } from "./transcript-payload-ownership.js";
 
-// Native replay retains the exact submitted prompt. Model-context consumers already
-// have its visible content; copying this storage-only payload duplicates the prompt.
 export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText"] as const;
 
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
@@ -19,11 +17,16 @@ const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, un
   ) {
     return record;
   }
+  const owned = isOwnedTranscriptPayload(record);
   const sanitized = { ...record };
   if (details?.[SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY] === true) {
-    sanitized.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+    const marker = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+    sanitized.details = owned ? Object.freeze(marker) : marker;
   } else {
     delete sanitized.details;
+  }
+  if (owned) {
+    markOwnedTranscriptPayload(Object.freeze(sanitized));
   }
   return sanitized;
 });
@@ -38,19 +41,12 @@ export function stripToolResultDetails(messages: unknown[]): unknown[] {
       return message;
     }
     const sanitized = stripDetails(record);
-    if (sanitized !== record) {
-      touched = true;
-      // The projection memo seals outputs of immutable sources before returning them.
-      if (isOwnedTranscriptPayload(record)) {
-        markOwnedTranscriptPayload(sanitized);
-      }
-    }
+    touched ||= sanitized !== record;
     return sanitized;
   });
   return touched ? out : messages;
 }
 
-/** A transient view; evidence and persistence readers must retain the original messages. */
 export function projectModelContextMessages(
   messages: AgentMessage[],
   onFreshMetadata?: (metadata: Record<string, unknown>) => void,
@@ -75,7 +71,6 @@ export function projectModelContextMessages(
     for (const key of MODEL_CONTEXT_PRIVATE_METADATA_KEYS) {
       delete projected[key];
     }
-    // This mutable envelope belongs only to this projection, never to its source or cache.
     onFreshMetadata?.(projected);
     output.push({ ...record, __openclaw: projected });
   }

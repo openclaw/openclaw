@@ -12,7 +12,6 @@ it.each([
   { source: "remote", value: undefined },
 ])("rejects invalid $source embedding headers before egress: $value", async ({ source, value }) => {
   const fetch = vi.spyOn(globalThis, "fetch");
-  // Exercise malformed/unresolved runtime input, beyond authored config validation.
   const headers = { "X-Embedding-Auth": value } as unknown as Record<string, string>;
   const path =
     source === "remote" ? "memory.search.remote.headers" : "models.providers.lmstudio.headers";

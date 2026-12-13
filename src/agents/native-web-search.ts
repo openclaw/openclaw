@@ -12,7 +12,6 @@ export type NativeWebSearchRoute =
   | { kind: "managed" }
   | { kind: "disabled"; reason: "globally_disabled" | "tool_policy_denied" };
 
-/** Resolves embedded hosted search before tools enter discovery or Code Mode. */
 export function resolveNativeWebSearchRoute(
   params: WebSearchToolPolicyParams & {
     modelApi?: string;

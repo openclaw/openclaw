@@ -31,7 +31,6 @@ function projectAgentExecPayload(payload: AgentExecRawPayload): AgentExecPayload
   };
 }
 
-/** Classify an embedded result into the strict `agent exec` process contract. */
 export function classifyAgentExecResult(
   result: AgentExecRunResult,
   fallbackExhausted = false,

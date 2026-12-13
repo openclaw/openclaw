@@ -3,10 +3,11 @@ import type { Skill } from "../loading/skill-contract.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
+import { captureSkillReadRoot, prepareSkillReadRoot, type SkillReadRoot } from "./resource-root.js";
 
 export type SkillReadResources = {
   skills: readonly Skill[];
-  hostRoots: readonly string[];
+  hostRoots: readonly SkillReadRoot[];
 };
 
 type SkillReadFacts = {
@@ -17,8 +18,8 @@ type SkillReadFacts = {
 // Keep derived facts outside the plain-data contract, scoped to the exact snapshot.
 const skillReadFacts = new WeakMap<SkillSnapshot, SkillReadFacts>();
 
-function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly string[] = []) {
-  const roots = new Set(previous);
+function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly SkillReadRoot[] = []) {
+  const roots = new Map(previous.map((root) => [root.directoryPath, root]));
   for (const skill of skills) {
     if (resolveSkillFileHost(skill) === "workspace") {
       continue;
@@ -27,10 +28,22 @@ function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly stri
     const filePath = typeof skill.filePath === "string" ? skill.filePath.trim() : "";
     const root = baseDir || (filePath ? path.dirname(filePath) : "");
     if (root && path.isAbsolute(root)) {
-      roots.add(path.resolve(root));
+      const directoryPath = path.resolve(root);
+      if (!roots.has(directoryPath)) {
+        const identity =
+          filePath && path.resolve(path.dirname(filePath)) === directoryPath
+            ? skill.resourceRootIdentity
+            : undefined;
+        roots.set(
+          directoryPath,
+          identity
+            ? prepareSkillReadRoot(directoryPath, identity)
+            : captureSkillReadRoot(directoryPath),
+        );
+      }
     }
   }
-  return [...roots];
+  return [...roots.values()];
 }
 
 function selectDiscoverableSkills(snapshot: SkillSnapshot, resolved: readonly Skill[]) {
@@ -162,9 +175,7 @@ export function prepareSkillReadResources(
   return additions.length
     ? {
         skills: [...discoverable.skills, ...additions],
-        hostRoots: [
-          ...new Set([...discoverable.hostRoots, ...additions.map((skill) => skill.baseDir)]),
-        ],
+        hostRoots: resolveSkillReadRoots(additions, discoverable.hostRoots),
       }
     : discoverable;
 }

@@ -338,7 +338,6 @@ async function issueSetupPayload(params: {
   const { issueDeviceBootstrapToken, PAIRING_SETUP_BOOTSTRAP_PROFILE } =
     await loadDevicePairApiModule();
   const hasPlaintextRoute = !isFullAccessMobilePairingUrl(params.url);
-  // Admin handoff needs both an authorized issuer and TLS (or same-host loopback).
   const fullAccess = params.allowFullAccess && !hasPlaintextRoute;
   const accessDowngraded = params.allowFullAccess && hasPlaintextRoute;
   const issuedBootstrap = await issueDeviceBootstrapToken({
@@ -471,7 +470,7 @@ export default definePluginEntry({
 
         if (authState.isMissingSetupHandoffPrivilege) {
           return {
-            text: "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.",
+            text: "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.",
           };
         }
 

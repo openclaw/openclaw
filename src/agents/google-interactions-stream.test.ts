@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { buildGoogleInteractionsParams } from "../../packages/ai/src/providers/google-interactions-request.js";
-import { streamSimpleGoogleInteractions } from "../../packages/ai/src/providers/google-interactions.js";
+import {
+  streamGoogleInteractions,
+  streamSimpleGoogleInteractions,
+} from "../../packages/ai/src/providers/google-interactions.js";
 import { classifyFailoverSignalCore } from "./failover/classify-core.js";
 import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import { makeGoogleInteractionsByteFixtures } from "./google-interactions-bytes.test-support.js";
@@ -64,6 +67,111 @@ describe("Google Interactions stream recovery", () => {
         { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
         ...(contextFirst ? [contextInput, questionInput] : [questionInput, contextInput]),
       ]);
+    },
+  );
+
+  it.each([
+    {
+      quotaId: "PlanTokensPerMonth",
+      perUserQuota: true,
+      retryable: false,
+      padding: 0,
+      encoding: "json",
+    },
+    {
+      quotaId: "PlanTokensPer30Days",
+      perUserQuota: true,
+      retryable: false,
+      padding: 0,
+      encoding: "json",
+    },
+    {
+      quotaId: "PlanTokensPerMonth",
+      perUserQuota: true,
+      retryable: false,
+      padding: 5000,
+      encoding: "json",
+    },
+    {
+      quotaId: "PlanTokensPerMonth",
+      perUserQuota: true,
+      retryable: false,
+      padding: 0,
+      encoding: "array",
+    },
+    {
+      quotaId: "PlanTokensPerMonth",
+      perUserQuota: true,
+      retryable: false,
+      padding: 0,
+      encoding: "sse",
+    },
+    {
+      quotaId: "GenerateRequestsPerMinutePerUser",
+      perUserQuota: true,
+      retryable: true,
+      padding: 0,
+      encoding: "json",
+    },
+    {
+      quotaId: "PlanTokensPerMonth",
+      perUserQuota: false,
+      retryable: true,
+      padding: 0,
+      encoding: "json",
+    },
+  ])(
+    "keeps $quotaId retry policy on its billing route (plan: $perUserQuota, padding: $padding, $encoding)",
+    async ({ quotaId, perUserQuota, retryable, padding, encoding }) => {
+      const model: Model<"google-interactions"> = makeProviderModelFixture({
+        id: "gemini-4-carbon",
+        api: "google-interactions",
+        provider: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      });
+      const fetch = vi.fn(async () => {
+        const body = {
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: `Request cannot be served.${" ".repeat(padding)}`,
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId }],
+              },
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1s" },
+            ],
+          },
+        };
+        return new Response(
+          encoding === "sse"
+            ? `event: error\ndata: ${JSON.stringify(body)}\n\n`
+            : JSON.stringify(encoding === "array" ? [body] : body),
+          { status: 429 },
+        );
+      });
+      vi.stubGlobal("fetch", fetch);
+      const result = await streamGoogleInteractions(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+        { apiKey: "synthetic-token", perUserQuota },
+      ).result();
+      const signal = {
+        message: result.errorMessage,
+        code: result.errorCode,
+        errorType: result.errorType,
+        provider: result.provider,
+      };
+      const classification = classifyFailoverSignalCore(signal);
+      expect(shouldRetryFailoverSignal({ classification, signal })).toBe(retryable);
+      expect(classification).toEqual({
+        kind: "reason",
+        reason: "rate_limit",
+        ...(!retryable ? { sameModelRetry: false } : {}),
+      });
+      expect(result.retryAfterMs).toBe(1000);
+      expect(fetch).toHaveBeenCalledTimes(1);
     },
   );
 

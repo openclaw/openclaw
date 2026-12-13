@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { QuestionResourcePreview } from "./schema/questions.js";
 
-/** Images are rendered by clients, never fetched by the Gateway. */
 export function isQuestionThumbnail(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 65_536 || /[\s\p{Cc}]/u.test(value)) {
     return false;

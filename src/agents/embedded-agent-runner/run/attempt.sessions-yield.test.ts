@@ -195,7 +195,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
       sessionPrompt: async (session) => {
         session.steer = sessionSteer;
         operation = findSessionControllerOperationByRunId(runId);
-        // The steer captures the running turn before the yield and reaches it after.
         const target = expectDefined(
           captureCurrentReplyMessageInjectionTarget(sessionKey),
           "running turn injection target",
@@ -211,7 +210,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
           claimYield: () => true,
           onYield: (...args) => {
             const ended = onYield(...args);
-            // The steer reaches the turn between the yield and the operation's settlement.
             duringYield = { phase: operation?.phase, result: operation?.result };
             steerOutcome = submitSessionControllerSteer({
               input: steer,
@@ -235,7 +233,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
     });
     expect(sessionSteer).not.toHaveBeenCalled();
     expect(operation?.result).toEqual({ kind: "completed" });
-    // The rejected steer keeps its mailbox place for the followup after the turn ends.
     const queued = expectDefined(input, "steer input");
     expect(queued.phase).toBe("preparing");
     expect(queued.mailbox.entries).toContain(queued);
@@ -319,7 +316,7 @@ describe("automation yield", () => {
   const sessionKey = "agent:main:cron:yield-job:run:turn";
   const { hoisted, runAttempt } = useContextEngineAttemptHarness(sessionKey);
 
-  it("ends the automation turn successfully without another model request", async () => {
+  it("keeps the automation turn going when nothing is pending", async () => {
     const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
     let requests = 0;
     hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => [
@@ -344,11 +341,24 @@ describe("automation yield", () => {
             initialState: { model, tools },
             streamFn: () => {
               requests++;
+              if (requests === 2) {
+                expect(outcomes).toMatchObject([
+                  {
+                    toolName: "sessions_yield",
+                    result: {
+                      details: {
+                        status: "nothing_pending",
+                        message: expect.stringContaining("Reply to the user now"),
+                      },
+                    },
+                  },
+                ]);
+              }
               return streamAttemptAssistant(
                 model,
                 requests === 1
                   ? attemptToolCall("yield-call", "sessions_yield")
-                  : [{ type: "text", text: "Unexpected continuation" }],
+                  : [{ type: "text", text: "The work is complete; here is the answer." }],
               );
             },
           });
@@ -360,15 +370,13 @@ describe("automation yield", () => {
           return agent;
         }),
     });
-    expect(outcomes).toMatchObject([
-      {
-        toolName: "sessions_yield",
-        isError: false,
-        result: { details: { status: "yielded", note: expect.stringContaining("scheduler") } },
-      },
-    ]);
-    expect(requests).toBe(1);
-    expect(result.yieldDetected).toBe(true);
+    expect(requests).toBe(2);
+    expect(result.yieldDetected).toBeUndefined();
+    expect(result.messagesSnapshot.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "The work is complete; here is the answer." }],
+      stopReason: "stop",
+    });
   });
 });
 
@@ -495,8 +503,6 @@ describe("embedded yield tool batch", () => {
   });
 });
 
-// Real Agent loop and attempt yield/cleanup; harness collaborators are mocked.
-// Retained-send admission/replay is covered by the Gateway product file.
 describe("conditional handoff yield at the runtime boundary", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:dashboard:later-work");
 
@@ -641,7 +647,6 @@ describe("conditional handoff yield at the runtime boundary", () => {
   );
 });
 
-// Exercise the scheduler's unread-result state through the real publication tool.
 describe("GitHub publication with an earlier asynchronous result", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:github-async");
 

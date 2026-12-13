@@ -42,18 +42,33 @@ struct StaleGatewayServiceReplacementTests {
         defer { try? FileManager.default.removeItem(at: releases) }
         let trial = releases.appendingPathComponent(".trial")
         try Data(#"{"phase":"\#(phase)"}"#.utf8).write(to: trial)
-        let settle = Task { try await StaleGatewayServiceReplacement.awaitTrial(
-            releases: releases, restartError: "restart refused", deadline: Date().addingTimeInterval(2),
-            startGrace: 0.1, poll: .milliseconds(20)) }
-        if fails {
-            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle.value }
-            #expect(error?.message == "restart refused")
-            return
+        let started = Date()
+        let startGrace: TimeInterval = fails ? 0.1 : 0
+        var committed = false
+        let settle = {
+            try await StaleGatewayServiceReplacement.awaitTrial(
+                releases: releases,
+                restartError: "restart refused",
+                deadline: started.addingTimeInterval(30),
+                startGrace: startGrace)
+            { @MainActor in
+                if fails {
+                    try await Task.sleep(for: .milliseconds(100))
+                    return
+                }
+                try #require(!committed)
+                try Data(#"{"phase":"committed"}"#.utf8).write(to: trial)
+                committed = true
+            }
         }
-        // A started trial outlives the restart's health wait and still commits.
-        try await Task.sleep(for: .milliseconds(300))
-        try Data(#"{"phase":"committed"}"#.utf8).write(to: trial)
-        try await settle.value
+        if fails {
+            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle() }
+            #expect(error?.message == "restart refused")
+            #expect(Date().timeIntervalSince(started) >= startGrace)
+        } else {
+            try await settle()
+            #expect(committed)
+        }
     }
 
     @Test func `a refused publication leaves the previous service alone`() async throws {
@@ -72,8 +87,12 @@ struct StaleGatewayServiceReplacementTests {
         defer { try? FileManager.default.removeItem(at: releases) }
         try Data(#"{"phase":"\#(phase)","outcome":{"reason":"synthetic exit 78"}}"#.utf8)
             .write(to: releases.appendingPathComponent(".trial"))
-        let settle = { try await StaleGatewayServiceReplacement.awaitTrial(
-            releases: releases, deadline: Date().addingTimeInterval(0.2), poll: .milliseconds(20)) }
+        let settle = {
+            try await StaleGatewayServiceReplacement.awaitTrial(
+                releases: releases,
+                deadline: Date().addingTimeInterval(0.2),
+                waitForNextPoll: { try await Task.sleep(for: .milliseconds(20)) })
+        }
         if phase == "committed" {
             try await settle()
             return

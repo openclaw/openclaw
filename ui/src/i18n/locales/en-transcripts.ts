@@ -29,7 +29,7 @@ const enTranscripts = {
     forbiddenHint:
       "You need read access and permission to read the shared archive. Ask an admin to review your access.",
     loadError: "Couldn’t load transcripts. Try again.",
-    disconnected: "Reconnect to read meeting transcripts.",
+    disconnected: "You’re not connected to the Gateway. Reconnect to read meeting transcripts.",
     unknown: "Unknown",
     unattributed: "Agent not recorded",
     savedCount: "{count} saved utterances",
@@ -58,7 +58,7 @@ const enTranscripts = {
     noUtterances: "No utterances yet.",
     download: { markdown: "Download Markdown", jsonl: "Download JSONL" },
     exportError:
-      "Couldn’t download the transcript. No partial file was downloaded. Try again, or use the transcripts CLI for exports over the browser limit.",
+      "Couldn’t download the transcript. Try the download again. For exports over 4 MiB, use the transcripts CLI on the computer running OpenClaw instead.",
     exporting: "Preparing download…",
     downloadStarted: "Download started. Check your browser downloads.",
   },
@@ -74,7 +74,7 @@ const enTranscripts = {
     noSaved: "No saved transcript was reported.",
     lastUtterance: "Latest utterance source time",
     health: "Capture health",
-    healthError: "Capture health is unknown because the Gateway read failed.",
+    healthError: "Couldn’t read capture health from the Gateway. Select Refresh to check again.",
     sourcesHint:
       "A source opts in to capture when applied by the Gateway. Removing an entry stops its configured auto-start capture after the change takes effect; saved notes remain.",
     noSources: "No sources are configured for auto-start.",
@@ -84,10 +84,10 @@ const enTranscripts = {
     editSourceNumber: "Edit source {number}",
     removeSourceNumber: "Remove source {number}",
     saveSource: "Save source",
-    requiredLocator: "Enter a non-blank value for {field}.",
+    requiredLocator: "Enter a value for {field}. Spaces alone don’t count.",
     chooseProvider: "Choose a provider",
     autoStartUnavailable:
-      "Auto-start setup is unavailable for this provider. Existing fields remain editable. Check the provider's setup documentation, enable its plugin, then refresh health.",
+      "Auto-start setup isn’t available for this provider. Check the provider’s setup instructions, enable its plugin if it’s disabled, then select Refresh. You can keep the provider when editing an existing source.",
     noAutoStartProviders:
       "No enabled provider currently advertises auto-start setup. Check the provider's setup documentation, enable its plugin, then refresh health. Existing sources remain editable.",
     sourceChanged:
@@ -107,7 +107,7 @@ const enTranscripts = {
       "id-conflict":
         "This session ID conflicts with an existing capture. Choose a different ID, or leave it empty for generated IDs.",
       "admitted-start-failed":
-        "Capture startup failed after the transcript was created and cannot retry automatically. Saved notes are retained. Check the provider configuration and refresh health.",
+        "OpenClaw couldn’t start capture after it created or reopened the transcript. Saved notes stay, but this attempt won’t retry automatically. Check the provider settings, then select Refresh.",
       "start-failed":
         "Capture could not start. Check the source and provider configuration, then turn capture off and on to retry and refresh health.",
       ended:

@@ -23,7 +23,6 @@ import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-r
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.js";
-import type { SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -58,6 +57,8 @@ import {
 import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
+  resolveAudioModelBearerEntry,
+  type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
   type MediaExecutionContext,
@@ -67,7 +68,7 @@ import type { MediaUnderstandingProvider } from "./provider-types.js";
 import {
   resolveCliModelEntry,
   resolveEntryRunOptions,
-  type ResolveImageModelHeaders,
+  type ResolveImageModelRequest,
   resolveImageRequestEndpoint,
 } from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
@@ -122,6 +123,7 @@ function resolveProviderQuery(
     // Deepgram detection overrides language, even when the caller picked a dialect.
     delete query.detect_language;
     delete query.language;
+    delete query.language_hint;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
@@ -164,8 +166,8 @@ export function buildModelDecision(params: {
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
   timeoutMs?: number;
-  resolveModelHeaders?: ResolveImageModelHeaders;
-  resolveModelBearerToken?: (token: SecretInput, index: number) => Promise<SecretInput>;
+  resolveModelRequest?: ResolveImageModelRequest;
+  resolveModelBearerToken?: ResolveModelBearerToken;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -231,6 +233,29 @@ export async function runProviderEntry(params: {
   const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
     resolveEntryRunOptions(params);
 
+  const sectionRequest = params.config?.request;
+  const resolveSectionRequest = async () => {
+    if (!sectionRequest || !params.request?.resolveModelRequest) {
+      return params.config;
+    }
+    // Resolve only the section credentials this entry does not override.
+    const entryHeaders = new Set(
+      Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const headerNames = Object.keys(sectionRequest.headers ?? {}).filter(
+      (name) => !entryHeaders.has(name.toLowerCase()),
+    );
+    const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    return {
+      ...params.config,
+      request: await params.request.resolveModelRequest(
+        { request: sectionRequest },
+        headerNames,
+        useBearer,
+      ),
+    };
+  };
+
   if (capability === "image") {
     if (!params.agentDir) {
       throw new Error("Image understanding requires agentDir");
@@ -276,7 +301,7 @@ export async function runProviderEntry(params: {
       requestEndpoint: await resolveImageRequestEndpoint(
         params.config,
         entry,
-        params.request?.resolveModelHeaders,
+        params.request?.resolveModelRequest,
       ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
@@ -332,26 +357,26 @@ export async function runProviderEntry(params: {
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
-    const { configuredModelIndex } = params;
-    const entryRequestAuth = entry.request?.auth;
-    const resolveToken = params.request?.resolveModelBearerToken;
+    const resolvedEntry =
+      params.request?.resolveModelRequest && entry.request
+        ? {
+            ...entry,
+            request: await params.request.resolveModelRequest(
+              entry,
+              Object.keys(entry.request.headers ?? {}),
+              false,
+            ),
+          }
+        : entry;
+    const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
+      resolvedEntry,
+      params.configuredModelIndex,
+      params.request?.resolveModelBearerToken,
+    );
     const transport = resolveProviderRequestContext({
       ...params,
-      entry:
-        entryRequestAuth?.mode === "authorization-bearer" &&
-        resolveToken &&
-        configuredModelIndex !== undefined
-          ? {
-              ...entry,
-              request: {
-                ...entry.request,
-                auth: {
-                  ...entryRequestAuth,
-                  token: await resolveToken(entryRequestAuth.token, configuredModelIndex),
-                },
-              },
-            }
-          : entry,
+      config: await resolveSectionRequest(),
+      entry: requestEntry,
       providerId,
     });
     const providerQuery = resolveProviderQuery({
@@ -408,6 +433,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        entry: authEntry,
         providerId,
         provider,
       });
@@ -462,6 +488,7 @@ export async function runProviderEntry(params: {
   });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
+    config: await resolveSectionRequest(),
     providerId,
   });
   const model =

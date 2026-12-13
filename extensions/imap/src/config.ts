@@ -92,9 +92,10 @@ export function resolveImapConfig(
         mode: mode === "idle" || mode === "interval" ? mode : "auto",
         pollSeconds: Math.max(15, typeof watch?.pollSeconds === "number" ? watch.pollSeconds : 60),
       },
-      allowedSenders: filterStringEntries(account.allowedSenders),
+      allowedSenders: filterStringEntries(account.allowedSenders).map((entry) =>
+        entry.toLowerCase(),
+      ),
       senderAuth: {
-        // The predicate requires every SDK strength to remain in the local config values.
         min:
           SENDER_STRENGTHS.find(
             (strength): strength is IdentifierAuthentication => strength === min,

@@ -9,7 +9,6 @@ import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-// Real agent/tool admission, same-session idle handoff and durable cron outcome.
 it(
   "runs an authorized force request after its tool turn ends",
   { timeout: 120_000 },
@@ -44,7 +43,6 @@ it(
           }
           calls++;
           if (calls === 1) {
-            // User-triggered automation creation declares its slots before the first add.
             writeToolCall(response, AUTOMATIONS_TOOL_NAME, {
               action: "plan",
               names: ["After-turn proof"],

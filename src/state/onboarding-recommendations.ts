@@ -23,8 +23,6 @@ export function createOnboardingRecommendationsStore(params: {
   workspaceDir: string;
   database?: Pick<OpenClawStateDatabaseOptions, "path" | "env">;
 }) {
-  // Doctor owns the one-time `primary` migration; a runtime fallback would recreate
-  // cross-workspace reads. Every operation stays bound to one canonical workspace key.
   const { workspaceKey } = resolveWorkspaceStateIdentity(params.workspaceDir);
   const configKey = `${ONBOARDING_RECOMMENDATIONS_STATE_KEY_PREFIX}${workspaceKey}`;
   const database = params.database ?? {};

@@ -35,14 +35,12 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
   runParams: RunEmbeddedAgentParams;
   provider: string;
-  /** Selected logical ID returned by the model resolver. */
   modelId: string;
   model: RuntimeModel;
   agentDir: string;
   workspaceDir: string;
   requestStreamTransportOverrides?: "present";
   nativeModelOwned: boolean;
-  /** Picker routes for a native-owned model; its placeholder transport is not an observation. */
   observedRoutes?: readonly ProviderModelRouteSource[];
   nativeSessionRuntime?: PreparedNativeSessionRuntime;
   authStorage: ModelResolution["authStorage"];
@@ -100,8 +98,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     externalCliAuthScope = resolveExternalCliAuthScope(noExternalAuthStore);
   }
 
-  // Provider pins own ambient overlays at this loader seam. Stored profiles
-  // and explicit bindings remain available for the cross-class auth contracts.
   const externalCliProviderIds = usesOpenAIAuthRouting
     ? [OPENAI_PROVIDER_ID]
     : initialPluginHarnessOwnsTransport
@@ -127,8 +123,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     if (params.nativeSessionRuntime?.auth === "native") {
-      // Only the binding-owned connection bypasses host credentials and routes;
-      // preserving a native model alone still uses the normal auth planner below.
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,

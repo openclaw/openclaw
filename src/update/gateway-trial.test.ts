@@ -8,6 +8,7 @@ import {
   GatewayProtocolRequestError,
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
+import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
@@ -470,6 +471,40 @@ it.each([false, true])(
   },
 );
 
+it("logs consent advice when boot maintenance has no update history", async () => {
+  await useState("openclaw-boot-plugin-consent-");
+  vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+    stdout: JSON.stringify(
+      createPostCorePluginUpdateResult({
+        status: "error",
+        npm: {
+          changed: false,
+          outcomes: [
+            {
+              pluginId: "linear",
+              status: "error",
+              code: PLUGIN_CAPABILITY_CONSENT_REQUIRED,
+              message: "Plugin linear requires capability consent.",
+            },
+          ],
+        },
+      }),
+    ),
+    stderr: "",
+    code: 1,
+    signal: null,
+    killed: false,
+    termination: "exit",
+  });
+
+  await bootReady();
+  await Promise.all(backgroundWork);
+
+  expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(
+    "linear wants new permissions: run `openclaw plugins update linear` to review and approve.",
+  );
+});
+
 it("lets a launcher child exit naturally while its IPC peer remains connected", async ({
   signal,
 }) => {
@@ -480,7 +515,8 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
       "tsx",
       "--input-type=module",
       "--eval",
-      `import ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
+      `import { captureGatewayInstallationTrial } from ${JSON.stringify(new URL("../gateway/stale-install.ts", import.meta.url).href)};
+       await captureGatewayInstallationTrial(Object.assign(() => ({ ready: true }), { prepare: async () => ({}) }));
        process.send("loaded");`,
     ],
     {
@@ -1157,6 +1193,8 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     return publishStaging(staging);
   };
   const obsolete = await publish("obsolete");
+  const blocked = await publish("blocked");
+  await fs.writeFile(path.join(blocked, ".git"), "gitdir: missing\n");
   const previous = await publish("previous");
   const selected = await publish("selected");
   await switchLink(path.relative(prefix, previous), prefix);
@@ -1183,7 +1221,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   );
   await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-  for (const release of [obsolete, previous, selected]) {
+  for (const release of [obsolete, blocked, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
   }
   await announceReady(null);
@@ -1191,12 +1229,18 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     async () =>
       expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
         ".trial",
+        "blocked",
         "previous",
         "selected",
       ]),
     { timeout: 10_000 },
   );
   expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
+  await vi.waitFor(() =>
+    expect(maintenanceWarning).toHaveBeenCalledWith(
+      expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
+    ),
+  );
   for (const kept of [previous, selected]) {
     expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
   }

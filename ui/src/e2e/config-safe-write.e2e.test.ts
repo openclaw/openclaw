@@ -252,7 +252,7 @@ suite.define(() => {
         code: "UNAVAILABLE",
         message: "Synthetic config file is read-only",
       });
-      await expectSaveStatus(page, "Couldn’t save settings. Try again.");
+      await expectSaveStatus(page, "Settings save needs attention");
       expect(await endpoint.inputValue()).toBe("kept-after-failure");
       expect(await indicator.locator(".settings-save-indicator__reason").textContent()).toBe(
         "Synthetic config file is read-only",
@@ -274,7 +274,7 @@ suite.define(() => {
       await expect.poll(() => endpoint.inputValue()).toBe("before-failure");
       await expect
         .poll(() => indicator.textContent())
-        .not.toContain("Couldn’t save settings. Try again.");
+        .not.toContain("Settings save needs attention");
     });
   });
 
@@ -467,7 +467,7 @@ suite.define(() => {
       const saveIndicator = page.locator("openclaw-settings-save-indicator");
       await expect
         .poll(() => saveIndicator.textContent())
-        .toContain("Couldn’t save settings. Try again.");
+        .toContain("Settings save needs attention");
       await button(page, "Raw").click();
       await page.locator(".config-raw-field textarea").fill(JSON.stringify(initialConfig, null, 2));
       await button(page, "Form").click();

@@ -160,6 +160,78 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  "owner-refusal",
+  "configured-base-superseded",
+  "configured-pin",
+  "unbound-pin",
+  "refresh-continuation",
+] as const)("keeps inherited generation admission refusals terminal (%s)", async (shape) => {
+  const { PreparedModelRuntimePublicationSupersededError: SupersededError } =
+    await import("../prepared-model-runtime.errors.js");
+  const {
+    bindPreparedPluginGenerationConfiguredBase,
+    createPreparedPluginGeneration,
+    markPreparedPluginGenerationConfigured,
+  } = await import("../prepared-model-runtime.plugin-generation.js");
+  const { withPreparedModelRuntimePluginGenerationScope } =
+    await import("../prepared-model-runtime-generation-scope.js");
+  const base = await acquireRuntime();
+  const configured = base.pluginGeneration;
+  markPreparedPluginGenerationConfigured(configured);
+  const derived = createPreparedPluginGeneration({
+    catalogMode: "static",
+    configuredCatalogEntries: configured.configuredCatalogEntries,
+    inboundPluginRegistry: configured.inboundPluginRegistry,
+    inlineProviderModels: configured.inlineProviderModels,
+    mediaCapabilityProviders: configured.mediaCapabilityProviders,
+    messageToolCatalog: configured.messageToolCatalog,
+    pluginMetadataSnapshot: configured.pluginMetadataSnapshot,
+    preparedStaticProviderCatalog: configured.preparedStaticProviderCatalog,
+    providerStaticModels: configured.providerStaticModels,
+    reusablePluginGeneration: configured,
+    runtimePluginRegistry: { ...configured.pluginRegistry!, tools: [] },
+  });
+  bindPreparedPluginGenerationConfiguredBase(derived, configured);
+  const inherited = {
+    "owner-refusal": derived,
+    "configured-base-superseded": derived,
+    "configured-pin": configured,
+    "unbound-pin": { ...derived },
+    "refresh-continuation": derived,
+  }[shape];
+  const refusal =
+    shape === "owner-refusal"
+      ? new OwnerNotPublishedError("Model runtime replacement is in progress", {
+          admissionBlocked: true,
+        })
+      : new SupersededError("prepared model runtime plugin generation was superseded");
+  acquire.mockClear();
+  if (shape === "refresh-continuation") {
+    acquire.mockResolvedValueOnce(base);
+    queueRefresh({ toolMetas: succeeded("write", "plugins") });
+  } else if (shape === "configured-base-superseded") {
+    acquire.mockRejectedValueOnce(
+      new SupersededError("prepared model runtime plugin generation was superseded"),
+    );
+  }
+  acquire.mockRejectedValueOnce(refusal);
+  const onAttemptStart = vi.fn();
+  await expect(
+    withPreparedModelRuntimePluginGenerationScope(inherited, () => run({ onAttemptStart })),
+  ).rejects.toBe(refusal);
+  expect(acquire.mock.calls.map(([, options]) => options?.pluginGeneration)).toEqual(
+    {
+      "owner-refusal": [derived],
+      "configured-base-superseded": [derived, configured],
+      "configured-pin": [configured],
+      "unbound-pin": [inherited],
+      "refresh-continuation": [derived, undefined],
+    }[shape],
+  );
+  expectCalls(shape === "refresh-continuation" ? 1 : 0, onAttemptStart, attempt);
+});
+
 it("publishes the persisted writer before initial model admission can fail", async () => {
   const { loadSessionEntry, replaceSessionEntry } =
     await import("../../config/sessions/session-accessor.js");
@@ -341,7 +413,6 @@ it("reacquires generations while preserving run authority, committed work, and o
     await import("../../plugins/runtime/gateway-request-scope.js");
   const { withPluginRuntimeGenerationScope } =
     await import("../../plugins/runtime/generation-scope.js");
-  // Load alongside the scope after the integration harness resets its module graph.
   const { getPluginRuntimeGenerationRegistry } =
     await import("../../plugins/runtime/generation-state.js");
   const {
@@ -356,7 +427,6 @@ it("reacquires generations while preserving run authority, committed work, and o
   const onUserMessagePersisted = vi.fn();
   const onAgentEvent = vi.fn();
   const base = await acquireRuntime();
-  // Distinct registries prove that an old ambient owner cannot supply the next generation.
   // oxlint-disable-next-line no-map-spread -- Every generation needs an independent registry, not mutations of its predecessor.
   const snapshots = ["first", "next", "final"].map((policyHash) => ({
     ...base.snapshot,
@@ -397,7 +467,6 @@ it("reacquires generations while preserving run authority, committed work, and o
       return { ...base, snapshot, [Symbol.asyncDispose]: releases[index]! };
     });
     attempt.mockImplementationOnce(async (params) => {
-      // This fixture replaces attempt execution; the real embedded consumer is covered by the agent loop tests.
       params.registerPluginRuntimeRefreshConsumer?.(() => true);
       if (index === 0) {
         admittedOwner = getAgentRunContext(params.runId)?.delegatedAuthority;

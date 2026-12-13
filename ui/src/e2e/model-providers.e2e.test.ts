@@ -143,7 +143,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await expect
         .poll(async () => providerReadiness.textContent())
-        .toContain("Credentials rejected");
+        .toContain("Can’t access the provider’s model list");
       await expect.poll(async () => (await profileStatus.textContent())?.trim()).toBe("");
       expect(
         (await gateway.getRequests("models.list")).filter(
@@ -223,8 +223,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
                 {
                   profileId: "anthropic:default",
                   type: "oauth",
-                  status: "expired",
-                  expiry: { at: NOW - 1, remainingMs: -1, label: "0m" },
+                  status: "ok",
                 },
               ],
               usage: {
@@ -268,13 +267,13 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       const claudeReadiness = claudeCard.locator(".model-providers__head");
       await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Expired");
       await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Expiring");
-      await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Not signed in");
+      await expect
+        .poll(async () => claudeReadiness.textContent())
+        .not.toContain("A credential needs attention");
       await expandProvider(page, "anthropic");
       const claudeProfile = claudeCard.locator(".model-providers__profile");
-      await expect.poll(async () => claudeProfile.textContent()).toContain("Access token expired");
-      expect(await claudeProfile.textContent()).toContain(
-        "Access-token expiry alone does not mean you need to sign in again.",
-      );
+      expect(await claudeProfile.textContent()).not.toContain("expires");
+      expect(await claudeProfile.textContent()).not.toContain("expired");
       const fiveHour = claudeCard.locator(".provider-usage__window", { hasText: "5h" });
       await expect.poll(() => fiveHour.textContent()).toContain("62% left");
       await expect.poll(() => fiveHour.textContent()).toContain("Resets");

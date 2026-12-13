@@ -41,8 +41,6 @@ export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;
     configPath?: string;
-    /** The whole check's budget; restoring bundled files may use half of it. */
-    timeoutMs?: number;
   } = {},
 ): Promise<CheckReleaseResult> {
   const env = { ...(options.env ?? process.env) };
@@ -57,7 +55,7 @@ export async function checkRelease(
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
-      await restoreBundledFiles({ root, env, timeoutMs: (options.timeoutMs ?? 3 * 60_000) / 2 });
+      await restoreBundledFiles(root);
     } catch (error) {
       return refuse(
         `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,

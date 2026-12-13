@@ -13,7 +13,11 @@ import type {
   WorkerInferenceTerminalFrame,
   WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
-import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import {
+  WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
+  WORKER_TRANSCRIPT_MAX_JSON_DEPTH,
+} from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import { WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -25,6 +29,7 @@ import { WorkerConnection, type WorkerConnectionState } from "./worker-connectio
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 type TranscriptRequest = typeof WorkerConnectionFrameDispatcher.prototype.request<"transcript">;
 type LiveRequest = typeof WorkerConnectionFrameDispatcher.prototype.request<"live-event">;
@@ -610,4 +615,73 @@ it("reattaches an active turn and consumes its replayed terminal", async () => {
   expect(harness.start.mock.calls[1]?.[1]).toEqual(harness.start.mock.calls[0]?.[1]);
   expect(onStreamGap).not.toHaveBeenCalled();
   client.dispose();
+});
+
+it("enforces fail-closed worker tool admission, matcher skipping, payload bounds, and authority checks", async () => {
+  const admitToolCall = vi.fn<WorkerConnection["admitToolCall"]>();
+  let authErr: Error | undefined;
+  const conn = {
+    captureToolAdmissionAuthority: () => () => {
+      if (authErr) {
+        throw authErr;
+      }
+    },
+    admitToolCall,
+  };
+  const scoped = createWorkerToolAdmission(conn, { runId: "r", toolNames: ["exec"] });
+  expect(await scoped({ toolName: "read", params: { p: 1 }, toolCallId: "c0" })).toEqual({
+    blocked: false,
+    params: { p: 1 },
+  });
+  const admit = createWorkerToolAdmission(conn, { runId: "r" });
+  const call = (toolCallId: string, signal?: AbortSignal) =>
+    admit({ toolName: "exec", params: {}, toolCallId, signal });
+  const fail = (disposition: string) => ({ blocked: true, kind: "failure", disposition });
+  let deep: unknown = "x";
+  for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
+    deep = { deep };
+  }
+  const big = "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES);
+  for (const req of [
+    { toolName: "write", params: { big }, toolCallId: "b" },
+    { toolName: "write", params: { deep }, toolCallId: "d" },
+    { toolName: "exec", params: { env: new Map([["MODE", "value"]]) }, toolCallId: "map" },
+    { toolName: "exec", params: { timeoutSeconds: -0 }, toolCallId: "number" },
+    { toolName: "exec", params: [], toolCallId: "array" },
+    { toolName: "exec", params: {}, toolCallId: "" },
+  ]) {
+    expect(await admit(req)).toMatchObject(fail("blocked"));
+  }
+  expect(admitToolCall).not.toHaveBeenCalled();
+
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "veto", reason: "audit down" }));
+  const providerId = "x".repeat(458);
+  expect(await call(providerId)).toMatchObject({
+    blocked: true,
+    kind: "veto",
+    reason: "audit down",
+  });
+  expect(admitToolCall.mock.calls[0]?.[0].toolCallId).toBe(providerId);
+  const prepared = { command: "echo ok", env: { A: "a", B: "b" } };
+  const request = { toolName: "exec", params: prepared, toolCallId: "prepared" };
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "allow" }));
+  const allowed = await admit(request);
+  expect(allowed.blocked).toBe(false);
+  expect(allowed.params).toBe(prepared);
+  admitToolCall.mockImplementationOnce(async () => {
+    prepared.env = { B: "b", A: "a" };
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await admit(request)).toMatchObject(fail("blocked"));
+
+  admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
+  expect(await call("c2")).toMatchObject(fail("timed_out"));
+  const aborted = new AbortController();
+  aborted.abort();
+  expect(await call("c3", aborted.signal)).toMatchObject(fail("cancelled"));
+  admitToolCall.mockImplementationOnce(async () => {
+    authErr = new Error("connection lost");
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await call("c4")).toMatchObject(fail("failed"));
 });

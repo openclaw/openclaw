@@ -20,7 +20,6 @@ type ProxyCreditParams = {
   headers: IncomingHttpHeaders;
 };
 
-/** Undefined means this sign-in has no import owner; null clears that owner's default. */
 function resolveTrustedProxyGitCoauthor(
   params: ProxyCreditParams,
 ): GitCoauthorOrganizationIdentity | null | undefined {
@@ -50,7 +49,6 @@ function resolveTrustedProxyGitCoauthor(
     : null;
 }
 
-/** Import only after the caller has resolved this admitted principal's canonical profile. */
 export async function syncTrustedProxyGitCoauthor(
   params: ProxyCreditParams & { profileId: string; assertCurrent?: () => void },
 ): Promise<void> {
@@ -78,7 +76,6 @@ export async function syncTrustedProxyGitCoauthor(
   if (!result?.ok) {
     throw new Error("Git co-author defaults could not be updated; reconnect to retry");
   }
-  // A committed import must invalidate views even if this caller was revoked after its write.
   emitUserProfilesChanged();
   params.assertCurrent?.();
 }

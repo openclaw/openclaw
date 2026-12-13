@@ -1,4 +1,3 @@
-// Diffs tests cover render target plugin behavior.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { preloadDiffHTMLMock } = vi.hoisted(() => ({

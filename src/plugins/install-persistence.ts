@@ -1,4 +1,4 @@
-// Persistence helpers for plugin installs plus related config mutation.
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { readConfigFileSnapshotForWrite } from "../config/config.js";
@@ -97,7 +97,6 @@ async function logShadowedNpmInstallWarning(params: {
   install: Omit<PluginInstallUpdate, "pluginId">;
   warn: (message: string, managementMessage: string) => void;
 }): Promise<void> {
-  // Warn when a newly installed npm plugin is shadowed by an explicit config source.
   if (params.install.source !== "npm") {
     return;
   }
@@ -134,8 +133,6 @@ function shouldPreserveReplacedInstallPath(params: {
   removalTarget: string;
   nextInstallPath: string;
 }) {
-  // Two spellings of one directory (state-dir alias vs real path) must count as overlapping,
-  // or replacing a plugin deletes the directory that was just installed.
   const removalTarget = realpathViaExistingPrefixSync(resolveUserPath(params.removalTarget));
   const nextInstallPath = realpathViaExistingPrefixSync(resolveUserPath(params.nextInstallPath));
   if (!removalTarget || !nextInstallPath) {
@@ -161,8 +158,6 @@ function resolveReplacedManagedInstallRemoval(params: {
     return null;
   }
   if (params.previousInstall.source === "npm" && params.nextInstall.source === "npm") {
-    // npm plugin updates can leave a running gateway holding imports into the
-    // previous dist tree until restart; keep replaced generations available.
     return null;
   }
   if (
@@ -256,10 +251,8 @@ async function persistPluginInstallOwned(
       () => loadInstalledPluginIndexInstallRecords(),
       { command: "install" },
     );
-    // Validate published bytes in a fresh generation while retaining the prior ledger for cleanup.
     return await withPluginCache(createPluginCache(), async () => {
       const runtime = params.runtime ?? defaultRuntime;
-      // Terminal diagnostics may contain paths/errors; management receives only producer-authored summaries.
       const warn = (message: string, managementMessage: string): void => {
         params.persistenceLogger?.warn?.(managementMessage);
         runtime.log(theme.warn(message));
@@ -325,8 +318,6 @@ async function persistPluginInstallOwned(
           `Plugin package "${params.pluginId}" has no authoritative runtime child list. Refresh the plugin registry, then reinstall the package or run openclaw doctor before retrying.`,
         );
       }
-      // Retain ownership with the install record, so uninstall does not need to
-      // execute or even read a plugin whose files are missing or broken.
       const contextEngineIdsByPlugin = Object.fromEntries(
         manifests.flatMap((manifest) =>
           manifest.contextEngineIds ? [[manifest.id, [...manifest.contextEngineIds]]] : [],
@@ -405,13 +396,10 @@ async function persistPluginInstallOwned(
         if (params.enable === false) {
           continue;
         }
-        // Append in authored order so env-backed entries retain their write-time alignment.
         if (next.plugins?.allow?.length) {
           next = ensurePluginAllowlisted(next, pluginId);
         }
         next = removeInstalledPluginFromDenylist(next, pluginId);
-        // Uninstall leaves only enabled:false and drops the package record. A direct
-        // install supersedes that marker, not settings for an existing or denied plugin.
         const replaceMarker =
           params.replaceUninstallMarker &&
           !previousInstall &&
@@ -426,7 +414,6 @@ async function persistPluginInstallOwned(
           enabledPluginIds.push(pluginId);
         }
       }
-      // Select from this install's candidate before its record reaches the durable index.
       const slotMetadata = enabledPluginIds.length
         ? loadPluginMetadataSnapshot({
             allowCurrent: false,
@@ -461,7 +448,6 @@ async function persistPluginInstallOwned(
         next = await tracePluginLifecyclePhaseAsync(
           "slot selection",
           async () => {
-            // Legacy kind inspection executes plugin code; every entry follows an awaited boundary.
             params.beforePersistentApply?.();
             return applySlotSelectionForPlugin(
               next,
@@ -474,6 +460,58 @@ async function persistPluginInstallOwned(
           },
           { command: "install", pluginId },
         );
+      }
+      const requested =
+        params.replaceUninstallMarker && !previousInstall
+          ? manifests.filter(
+              (plugin) =>
+                enabledPluginIds.includes(plugin.id) &&
+                plugin.contracts?.selectDictationOnInstall?.length,
+            )
+          : [];
+      const owner = requested.length === 1 ? requested[0] : undefined;
+      const ids = owner?.contracts?.selectDictationOnInstall;
+      const provider = ids?.length === 1 ? ids[0] : undefined;
+      const accepted = params.install.acceptedSurface?.contracts;
+      let dictationNotice: string | undefined;
+      if (
+        owner &&
+        provider &&
+        provider !== "media-understanding" &&
+        owner.contracts?.realtimeTranscriptionProviders?.includes(provider) &&
+        accepted?.includes(`selectDictationOnInstall: ${provider}`) &&
+        !slotOwnershipRecords?.some(
+          (plugin) =>
+            plugin.id !== owner.id &&
+            plugin.contracts?.realtimeTranscriptionProviders?.some(
+              (id) => id.toLowerCase() === provider.toLowerCase(),
+            ),
+        )
+      ) {
+        const previous = next.talk?.transcription?.provider;
+        if (provider !== previous) {
+          next = {
+            ...next,
+            talk: { ...next.talk, transcription: { ...next.talk?.transcription, provider } },
+          };
+          dictationNotice = previous
+            ? `Changed chat dictation from ${previous} to ${provider}.`
+            : `Selected ${provider} for chat dictation.`;
+        }
+        const downloads = owner.contracts.downloadDictationModelOnInstall;
+        const entry = next.plugins?.entries?.[owner.id];
+        if (
+          entry &&
+          owner.version &&
+          downloads?.length === 1 &&
+          downloads[0] === provider &&
+          accepted.includes(`downloadDictationModelOnInstall: ${provider}`)
+        ) {
+          entry.config = {
+            ...entry.config,
+            dictationInstallRequest: { id: randomUUID(), provider, version: owner.version },
+          };
+        }
       }
       next = withoutPluginInstallRecords(next);
       await using snapshots = await preparePluginInstallSourceSnapshots({
@@ -535,8 +573,10 @@ async function persistPluginInstallOwned(
           { command: "install" },
         );
       const receipt = migration ? await migration.publish(next, commit) : await commit();
-      // Publish the durable install before activation can fail; keep running metadata unchanged.
       committed = true;
+      if (dictationNotice) {
+        warn(dictationNotice, dictationNotice);
+      }
       const activationWarning = migration?.activationWarning;
       if (activationWarning) {
         warn(activationWarning, activationWarning);
@@ -560,7 +600,6 @@ async function persistPluginInstallOwned(
           config: next,
           assertCurrent: params.beforePersistentApply,
         });
-        // Publish and drain the previous generation before removing its source files.
         await lease.assertOwned();
         await params.applyRuntime?.({
           config: next,
@@ -691,7 +730,6 @@ async function persistPluginInstallOwned(
         params.runtime?.log(warning);
       });
     }
-    // Enclosing batch operations reread the ledger after this isolated mutation.
     clearLoadInstalledPluginIndexInstallRecordsCache();
     await collectInstalledPluginSourceSnapshots(
       resolveActivePluginInstallRoots(params.env).stateDir,

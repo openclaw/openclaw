@@ -55,6 +55,7 @@ export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
 export const SIDEBAR_NAVIGATION_VIEWS = [
   "dashboards",
   "automations",
+  "portals",
   "customize",
   "sessions",
   "online",
@@ -65,7 +66,10 @@ export type SidebarNavigationView = (typeof SIDEBAR_NAVIGATION_VIEWS)[number];
 /** Section pages own a sidebar of their own; other pages run full width. */
 export function sidebarSectionForRoute(
   route: NavigationRouteId,
-): "automations" | "customize" | "online" | undefined {
+): "automations" | "portals" | "customize" | "online" | undefined {
+  if (route === "portals") {
+    return "portals";
+  }
   return route === "cron"
     ? "automations"
     : isPluginsHubRoute(route)

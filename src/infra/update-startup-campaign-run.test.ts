@@ -10,6 +10,7 @@ import {
 import * as sentinelStore from "./restart-sentinel.js";
 import { UpdateCampaignController } from "./update-campaign.js";
 import { createUpdateRun, finishUpdateRun, listUpdateRuns } from "./update-run-ledger.js";
+import { settleTrialHistory } from "./update-run-trial.js";
 import {
   runAutoUpdateCommand,
   runCampaignUpdate,
@@ -196,7 +197,6 @@ describe("automatic release campaigns", () => {
     };
     const runAuto = vi.fn<AutoUpdateRunner>(async ({ runId }) => {
       if (resume === "rolled back") {
-        // The updater's terminal owner records a restored previous release as rolled-back.
         finishUpdateRun(runId, {
           status: "rolled-back",
           reason: outcome.result.reason,
@@ -256,6 +256,46 @@ describe("automatic release campaigns", () => {
     );
   });
 
+  it("pauses a version whose trial the launcher rolled back twice at its deadline", async () => {
+    const log = { info: vi.fn() };
+    const runAuto = vi.fn<AutoUpdateRunner>(async ({ runId }) => {
+      const attempt = runAuto.mock.calls.length;
+      await settleTrialHistory({
+        v: 2,
+        runId,
+        phase: "rolled-back",
+        target: "releases/new/openclaw",
+        previous: "releases/old/openclaw",
+        version: "2.0.0-beta.1",
+        attempts: 1,
+        createdAt: Date.now(),
+        outcome: {
+          status: "rolled-back",
+          reason: `new build did not become ready in 20 min; attempt 1, last startup phase: gateway.sessions (PID ${attempt}, ${attempt}200000 ms, signal SIGTERM)`,
+          at: Date.now(),
+        },
+      });
+      return { status: "handoff" };
+    });
+    const attempt = async (version = "2.0.0-beta.1") => {
+      const campaign = createApplyingCampaign(version);
+      try {
+        await runBetaCampaign({ version, log, campaign, runAuto });
+      } finally {
+        campaign.clear();
+      }
+      return runAuto.mock.calls.length;
+    };
+    await expect(attempt()).resolves.toBe(1);
+    await expect(attempt()).resolves.toBe(2);
+    await expect(attempt()).resolves.toBe(2);
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringContaining("Automatic updates paused after repeated activation failure"),
+      expect.objectContaining({ version: "2.0.0-beta.1" }),
+    );
+    await expect(attempt("2.0.0-beta.2")).resolves.toBe(3);
+  });
+
   it.each([
     { failures: 1, wait: 0 },
     { failures: 2, wait: 2 },
@@ -269,7 +309,6 @@ describe("automatic release campaigns", () => {
         const hour = 60 * 60 * 1000;
         const failedAt = Date.UTC(2026, 10, 21);
         vi.setSystemTime(failedAt - failures * hour);
-        // A manual run older than the streak does not reset it.
         finishUpdateRun(createUpdateRun({ trigger: "cli" }).runId, { status: "succeeded" });
         for (let index = 0; index < failures; index += 1) {
           vi.setSystemTime(failedAt - (failures - 1 - index) * hour);
@@ -303,7 +342,6 @@ describe("automatic release campaigns", () => {
           );
         }
         await expect(attempt(failedAt + wait * hour + 60_000)).resolves.toBe(1);
-        // A new candidate is not held by the previous target's streak.
         await expect(attempt(failedAt + wait * hour + 60_000, "2.0.0-beta.2")).resolves.toBe(2);
       } finally {
         vi.useRealTimers();

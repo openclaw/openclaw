@@ -35,7 +35,6 @@ beforeEach(async () => {
   ({ storePath } = await makeStorePath());
   cron = new CronService(cronTestDeps({ storePath, cronEnabled: false, log: logger }));
 });
-// Teardown hooks run in reverse registration order, before the store is closed.
 afterEach(() => cron?.stop());
 
 const readJob = async () => (await loadCronStore(storePath)).jobs[0];
@@ -418,7 +417,6 @@ it.each([
   const bound = (await readJob())!;
   expect(bound.sourceConversation).toEqual(sourceConversation);
   expect(bound.toolsAllowProvenance).toEqual(stored.toolsAllowProvenance);
-  // A later executable edit still clears requester facts it was not bound to.
   await cron.update(created.id, { name: "Changed model context" });
   expect((await readJob())?.toolsAllowProvenance?.channelRequester).toBeUndefined();
   expect((await readJob())?.toolsAllowProvenance?.callerOrigin ?? { kind: "unknown" }).toEqual({

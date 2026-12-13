@@ -27,7 +27,6 @@ export async function startGatewayServerCore(
     opts.startupConfigSnapshotRead?.databaseEngineSelection,
   );
   const sdkResourceHost = new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
-  // Join startup through its returned promise without giving resident listeners the boot scope.
   const start = (signal?: AbortSignal) =>
     runOutsideAsyncWorkScope(() =>
       startGatewayServerWithSdkHost(port, opts, sdkResourceHost, signal),
@@ -50,11 +49,8 @@ async function startGatewayServerWithSdkHost(
     waitForPostReadyWork: () => postReadyWorkBarrier,
     sdkResourceHost,
   });
-  // A Gateway restart must refresh restored skill catalogs, even in the same process.
   bumpSkillsSnapshotVersion({ reason: "manual" });
   if (!gatewayKernel.minimalTestGateway) {
-    // Start the Keychain read early so it overlaps bootstrap; post-attach awaits the
-    // shared promise before plugins can use TLS.
     void beginMacOSSystemCaWarmupOnce({ log });
   }
   let startupSettled: Promise<void>;
@@ -63,7 +59,9 @@ async function startGatewayServerWithSdkHost(
   const { closeOnStartupFailure, prepareClose, terminalSessions, shutdownRuntime } = gatewayKernel;
   try {
     if (!opts.updateCanary) {
-      await captureGatewayInstallationTrial();
+      await captureGatewayInstallationTrial(
+        gatewayKernel.createHttpTransportOptions().getReadiness,
+      );
     }
     const transport = await createGatewayHttpTransport({
       ...gatewayKernel.createHttpTransportOptions(),
@@ -107,7 +105,6 @@ async function startGatewayServerWithSdkHost(
                 tailscaleStopping ??= cleanup?.();
                 void tailscaleStopping?.catch(() => {});
               };
-              // Keep cancellation ownership until the full server close handle is published.
               signal?.addEventListener("abort", stopStartingTailscale, { once: true });
               if (signal?.aborted) {
                 stopStartingTailscale();
@@ -135,7 +132,6 @@ async function startGatewayServerWithSdkHost(
     startupSettled = startup.startupSettled;
     signal?.throwIfAborted();
   } catch (err) {
-    // Failed startup must release work whose normal timer was never armed.
     releasePostReadyWork();
     return await rethrowGatewayStartupError(err, () => closeOnStartupFailure(err));
   } finally {
@@ -149,7 +145,6 @@ async function startGatewayServerWithSdkHost(
       if (gatewayKernel.lifecycle.closePreludeStarted) {
         return;
       }
-      // Deferred sidecars must finish before the I/O window for background work begins.
       schedulePostReadyWorkRelease({
         scheduler: gatewayKernel.scheduler,
         profile: getResourceProfile(),
@@ -157,7 +152,6 @@ async function startGatewayServerWithSdkHost(
         isClosing: () => gatewayKernel.lifecycle.closePreludeStarted,
       });
     },
-    // The caller owns deferred startup failure; close releases the background waiters.
     () => {},
   );
 

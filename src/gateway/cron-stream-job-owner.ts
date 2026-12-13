@@ -47,12 +47,10 @@ export type { CronStreamOwnerParams, CronStreamStopReason } from "./cron-stream-
 
 export { isCronStreamJob } from "./cron-stream-owner-state.js";
 
-/** Owns one stream job's serialized process lifecycle and durable counters. */
 export class CronStreamJobOwner {
   private state: CronStreamOwnerState = "idle";
   private desiredRunning = false;
   private removalRequested = false;
-  // Preserve terminal restart exhaustion across a normal shutdown state write.
   private restartExhausted = false;
   private restartFailure?: string;
   private requestEpoch = 0;
@@ -151,7 +149,6 @@ export class CronStreamJobOwner {
       job.streamOperatorSource,
     );
     const nextSourceIdentity = sourceIdentityFor(job);
-    // Reconciliation retains the same pending start or live run, never a fenced request.
     const retainRunningSource =
       (this.state === "starting" || (this.run && this.state === "running")) &&
       this.desiredRunning &&
@@ -166,7 +163,6 @@ export class CronStreamJobOwner {
       if (!this.ownsSource(nextScheduleKey, nextSourceIdentity)) {
         await this.stopOperation("schedule-update");
       }
-      // A newer stop can arrive while replacement waits for the old child.
       if (this.removalRequested || requestEpoch !== this.requestEpoch) {
         return;
       }
@@ -203,7 +199,6 @@ export class CronStreamJobOwner {
   }
 
   stop(reason: CronStreamStopReason, job?: CronStreamJob, failure?: string): Promise<void> {
-    // Fence output and queued starts synchronously, before the stop operation runs.
     ++this.requestEpoch;
     this.desiredRunning = false;
     this.run?.cancel("manual-cancel");
@@ -226,7 +221,6 @@ export class CronStreamJobOwner {
       }
       await this.stopOperation(reason, job);
     });
-    // Scheduled callbacks can be waiting on this queue; join only outside its tail.
     const settleStop = async () => {
       try {
         await queuedStop;
@@ -239,14 +233,9 @@ export class CronStreamJobOwner {
 
   processExited(exit: RunExit, run: ManagedRun): Promise<void> {
     return this.enqueue("process-exited", async () => {
-      // desiredRunning is the synchronous stop fence: an exit that queued
-      // ahead of a requested stop belongs to that stop, not to the failure
-      // counters — counting it could fabricate restart exhaustion for a
-      // deliberate disable/removal/shutdown.
       if (this.run !== run || this.state !== "running" || !this.desiredRunning) {
         return;
       }
-      // Transport exit cannot prove that the dedicated sandbox workload is extinct.
       try {
         if (run.waitForExtinction) {
           assertCronStreamExtinction(await run.waitForExtinction());
@@ -265,12 +254,9 @@ export class CronStreamJobOwner {
       this.run = undefined;
       this.stableJob?.cancel();
       this.stableJob = undefined;
-      // Drain accepted tail output before this child loses callback ownership.
       await this.output.drainBufferedOutput();
       await this.output.flushSourceOutput();
       this.output.cancelMatching();
-      // Both drains can yield while stop() closes desiredRunning synchronously;
-      // let its already-queued teardown own the exit instead of counting failure.
       if (!this.desiredRunning) {
         return;
       }
@@ -294,7 +280,6 @@ export class CronStreamJobOwner {
   }
 
   private enqueue(label: string, operation: () => Promise<void>): Promise<void> {
-    // The owner queue outlives whichever request submitted this operation.
     return runInDetachedAsyncContext(() => {
       const run = () => runWithSpawnBroker(this.spawnBroker, operation);
       const result = this.opTail.then(run, run);
@@ -346,7 +331,6 @@ export class CronStreamJobOwner {
         }
       },
       revoked: () => {
-        // The existing stop owner fences output, cancels the exact process and joins cleanup.
         void this.stop("restart-exhausted", undefined, CRON_STREAM_SOURCE_CHANGED).catch(() => {});
       },
     }).catch((error: unknown) => {
@@ -453,7 +437,6 @@ export class CronStreamJobOwner {
     }
 
     if (!isCurrent()) {
-      // Keep late-spawn custody until its workload is confirmed extinct.
       this.run = run;
       await stopCronStreamRun(run, STOP_SETTLE_TIMEOUT_MS);
       await this.releaseHostScope();
@@ -574,7 +557,6 @@ export class CronStreamJobOwner {
         ) {
           adoptRetiredIdentity(error.retirement.identity);
         }
-        // Reconcile a known retirement before final status; the original failure still reaches the caller.
         retirementError = error;
       }
     }
@@ -604,7 +586,6 @@ export class CronStreamJobOwner {
     await this.output.finishStop(await outputStopState);
 
     if (stopError !== undefined) {
-      // Keep ownership while the child is still retryable; do not claim stopped.
       this.state = "stopping";
       const message = `stream source failed to stop: ${formatErrorMessage(stopError)}`;
       await this.persistFailure(message, {
@@ -634,8 +615,6 @@ export class CronStreamJobOwner {
     if (!this.cleanupHostScope) {
       return;
     }
-    // The serialized job owner joins before any replacement can acquire this scope.
-    // Keep failed cleanup custody so another start cannot bypass uncertain extinction.
     await this.awaitBoundedStop(this.cleanupHostScope());
     this.cleanupHostScope = undefined;
   }
@@ -725,7 +704,6 @@ export class CronStreamJobOwner {
         { jobId: this.job.id, err: String(error) },
         "cron-stream: failed to persist source state",
       );
-      // Only an explicit false retires ownership; diagnostics are non-authoritative.
       return true;
     }
   }

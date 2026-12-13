@@ -27,6 +27,7 @@ const performanceSources = [
   "scripts/check-control-ui-performance.mts",
   "ui/config/control-ui-startup-assets.ts",
   "ui/config/control-ui-asset-compression.ts",
+  "ui/config/control-ui-chat-locale-preloads.ts",
   "src/gateway/control-ui-route-preloads.ts",
   "src/shared/non-packaged-plugin-dirs.ts",
   ...[
@@ -610,8 +611,13 @@ describe("Control UI performance budgets", () => {
             createHash("sha256").update(String(index)).digest("hex"),
           ).join(""),
       );
-      for (let index = 0; index < 34; index++) {
-        fixture.writeAsset("extra-" + index + ".css", 53_000, 10_500);
+      const stylesheetCount = 34;
+      const rawBytes = Math.ceil(CONTROL_UI_PERFORMANCE_BUDGETS.totalCssRawBytes / stylesheetCount);
+      const gzipBytes = Math.ceil(
+        CONTROL_UI_PERFORMANCE_BUDGETS.totalCssGzipBytes / stylesheetCount,
+      );
+      for (let index = 0; index < stylesheetCount; index++) {
+        fixture.writeAsset("extra-" + index + ".css", rawBytes, gzipBytes);
       }
       const summary = path.join(fixture.rootDir, "summary.md");
       const args = mode === "report-only" ? ["--report-only"] : ["--base-dist", fixture.distDir];
