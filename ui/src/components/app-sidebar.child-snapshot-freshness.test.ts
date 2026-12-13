@@ -457,3 +457,63 @@ it("retains a queued child refresh failure until explicit retry", async () => {
     await load;
   }
 });
+
+it("shows a handoff from another agent's child once after its parent loads", async () => {
+  const caseKey = "agent:main:dashboard:case";
+  const helperKey = "agent:ops:dashboard:helper";
+  const findingKey = "agent:main:dashboard:finding";
+  const caseRoot = {
+    key: caseKey,
+    kind: "direct" as const,
+    category: "Cases",
+    childSessions: [helperKey],
+  };
+  const finding = {
+    key: findingKey,
+    kind: "direct" as const,
+    label: "Finding from ops",
+    spawnedBy: helperKey,
+    parentSessionKey: helperKey,
+    spawnDepth: 2,
+    updatedAt: 2,
+  };
+  const helper = {
+    key: helperKey,
+    kind: "direct" as const,
+    label: "Ops helper",
+    spawnedBy: caseKey,
+    childSessions: [findingKey],
+    updatedAt: 1,
+  };
+  const roster = await mountRoster((method, params) => {
+    if (method === "sessions.subscribe") {
+      return { subscribed: true };
+    }
+    if (method === "sessions.list") {
+      const query = params as { spawnedBy?: string };
+      if (query?.spawnedBy === caseKey) {
+        return result([helper]);
+      }
+      if (query?.spawnedBy === helperKey) {
+        return result([finding]);
+      }
+      return result(query?.spawnedBy ? [] : [caseRoot, finding]);
+    }
+    return {};
+  });
+  onTestFinished(() => disposeRoster(roster));
+  const { sidebar } = roster;
+  await sidebar.updateComplete;
+  expect(sidebar.querySelectorAll(`[data-session-key="${findingKey}"]`)).toHaveLength(1);
+
+  childToggle(sidebar, caseKey)!.click();
+  await waitForFast(() => expect(rowElement(sidebar, helperKey)).not.toBeNull());
+  await sidebar.updateComplete;
+  // The fallback root yields to the loaded chain instead of staying a second copy.
+  expect(rowElement(sidebar, findingKey)).toBeNull();
+
+  childToggle(sidebar, helperKey)!.click();
+  await waitForFast(() => expect(rowElement(sidebar, findingKey)).not.toBeNull());
+  expect(sidebar.querySelectorAll(`[data-session-key="${findingKey}"]`)).toHaveLength(1);
+  expect(rowElement(sidebar, findingKey)?.classList).toContain("sidebar-recent-session--child");
+});
