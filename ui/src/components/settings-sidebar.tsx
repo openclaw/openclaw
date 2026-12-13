@@ -38,9 +38,11 @@ import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   settingsNavigationLabelForRoute,
   settingsNavigationOwnerRoute,
-  settingsSearchTextMatches,
-  settingsSearchTitleRank,
 } from "../lib/settings-navigation.ts";
+import {
+  createSettingsSearchTextMatcher,
+  settingsSearchTitleRank,
+} from "../lib/settings-search-text.ts";
 import type { AgentSelectOption } from "./agent-select-types.ts";
 import type { GatewayStatusProps } from "./gateway-status.ts";
 import { isIconName } from "./icon-data.ts";
@@ -474,7 +476,7 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
           ...visibleBlockMatches.map((block) => block.routeId),
         ]),
       ];
-      const matches = (value: string) => settingsSearchTextMatches(value, normalizedQuery);
+      const matches = createSettingsSearchTextMatcher(normalizedQuery);
       const pluginMatches = props.pluginTabs?.filter((tab) => matches(tab.label)) ?? [];
       const titlesForRoute = (routeId: RouteId) => [
         settingsNavigationLabelForRoute(routeId, nativeDeviceSettings?.snapshot),

@@ -130,6 +130,31 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await store.loadComposerDraft(key: key)?.text == expected)
     }
 
+    @Test(arguments: [true, false])
+    func `one edit matching the recalled message survives a send`(live: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: live)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        vm.healthOK = live
+        vm.recordSuccessfulInput("x", sessionKey: key)
+        vm.input = "working draft"
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        let send = try #require(vm.send())
+        try #require(vm.input.isEmpty)
+        vm.input = "x"
+        await send.value
+        await vm.persistComposerDraft()
+
+        #expect(await transport.state.sentMessages == (live ? ["x"] : []))
+        #expect(await store.loadCommands().map(\.text) == (live ? [] : ["x"]))
+        #expect(await store.loadComposerDraft(key: key)?.text == "x")
+    }
+
     @Test func `a send the queue refuses goes back above what was typed since`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -155,6 +180,25 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.input == "does not fit\n\ntyped meanwhile")
         #expect(vm.composerAttachments.map(\.fileName) == ["photo.jpg"])
         #expect(vm.canSend)
+    }
+
+    @Test func `canceling during command validation restores the draft without sending`() async throws {
+        let transport = OutboxTestTransport(healthy: true, supportsSlashCommands: true)
+        let gate = DeleteGate()
+        await transport.state.update { $0.commandListGate = gate }
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.healthOK = true
+        vm.input = "/remote-command"
+        let send = try #require(vm.send())
+        await transport.state.commandListStarted.wait()
+        vm.input = "next"
+        send.cancel()
+        await gate.open()
+        await send.value
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(Self.userRows(vm).isEmpty)
+        #expect(vm.input == "/remote-command\n\nnext")
     }
 
     #if os(iOS)

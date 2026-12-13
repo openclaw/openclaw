@@ -10,6 +10,7 @@ import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/r
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { registerTurnObjectOwner, settleTurnObjectOwner } from "../infra/turn-object-census.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -124,6 +125,23 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return;
     }
     ownerSettled = true;
+    if (operationsByUpstreamAbortSignal.get(operation.abortSignal) === operation) {
+      operationsByUpstreamAbortSignal.delete(operation.abortSignal);
+    }
+    if (
+      upstreamAbortSignal &&
+      operationsByUpstreamAbortSignal.get(upstreamAbortSignal) === operation
+    ) {
+      operationsByUpstreamAbortSignal.delete(upstreamAbortSignal);
+    }
+    settleTurnObjectOwner(
+      operation,
+      state.result?.kind === "aborted" || controller.signal.aborted
+        ? "aborted"
+        : state.result?.kind === "failed" || producerError !== undefined
+          ? "error"
+          : "ok",
+    );
     watchdog.close();
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
@@ -714,6 +732,12 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     }
   });
 
+  registerTurnObjectOwner(
+    "reply_operation",
+    operation,
+    undefined,
+    operation.turnKind === "visible" ? "chat" : "other",
+  );
   backendReadyByOperation.set(operation, backendReady);
   installReplyOperationAdmission(operation, admitted, params.mailboxClaim);
   installed = true;
