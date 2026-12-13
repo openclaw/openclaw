@@ -101,7 +101,17 @@ keep the existing synchronous fallback.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
-    `createIfMissing: true`. Use `createIfMissing` only for authorized fresh
+    `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
+
+    To review a result in the original session without posting the event or the
+    agent's automatic response to chat, set `presentation: "internal"` with a
+    captured `expectedTarget` and a stable `idempotencyKey`. Omit `deliveryContext`
+    and `createIfMissing`. The turn retains its normal tool permissions. The input
+    and successful execution messages remain in the transcript for inspection.
+    This is a display policy, not a confidentiality boundary. Explicit sends and
+    approval requests are separate effects. Check `settled` for failure.
+
+    Use `createIfMissing` only for authorized fresh
     ingress, not a completion bound to an earlier target. The runtime fixes the
     source to the plugin; callers cannot supply internal automation or operator
     authority. `receipt.cancel()` requests cancellation through the same owner.

@@ -14,6 +14,7 @@ export type InputProvenance = {
   sourceSessionKey?: string;
   sourceChannel?: string;
   sourceTool?: string;
+  internalPluginId?: string;
   sourceRole?: "subagent";
   sourceRelation?: "parent";
   sourcePromptPrefix?: string;
@@ -59,8 +60,16 @@ export function isProgressCardRefreshInputProvenance(
   );
 }
 
-export function progressCardRefreshRunProjection(provenance: InputProvenance | undefined) {
-  return isProgressCardRefreshInputProvenance(provenance)
+export function isInternalPluginEvent(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "plugin" &&
+    Boolean(provenance.internalPluginId)
+  );
+}
+
+export function internalTurnRunProjection(provenance: InputProvenance | undefined) {
+  return isProgressCardRefreshInputProvenance(provenance) || isInternalPluginEvent(provenance)
     ? {
         isControlUiVisible: false,
         projectSessionMessages: false,
@@ -123,6 +132,12 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
       provenance[key] = normalized;
     }
   }
+  if (provenance.kind === "internal_system" && provenance.sourceTool === "plugin") {
+    const pluginId = normalizeOptionalString(record.internalPluginId);
+    if (pluginId) {
+      provenance.internalPluginId = pluginId;
+    }
+  }
   if (provenance.kind === "internal_system" && provenance.sourceTool === "tool_handoff") {
     const call = asOptionalObjectRecord(record.completedToolCall);
     const id = normalizeOptionalString(call?.id);
@@ -147,6 +162,7 @@ export function applyInputProvenanceToUserMessage<T extends AgentMessage>(
     return message;
   }
   const hideExecutionInput =
+    isInternalPluginEvent(provenance) ||
     isCronExecutionInputProvenance(provenance) ||
     (provenance.kind === "internal_system" && provenance.sourceTool === "session_state");
   if (existing && (!hideExecutionInput || Reflect.get(message, "display") === false)) {
@@ -205,6 +221,7 @@ export function shouldPreserveUserFacingSessionStateForInputProvenance(value: un
   const provenance = normalizeInputProvenance(value);
   if (
     isProgressCardRefreshInputProvenance(provenance) ||
+    isInternalPluginEvent(provenance) ||
     isCronExecutionInputProvenance(provenance)
   ) {
     return true;
