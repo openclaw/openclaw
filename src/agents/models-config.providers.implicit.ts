@@ -27,7 +27,6 @@ import {
   runProviderStaticCatalog,
   type PreparedProviderStaticCatalog,
 } from "../plugins/provider-discovery.js";
-import { servingContextDiscoveryModels } from "../plugins/provider-model-compat.js";
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import { prepareProviderExternalAuthWithPlugin } from "../plugins/provider-runtime.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
@@ -52,6 +51,7 @@ import {
 } from "./models-config.providers.catalog-context.js";
 import {
   resolveImplicitProviderDiscoveryScope,
+  type CustomCatalogTarget,
   type ProviderDiscoveryScope,
 } from "./models-config.providers.discovery-scope.js";
 import type {
@@ -92,7 +92,7 @@ type ImplicitProviderParams = {
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
-  customCatalogs: Map<string, OpenClawConfig>;
+  customTargets: ReadonlyMap<string, CustomCatalogTarget>;
   authStore: AuthProfileStore;
   env: NodeJS.ProcessEnv;
   providerDiscoveryScope?: ProviderDiscoveryScope;
@@ -154,7 +154,7 @@ async function resolvePluginImplicitProviders(
     : undefined;
   const catalogCountsByPluginId = new Map<string, number>();
   for (const provider of providers) {
-    if (ctx.customCatalogs.has(provider.id) || (!provider.catalog && !provider.staticCatalog)) {
+    if (ctx.customTargets.has(provider.id) || (!provider.catalog && !provider.staticCatalog)) {
       continue;
     }
     const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
@@ -166,7 +166,7 @@ async function resolvePluginImplicitProviders(
       limit: 4,
       errorMode: "stop",
       tasks: group.map((provider) => async () => {
-        const custom = ctx.customCatalogs.get(provider.id);
+        const custom = ctx.customTargets.get(provider.id);
         const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
         const soleCatalog = !custom && catalogCountsByPluginId.get(pluginId) === 1;
         const manifest = custom
@@ -196,9 +196,7 @@ async function resolvePluginImplicitProviders(
           : ctx.providerDiscoveryScope &&
             (ctx.providerDiscoveryScope.get(pluginId) ?? []).filter(
               (id) =>
-                !ctx.customCatalogs.has(id) &&
-                (soleCatalog || matchesProviderPluginRef(provider, id)) &&
-                canDiscoverProvider(id),
+                (soleCatalog || matchesProviderPluginRef(provider, id)) && canDiscoverProvider(id),
             );
         const catalogProviderRefs = [
           provider.id,
@@ -212,7 +210,9 @@ async function resolvePluginImplicitProviders(
         ) {
           return undefined;
         }
-        const catalogConfig = custom ?? buildPluginCatalogConfig(ctx, provider);
+        const catalogConfig = custom
+          ? { ...ctx.config, models: { providers: { [provider.id]: custom.provider } } }
+          : buildPluginCatalogConfig(ctx, provider);
         const resolveCatalogProviderApiKey = (providerId?: string) => {
           const resolvedProviderId = providerId?.trim() || provider.id;
           const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
@@ -312,14 +312,14 @@ async function resolvePluginImplicitProviders(
         continue;
       }
       for (const [providerId, implicitProvider] of Object.entries(normalizedResult)) {
+        if (ctx.customTargets.has(provider.id)) {
+          discovered[providerId] = implicitProvider;
+          continue;
+        }
         if (
           !includeProvider(providerId, implicitProvider.baseUrl) ||
           (selectedProviderIds && !selectedProviderIds.has(normalizeProviderId(providerId)))
         ) {
-          continue;
-        }
-        if (ctx.customCatalogs.has(provider.id)) {
-          discovered[providerId] = implicitProvider;
           continue;
         }
         const existing =
@@ -540,8 +540,14 @@ export async function resolveImplicitProviders(
   params: ImplicitProviderParams,
 ): Promise<NonNullable<OpenClawConfig["models"]>["providers"]> {
   const env = params.env ?? process.env;
-  const unownedProviderIds = new Set<string>();
-  const discoveryScope = resolveImplicitProviderDiscoveryScope({ ...params, unownedProviderIds });
+  const customTargets = new Map<string, CustomCatalogTarget>();
+  const discoveryScope = resolveImplicitProviderDiscoveryScope({
+    ...params,
+    customTargets:
+      !params.providerDiscoveryEntriesOnly && params.onProviderCatalogOutcome
+        ? customTargets
+        : undefined,
+  });
   const discoveryPluginIds = discoveryScope ? [...discoveryScope.keys()] : undefined;
   const discoveryAuthConfig = params.discoveryAuthConfig ?? params.config;
   const discoveryAuthEnv = params.discoveryAuthEnv ?? env;
@@ -658,7 +664,7 @@ export async function resolveImplicitProviders(
   const metadata = params.pluginMetadataSnapshot;
   const context: ImplicitProviderContext = {
     ...params,
-    customCatalogs: new Map(),
+    customTargets,
     normalizeProviderForScope:
       discoveryScope && metadata
         ? createPreparedModelCatalogProviderNormalizer(
@@ -685,27 +691,14 @@ export async function resolveImplicitProviders(
       { providerConfigs, failed },
     ]) ?? [],
   );
-  if (
-    !params.providerDiscoveryEntriesOnly &&
-    params.onProviderCatalogOutcome &&
-    unownedProviderIds.size > 0
-  ) {
-    const declared = normalizeProviderMapKeys(params.explicitProviders);
+  if (customTargets.size > 0) {
     const prepared = normalizeProviderMapKeys(params.discoveryAuthConfig?.models?.providers);
-    for (const id of unownedProviderIds) {
-      const provider = declared[id];
-      if (!provider || discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))) {
-        continue;
-      }
-      const models = servingContextDiscoveryModels(provider);
-      if (!models.length) {
+    for (const [id, { provider, modelIds }] of customTargets) {
+      if (discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))) {
+        customTargets.delete(id);
         continue;
       }
       const transport = prepared[id] ?? provider;
-      context.customCatalogs.set(id, {
-        ...params.config,
-        models: { providers: { [id]: provider } },
-      });
       discoveryProviders.push({
         id,
         label: id,
@@ -732,11 +725,7 @@ export async function resolveImplicitProviders(
               discoverRuntimeContext: false,
             });
             if (result.kind === "success") {
-              recordOpenAICompatibleServingLimits(
-                result,
-                provider.baseUrl,
-                new Set(models.map((model) => model.id)),
-              );
+              recordOpenAICompatibleServingLimits(result, provider.baseUrl, modelIds);
               return { provider, outcomes: [{ provider: id, status: "ready" }] };
             }
             const outcome = resolveProviderCatalogFailure(

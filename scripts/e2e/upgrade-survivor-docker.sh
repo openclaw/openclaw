@@ -441,43 +441,37 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
-    git_baseline_fetch_args=()
+    git_shallow="$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)"
+    git_baseline_fetch_args=(--no-tags --no-auto-maintenance --recurse-submodules=no)
     git_baseline_fetch_refs=("$git_baseline_label")
-    if [ "$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)" = true ]; then
-
-
-      git_baseline_fetch_args+=(--unshallow)
-
+    if [ "$git_shallow" = true ]; then
+      git_baseline_fetch_args+=(--unshallow --filter=blob:none)
       while IFS= read -r git_shallow_sha; do
         git_baseline_fetch_refs+=("$git_shallow_sha")
       done <"$source_git/shallow"
     fi
-    if [ "${#git_baseline_fetch_args[@]}" -ne 0 ] ||
-      ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
-
-      git -C "$ROOT_DIR" fetch --no-tags --filter=blob:none --recurse-submodules=no \
-        "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
+    if [ "$git_shallow" = true ] ||
+      ! baseline_sha="$(GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
+      git -C "$ROOT_DIR" fetch "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
       baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
     fi
-
-
-
+    git_merge_base="$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
     git_preflight_max_commits=10
-    git_hydration_commits="$(
+    git_missing="$(
       {
-        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        printf '%s\n' "$baseline_sha" "$git_merge_base"
         git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
-      } | sort -u
+      } | git -C "$ROOT_DIR" rev-list --stdin --no-walk --objects --no-object-names \
+        --filter=blob:none --filter-print-omitted |
+        sed -n 's/^~//p' |
+        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check='%(objectname)' |
+        awk '$2 == "missing" { print $1 }'
     )"
-    while IFS= read -r git_tree; do
-      git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
-        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
-      if [ -n "$git_missing" ]; then
-        # shellcheck disable=SC2086 # one object ID per word
-        git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
-          --recurse-submodules=no --filter=blob:none origin $git_missing
-      fi
-    done <<<"$git_hydration_commits"
+    if [ -n "$git_missing" ]; then
+      printf '%s\n' "$git_missing" |
+        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch \
+          --stdin --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin
+    fi
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
 
     if [ "$git_package_spec" = current ]; then

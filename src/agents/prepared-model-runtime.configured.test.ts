@@ -8,6 +8,7 @@ import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/s
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import { prepareCapturedRuntimeFacts } from "./prepared-model-runtime.configured-catalog.js";
 import {
@@ -25,7 +26,12 @@ const modelProvider = (fields: Partial<ModelProviderConfig> = {}): ModelProvider
   ...fields,
 });
 
-it("keeps credential-only providers out of static catalog preparation", () => {
+it("separates static providers, live custom targets and plugin discovery", () => {
+  const local = modelProvider({
+    api: "openai-completions",
+    auth: "none",
+    models: [modelDefinition("studio-model")],
+  });
   const config: OpenClawConfig = {
     models: {
       providers: {
@@ -33,21 +39,34 @@ it("keeps credential-only providers out of static catalog preparation", () => {
         referenced: modelProvider({ apiKey: { source: "file", provider: "fixture", id: "key" } }),
         blank: modelProvider({ apiKey: " " }),
         unrelated: modelProvider(),
-        lmstudio: modelProvider({
-          api: "openai-completions",
-          auth: "none",
-          models: [modelDefinition("studio-model")],
-        }),
+        lmstudio: local,
+        custom: local,
+        Shadowed: local,
+        shadowed: modelProvider(),
       },
     },
   };
   expect(providerIds(config, {}, false, [])).toEqual([]);
   const metadata = createPluginMetadataSnapshotFixture({
-    plugins: [{ id: "lmstudio", providers: ["lmstudio"] }],
+    plugins: [
+      { id: "lmstudio", providers: ["lmstudio"] },
+      { id: "custom", providers: ["cloud"] },
+    ],
   });
   withPluginMetadataSnapshotScope(
     metadata,
-    () => expect(providerIds(config, {}, true, [])).toEqual(["inline", "referenced"]),
+    () => {
+      const ids = providerIds(config, {}, true, []);
+      expect.soft(ids).toEqual(["custom", "inline", "referenced"]);
+      const plan = (providerDiscoveryProviderIds: string[]) =>
+        resolveImplicitProviderDiscoveryScope({
+          config,
+          pluginMetadataSnapshot: metadata,
+          providerDiscoveryProviderIds,
+        });
+      expect.soft(plan(ids)?.has("custom")).toBe(false);
+      expect(plan([...ids, "cloud"])?.get("custom")).toEqual(["cloud"]);
+    },
     { config, trustConfigIdentity: true },
   );
 });

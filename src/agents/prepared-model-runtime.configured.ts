@@ -46,6 +46,7 @@ import {
   resolveSubagentConfiguredModelSelection,
 } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
+import { normalizeProviderMapKeys } from "./models-config.merge.js";
 import type {
   PreparedConfiguredRuntimeModel,
   PreparedRuntimeCapabilityModel,
@@ -104,10 +105,13 @@ export function collectPreparedModelRuntimeProviderIds(
     for (const providerId of Object.keys(credentials)) {
       addProviderId(providerId);
     }
-    for (const [providerId, providerConfig] of Object.entries(config.models?.providers ?? {})) {
+    const providers = config.models?.providers;
+    const declared = normalizeProviderMapKeys(providers);
+    for (const [providerId, providerConfig] of Object.entries(providers ?? {})) {
       if (
         hasConfiguredSecretInput(providerConfig.apiKey) ||
-        (servingContextDiscoveryModels(providerConfig).length > 0 &&
+        (declared[normalizeProviderId(providerId)] === providerConfig &&
+          servingContextDiscoveryModels(providerConfig).length > 0 &&
           resolveProviderRefOwnership({ provider: providerId, config }).status === "unowned")
       ) {
         addProviderId(providerId);
