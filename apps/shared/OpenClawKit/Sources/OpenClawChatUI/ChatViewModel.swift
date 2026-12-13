@@ -117,16 +117,13 @@ public final class OpenClawChatViewModel {
     var attachmentStagingCount = 0
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
-    private var abortingSessions: Set<OpenClawChatSessionTarget> = []
-    private var currentAbortTarget: OpenClawChatSessionTarget {
-        .resolve(
-            self.sessionKey,
-            selectedAgentID: self.explicitSessionAgentID ?? self.activeAgentId,
-            policy: .scopeBareKeysToSelectedAgent)
+    private var abortingSessions: Set<String> = []
+    private var currentAbortKey: String {
+        self.composerSessionKey(for: self.sessionKey)
     }
 
     public var isAborting: Bool {
-        !self.abortingSessions.isEmpty && self.abortingSessions.contains(self.currentAbortTarget)
+        !self.abortingSessions.isEmpty && self.abortingSessions.contains(self.currentAbortKey)
     }
 
     public var errorText: String?
@@ -805,12 +802,12 @@ public final class OpenClawChatViewModel {
     public func abort() {
         guard !self.usesWebConversation else { return }
         let runIDs = self.abortableRunIDs
-        let target = self.currentAbortTarget
-        guard !runIDs.isEmpty, self.abortingSessions.insert(target).inserted else { return }
+        let abortKey = self.currentAbortKey
+        guard !runIDs.isEmpty, self.abortingSessions.insert(abortKey).inserted else { return }
         let sessionKey = self.sessionKey
         let transport = self.transport
         Task {
-            defer { self.abortingSessions.remove(target) }
+            defer { self.abortingSessions.remove(abortKey) }
             for runID in runIDs {
                 try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
             }

@@ -562,24 +562,34 @@ struct ChatViewModelAgentNavigationTests {
         })
     }
 
-    @Test func `reopening main by its agent key keeps a single Stop pending`() async {
+    @Test(arguments: [
+        ("per-agent|main|main", "main", "agent:main:main"),
+        ("per-sender|inbox|main", "agent:research:main", "agent:research:inbox"),
+        ("global|inbox|main", "agent:research:inbox", "global"),
+    ])
+    func `reopening a chat by an alias keeps a single Stop pending`(
+        contract: String, original: String, alias: String) async
+    {
         let gate = AgentNavigationGate()
-        let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())], firstAbortGate: gate)
-        let fixture = AgentNavigationFixture(transport: transport)
+        let transport = AgentNavigationTransport(
+            catalogs: [.success(self.catalog(contract: contract))], firstAbortGate: gate)
+        let fixture = AgentNavigationFixture(transport: transport, sessionKey: original, routingContract: contract)
         defer { fixture.close() }
         let vm = fixture.viewModel
         vm.updateActiveSessionRunIDs(["same-run"])
         vm.abort()
         await gate.waitUntilStarted()
 
-        vm.switchSession(to: "agent:main:main")
+        vm.switchSession(to: alias, agentID: alias == "global" ? "research" : nil)
         await vm.bootstrapTask?.value
         vm.updateActiveSessionRunIDs(["same-run"])
-        #expect(vm.isAborting)
+        let pending = vm.isAborting
+        #expect(pending)
         vm.abort()
         await gate.release()
         await waitForObservedState { !vm.isAborting }
-        #expect(await transport.abortTargets.map(\.sessionKey) == ["main"])
+        let requests = await transport.abortTargets.map(\.sessionKey)
+        #expect(requests == [original])
     }
 
     @Test func `stopping a reply leaves Stop available for another agent`() async throws {
