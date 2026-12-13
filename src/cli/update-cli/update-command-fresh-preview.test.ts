@@ -4,11 +4,13 @@ import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
+import * as updateGlobal from "../../infra/update-global.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
+import { waitForCliSignalExit } from "../signal-exit-barrier.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
 import * as shared from "./shared.js";
@@ -123,6 +125,66 @@ describe("update command admission with fresh state", () => {
     expect(fs.existsSync(cache)).toBe(false);
     expectJson({ ...externalPreview, mode: "unknown", currentVersion: "2026.9.3" });
     expectFreshStatePreserved(fixture);
+  });
+
+  it("stops package-manager probes when an external preview is interrupted", async () => {
+    writeStoredChannel("dev");
+    const binDir = path.join(process.env.HOME!, "fake-bin");
+    const pidFile = path.join(process.env.HOME!, "npm.pid");
+    const scriptPath = path.join(binDir, "hold.cjs");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(
+      scriptPath,
+      `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`,
+    );
+    if (process.platform === "win32") {
+      fs.writeFileSync(path.join(binDir, "npm.cmd"), `@"${process.execPath}" "${scriptPath}"\r\n`);
+    } else {
+      fs.writeFileSync(
+        path.join(binDir, "npm"),
+        `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}"\n`,
+        { mode: 0o755 },
+      );
+    }
+    vi.stubEnv("PATH", `${binDir}${path.delimiter}${process.env.PATH ?? ""}`);
+    vi.mocked(updateGlobal.createGlobalInstallEnv).mockImplementation(async () => ({
+      ...process.env,
+    }));
+    const beforeSigint = process.listeners("SIGINT");
+    const previousExitCode = process.exitCode;
+    let probePid: number | undefined;
+    try {
+      const preview = runExternalDryRun();
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(pidFile)).toBe(true);
+          probePid = Number(fs.readFileSync(pidFile, "utf8").trim());
+          expect(Number.isInteger(probePid) && probePid > 0).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
+      const onSigint = process
+        .listeners("SIGINT")
+        .find((listener) => !beforeSigint.includes(listener));
+      expect(onSigint).toBeDefined();
+      onSigint!("SIGINT");
+      await preview;
+      expect(() => process.kill(probePid!, 0)).toThrow();
+      expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+      expect(await waitForCliSignalExit()).toBe(130);
+      expect(process.exitCode).toBe(130);
+      await vi.waitFor(() => {
+        expect(process.listeners("SIGINT")).toEqual(beforeSigint);
+      });
+      expectFreshStatePreserved(fixture);
+    } finally {
+      process.exitCode = previousExitCode;
+      if (probePid) {
+        try {
+          process.kill(probePid, "SIGKILL");
+        } catch {}
+      }
+    }
   });
 
   it("previews an older stable without runtime state despite an inherited run", async () => {

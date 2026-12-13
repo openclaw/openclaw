@@ -42,6 +42,7 @@ import {
   prepareMutableUpdateRuntime,
   resolveUpdateCommandAdmissionEnv,
   resolveUpdateCommandAdmissionRoot,
+  withUpdatePreviewSignals,
 } from "./update-command-run.js";
 import { preflightUpdateCommandSchemas, renderUpdateDryRun } from "./update-command-schema.js";
 import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-command-service-env.js";
@@ -114,7 +115,9 @@ async function updateCommandWithRuntime(
           undefined,
       });
       if (prepared.externallySupervised) {
-        return await renderUpdateDryRun({ prepared, opts: inputOpts, env });
+        return await withUpdatePreviewSignals(inputOpts, () =>
+          renderUpdateDryRun({ prepared, opts: inputOpts, env }),
+        );
       }
       return await withUpdateDatabaseEngine(
         env,

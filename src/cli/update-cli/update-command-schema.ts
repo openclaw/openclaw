@@ -31,6 +31,7 @@ import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledge
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
 import { resolveUpdateInstallSurface } from "../../infra/update-runner-install-surface.js";
+import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
@@ -82,18 +83,32 @@ async function externalSupervisorPreview(
   env: NodeJS.ProcessEnv,
 ) {
   const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
+  const signal = resolveCommandProcessSignal();
   let mode: Parameters<typeof printResult>[0]["mode"] = installKind === "git" ? "git" : "unknown";
   if (installKind === "package") {
     const { readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(env);
+    if (signal?.aborted) {
+      return undefined;
+    }
     if (!readFailed && !sourceInvalid) {
       const frontend = await resolveServingNpmFrontend(
         root,
         timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
         runCommandWithTimeout,
       );
+      if (signal?.aborted) {
+        return undefined;
+      }
       mode = (await resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs }))
         .mode;
     }
+  }
+  if (signal?.aborted) {
+    return undefined;
+  }
+  const currentVersion = await readPackageVersion(root);
+  if (signal?.aborted) {
+    return undefined;
   }
   const preview = {
     dryRun: true,
@@ -108,7 +123,7 @@ async function externalSupervisorPreview(
     storedChannel: null,
     effectiveChannel: null,
     tag: null,
-    currentVersion: await readPackageVersion(root),
+    currentVersion,
     targetVersion: null,
     targetVersionReason:
       "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.",
