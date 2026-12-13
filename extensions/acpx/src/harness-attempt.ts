@@ -639,7 +639,7 @@ export async function runAcpHarnessAttempt(params: {
       estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const historyTokens = (occupiedTokens: number) =>
       Math.max(0, textAllowanceTokens(occupiedTokens) - noticeTokens);
-    const seedTokens = Math.min(Math.floor(historyBytes / 4), historyTokens(0));
+    const seedTokens = historyTokens(0);
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
         ? await input.hostCapabilities.prepareBoundedSeed({

@@ -2314,31 +2314,93 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   });
 
   it.each([
-    ["the model allowance", undefined, 120_000, 128_000],
-    ["the agent's prompt text limit", 40_000, 1_024, 10_000],
-    ["the host's own allowance once the limit leaves no usable room", 2_000, undefined, undefined],
-  ])("asks the host to fit a fresh seed to %s", async (_case, limit, atLeast, atMost) => {
-    const tokenBudgets: Array<number | undefined> = [];
-    const input = makeInput({ contextTokenBudget: 128_000 });
-    input.hostCapabilities = {
-      ...input.hostCapabilities,
-      prepareBoundedSeed: async ({ tokenBudget }) => {
-        tokenBudgets.push(tokenBudget);
-        return [{ role: "user", content: "Seeded history", timestamp: 1 }];
-      },
-    };
-    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
-    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);
-    expect(tokenBudgets).toHaveLength(1);
-    if (atLeast === undefined || atMost === undefined) {
-      expect(tokenBudgets[0]).toBeUndefined();
-      expect(sent().endsWith("Current turn:\nhello")).toBe(true);
-      return;
-    }
-    expect(tokenBudgets[0]).toBeGreaterThanOrEqual(atLeast);
-    expect(tokenBudgets[0]).toBeLessThanOrEqual(atMost);
-    expect(sent()).toContain("Seeded history");
-  });
+    ["the model allowance", 128_000, undefined, 120_000, 128_000],
+    [
+      "the model allowance despite the agent's prompt text limit",
+      128_000,
+      40_000,
+      120_000,
+      128_000,
+    ],
+    [
+      "the host's own allowance once the model window leaves no usable room",
+      1_000,
+      40_000,
+      undefined,
+      undefined,
+    ],
+  ])(
+    "asks the host to fit a fresh seed to %s",
+    async (_case, contextTokenBudget, limit, atLeast, atMost) => {
+      const tokenBudgets: Array<number | undefined> = [];
+      const input = makeInput({ contextTokenBudget });
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        prepareBoundedSeed: async ({ tokenBudget }) => {
+          tokenBudgets.push(tokenBudget);
+          return [{ role: "user", content: "Seeded history", timestamp: 1 }];
+        },
+      };
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);
+      expect(tokenBudgets).toHaveLength(1);
+      if (atLeast === undefined || atMost === undefined) {
+        expect(tokenBudgets[0]).toBeUndefined();
+        expect(sent().endsWith("Current turn:\nhello")).toBe(true);
+        return;
+      }
+      expect(tokenBudgets[0]).toBeGreaterThanOrEqual(atLeast);
+      expect(tokenBudgets[0]).toBeLessThanOrEqual(atMost);
+      expect(sent()).toContain("Seeded history");
+    },
+  );
+
+  it.each([
+    ["keeps a restored screenshot that fits the model window", 128_000, 1],
+    ["drops a restored screenshot that a tight window cannot hold", 16_000, 0],
+  ])(
+    "%s while holding seeded text to the prompt limit",
+    async (_case, contextTokenBudget, kept) => {
+      const screenshot = Buffer.alloc(200 * 1024, 7).toString("base64");
+      const input = makeInput({ contextTokenBudget });
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        prepareBoundedSeed: async () => [
+          { role: "user", content: `SEED-OLDEST ${"o".repeat(120_000)}`, timestamp: 1 },
+          { role: "user", content: "SCREENSHOT-TURN please review", timestamp: 2 },
+          { role: "user", content: `${"n".repeat(60_000)} SEED-NEWEST`, timestamp: 3 },
+        ],
+        prepareContextMedia: async ({ message }) => ({
+          images:
+            message.role === "user" &&
+            typeof message.content === "string" &&
+            message.content.startsWith("SCREENSHOT-TURN")
+              ? [{ type: "image", mimeType: "image/png", data: screenshot }]
+              : [],
+        }),
+      };
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 40_000);
+      const turn = streamMock.consume.mock.calls[0]?.[0]?.turn as {
+        text: string;
+        attachments?: Array<{ data: string }>;
+      };
+      expect(Buffer.byteLength(turn.text)).toBeLessThanOrEqual(40_000);
+      expect(turn.text).toContain(omitted);
+      expect(turn.text).toContain("SEED-NEWEST");
+      expect(turn.text.endsWith("Current turn:\nhello")).toBe(true);
+      expect(turn.attachments ?? []).toHaveLength(kept);
+      expect(
+        tokens(turn.text) +
+          kept *
+            Math.ceil(
+              Buffer.byteLength(
+                JSON.stringify({ type: "image", mimeType: "image/png", data: screenshot }),
+              ) / 4,
+            ),
+      ).toBeLessThanOrEqual(contextTokenBudget);
+    },
+  );
 
   it("leaves room for what the native session already holds", async () => {
     const runtime = missed(largeMissedHistory, 12_000);
