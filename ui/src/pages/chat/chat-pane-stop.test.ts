@@ -65,7 +65,6 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
       state,
       sessionParticipationBlocked,
       onDenied,
-      onAbort: (scope) => void handleAbortChat(state, { preserveDraft: true, scope }),
       onRewind: vi.fn(async () => true),
       onFork: vi.fn(async () => {}),
     });
@@ -177,7 +176,8 @@ describe("chat pane Stop intent", () => {
 
   it("keeps the subagent confirmation bound to the displayed child run", () => {
     const fixture = createStopFixture();
-    fixture.session.classification = "subagent";
+    fixture.state.sessionKey = "agent:main:subagent:child";
+    Object.assign(fixture.session, { key: fixture.state.sessionKey, classification: "subagent" });
     fixture.callbacks().onAbort?.();
     expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
       sessionKey: fixture.session.key,

@@ -1,4 +1,3 @@
-import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -527,7 +526,6 @@ export function createChatPaneSessionActionCallbacks(params: {
   state: ChatPageHost;
   sessionParticipationBlocked: boolean;
   onDenied: (reason: string) => void;
-  onAbort: (scope?: "session") => void;
   onRewind: (entryId: string) => Promise<boolean>;
   onFork: (entryId: string) => Promise<void>;
 }): SessionActionCallbacks {
@@ -561,16 +559,19 @@ export function createChatPaneSessionActionCallbacks(params: {
           activeRunIds.every((id) => currentSession?.activeRunIds?.includes(id))))
     );
   };
+  let canStop = false;
+  let stopScope: "session" | undefined;
   const readAccess = () => {
     const snapshot = params.getSnapshot();
     const session = selectedChatSessionRow(state);
     const invited = invitedSessionAccess(session) === "send";
-    const exact =
+    stopScope =
       invited ||
-      session?.classification === "subagent" ||
       isSubagentSessionKey(sessionKey) ||
-      !isGatewayCapabilityAdvertised(snapshot, SESSION_ABORT_KEEPS_QUEUE);
-    const access = readChatSessionActionAccess(snapshot, Boolean(runId) && exact, {
+      !isGatewayCapabilityAdvertised(snapshot, "session-abort-keeps-queue")
+        ? undefined
+        : "session";
+    const access = readChatSessionActionAccess(snapshot, Boolean(runId) && !stopScope, {
       session,
       runId,
     });
@@ -585,21 +586,17 @@ export function createChatPaneSessionActionCallbacks(params: {
     ) {
       access.abort = { allowed: true, requiredScope: "operator.write" };
     }
-    return {
-      ...access,
-      scope: exact ? undefined : ("session" as const),
-      canStop: (!invited || runId) && access.abort.allowed,
-    };
+    canStop = access.abort.allowed && (!invited || Boolean(runId));
+    return access;
   };
   const access = readAccess();
-  const requireCurrent = (action: SessionAction) => {
-    const current = readAccess();
-    const grant = current[action];
-    if (grant.allowed) {
-      return current;
+  const requireCurrent = (action: SessionAction): boolean => {
+    const current = readAccess()[action];
+    if (current.allowed) {
+      return true;
     }
-    params.onDenied(grant.reason);
-    return undefined;
+    params.onDenied(current.reason);
+    return false;
   };
   return {
     onQueueCopy: (id) =>
@@ -608,12 +605,11 @@ export function createChatPaneSessionActionCallbacks(params: {
         inputId: id.slice("pending-input:".length),
       }),
     onAbort:
-      params.sessionParticipationBlocked || !access.canStop
+      params.sessionParticipationBlocked || !canStop
         ? undefined
         : () => {
-            const current = ownsActionTarget() && requireCurrent("abort");
-            if (current && current.canStop) {
-              params.onAbort(current.scope);
+            if (ownsActionTarget() && requireCurrent("abort") && canStop) {
+              void state.handleAbortChat({ preserveDraft: true, scope: stopScope });
             }
           },
     onCompact:
