@@ -477,6 +477,56 @@ it.each(["delayed grant", "sender removal"] as const)(
   },
 );
 
+it("honors a roster rate limit without disconnecting other rooms", async () => {
+  const { roomId } = fixture;
+  const healthy = randomUUID();
+  publishBotRole(healthy, "bot", skipped.createdAt);
+  const bus = await startBus({ channelIds: [healthy, roomId] });
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  fixture.sendMessage("held", skipped.createdAt + 2);
+  const snapshot = await restoreToReconciliation(bus);
+  const retry = fixture.pauseNextMembershipQuery();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  snapshot.close("rate-limited: retry after 250ms");
+  await bus.refreshDirectory();
+  expect(fatal).toEqual([]);
+  await vi.advanceTimersByTimeAsync(249);
+  await bus.sendText({ channelId: healthy, text: "still online" });
+  expect(await Promise.race([retry.started, Promise.resolve("waiting")])).toBe("waiting");
+  await vi.advanceTimersByTimeAsync(1);
+  await retry.started;
+  vi.useRealTimers();
+  retry.release();
+  await vi.waitFor(() => expect(messages).toEqual(["held"]));
+  expect(fixture.authenticatedSessions()).toBe(1);
+});
+
+it("admits live messages from a reinstated sender while filtering old history", async () => {
+  const { roomId, senderPublicKey } = fixture;
+  const { createdAt } = skipped;
+  const bus = await startBus();
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  fixture.sendMessage("before removal", createdAt + 1);
+  memberChange("member_removed", 2);
+  publishBotRole(roomId, "bot", createdAt + 2, false);
+  const snapshot = await restoreToReconciliation(bus);
+  const page = fixture.pauseNextHistoryPage();
+  snapshot.release();
+  await page.started;
+  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+  publishBotRole(roomId, "bot", createdAt + 3);
+  await bus.refreshDirectory();
+  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true);
+  fixture.sendMessage("live", createdAt + 4);
+  await bus.refreshDirectory();
+  page.release();
+  await bus.refreshDirectory();
+  await vi.waitFor(() => expect(messages).toEqual(["live"]));
+  expect(fatal).toEqual([]);
+});
+
 it("keeps the same 24-hour window through restored subscription and history replay", async () => {
   const { roomId } = fixture;
   const day = 24 * 60 * 60;

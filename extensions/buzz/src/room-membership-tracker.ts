@@ -342,7 +342,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
         return;
       }
-      const change = restoring.changes.get(event.pubkey);
+      const change = reservation && restoring.changes.get(event.pubkey);
       if (change && (!change.present || event.created_at < change.createdAt)) {
         rememberEvent(event.id);
         return;
@@ -756,7 +756,16 @@ export async function createBuzzRoomMembershipTracker(params: {
       const { restoring } = room;
       const changes = restoring ?? state;
       const generation = changes.generation;
-      const refreshed = await queryMembership(room);
+      let refreshed: BuzzRoomMembership | undefined;
+      let retryAfterMs: number | undefined;
+      try {
+        refreshed = await queryMembership(room);
+      } catch (error) {
+        if (!(error instanceof BuzzRelayRateLimitError)) {
+          throw error;
+        }
+        retryAfterMs = error.retryAfterMs;
+      }
       signal.throwIfAborted();
       if (refreshes.has(room) || (refreshed && generation !== changes.generation)) {
         continue;
@@ -775,7 +784,7 @@ export async function createBuzzRoomMembershipTracker(params: {
           params.onRoomUnavailable?.(error);
           return;
         }
-        await sleepWithAbort(delayMs, signal);
+        await sleepWithAbort(retryAfterMs ?? delayMs, signal);
         continue;
       }
       if (restoring) {

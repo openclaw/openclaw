@@ -126,10 +126,23 @@ export async function createBuzzRelayFixture() {
   >();
   let presenceMode: "accept" | "reject" | "silent" = "accept";
   let authenticatedSessions = 0;
-  let pauseMembershipQuery: ((respond: () => void) => void) | undefined;
-  let pauseRoomHistory:
-    | ((respond: () => void, close: (reason: string) => void) => void)
-    | undefined;
+  const pauses = new Map<
+    (filters: Filter[]) => boolean,
+    (respond: (reason?: string) => void) => void
+  >();
+  function pauseNextSnapshot(matches: (filters: Filter[]) => boolean) {
+    const started = Promise.withResolvers<void>();
+    let finish: ((reason?: string) => void) | undefined;
+    pauses.set(matches, (respond) => {
+      finish = respond;
+      started.resolve();
+    });
+    const release = (reason?: string) => {
+      finish?.(reason);
+      finish = undefined;
+    };
+    return { started: started.promise, release: () => release(), close: release };
+  }
   const heldSnapshots = new Set<string>();
   const server = createServer((_request, response) => {
     response.setHeader("content-type", "application/nostr+json");
@@ -224,36 +237,24 @@ export async function createBuzzRelayFixture() {
           }
           send(socket, ["EOSE", value]);
         };
-        if (pauseMembershipQuery && filters.length === 1 && filters[0]?.kinds?.includes(39002)) {
-          const pause = pauseMembershipQuery;
-          pauseMembershipQuery = undefined;
+        for (const [matches, pause] of pauses) {
+          if (!matches(filters)) {
+            continue;
+          }
+          pauses.delete(matches);
           heldSnapshots.add(value);
-          pause(() => {
-            respond();
+          pause((reason) => {
             heldSnapshots.delete(value);
-          });
-        } else if (
-          pauseRoomHistory &&
-          filters.some((filter) => filter.kinds?.includes(39002)) &&
-          filters.some((filter) => filter.kinds?.includes(9))
-        ) {
-          const pause = pauseRoomHistory;
-          pauseRoomHistory = undefined;
-          heldSnapshots.add(value);
-          pause(
-            () => {
+            if (reason === undefined) {
               respond();
-              heldSnapshots.delete(value);
-            },
-            (reason) => {
+            } else {
               send(socket, ["CLOSED", value, reason]);
               session.subscriptions.delete(value);
-              heldSnapshots.delete(value);
-            },
-          );
-        } else {
-          respond();
+            }
+          });
+          return;
         }
+        respond();
       } else if (type === "CLOSE" && typeof value === "string") {
         session.subscriptions.delete(value);
       } else if (type === "EVENT" && typeof value !== "string") {
@@ -299,41 +300,20 @@ export async function createBuzzRelayFixture() {
       [...sessions.values()].some((session) => session.subscriptions.has(id)),
     events,
     authenticatedSessions: () => authenticatedSessions,
-    pauseNextMembershipQuery: () => {
-      let respond: (() => void) | undefined;
-      const started = new Promise<void>((resolve) => {
-        pauseMembershipQuery = (sendSnapshot) => {
-          respond = sendSnapshot;
-          resolve();
-        };
-      });
-      return {
-        started,
-        release: () => {
-          respond?.();
-          respond = undefined;
-        },
-      };
-    },
-    pauseNextRoomHistory: () => {
-      let respond: (() => void) | undefined;
-      let close: ((reason: string) => void) | undefined;
-      const started = new Promise<void>((resolve) => {
-        pauseRoomHistory = (sendSnapshot, closeSubscription) => {
-          respond = sendSnapshot;
-          close = closeSubscription;
-          resolve();
-        };
-      });
-      return {
-        started,
-        release: () => {
-          respond?.();
-          respond = undefined;
-        },
-        close: (reason: string) => close?.(reason),
-      };
-    },
+    pauseNextMembershipQuery: () =>
+      pauseNextSnapshot(
+        (filters) => filters.length === 1 && filters[0]?.kinds?.includes(39002) === true,
+      ),
+    pauseNextRoomHistory: () =>
+      pauseNextSnapshot(
+        (filters) =>
+          filters.some((filter) => filter.kinds?.includes(39002)) &&
+          filters.some((filter) => filter.kinds?.includes(9)),
+      ),
+    pauseNextHistoryPage: () =>
+      pauseNextSnapshot(
+        (filters) => filters.length === 1 && filters[0]?.kinds?.includes(9) === true,
+      ),
     setPresenceMode: (mode: typeof presenceMode) => {
       presenceMode = mode;
     },

@@ -279,8 +279,9 @@ the directory, and closes its subscription. Replies in other rooms continue on
 the same connection. When you restore the room, OpenClaw checks the relay's
 signed roster for the Bot role before subscribing again. If the previous
 subscription is still loading history, the new one waits for it to close.
-If the roster is missing or older than the last one, OpenClaw retries up to
-four times, then logs a warning and leaves the room offline.
+If the roster is missing, out of date, or rate-limited, OpenClaw retries up to
+four times per check. It honors the relay's retry delay for rate limits.
+If the retries run out, OpenClaw logs a warning and leaves that room offline.
 A missing end-of-history signal still triggers the 10-second connection timeout.
 
 Each configured room uses one room-scoped relay subscription. OpenClaw reserves
