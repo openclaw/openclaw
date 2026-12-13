@@ -270,6 +270,20 @@ describe("skill archive install", () => {
     },
   );
 
+  it("accepts SKILLS.md only where skills.md resolves to it", async () => {
+    const { root, workspaceDir, extractedRoot, install } = await fixture("Plural");
+    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "SKILLS.md"));
+    const result = await install("plural", { rootMarkers: clawHubMarkers });
+    if (await isCaseSensitiveFileSystem(root)) {
+      expect(result).toMatchObject({ ok: false, error: "archive is missing SKILL.md" });
+      return;
+    }
+    expect(result.ok).toBe(true);
+    const dir = path.join(workspaceDir, "skills/plural");
+    expect(await fs.readdir(dir)).toContain("SKILLS.md");
+    await expect(read(dir)).resolves.toBe("Plural");
+  });
+
   it.each(["SKILL.MD", "skill.md", "Skill.md"])(
     "preserves the tracked instructions when skills.md accompanies %s",
     async (alias) => {

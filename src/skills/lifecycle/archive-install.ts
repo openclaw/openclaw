@@ -9,6 +9,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
 import { pathExists } from "../../infra/fs-safe.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
@@ -91,9 +92,17 @@ async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly st
       "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
     );
   }
-  const marker = rootMarkers.find((name) => files.includes(name)) ?? singular[0];
+  let marker = rootMarkers.find((name) => files.includes(name)) ?? singular[0];
   if (!marker) {
-    return undefined;
+    const plural = files.find((name) => name.toLowerCase() === "skills.md");
+    if (!plural) {
+      return undefined;
+    }
+    const entry = await fs.lstat(path.join(rootDir, "skills.md")).catch(ignoreMissingPath);
+    if (!entry?.isFile()) {
+      return undefined;
+    }
+    marker = plural;
   }
   if (marker === "SKILL.md") {
     return {};
@@ -101,7 +110,7 @@ async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly st
   const afterCopy = async (stageDir: string) => {
     const canonical = path.join(stageDir, "SKILL.md");
     const alias = singular[0];
-    if (marker === "skills.md" && !(await pathExists(canonical))) {
+    if (marker.toLowerCase() === "skills.md" && !(await pathExists(canonical))) {
       await fs.copyFile(path.join(stageDir, marker), canonical, constants.COPYFILE_EXCL);
       return;
     }
