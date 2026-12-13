@@ -219,13 +219,8 @@ extension OpenClawChatViewModel {
         return { [weak self] in
             guard let self, !self.isTransportDetached,
                   self.sessionKey == session.key,
-                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID
-            else { return nil }
-            let contractSensitive = self.usesMutableContractRouting(
-                sessionKey: self.sessionKey,
-                contract: session.sessionRoutingContract) ||
-                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract)
-            guard !contractSensitive || self.sessionRoutingContract == session.sessionRoutingContract
+                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID,
+                  !self.routingContractChangeAffectsSession(session.sessionRoutingContract)
             else { return nil }
             return self
         }
