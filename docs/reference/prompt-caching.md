@@ -475,7 +475,9 @@ A session whose next request on its current model carries a bounded switch view
 (after a switch or a fallback) gets keep-warm pings but no idle summary: the
 pings warm that view, while a summary has to read the whole history. A history
 that fits the switch cap, or that the model returned to while its cache was
-warm, is replayed whole and keeps its idle summary.
+warm, is replayed whole and keeps its idle summary. A summary still held for the
+previous model is then read by no view, so keep-warm discards it and the current
+model gets its own summary slot.
 
 If applying a held summary fails, the Gateway keeps it for the next eligible
 request. It reloads the transcript before allowing the current request to

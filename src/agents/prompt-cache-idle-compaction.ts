@@ -25,12 +25,16 @@ export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boole
   );
 }
 
+/**
+ * The summary's source as `scope` addresses it. A logical store locator is resolved through the
+ * store, so a runner that opened the session by its locator still matches the physical source.
+ */
 export function resolveIdleCompactionSource(
   idle: PromptCacheIdleCompaction,
   manager: SessionManager,
   signal?: AbortSignal,
+  scope = manager.getSessionTarget(),
 ) {
-  const scope = manager.getSessionTarget();
   if (matchesSessionTranscriptAddress(scope, idle.source)) {
     return scope;
   }
@@ -84,6 +88,30 @@ export function matchesIdleCompactionHistory(
             (entry.type === "model_change" ||
               (entry.type === "message" && entry.message.role !== "user"))),
       )
+  );
+}
+
+/**
+ * Whether another model's switch view may read this held summary: its history is still the
+ * branch's prefix (later replies allowed), with the source resolved through the store so a
+ * session opened by its logical locator matches the physical source.
+ */
+export async function readsForeignIdleSummary(
+  idle: PromptCacheIdleCompaction,
+  manager: SessionManager,
+  signal?: AbortSignal,
+  scope = manager.getSessionTarget(),
+): Promise<boolean> {
+  const source = await resolveIdleCompactionSource(idle, manager, signal, scope);
+  return (
+    source !== undefined &&
+    matchesIdleCompactionHistory(
+      idle,
+      source,
+      manager,
+      manager[sessionManagerReadTranscriptBranch](),
+      true,
+    )
   );
 }
 

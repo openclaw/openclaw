@@ -937,15 +937,27 @@ async function processCandidate(
     return dueAt;
   }
   // A summary still held for another model is the switched route's view prefix: this route
-  // keeps pinging, and summarizes only once that summary is gone.
+  // keeps pinging, and summarizes only once that summary is gone. When this route replays the
+  // whole history, no view reads it: it retires and this route's own summary slot applies.
+  let foreignHeld = Boolean(held && !heldForSelected);
+  if (
+    held &&
+    foreignHeld &&
+    series.compaction &&
+    series.replaysWhole(
+      (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
+        .messages,
+    )
+  ) {
+    state.held.discard(key, held);
+    foreignHeld = false;
+  }
   // An automation session pings only on the way to its own summary.
-  if (series.compaction && !series.interactive && held && !heldForSelected) {
+  if (series.compaction && !series.interactive && foreignHeld) {
     return undefined;
   }
   let summarize =
-    series.pings >= IDLE_COMPACTION_PINGS && !(held && !heldForSelected)
-      ? series.compaction
-      : undefined;
+    series.pings >= IDLE_COMPACTION_PINGS && !foreignHeld ? series.compaction : undefined;
   if (now > (summarize ? dueAt + leadMs / 2 : expiresAt - EGRESS_MARGIN_MS)) {
     log.debug(`Keep-warm lapsed for ${candidate.sessionKey}: the cache may already be cold`);
     return undefined;

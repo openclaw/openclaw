@@ -229,6 +229,23 @@ it("keeps a fallback's pending turn and completed tool call verbatim and stable"
   expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
 });
 
+it("keeps a fallback turn whole on later turns when the user steered after a tool result", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // The user steers while A's tool runs; A then fails and B takes the admitted turn.
+  const pending = [
+    userTurn("PENDING: audit the logs"),
+    reply(A, "reading", "call-1"),
+    toolResult("call-1", "log line ".repeat(1_000)),
+    userTurn("STEER: only errors"),
+  ];
+  const fallback = viewOf([...history, ...pending], B, history.length)!;
+  expect(fallback.messages.slice(-4)).toEqual(pending);
+  const next = [...history, ...pending, reply(B, "two errors"), userTurn("thanks")];
+  const sticky = viewOf(next, B, next.length - 1)!;
+  expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
+  expect(sticky.messages.slice(fallback.messages.length)).toEqual(next.slice(-2));
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),
@@ -648,4 +665,26 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
   })!;
   expect(JSON.stringify(oversized.messages)).not.toContain("CHECKPOINT");
   expect(JSON.stringify(oversized.messages)).toContain("GOAL: ship the handoff");
+});
+
+it("points to the tool-result recovery call when only elided bodies made the history fit", () => {
+  const history = Array.from({ length: 3 }, (_, index) => [
+    userTurn(`inspect ${index}`),
+    reply(A, `running ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, `${index} `.repeat(5_000)),
+    reply(A, `done ${index}`),
+  ]).flat();
+  const view = viewOf(history, B)!;
+  expect(view.omitted).toBe(0);
+  const pointerText = JSON.stringify(view.messages[0]);
+  expect(pointerText).toContain("All 12 messages included.");
+  expect(pointerText).toContain(
+    'sessions_history({ sessionKey: \\"agent:main:switch\\", includeTools: true })',
+  );
+  expect(pointerText).toContain('messageId: \\"<id>\\", limit: 1, includeTools: true');
+  const stubs = view.messages.filter((message) => message.role === "toolResult");
+  expect(stubs).toHaveLength(3);
+  for (const stub of stubs) {
+    expect(JSON.stringify(stub)).toMatch(/tool result elided: \d+ bytes; messageId id-\d+;/);
+  }
 });

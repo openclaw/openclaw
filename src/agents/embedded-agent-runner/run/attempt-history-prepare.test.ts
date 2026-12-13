@@ -130,7 +130,7 @@ function createFixture() {
           settingsManager: SettingsManager.inMemory(),
         },
         boundary: {},
-        sessionManager: {},
+        sessionManager: { getSessionTarget: () => undefined },
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         transcriptPolicy: {},
         transport: {},

@@ -13,6 +13,7 @@ import {
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
 import {
@@ -394,17 +395,12 @@ export function createRequestBoundaryCompaction(params: {
         checkRequest();
         // Another model's summary stays for its switch view unless settings turned idle
         // summaries off.
-        if (
-          !otherModel ||
-          disabled ||
-          !matchesIdleCompactionHistory(
-            idle,
-            manager.getSessionTarget(),
-            manager,
-            manager[sessionManagerReadTranscriptBranch](),
-            true,
-          )
-        ) {
+        const readable =
+          otherModel &&
+          !disabled &&
+          (await readsForeignIdleSummary(idle, manager, requestOptions.signal));
+        assertActive();
+        if (!readable) {
           discard();
           log.debug(
             `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,

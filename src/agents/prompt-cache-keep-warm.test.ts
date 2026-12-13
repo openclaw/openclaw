@@ -1,5 +1,6 @@
 import { symlink } from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -15,6 +16,7 @@ import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js"
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
+import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -1504,6 +1506,14 @@ describe("keep-warm eligibility", () => {
       slot: "summary",
     },
     { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    // The switch turn's runner opens the session by its logical store locator.
+    {
+      name: "a large session whose switch turn opens it by its store locator",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      switchByLocator: true,
+    },
     {
       name: "a large automation session",
       promptTokens: 160_000,
@@ -1573,12 +1583,23 @@ describe("keep-warm eligibility", () => {
       heldOther: true,
       slot: "ping",
     },
-    // Its own summary would replace the one the switch view reads, so it waits.
+    // Its history fits whole, so no switch view reads the other model's summary: it retires and
+    // this route takes its own summary slot.
     {
       name: "a large session switched away from its held summary's model",
       promptTokens: 160_000,
       pings: 2,
       heldOther: true,
+      retiresHeld: true,
+      slot: "summary",
+    },
+    // Its own summary would replace the one the switch view reads, so it waits.
+    {
+      name: "a large session whose switch view reads another model's held summary",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
     // Another model answered earlier, but the history fits the switch cap: this route replays it
@@ -2040,9 +2061,25 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("switchByLocator" in row) {
+          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const locator = {
+            ...target,
+            storePath: path.join(
+              path.dirname(path.dirname(target.storePath)),
+              "sessions",
+              "sessions.json",
+            ),
+          };
+          const runner = await SessionManager.openAsync(locator);
+          const runnerTarget = expectDefined(runner.getSessionTarget(), "runner target");
+          expect(runnerTarget.storePath).not.toBe(held.source.storePath);
+          expect(promptCacheKeepWarmState.held.get(key, runnerTarget)).toBe(held);
+          await expect(readsForeignIdleSummary(held, runner)).resolves.toBe(true);
+        }
         if ("heldOther" in row) {
           expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
-            "idleOff" in row ? undefined : "anthropic",
+            "idleOff" in row ? undefined : "retiresHeld" in row ? "openai" : "anthropic",
           );
         }
         if (row.slot === "ping") {

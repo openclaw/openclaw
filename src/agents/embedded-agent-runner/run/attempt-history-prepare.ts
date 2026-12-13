@@ -30,7 +30,7 @@ import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
   isIdleSummaryDisabled,
-  matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -39,7 +39,6 @@ import {
 import type { AgentMessage } from "../../runtime/index.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
-import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -353,35 +352,39 @@ export async function prepareEmbeddedAttemptHistory(
       (!activeContextEngine || activeContextEngine.info.id === "legacy")
     ) {
       const sessionKey = viewSessionKey;
-      const checkpoint = () => {
-        if (isIdleSummaryDisabled(attempt.config)) {
-          return undefined;
-        }
-        const viewTarget = cacheReadFork
-          ? attempt.sessionForkRequest?.sourceTarget
-          : sessionManager.getSessionTarget();
-        const held = promptCacheKeepWarmState.held.get(
-          promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
-          viewTarget,
-        );
-        return held &&
-          !held.pendingAppend &&
-          (held.route.provider !== attempt.provider || held.route.model !== attempt.modelId) &&
-          held.result.firstKeptEntryId &&
-          matchesIdleCompactionHistory(
-            held,
+      const viewTarget = cacheReadFork
+        ? attempt.sessionForkRequest?.sourceTarget
+        : sessionManager.getSessionTarget();
+      const held = isIdleSummaryDisabled(attempt.config)
+        ? undefined
+        : promptCacheKeepWarmState.held.get(
+            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
             viewTarget,
-            sessionManager,
-            sessionManager[sessionManagerReadTranscriptBranch](),
-            true,
-          )
+          );
+      const foreignHeld =
+        held &&
+        !held.pendingAppend &&
+        (held.route.provider !== attempt.provider || held.route.model !== attempt.modelId) &&
+        held.result.firstKeptEntryId
+          ? held
+          : undefined;
+      const readable =
+        foreignHeld !== undefined &&
+        (await readsForeignIdleSummary(
+          foreignHeld,
+          sessionManager,
+          attempt.abortSignal,
+          viewTarget,
+        ));
+      assertActive();
+      const checkpoint = () =>
+        readable && foreignHeld?.result.firstKeptEntryId
           ? {
-              summary: held.result.summary,
-              firstKeptEntryId: held.result.firstKeptEntryId,
-              tokensBefore: held.result.tokensBefore,
+              summary: foreignHeld.result.summary,
+              firstKeptEntryId: foreignHeld.result.firstKeptEntryId,
+              tokensBefore: foreignHeld.result.tokensBefore,
             }
           : undefined;
-      };
       let entryIds: Map<unknown, string> | undefined;
       const view = selectSwitchView({
         messages: limited,
