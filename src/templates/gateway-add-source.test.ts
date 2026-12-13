@@ -99,9 +99,10 @@ it("discloses local review text from the exact archive while keeping unselected 
     sourceMcpServers: servers,
   });
   expect(plan.blockers).toEqual([]);
-  expect(plan.readiness?.requirements).toEqual([
-    { kind: "mcp-header", owner: "reports", name: "X-Key" },
-  ]);
+  expect(plan.readiness?.requirements).toEqual([{ kind: "mcp-header", owner: "reports" }]);
+  expect(plan.actions.find((action) => action.id === "reports")?.effect).toMatchObject({
+    proposed: { headerInputs: ["X-Key"] },
+  });
   expect(JSON.stringify(plan)).not.toContain("dummy-value");
   expect(plan.reviewFiles).toEqual([
     { path: "CLAW.md#body", content: "Uploaded instructions.\n", workspacePaths: ["SOUL.md"] },

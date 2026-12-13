@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { TemplateAddReviewPlan } from "./templates-catalog-client.ts";
 
 // These are package declarations from the Gateway, not effective permission decisions.
@@ -30,6 +30,7 @@ export function templateImportFacts(plan: TemplateAddReviewPlan) {
       return rank(a) - rank(b) || a.localeCompare(b);
     });
   const automations = Array.isArray(manifest.automations) ? manifest.automations : [];
+  const servers = isRecord(manifest.mcpServers) ? manifest.mcpServers : {};
   const missingHeaders = Map.groupBy(
     plan.readiness?.requirements.filter((item) => item.kind === "mcp-header") ?? [],
     (item) => item.owner,
@@ -38,9 +39,18 @@ export function templateImportFacts(plan: TemplateAddReviewPlan) {
     if (effect?.type !== "mcp-server") {
       return [];
     }
-    const missing = new Set(missingHeaders.get(id)?.map((item) => item.name));
-    const headers = Object.groupBy(effect.proposed?.headerInputs ?? [], (name) =>
-      missing.has(name) ? "headerInputs" : "configuredHeaders",
+    const server = servers[id];
+    const inputs = effect.proposed?.headerInputs ?? [];
+    const declared =
+      isRecord(server) && isStringArray(server.headerInputs) ? server.headerInputs : inputs;
+    const count = missingHeaders.get(id)?.length ?? 0;
+    const missing = new Set(plan.readiness?.ready ? [] : inputs);
+    const known =
+      plan.readiness &&
+      count === missing.size &&
+      declared.filter((name) => missing.has(name)).length === count;
+    const headers = Object.groupBy(declared, (name) =>
+      !known ? "unknownHeaders" : missing.has(name) ? "headerInputs" : "configuredHeaders",
     );
     return [{ id, proposed: effect.proposed, headers }];
   });

@@ -60,6 +60,7 @@ const enTemplateCreator = {
       headers: "Headers",
       headerInputs: "Headers to fill in",
       configuredHeaders: "Headers already set",
+      unknownHeaders: "Headers to check",
       toolFilter: "Tools",
       timeout: "Timeout",
       connectTimeout: "Connection timeout",

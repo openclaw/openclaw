@@ -111,7 +111,7 @@ function sourceLabel(action: TemplateAddPlanAction, sourceRoot: string): string 
   return `package/${relative.split(path.sep).join("/")}`;
 }
 
-function mcpDeclaration(details: Record<string, unknown>) {
+function mcpDeclaration(details: Record<string, unknown>, headerInputs?: string[]) {
   const fields = [
     "command",
     "transport",
@@ -163,7 +163,7 @@ function mcpDeclaration(details: Record<string, unknown>) {
     declaration: {
       transport: server.transport,
       url: safeUrl.toString(),
-      ...(server.headerInputs ? { headerInputs: server.headerInputs } : {}),
+      ...(headerInputs?.length ? { headerInputs } : {}),
       urlDigest: digestTemplateValue(server.url),
       ...(queryParameterNames.length ? { queryParameterNames } : {}),
       ...common,
@@ -262,6 +262,14 @@ export function projectTemplateAddPlan(
   source?: Extract<TemplateReadResult, { ok: true }>,
 ): TemplateLifecyclePlanResult {
   const effectBlockers: Array<{ code: string; path: string; message: string }> = [];
+  const missingHeaders = new Map<string, string[]>();
+  for (const item of plan.readiness.requirements) {
+    if (item.kind === "mcp-header") {
+      const names = missingHeaders.get(item.mcpServer) ?? [];
+      names.push(item.name);
+      missingHeaders.set(item.mcpServer, names);
+    }
+  }
   const projectedActions = plan.actions.map((action) => {
     const safe = Object.assign(
       {
@@ -300,7 +308,10 @@ export function projectTemplateAddPlan(
           desiredDigest: action.digest,
         };
       } else if (action.kind === "mcpServer") {
-        const { declaration, digest } = mcpDeclaration(action.details ?? {});
+        const { declaration, digest } = mcpDeclaration(
+          action.details ?? {},
+          missingHeaders.get(action.id),
+        );
         effect = { type: "mcp-server", desiredDigest: digest, proposed: declaration };
       } else if (action.kind === "package" && action.id.startsWith("skill:")) {
         if (action.details?.kind !== "skill") {
@@ -418,9 +429,7 @@ export function projectTemplateAddPlan(
         requirements: plan.readiness.requirements.map((requirement) =>
           requirement.kind === "plugin-setup"
             ? { kind: requirement.kind, owner: `${requirement.plugin}/${requirement.provider}` }
-            : requirement.kind === "mcp-header"
-              ? { kind: requirement.kind, owner: requirement.mcpServer, name: requirement.name }
-              : { kind: requirement.kind, owner: requirement.mcpServer },
+            : { kind: requirement.kind, owner: requirement.mcpServer },
         ),
       },
     },

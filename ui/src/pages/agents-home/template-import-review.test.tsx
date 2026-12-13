@@ -2,6 +2,7 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { templateImportFacts } from "./template-import-facts.ts";
 import { TemplateImportReview } from "./template-import-review.tsx";
 import type { TemplateAddReviewPlan } from "./templates-catalog-client.ts";
 
@@ -112,10 +113,11 @@ describe("shared local Template review", () => {
     value.manifestDisclosure!.manifestJson = JSON.stringify({
       ...manifest,
       automations: [{ id: "daily-check", name: "Morning briefing" }],
+      mcpServers: { reports: { headerInputs: ["Authorization", "X-Key"] } },
     });
     value.readiness = {
       ready: false,
-      requirements: [{ kind: "mcp-header", owner: "reports", name: "X-Key" }],
+      requirements: [{ kind: "mcp-header", owner: "reports" }],
     };
     value.scheduledJobs = {
       coverage: "package-declarations",
@@ -135,6 +137,7 @@ describe("shared local Template review", () => {
         },
       ],
     };
+    const headerInputs = ["X-Key"];
     value.actions.push({
       kind: "mcpServer",
       id: "reports",
@@ -145,7 +148,7 @@ describe("shared local Template review", () => {
         proposed: {
           transport: "streamable-http",
           authentication: "none",
-          headerInputs: ["Authorization", "X-Key"],
+          headerInputs,
         },
       },
     });
@@ -193,5 +196,10 @@ describe("shared local Template review", () => {
     flush();
     expect(view.getByText("Prepare briefing")).toBeTruthy();
     view.unmount();
+
+    headerInputs.unshift("Authorization");
+    expect(templateImportFacts(value).mcpServers[0]?.headers).toEqual({
+      unknownHeaders: ["Authorization", "X-Key"],
+    });
   });
 });
