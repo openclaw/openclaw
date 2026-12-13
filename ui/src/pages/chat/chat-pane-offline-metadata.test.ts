@@ -25,6 +25,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createMessageGroupHarness } from "./components/chat-message-native.test-support.tsx";
 import { createMessageGroup } from "./components/chat-message.test-support.ts";
 import {
@@ -120,12 +121,7 @@ async function setup() {
   const messages = document.createElement("div");
   document.body.append(header, messages);
   const message = createMessageGroup(
-    {
-      role: "assistant",
-      content: [{ type: "text", text: "Synthetic reply" }],
-      timestamp: 1,
-      __openclaw: { id: "message-1" },
-    },
+    nativeMessage("assistant", [{ type: "text", text: "Synthetic reply" }], 1, { id: "message-1" }),
     "assistant",
   );
   const transcript = createMessageGroupHarness(messages);

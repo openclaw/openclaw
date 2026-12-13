@@ -47,7 +47,7 @@ function createPane() {
     );
   async function openSearch(query?: string, origin: HTMLElement = composer) {
     origin.focus();
-    origin.dispatchEvent(key("f", true));
+    origin.dispatchEvent(key("f", { ctrlKey: true }));
     flush();
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(document.activeElement).toBe(search()));
@@ -59,8 +59,8 @@ function createPane() {
   return { container, composer, search, openSearch, onClearReply, onAbort };
 }
 
-const key = (value: string, ctrlKey = false) =>
-  new KeyboardEvent("keydown", { key: value, ctrlKey, bubbles: true, cancelable: true });
+const key = (value: string, init: KeyboardEventInit = {}) =>
+  new KeyboardEvent("keydown", { key: value, ...init, bubbles: true, cancelable: true });
 const escape = () => key("Escape");
 
 it("returns to the composer when the shortcut origin has been removed", async () => {
@@ -105,70 +105,45 @@ it("closes from the search button after its tooltip and restores focus without c
 });
 
 describe("per-pane chat presentation state", () => {
-  it.each(["MacIntel"])(
-    "uses the platform search shortcut on %s without consuming text navigation",
-    async (platform) => {
-      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-      const primary = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
-      const other = platform === "MacIntel" ? { ctrlKey: true } : { metaKey: true };
-      const container = createComposerContainer();
-      document.body.append(container);
-      try {
-        renderChatInto(container);
-        const composer = getComposerTextarea(container);
-        composer.focus();
-        for (const character of ["f", "а"]) {
-          const navigationEvent = new KeyboardEvent("keydown", {
-            key: character,
-            code: "KeyF",
-            ...other,
-            bubbles: true,
-            cancelable: true,
-          });
-          composer.dispatchEvent(navigationEvent);
-          expect(navigationEvent.defaultPrevented).toBe(false);
-          expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
+  it("uses the platform search shortcut on MacIntel without consuming text navigation", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const container = createComposerContainer();
+    document.body.append(container);
+    try {
+      renderChatInto(container);
+      const composer = getComposerTextarea(container);
+      composer.focus();
+      for (const character of ["f", "а"]) {
+        const navigationEvent = key(character, { code: "KeyF", ctrlKey: true });
+        composer.dispatchEvent(navigationEvent);
+        expect(navigationEvent.defaultPrevented).toBe(false);
+        expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
+        expect(document.activeElement).toBe(composer);
+        const event = key(character, { code: "KeyF", metaKey: true });
+
+        composer.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+        flush();
+        await vi.dynamicImportSettled();
+        await waitForSolid(() =>
+          expect(document.activeElement).toBe(
+            container.querySelector<HTMLInputElement>('.agent-chat__search-bar input[type="text"]'),
+          ),
+        );
+
+        const closeEvent = key(character, { code: "KeyF", metaKey: true });
+        document.activeElement?.dispatchEvent(closeEvent);
+        expect(closeEvent.defaultPrevented).toBe(true);
+        await waitForSolid(() => {
           expect(document.activeElement).toBe(composer);
-          const event = new KeyboardEvent("keydown", {
-            key: character,
-            code: "KeyF",
-            ...primary,
-            bubbles: true,
-            cancelable: true,
-          });
-
-          composer.dispatchEvent(event);
-          expect(event.defaultPrevented).toBe(true);
-          flush();
-          await vi.dynamicImportSettled();
-          await waitForSolid(() =>
-            expect(document.activeElement).toBe(
-              container.querySelector<HTMLInputElement>(
-                '.agent-chat__search-bar input[type="text"]',
-              ),
-            ),
-          );
-
-          const closeEvent = new KeyboardEvent("keydown", {
-            key: character,
-            code: "KeyF",
-            ...primary,
-            bubbles: true,
-            cancelable: true,
-          });
-          document.activeElement?.dispatchEvent(closeEvent);
-          expect(closeEvent.defaultPrevented).toBe(true);
-          await waitForSolid(() => {
-            expect(document.activeElement).toBe(composer);
-            expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
-          });
-          expect(getComposerTextarea(container)).toBe(composer);
-        }
-      } finally {
-        container.remove();
+          expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
+        });
+        expect(getComposerTextarea(container)).toBe(composer);
       }
-    },
-  );
+    } finally {
+      container.remove();
+    }
+  });
 
   it("returns focus to the composer when the original target disappears", async () => {
     const container = createComposerContainer();
@@ -184,15 +159,7 @@ describe("per-pane chat presentation state", () => {
       chat.append(transientTarget);
       transientTarget.focus();
 
-      transientTarget.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "f",
-          code: "KeyF",
-          ctrlKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+      transientTarget.dispatchEvent(key("f", { code: "KeyF", ctrlKey: true }));
       flush();
       await vi.dynamicImportSettled();
       await waitForSolid(() =>
@@ -202,15 +169,7 @@ describe("per-pane chat presentation state", () => {
       );
 
       transientTarget.remove();
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "f",
-          code: "KeyF",
-          ctrlKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+      document.activeElement?.dispatchEvent(key("f", { code: "KeyF", ctrlKey: true }));
       await waitForSolid(() => expect(document.activeElement).toBe(composer));
       expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
       expect(getComposerTextarea(container)).toBe(composer);
