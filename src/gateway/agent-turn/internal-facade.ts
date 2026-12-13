@@ -320,6 +320,7 @@ export function createInternalAgentTurnFacade(
                 { context, isWebchatConnect },
                 options.assertContextCurrent,
               ).startTurn({
+                admissionSignal: dispatchOptions.signal,
                 controllerInput: dispatchOptions.controllerInput,
                 preflight,
                 principal,
