@@ -855,9 +855,6 @@ describe("recoverPendingContinuationDelegates", () => {
 
   it("does not reapply a shared fold after a later recovered row persist fails", async () => {
     const sessionKey = "agent:main:subagent:shared-fold-partial-persist";
-    const first = await enqueuePendingDelegate(sessionKey, { task: "first shared fold" });
-    const second = await enqueuePendingDelegate(sessionKey, { task: "second shared fold" });
-    await annotateQueuedDelegatesChainTokensFold(sessionKey, 50_000, {}, SHARED_FOLD);
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
@@ -866,6 +863,9 @@ describe("recoverPendingContinuationDelegates", () => {
         continuationChainTokens: 100_000,
       },
     });
+    const first = await enqueuePendingDelegate(sessionKey, { task: "first shared fold" });
+    const second = await enqueuePendingDelegate(sessionKey, { task: "second shared fold" });
+    await annotateQueuedDelegatesChainTokensFold(sessionKey, 50_000, {}, SHARED_FOLD);
     // Write 1 charges the shared fold with its receipt; write 3 is the second row's persist.
     updateSessionStoreForRecoveryThrowOnRequiredWriteCall = 3;
 
@@ -903,6 +903,14 @@ describe("recoverPendingContinuationDelegates", () => {
     { path: "after a later recovered row's persist fails", failSecondPersist: true },
   ])("keeps a later run's queued chain-cost fold $path", async ({ failSecondPersist }) => {
     const sessionKey = "agent:main:subagent:recovery-fold-scope";
+    loadSessionStoreForRecoveryMock.mockReturnValue({
+      [sessionKey]: {
+        sessionId: "session-child",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: 100_000,
+      },
+    });
     const bootCutoff = Date.now();
     const recovered = [
       await enqueuePendingDelegate(sessionKey, { task: "recovered fold one" }),
@@ -922,14 +930,6 @@ describe("recoverPendingContinuationDelegates", () => {
       "continuation-fold-later-run",
     );
     const later = await readRecord(expectDefined(laterId, "later row"));
-    loadSessionStoreForRecoveryMock.mockReturnValue({
-      [sessionKey]: {
-        sessionId: "session-child",
-        continuationChainCount: 1,
-        continuationChainStartedAt: 1_700_000_000_000,
-        continuationChainTokens: 100_000,
-      },
-    });
     updateSessionStoreForRecoveryThrowOnRequiredWriteCall = failSecondPersist ? 3 : undefined;
 
     await recoverPendingContinuationDelegates({
