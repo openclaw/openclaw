@@ -42,6 +42,7 @@ import {
   recordRemConsideredPhaseSignals,
   recordShortTermRecalls,
   readLightStagedKeys,
+  readShortTermRecallEntries,
   removeGroundedShortTermCandidates,
   repairShortTermPromotionArtifacts,
   type ShortTermRecallEntry,
@@ -2658,8 +2659,36 @@ describe("short-term promotion", () => {
           candidates: [expect.objectContaining(citation)],
         }),
       );
-      expect((await readRecallStoreEntries(workspaceDir))[key]).toMatchObject(citation);
+      expect((await readRecallStoreEntries(workspaceDir))[key]).toMatchObject({
+        ...citation,
+        path: source,
+      });
     });
+
+    baseIt.runIf(process.platform !== "win32")(
+      "keeps a dated recall visible after promoting its archived target",
+      async () => {
+        await withTempWorkspace(async (workspaceDir) => {
+          const source = "memory/2026-04-02.md";
+          const snippet = "Keep the Tuesday deployment window.";
+          const note = await writeDailyMemoryNote(workspaceDir, "2026-04-02", [snippet]);
+          await recordMemoryRecalls(workspaceDir, "deployment window", [
+            memoryRecallResult(source, 1, 1, 0.9, snippet),
+          ]);
+          const target = path.join(workspaceDir, "archive", "reference.md");
+          await fs.mkdir(path.dirname(target));
+          await fs.rename(note, target);
+          await fs.symlink(target, note);
+          const ranked = await rankAllCandidates(workspaceDir);
+          const { key } = expectDefined(ranked[0], "saved daily recall");
+          const result = await applyAllCandidates(workspaceDir, ranked);
+          expect(result.appliedCandidates[0]?.path).toBe("archive/reference.md");
+          expect(await readShortTermRecallEntries({ workspaceDir })).toMatchObject([
+            { key, path: source, snippet, promotedAt: expect.any(String) },
+          ]);
+        });
+      },
+    );
 
     it("revalidates the matched legacy fallback before committing a promotion", async (workspaceDir) => {
       const source = "2026-04-02.md";

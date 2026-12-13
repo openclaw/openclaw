@@ -6,7 +6,7 @@ import {
   decodeWorkspaceText,
   readDailyFileProvenance,
   readWorkspaceFile,
-  resolveWorkspacePath,
+  resolveWorkspaceReadPath,
 } from "./memory-workspace-files.js";
 import {
   resolveShortTermSourcePathCandidates,
@@ -273,8 +273,8 @@ export function createPromotionSourceReader(
     if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
       return null;
     }
-    const physicalSourcePath = await resolveWorkspacePath(workspaceDir, sourcePath);
-    workspacePath ??= resolveWorkspacePath(workspaceDir, workspaceDir);
+    const physicalSourcePath = await resolveWorkspaceReadPath(workspaceDir, sourcePath);
+    workspacePath ??= resolveWorkspaceReadPath(workspaceDir, workspaceDir);
     const sourceRelativePath = path
       .relative(await workspacePath, physicalSourcePath)
       .replaceAll(path.sep, "/");

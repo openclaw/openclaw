@@ -592,7 +592,6 @@ export async function applyShortTermPromotions(
         if (!entry) {
           continue;
         }
-        entry.path = candidate.path;
         entry.startLine = candidate.startLine;
         entry.endLine = candidate.endLine;
         entry.snippet = candidate.snippet;
