@@ -133,84 +133,6 @@ function collectVisibleText(
   return math;
 }
 
-function projectParts(
-  parts: string[],
-  trees: [number, string][] | undefined,
-  sessionLinks: readonly SessionLinkReference[],
-): VisibleTexts {
-  const texts = [parts.join("").normalize("NFC")];
-  let tree: string[] | undefined;
-  if (trees?.length) {
-    tree = [...parts];
-    for (const [index, text] of trees) {
-      tree[index] = text;
-    }
-    texts.push(tree.join("").normalize("NFC"));
-  }
-  const visible: VisibleTexts = { texts };
-  if (sessionLinks.length) {
-    const projections = tree ? [parts, tree] : [parts];
-    const templates = projections.map((projection) => {
-      const segments: SessionTextPart[] = [];
-      let cursor = 0;
-      for (const [index, link] of sessionLinks.entries()) {
-        segments.push(projection.slice(cursor, link.start).join(""), {
-          index,
-          text: projection.slice(link.start, link.end).join(""),
-        });
-        cursor = link.end;
-      }
-      segments.push(projection.slice(cursor).join(""));
-      return segments;
-    });
-    const titles: (string | undefined)[] = [];
-    let resolved: readonly SessionTextProjection[] | undefined;
-    visible.readSessionProjections = (readTitle) => {
-      let changed = false;
-      let hasTitle = false;
-      for (const [index, link] of sessionLinks.entries()) {
-        const title = readTitle(link.key, link.href);
-        hasTitle ||= title !== undefined;
-        if (titles[index] !== title) {
-          titles[index] = title;
-          changed = true;
-        }
-      }
-      if (!resolved || changed) {
-        resolved = hasTitle
-          ? templates.map((segments, index) => {
-              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
-              const text = segments
-                .map((part) =>
-                  typeof part === "string" ? part : (titles[part.index] ?? part.text),
-                )
-                .join("")
-                .normalize("NFC")
-                .replace(/\s+/gu, " ");
-              let start = 0;
-              while (
-                start < source.length &&
-                start < text.length &&
-                source[start] === text[start]
-              ) {
-                start += 1;
-              }
-              let end = text.length;
-              let sourceEnd = source.length;
-              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
-                end -= 1;
-                sourceEnd -= 1;
-              }
-              return { text, start, end };
-            })
-          : [];
-      }
-      return resolved;
-    };
-  }
-  return visible;
-}
-
 export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
@@ -291,13 +213,12 @@ export function markdownVisibleTexts(
             }
             return undefined;
           }
-          const projected = [...parts];
           for (const [index, token] of math) {
-            projected[index] =
+            parts[index] =
               runtime.getMarkdownMathText(token.content, token.markup !== "\\)") +
               (token.block ? "\n" : "");
           }
-          rendered = projectParts(projected, trees, sessionLinks);
+          rendered = projectParts(parts, trees, sessionLinks);
           return rendered;
         };
       }
@@ -312,6 +233,84 @@ export function markdownVisibleTexts(
       userSkillCommands: options.userSkillCommands,
       visible,
     });
+  }
+  return visible;
+}
+
+function projectParts(
+  parts: string[],
+  trees: [number, string][] | undefined,
+  sessionLinks: readonly SessionLinkReference[],
+): VisibleTexts {
+  const texts = [parts.join("").normalize("NFC")];
+  let tree: string[] | undefined;
+  if (trees?.length) {
+    tree = [...parts];
+    for (const [index, text] of trees) {
+      tree[index] = text;
+    }
+    texts.push(tree.join("").normalize("NFC"));
+  }
+  const visible: VisibleTexts = { texts };
+  if (sessionLinks.length) {
+    const projections = tree ? [parts, tree] : [parts];
+    const templates = projections.map((projection) => {
+      const segments: SessionTextPart[] = [];
+      let cursor = 0;
+      for (const [index, link] of sessionLinks.entries()) {
+        segments.push(projection.slice(cursor, link.start).join(""), {
+          index,
+          text: projection.slice(link.start, link.end).join(""),
+        });
+        cursor = link.end;
+      }
+      segments.push(projection.slice(cursor).join(""));
+      return segments;
+    });
+    const titles: (string | undefined)[] = [];
+    let resolved: readonly SessionTextProjection[] | undefined;
+    visible.readSessionProjections = (readTitle) => {
+      let changed = false;
+      let hasTitle = false;
+      for (const [index, link] of sessionLinks.entries()) {
+        const title = readTitle(link.key, link.href);
+        hasTitle ||= title !== undefined;
+        if (titles[index] !== title) {
+          titles[index] = title;
+          changed = true;
+        }
+      }
+      if (!resolved || changed) {
+        resolved = hasTitle
+          ? templates.map((segments, index) => {
+              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
+              const text = segments
+                .map((part) =>
+                  typeof part === "string" ? part : (titles[part.index] ?? part.text),
+                )
+                .join("")
+                .normalize("NFC")
+                .replace(/\s+/gu, " ");
+              let start = 0;
+              while (
+                start < source.length &&
+                start < text.length &&
+                source[start] === text[start]
+              ) {
+                start += 1;
+              }
+              let end = text.length;
+              let sourceEnd = source.length;
+              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
+                end -= 1;
+                sourceEnd -= 1;
+              }
+              return { text, start, end };
+            })
+          : [];
+      }
+      return resolved;
+    };
   }
   return visible;
 }

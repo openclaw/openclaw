@@ -160,10 +160,10 @@ export function watchHighlights(root: HTMLElement, matcher: SearchHighlightMatch
       if (!current) {
         return;
       }
+      current.geometryDirty = true;
       let membershipChanged = false;
       const moved = new Set<Node>();
       for (const record of records) {
-        current.geometryDirty = true;
         if (
           record.type === "attributes" &&
           record.attributeName !== "class" &&
@@ -174,9 +174,8 @@ export function watchHighlights(root: HTMLElement, matcher: SearchHighlightMatch
         let parent = record.target instanceof Element ? record.target : record.target.parentElement;
         while (parent && parent !== root) {
           const block = parent instanceof HTMLElement ? current.blocks.get(parent) : undefined;
-          if (block && parent instanceof HTMLElement) {
+          if (block) {
             block.result = undefined;
-            current.dirty.add(parent);
             break;
           }
           parent = parent.parentElement;
@@ -207,9 +206,14 @@ export function watchHighlights(root: HTMLElement, matcher: SearchHighlightMatch
           }
         }
       }
-      if (current.geometryDirty || current.dirty.size) {
-        schedule(root, current);
+      if (membershipChanged && current.queryChanged) {
+        if (current.frame !== null) {
+          cancelAnimationFrame(current.frame);
+        }
+        refresh(root, current);
+        return;
       }
+      schedule(root, current);
       publish();
     });
     const created: PaneHighlight = {
@@ -218,7 +222,7 @@ export function watchHighlights(root: HTMLElement, matcher: SearchHighlightMatch
         detach(created, element);
         publish();
       },
-      release: () => releaseChatSearchHighlight(root),
+      release: () => releaseChatSearchHighlight(root, created),
       matcher,
       blocks: new Map(),
       dirty: new Set(),
@@ -277,11 +281,7 @@ export function watchHighlights(root: HTMLElement, matcher: SearchHighlightMatch
   schedule(root, pane);
 }
 
-function releaseChatSearchHighlight(root: HTMLElement): void {
-  const pane = panes.get(root);
-  if (!pane) {
-    return;
-  }
+function releaseChatSearchHighlight(root: HTMLElement, pane: PaneHighlight): void {
   pane.observer.disconnect();
   pane.stopGeometry?.();
   if (pane.frame !== null) {

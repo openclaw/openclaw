@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import { compileTranscriptSearch } from "../pages/chat/chat-transcript-query.ts";
 import "../styles/chat/text.css";
-import { getLoadedMarkdownMath } from "./markdown-math-element.ts";
+import { getLoadedMarkdownMath, loadMarkdownMath } from "./markdown-math-element.ts";
 import { markdownTableCopyText } from "./markdown-tables.ts";
 import { toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -250,6 +250,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     ["A ∥ B", String.raw`A\parallel B`],
   ])("finds %s rendered by %s", async (symbol, equation) => {
     const markdown = `\\(${equation}\\)`;
+    await loadMarkdownMath();
     const search = compileTranscriptSearch(symbol);
     expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
     const host = mount(markdown);
@@ -277,9 +278,7 @@ describe("Control UI lazy LaTeX rendering", () => {
   });
 
   it("finds and highlights a visible phrase across equation markup", async () => {
-    const ready = mount(String.raw`\(ready\)`);
-    await typeset(ready);
-    ready.remove();
+    await loadMarkdownMath();
     for (const [source, command] of [
       [String.raw`\(25\text{ ms}\)`, String.raw`\text{ ms}`],
       [String.raw`\(25\quad\text{ms}\)`, String.raw`\quad`],
@@ -294,16 +293,17 @@ describe("Control UI lazy LaTeX rendering", () => {
         const search = compileTranscriptSearch(query);
         expect(search.matches!(message), query).toBe(true);
         expect(search.matches!({ role: "assistant", content: "25 ms" })).toBe(query !== command);
-        const range = search.highlightMatcher!.firstMatch(host)?.range;
-        expect(range?.getBoundingClientRect().width).toBeGreaterThan(0);
-        expect(range?.getBoundingClientRect().height).toBeGreaterThan(0);
+        const matcher = search.highlightMatcher!;
+        const range = matcher.firstMatch(host)!.range;
+        expect(range.getBoundingClientRect().width).toBeGreaterThan(0);
+        expect(range.getBoundingClientRect().height).toBeGreaterThan(0);
+        if (query === "25 ms") {
+          expect(range.toString().replace(/\s/gu, "")).toBe("25ms");
+          expect(range.startContainer.parentElement?.closest(".mfrac")).toBeNull();
+          expect(range.endContainer.parentElement?.closest(".mfrac")).toBeNull();
+          expect(matcher.matchBlock(host).nodes).not.toHaveLength(0);
+        }
       }
-      const phrase = compileTranscriptSearch("25 ms").highlightMatcher!;
-      const range = phrase.firstMatch(host)!.range;
-      expect(range.toString().replace(/\s/gu, "")).toBe("25ms");
-      expect(range.startContainer.parentElement?.closest(".mfrac")).toBeNull();
-      expect(range.endContainer.parentElement?.closest(".mfrac")).toBeNull();
-      expect(phrase.matchBlock(host).nodes).not.toHaveLength(0);
       host.remove();
     }
   });
