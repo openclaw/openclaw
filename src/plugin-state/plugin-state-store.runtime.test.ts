@@ -286,6 +286,7 @@ describe("plugin-state-store.authority", () => {
     ["manager", "transaction", "register"],
     ["manager", "commit", "register"],
     ["manager", "after commit", "register"],
+    ["plugin", "transaction", "delete"],
     ["plugin", "commit", "delete"],
   ] as const)(
     "preserves %s authority settlement at %s for %s",
@@ -342,7 +343,11 @@ describe("plugin-state-store.authority", () => {
 
       const writing =
         operation === "delete" ? action.delete(email) : action.register(email, renewed);
-      if (revocation === "after commit") {
+      const settles =
+        revocation === "after commit" || (authority === "plugin" && revocation === "commit");
+      if (settles && operation === "delete") {
+        await expect(writing).resolves.toBe(true);
+      } else if (settles) {
         await expect(writing).resolves.toBeUndefined();
       } else {
         await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
@@ -355,7 +360,7 @@ describe("plugin-state-store.authority", () => {
         );
       }
       expect(await inspector.lookup(email)).toEqual(
-        revocation === "after commit" ? renewed : previous,
+        settles ? (operation === "delete" ? undefined : renewed) : previous,
       );
     },
   );
@@ -443,6 +448,67 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
+  it.for(["keyed", "v2", "retained", "blob", "native"] as const)(
+    "settles transaction-admitted %s writes across managed replacement",
+    async (kind, { state: _state }) => {
+      const previous = setup(`settlement-${kind}`);
+      const open = (runtime: typeof previous.runtime) => {
+        if (kind === "blob") {
+          const store = runtime.openBlobStore<string>(blobOptions);
+          return {
+            write: (key: string, value: string) => store.register(key, new Uint8Array([1]), value),
+            read: async (key: string) => (await store.lookup(key))?.metadata,
+          };
+        }
+        const store =
+          kind === "keyed"
+            ? runtime.openKeyedStore<string>(keyedOptions)
+            : runtime.openKeyedStoreV2<string>(
+                kind === "retained"
+                  ? { namespace: "retained:settlement", retention: "retained" }
+                  : keyedOptions,
+              );
+        return {
+          write: (key: string, value: string) =>
+            kind === "native" && value === "A"
+              ? store.deleteKeys!([key])
+              : store.register(key, value),
+          read: (key: string) => store.lookup(key),
+        };
+      };
+      const old = open(previous.runtime);
+      await old.write("key", "before");
+      let successor: ReturnType<typeof open> | undefined;
+      let queued: Promise<unknown> | undefined;
+      let later: Promise<unknown> | undefined;
+      let replaced = false;
+      const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
+        if (request.stage === "commit" && !replaced) {
+          replaced = true;
+          queued = old.write("queued", "denied");
+          void queued.catch(() => {});
+          markPluginRegistryRetired(previous.registry.registry);
+          successor = open(setup(previous.record.id).runtime);
+          later = successor.write("key", "B");
+          void later.catch(() => {});
+        }
+        admit(request, grant);
+      });
+      try {
+        await expect(old.write("key", "A")).resolves.toBeUndefined();
+        expect(replaced).toBe(true);
+        await expect(queued).rejects.toThrow(/runtime is no longer active/u);
+        await expect(old.write("stale", "denied")).rejects.toThrow(/runtime is no longer active/u);
+        await later;
+        expect(await successor!.read("key")).toBe("B");
+        expect(await successor!.read("queued")).toBeUndefined();
+        expect(await successor!.read("stale")).toBeUndefined();
+      } finally {
+        admission.mockRestore();
+        await Promise.allSettled([queued, later]);
+      }
+    },
+  );
   async function ingress(origin: PluginRecord["origin"] = "bundled", id = "retained") {
     const { record, registry, runtime } = setup("ingress-owner", origin, true);
     const queue = runtime.openChannelIngressQueue<{ text: string }>({ now: () => 10 });
