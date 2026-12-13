@@ -246,6 +246,7 @@ export async function rehydratePromotionCandidate<
   workspaceDir: string,
   candidate: T,
   readSource?: (sourcePath: string) => Promise<string | undefined>,
+  acceptSnippet?: (snippet: string) => boolean,
 ): Promise<T | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
@@ -266,7 +267,7 @@ export async function rehydratePromotionCandidate<
     }
     const lines = rawSource.split(/\r?\n/);
     const relocated = relocateCandidateRange(lines, candidate);
-    if (!relocated) {
+    if (!relocated || (acceptSnippet && !acceptSnippet(relocated.snippet))) {
       continue;
     }
     if (lineRangeOverlapsDreamingFence(lines, relocated.startLine, relocated.endLine)) {

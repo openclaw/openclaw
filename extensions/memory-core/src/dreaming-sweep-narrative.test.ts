@@ -407,6 +407,27 @@ describe("dreaming sweep diary publication", () => {
     );
   });
 
+  it("keeps the bounded recall from an unchanged long note", async () => {
+    const sweep = await createSweep({ empty: true });
+    const text = `Keep the archived schedule: ${"x".repeat(320)}`;
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory", `${DAY}.md`), `- ${text}\n`);
+    expectHandled(await sweep.run());
+    expect(await sweep.readReport("light")).toContain(text.slice(0, 280));
+    expect(await sweep.readReport("rem")).toContain(`memory/${DAY}.md`);
+  });
+
+  it("checks legacy fallbacks before accepting a weaker cached citation", async () => {
+    const sweep = await createSweep({ empty: true });
+    const source = "2026-03-01.md";
+    await fs.writeFile(path.join(sweep.workspaceDir, source), "deploy on Friday.");
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory", source), "Do not deploy on Friday.");
+    await recall(sweep.workspaceDir, source, "Do not deploy on Friday.");
+    expectHandled(await sweep.run());
+    for (const phase of ["light", "rem"]) {
+      expect(await sweep.readReport(phase)).toContain(`memory/${source}:1-1`);
+    }
+  });
+
   it("skips malformed notes before limits and retries corrected copies", async () => {
     const sweep = await createSweep({ promote: true, inline: true, limit: 1 });
     const dir = path.join(sweep.workspaceDir, "memory");

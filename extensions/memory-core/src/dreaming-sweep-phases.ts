@@ -31,7 +31,7 @@ import { resolveAdmissionPolicy } from "./session-ingestion.js";
 import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
 import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
 import type { PromotionCandidate, ShortTermRecallEntry } from "./short-term-promotion-types.js";
-import { isContaminatedDreamingSnippet, normalizeSnippet } from "./short-term-promotion-utils.js";
+import { isContaminatedDreamingSnippet } from "./short-term-promotion-utils.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
@@ -104,7 +104,8 @@ export function createDreamingSourceFiles({
   }
   async function select<T extends ShortTermRecallEntry | PromotionCandidate>(
     entries: T[],
-    limit = entries.length,
+    limit: number,
+    acceptSnippet?: (entry: T, snippet: string) => boolean,
   ) {
     const selected: T[] = [];
     let slots = 0;
@@ -123,18 +124,23 @@ export function createDreamingSourceFiles({
       }
       let invalid = false;
       let unavailable = false;
-      const matched = await rehydratePromotionCandidate(workspaceDir, entry, async (file) => {
-        const text = await readCached(file);
-        invalid ||= malformed.has(file);
-        unavailable ||= errors.has(file) && !malformed.has(file);
-        return text;
-      });
+      const matched = await rehydratePromotionCandidate(
+        workspaceDir,
+        entry,
+        async (file) => {
+          const text = await readCached(file);
+          invalid ||= malformed.has(file);
+          unavailable ||= errors.has(file) && !malformed.has(file);
+          return text;
+        },
+        acceptSnippet && ((snippet) => acceptSnippet(entry, snippet)),
+      );
       if (deep) {
         if (matched || !invalid || unavailable) {
           selected.push(entry);
           slots++;
         }
-      } else if (matched && normalizeSnippet(matched.snippet) === normalizeSnippet(entry.snippet)) {
+      } else if (matched) {
         selected.push({ ...matched, snippet: entry.snippet });
         slots++;
       }
