@@ -384,6 +384,12 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       config: input.callerActivationSourceConfig ?? input.callerConfig,
     }),
   };
+  const declaredIds = (id: string) =>
+    new Set(
+      (manifestById.get(id)?.contracts?.[deps.contract] ?? []).map((value) =>
+        value.trim().toLowerCase(),
+      ),
+    );
   const callerAdmits = (id: string) => {
     const pluginId = normalizePluginId(id);
     return (
@@ -415,6 +421,7 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
     return (
       !callerDisabled &&
       manifest !== undefined &&
+      declaredIds(id).size > 0 &&
       callerAdmits(id) &&
       !recorded.has(normalizePluginId(id)) &&
       !registryContainsRuntimePluginIds(generationRegistry, [id]) &&
@@ -485,9 +492,20 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       pluginIds.map((id) => input.loadRegistry({ ...options, onlyPluginIds: [id] })),
       (supplements) => {
         const merge = <T extends { pluginId: string; provider: { id: string } }>(
+          contract: typeof deps.contract,
           prepared: readonly T[],
           supplemental: readonly T[],
-        ) => mergeInspectedProviderEntries(manifests, recordedPluginIds, prepared, supplemental);
+        ) =>
+          mergeInspectedProviderEntries(
+            manifests,
+            recordedPluginIds,
+            prepared,
+            contract === deps.contract
+              ? supplemental.filter(({ pluginId, provider }) =>
+                  declaredIds(pluginId).has(provider.id.trim().toLowerCase()),
+                )
+              : supplemental,
+          );
         return deps.mapRegistryProviders({
           registry: {
             ...generationRegistry,
@@ -496,10 +514,12 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
               ...supplements.flatMap((registry) => registry.plugins),
             ],
             webSearchProviders: merge(
+              "webSearchProviders",
               generationRegistry.webSearchProviders,
               supplements.flatMap((registry) => registry.webSearchProviders),
             ),
             webFetchProviders: merge(
+              "webFetchProviders",
               generationRegistry.webFetchProviders,
               supplements.flatMap((registry) => registry.webFetchProviders),
             ),

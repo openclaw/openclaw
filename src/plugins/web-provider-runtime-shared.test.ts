@@ -624,6 +624,58 @@ describe("web-provider-runtime-shared", () => {
     );
   });
 
+  it("loads only declared lazy search IDs while keeping prepared legacy providers", () => {
+    const generationRegistry = createEmptyPluginRegistry();
+    generationRegistry.plugins.push(pluginRecord("legacy-search", "loaded"));
+    generationRegistry.webSearchProviders.push(searchEntry("legacy-search"));
+    commitGeneration(
+      generationRegistry,
+      { "legacy-search": true, "config-only": true, partial: true },
+      { "legacy-search": [], "config-only": [], partial: ["decl-search"] },
+    );
+    mocks.loadOpenClawPlugins.mockImplementation(
+      ({ onlyPluginIds }: { onlyPluginIds: string[] }) => {
+        const registry = createEmptyPluginRegistry();
+        for (const id of onlyPluginIds) {
+          registry.plugins.push(pluginRecord(id, "loaded"));
+          for (const providerId of id === "partial"
+            ? ["decl-search", "extra-search"]
+            : ["config-search"]) {
+            registry.webSearchProviders.push(searchEntry(id, providerId));
+          }
+        }
+        return registry;
+      },
+    );
+    const deps = resolution({
+      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+        onlyPluginIds ? [...onlyPluginIds] : ["config-only", "legacy-search", "partial"],
+      mapRegistryProviders: listEntries,
+    });
+    const scopes = () =>
+      mocks.loadOpenClawPlugins.mock.calls.map(([options]) => requireRecord(options).onlyPluginIds);
+
+    withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+      expect(
+        resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
+      ).toEqual(["legacy-search:legacy-search", "partial:decl-search"]);
+      expect(scopes()).toEqual([["partial"]]);
+      expect(
+        resolvePluginWebProviders(
+          { config: {}, onlyPluginIds: ["partial"], providerId: "decl-search" },
+          deps,
+        ),
+      ).toEqual(["partial:decl-search"]);
+      expect(
+        resolvePluginWebProviders(
+          { config: {}, onlyPluginIds: ["partial"], providerId: "extra-search" },
+          deps,
+        ),
+      ).toEqual([]);
+      expect(scopes()).toEqual([["partial"], ["partial"]]);
+    });
+  });
+
   it("applies the caller allowlist to a registered alternate owner", () => {
     const caller: OpenClawConfig = { plugins: { allow: ["lazy-search"] } };
     const generationRegistry = createEmptyPluginRegistry();
