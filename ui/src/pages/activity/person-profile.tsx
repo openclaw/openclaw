@@ -468,24 +468,32 @@ export function PersonUsageBlock(props: {
   const reportDates = periodDates(PERSON_USAGE_REPORT_DAYS, Date.now());
   const [attempt, setAttempt] = createSignal(0);
   const personId = createMemo(() => props.person.id);
-  const report = createMemo(() => {
-    const current = client();
+  const report = createMemo(async () => {
+    const initialClient = client();
     const id = personId();
     attempt();
-    return current
-      ? requestSessionUsage(
-          current,
-          {
-            startDate: reportDates[0]!,
-            endDate: reportDates.at(-1)!,
-            scope: "instance",
-            timeZone: "local",
-          },
-          { projection: "overview", limit: 1 },
-        )
-          .then((result) => ({ creator: findPersonUsage(result, id) }))
-          .catch(() => null)
-      : undefined;
+    if (!initialClient) {
+      return undefined;
+    }
+    const read = (creatorKey?: string) =>
+      requestSessionUsage(
+        initialClient,
+        {
+          startDate: reportDates[0]!,
+          endDate: reportDates.at(-1)!,
+          scope: "instance",
+          timeZone: "local",
+          creatorKey,
+        },
+        { projection: "overview", limit: 1 },
+      );
+    try {
+      const result = await read();
+      const usage = findPersonUsage(result, id, reportDates);
+      return usage ?? findPersonUsage(await read(JSON.stringify(["profile", id])), id, reportDates);
+    } catch {
+      return null;
+    }
   });
   const days = () => timeFilterDays(props.time);
   const failed = () => report() === null;
@@ -526,7 +534,7 @@ export function PersonUsageBlock(props: {
             {t("activity.profile.usage")}
             <Icon name="chevronDown" />
           </button>
-          <Loading fallback={<span class="activity-profile__usage-summary" />}>
+          <Loading on={personId()} fallback={<span class="activity-profile__usage-summary" />}>
             <Show
               when={usage()}
               fallback={
@@ -549,7 +557,7 @@ export function PersonUsageBlock(props: {
           </Loading>
         </div>
         <Show when={!collapsed()}>
-          <Loading fallback={reserved()}>
+          <Loading on={personId()} fallback={reserved()}>
             <Show when={usage()} fallback={reserved()}>
               {(current) => <UsagePlot usage={current()} phone={phone()} hue={props.hue} />}
             </Show>
