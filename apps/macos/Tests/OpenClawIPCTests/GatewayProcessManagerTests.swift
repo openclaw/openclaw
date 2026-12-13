@@ -56,6 +56,30 @@ struct GatewayProcessManagerTests {
         for host in otherHosts { #expect(!isLocal(host)) }
     }
 
+    @Test func `verified listener identifies one process bound to the selected address`() {
+        let loopback = "p42\0cnode\0\nf7\0tIPv4\0n127.0.0.1:18789\0\n"
+        let other = "p73\0cbun\0\nf8\0tIPv4\0n127.0.0.2:18789\0\n"
+        let cases: [(output: String, host: String, timedOut: Bool, pid: Int32?, command: String?)] = [
+            (loopback + other, "127.0.0.2", false, 73, "bun"),
+            (other + loopback, "127.0.0.1", false, 42, "node"),
+            (loopback + other, "127.0.0.3", false, nil, nil),
+            (loopback + other.replacingOccurrences(of: "127.0.0.2", with: "127.0.0.1"), "127.0.0.1", false, nil, nil),
+            (loopback + other.replacingOccurrences(of: "127.0.0.2", with: "*"), "127.0.0.1", false, nil, nil),
+            (loopback + "f8\0tIPv4\0n127.0.0.1:18789\0\n", "127.0.0.1", false, 42, "node"),
+            (loopback, "127.0.0.1", true, nil, nil),
+            (loopback + "p73\0cbun\0\nf8\0tIPv4\0n127.0.0.2:18789", "127.0.0.1", false, nil, nil),
+            (loopback + "p73\0cbun\0\nf8\0tIPv4\0ninvalid:18789\0\n", "127.0.0.1", false, nil, nil),
+        ]
+        for item in cases {
+            let result = ShellExecutor.ShellResult(
+                stdout: item.output, stderr: "", exitCode: 0, timedOut: item.timedOut, success: true,
+                errorMessage: nil, preflightError: nil, terminationSignal: nil)
+            let listener = PortGuardian.verifiedListener(from: result, host: item.host, port: 18789)
+            #expect(listener?.pid == item.pid)
+            #expect(listener?.command == item.command)
+        }
+    }
+
     @Test(arguments: [(false, false), (false, true), (true, true)])
     func `transport recovery cannot activate an inactive or paused Gateway`(
         desiredActive: Bool,
@@ -246,7 +270,7 @@ struct GatewayProcessManagerTests {
         }
         try await self.withExternalGatewayFixture(port: port, connection: connection, manager: manager) {
             var listener: PortGuardian.Descriptor?
-            manager.readinessListenerDescriptor = { _ in listener }
+            manager.readinessListenerDescriptor = { _, _ in listener }
             manager.recoveryListenerPresence = { _ in listener == nil ? .absent : .present }
             manager._testBeginGatewayStartGeneration()
             manager.setTestingStatus(.starting)
@@ -327,7 +351,8 @@ struct GatewayProcessManagerTests {
                 manager._testSetLaunchAgentDisableWaitHook { entered.open() }
             }
             defer { manager._testSetLaunchAgentDisableWaitHook(nil) }
-            manager.readinessListenerDescriptor = { requestedPort in
+            manager.readinessListenerDescriptor = { requestedPort, host in
+                if hosting == .service { #expect(host == nil) }
                 lookups.append(requestedPort)
                 entered.open()
                 await release.wait()
@@ -365,7 +390,8 @@ struct GatewayProcessManagerTests {
             #expect(lookups == (hosting == .app ? [] : [port]))
 
             if hosting == .service {
-                manager.readinessListenerDescriptor = { [weak manager] requestedPort in
+                manager.readinessListenerDescriptor = { [weak manager] requestedPort, host in
+                    #expect(host == nil)
                     lookups.append(requestedPort)
                     manager?.desiredActive = false // Withdraw after proving admission, before any service action.
                     return nil
@@ -420,7 +446,7 @@ struct GatewayProcessManagerTests {
             let root = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/test")
             let runtime = BundledRuntime(root: root)
             var inspected = false
-            manager.readinessListenerDescriptor = { _ in
+            manager.readinessListenerDescriptor = { _, _ in
                 scenario == "present" ? self.gatewayDescriptor(pid: 4343) : nil
             }
             manager.recoveryListenerPresence = { requestedPort in
@@ -481,6 +507,88 @@ struct GatewayProcessManagerTests {
                 #expect(manager.gatewayStartGeneration > generation && manager.lastFailureReason == nil)
                 #expect(manager.status == (scenario == "stop" ? .stopped : .starting))
             default: Issue.record("Unexpected scenario: \(scenario)")
+            }
+        }
+    }
+
+    @Test(.testWaitLimit, arguments: ["unchanged", "port-change", "stop", "new-generation"])
+    func `unknown final port inspection cannot reuse or replace an already owned child`(
+        scenario: String) async throws
+    {
+        let port = try self.availableGatewayPort()
+        let otherPort = port == 65535 ? port - 1 : port + 1
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
+        let exited = AsyncTestGate()
+        let terminations = Mutex(0)
+        var launches: [Int] = []
+        let supervisor = GatewayChildSupervisor(launcher: { configuration in
+            launches.append(configuration.port)
+            return .init(
+                waitUntilStarted: { 4217 },
+                wait: {
+                    await exited.wait()
+                    return .launch("fixture stopped")
+                },
+                terminate: {
+                    terminations.withLock { $0 += 1 }
+                    exited.open()
+                })
+        })
+        let (_, connection, manager) = self.makeGatewayReadinessFixture(url: url, childSupervisor: supervisor) {
+            GatewayTestWebSocketTask()
+        }
+        try await self.withExternalGatewayFixture(
+            port: port, connection: connection, manager: manager, fakeSupervisorToDrain: supervisor)
+        {
+            let pid = try await supervisor.start(configuration: self.childConfiguration(port: otherPort)) { _ in }
+            try #require(pid == 4217 && manager.gatewayOwnership == nil)
+            let before = try Data(contentsOf: OpenClawPaths.configURL)
+            let entered = AsyncTestGate()
+            let release = AsyncTestGate()
+            let allowStop = AsyncTestGate()
+            var inspections: [Int] = []
+            manager.recoveryListenerPresence = { requestedPort in
+                inspections.append(requestedPort)
+                entered.open()
+                await release.wait()
+                return .unknown
+            }
+            manager._testBeginGatewayStartGeneration()
+            manager.setTestingStatus(.starting)
+            let generation = manager.gatewayStartGeneration
+            let root = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/test")
+            let start = Task {
+                defer { entered.open() }
+                await manager.startAppHostedGateway(
+                    startGeneration: generation, port: port, runtime: BundledRuntime(root: root))
+            }
+            defer { release.open(); allowStop.open(); start.cancel() }
+            try await entered.wait("final listener lookup with an already owned PID")
+            try #require(inspections == [port] && manager.status == .starting)
+            switch scenario {
+            case "stop": manager.stop(mutationCheck: { await allowStop.wait() })
+            case "new-generation": manager._testBeginGatewayStartGeneration()
+            case "port-change": setenv("OPENCLAW_GATEWAY_PORT", String(otherPort), 1)
+            default: break
+            }
+            release.open()
+            try await TestWait.value(of: start, "unknown inspection settled without assuming port custody")
+            #expect(launches == [otherPort] && terminations.withLock { $0 } == 0)
+            #expect(supervisor.processIdentifier == pid && manager.gatewayOwnership == nil)
+            #expect(try Data(contentsOf: OpenClawPaths.configURL) == before)
+            if scenario == "stop" || scenario == "new-generation" {
+                #expect(manager.gatewayStartGeneration > generation && manager.lastFailureReason == nil)
+                #expect(manager.status == (scenario == "stop" ? .stopped : .starting))
+            } else {
+                let reason = try #require(manager.lastFailureReason)
+                #expect(manager.status == .failed(reason) && reason.contains("Stop") && reason.contains("Retry"))
+                #expect(reason.contains(String(scenario == "port-change" ? otherPort : port)))
+                #expect(manager.desiredActive && manager.gatewayStartGeneration == generation)
+            }
+            allowStop.open()
+            await manager.waitForPendingLaunchAgentDisable()
+            if scenario == "stop" {
+                #expect(terminations.withLock { $0 } == 1 && supervisor.processIdentifier == nil)
             }
         }
     }
@@ -566,7 +674,7 @@ struct GatewayProcessManagerTests {
         try await self.withExternalGatewayFixture(port: port, connection: connection, manager: manager) {
             var listener = hasListener ? self.gatewayDescriptor(pid: 4343) : nil
             var descriptorReads = 0
-            manager.readinessListenerDescriptor = { requestedPort in
+            manager.readinessListenerDescriptor = { requestedPort, _ in
                 #expect(requestedPort == port)
                 descriptorReads += 1
                 if earlyControl, descriptorReads == 1 {
@@ -804,7 +912,7 @@ struct GatewayProcessManagerTests {
 
     @Test(.testWaitLimit, arguments: [
         "outage", "replacement", "fast-return", "late-ready", "fast-late-ready", "overlapping-absence", "failed-audit",
-        "invalid-before-probe", "invalid-during-wait", "retry-during-wait", "concurrent-ready", "ordered-probe",
+        "retry-during-wait", "concurrent-ready", "ordered-probe",
         "ordered-probe-unavailable", "leased-ready-then-unavailable", "leased-ready-then-cancel", "stable-pid",
         "leased-ready-then-cancel-in-flight", "audit-first", "hello-absent", "hello-unknown",
     ])
@@ -899,7 +1007,7 @@ struct GatewayProcessManagerTests {
                 #expect(manager.status == .failed(failure.reason))
                 #expect(manager.gatewayOwnership?.installation == .external)
             }
-            var generation = manager.gatewayStartGeneration
+            let generation = manager.gatewayStartGeneration
             var emptyProbes = 0
             var replacementLookups = 0
             var holdReturningListener = checkHelloPresence
@@ -935,34 +1043,6 @@ struct GatewayProcessManagerTests {
             }
             if !stablePID { await PortGuardian.shared.setTestingDescriptor(nil, forPort: port) }
 
-            if scenario == "invalid-before-probe" || scenario == "invalid-during-wait" {
-                if scenario == "invalid-during-wait" {
-                    manager.setActive(true, source: .recovery)
-                    await manager.waitForStartupAttempt()
-                    #expect(manager.status == .stopped)
-                    #expect(manager.gatewayStartGeneration == generation)
-                }
-                // Exercise the actual endpoint-validation catch, not a directly injected failed status.
-                let path = try #require(ProcessInfo.processInfo.environment["OPENCLAW_CONFIG_PATH"])
-                let configURL = URL(fileURLWithPath: path)
-                let valid = try Data(contentsOf: configURL)
-                let invalid = try JSONSerialization.data(withJSONObject: [
-                    "gateway": ["mode": "local", "port": port, "bind": "custom", "customBindHost": "invalid host"],
-                ])
-                try invalid.write(to: configURL, options: .atomic)
-                manager.setActive(true, source: .recovery)
-                await manager.waitForStartupAttempt()
-                try valid.write(to: configURL, options: .atomic)
-                guard case let .failed(reason) = manager.status else {
-                    Issue.record("The invalid bind must exercise the recoverable configuration stop")
-                    return
-                }
-                #expect(reason.contains("gateway.customBindHost"))
-                #expect(manager.desiredActive)
-                #expect(manager.gatewayStartGeneration > generation)
-                #expect(childStarts == 0)
-                generation = manager.gatewayStartGeneration
-            }
             let outageSteps: [Int] = switch scenario {
             case "fast-return", "fast-late-ready", "stable-pid", "overlapping-absence", "ordered-probe-unavailable",
                  "hello-absent", "hello-unknown": []
@@ -999,6 +1079,16 @@ struct GatewayProcessManagerTests {
             try #require(await connection.socketGenerationState.activeGeneration == nil)
             try #require(!connection.hasConnectedServer)
             manager._testClearControlChannelRefreshForces()
+            var snapshotHosts: [String?] = []
+            if scenario == "replacement" {
+                let describe = manager.readinessListenerDescriptor
+                manager.readinessListenerDescriptor = { requestedPort, host in
+                    #expect(requestedPort == port)
+                    snapshotHosts.append(host)
+                    guard host == url.host else { return self.gatewayDescriptor(pid: 4999) }
+                    return await describe(requestedPort, host)
+                }
+            }
             let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
             do {
                 try await self.waitForControlSubscription(on: connection)
@@ -1174,6 +1264,9 @@ struct GatewayProcessManagerTests {
                 await manager.waitForStartupAttempt()
                 let replacementSocket = try #require(session.latestTask())
                 #expect(replacementSocket !== originalSocket)
+                if scenario == "replacement" {
+                    #expect(snapshotHosts.count >= 2 && snapshotHosts.allSatisfy { $0 == url.host })
+                }
                 #expect(connection.connectedEndpointRevision == 1)
                 #expect(control.state == .connected)
                 #expect(session.snapshotMakeCount() == originalSocketCount + 1)
@@ -1253,7 +1346,7 @@ struct GatewayProcessManagerTests {
             let socket = try #require(session.latestTask())
             let sends = socket.snapshotSendCount()
             var probedPorts: [Int] = []
-            manager.readinessListenerDescriptor = { probedPorts.append($0); return nil }
+            manager.readinessListenerDescriptor = { requestedPort, _ in probedPorts.append(requestedPort); return nil }
             manager.recoveryListenerPresence = { probedPorts.append($0); return .absent }
             let newPort = port == 65535 ? port - 1 : port + 1
             setenv("OPENCLAW_GATEWAY_PORT", String(newPort), 1)
@@ -1271,8 +1364,16 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(.testWaitLimit, arguments: [false, true])
-    func `only explicit Retry may attach a changed route on the same port`(stillDisplayed: Bool) async throws {
+    @Test(.testWaitLimit, arguments: [
+        ("direct-host-change", false), ("direct-host-change", true),
+        ("restore", false), ("restore", true), ("restore-ambiguous", false),
+        ("repair-host-change", false), ("repair-token-change", false),
+    ])
+    func `passive reattachment after endpoint selection requires a repair to the same settings`(
+        scenario: String, stillDisplayed: Bool) async throws
+    {
+        let recoveringConfig = scenario != "direct-host-change"
+        let restoredSettings = scenario == "restore" || scenario == "restore-ambiguous"
         let port = try self.availableGatewayPort()
         let localURL = try #require(URL(string: "ws://127.0.0.1:\(port)"))
         let otherURL = try #require(URL(string: "ws://127.0.0.2:\(port)"))
@@ -1286,7 +1387,13 @@ struct GatewayProcessManagerTests {
             })
         }
         let connection = GatewayConnection(
-            testEndpointProvider: { source.snapshot() }, currentEndpointRevision: revision,
+            testEndpointProvider: {
+                let endpoint = source.snapshot()
+                if recoveringConfig, endpoint.revision == 2 {
+                    return try GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false)
+                }
+                return endpoint
+            }, currentEndpointRevision: revision,
             sessionBox: WebSocketSessionBox(session: session))
         var childStarts = 0
         let manager = GatewayProcessManager(childSupervisor: GatewayChildSupervisor(launcher: { _ in
@@ -1300,7 +1407,7 @@ struct GatewayProcessManagerTests {
             let original = try #require(await connection.captureServerLease())
             try #require(original.route.url == localURL)
             try #require(original.endpointRevision == 1)
-            let generation = manager.gatewayStartGeneration
+            var generation = manager.gatewayStartGeneration
             if stillDisplayed {
                 let reads = healthRequests.withLock { $0 }
                 manager.setActive(true, source: .request)
@@ -1315,14 +1422,53 @@ struct GatewayProcessManagerTests {
                 await manager.waitForStartupAttempt()
                 try #require(manager.status == .stopped)
             }
+            let originalSocket = try #require(session.latestTask())
+            let configURL = OpenClawPaths.configURL
+            let originalConfig = try Data(contentsOf: configURL)
+            if recoveringConfig {
+                let invalid = try JSONSerialization.data(withJSONObject: [
+                    "gateway": ["mode": "local", "port": port, "bind": "custom", "customBindHost": "invalid host"],
+                ])
+                try invalid.write(to: configURL, options: .atomic)
+                source.setEndpoint(.init(config: (localURL, nil, nil), routeAuthority: nil, revision: 2))
+                try await connection.adoptSelectedEndpoint()
+                try #require(!connection.hasConnectedServer)
+                try #require(await connection.captureRoute() == nil)
+                manager.setActive(true, source: .recovery)
+                await manager.waitForStartupAttempt()
+                let reason = try #require(manager.lastFailureReason)
+                try #require(manager.status == .failed(reason) && reason.contains("gateway.customBindHost"))
+                try #require(manager.desiredActive && manager.gatewayStartGeneration > generation)
+                try #require(childStarts == 0 && !connection.serverLeaseMatchesCurrentState(original))
+                generation = manager.gatewayStartGeneration
+                try originalConfig.write(to: configURL, options: .atomic)
+            }
+            let nextURL = restoredSettings || scenario == "repair-token-change" ? localURL : otherURL
+            let nextRevision: UInt64 = recoveringConfig ? 3 : 2
+            let token = scenario == "repair-token-change" ? "fixture-replacement" : nil
+            source.setEndpoint(.init(config: (nextURL, token, nil), routeAuthority: nil, revision: nextRevision))
+            try await connection.adoptSelectedEndpoint()
+            if recoveringConfig {
+                var emptyChecks = 0
+                manager.recoveryListenerPresence = { _ in emptyChecks += 1; return .absent }
+                manager.setActive(true, source: .recovery)
+                await manager.waitForStartupAttempt()
+                try #require(emptyChecks == 1 && manager.status == .stopped)
+                try #require(manager.gatewayStartGeneration == generation && childStarts == 0)
+                try #require(!manager.permitsAppHostedChildStart(generation: generation, port: port))
+            }
             let previousDisplay = manager.status
             let previousDetails = manager.existingGatewayDetails
-
-            source.setEndpoint(.init(config: (otherURL, nil, nil), routeAuthority: nil, revision: 2))
-            try await connection.adoptSelectedEndpoint()
-            // Even a stable listener PID is not proof of the selected host's identity.
-            let currentPID: Int32 = stillDisplayed ? 4545 : 4343
-            await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: currentPID), forPort: port)
+            let currentPID: Int32 = stillDisplayed || recoveringConfig ? 4545 : 4343
+            var descriptorHosts: [String?] = []
+            manager._testClearControlChannelRefreshForces()
+            manager.readinessListenerDescriptor = { requestedPort, host in
+                #expect(requestedPort == port)
+                descriptorHosts.append(host)
+                guard host == nextURL.host else { return self.gatewayDescriptor(pid: 4999) }
+                if scenario == "restore-ambiguous", descriptorHosts.count > 1 { return nil }
+                return self.gatewayDescriptor(pid: currentPID)
+            }
             var listenerChecks = 0
             manager.recoveryListenerPresence = { _ in
                 listenerChecks += 1
@@ -1336,40 +1482,57 @@ struct GatewayProcessManagerTests {
                 _ = try await connection.request(method: "status", params: nil, retryTransportFailures: false)
                 try await TestWait.observed("Control received the changed-route hello") { control.state == .connected }
                 let current = try #require(await connection.captureServerLease())
-                try #require(current.endpointRevision == 2)
-                try #require(current.route.url == otherURL)
+                try #require(current.endpointRevision == nextRevision)
+                try #require(current.route.url == nextURL)
                 try #require(current.route.url.port == original.route.url.port)
-                try #require(current.route != original.route)
+                try #require(session.latestTask() !== originalSocket)
+                try #require(!current.route.hasSameConfiguredIdentity(as: original.route))
+                try #require(current.route.hasSameEndpointSettings(as: original.route) == restoredSettings)
                 try #require(connection.serverLeaseMatchesCurrentState(current))
                 // Control schedules this read at the end of its native snapshot handler.
                 let snapshotRead = try #require(control.gatewayAccentReadTask)
                 try await TestWait.value(of: snapshotRead, "changed-route snapshot read to finish")
                 await manager.waitForStartupAttempt()
-                #expect(healthRequests.withLock { $0 } == beforeHello)
-                #expect(manager.status == previousDisplay)
+                if restoredSettings {
+                    if scenario == "restore-ambiguous" {
+                        #expect(manager.status == .stopped && manager.existingGatewayDetails == nil)
+                        #expect(!manager.permitsAppHostedChildStart(generation: generation, port: port))
+                        #expect(manager._testControlChannelRefreshForces().isEmpty)
+                    } else {
+                        #expect(self.displaysAttachedPID(currentPID, manager: manager))
+                    }
+                    #expect(descriptorHosts.count >= 2 && descriptorHosts.allSatisfy { $0 == localURL.host })
+                    #expect(healthRequests.withLock { $0 } == beforeHello + 1)
+                    #expect(manager.gatewayStartGeneration == generation)
+                } else {
+                    #expect(healthRequests.withLock { $0 } == beforeHello)
+                    #expect(manager.status == previousDisplay)
 
-                let data = try await control.health(ifCurrentServerLease: current)
-                try #require(try JSONDecoder().decode([String: Bool].self, from: data)["coreReady"] == true)
-                await manager.waitForStartupAttempt()
-                #expect(healthRequests.withLock { $0 } == beforeHello + 1)
-                #expect(listenerChecks == 0)
-                #expect(manager.status == previousDisplay)
-                #expect(manager.existingGatewayDetails == previousDetails)
-                if stillDisplayed {
-                    try #require(!connection.serverLeaseMatchesCurrentState(original))
-                    manager.setActive(true)
+                    let data = try await control.health(ifCurrentServerLease: current)
+                    try #require(try JSONDecoder().decode([String: Bool].self, from: data)["coreReady"] == true)
                     await manager.waitForStartupAttempt()
-                    try #require(manager.status == previousDisplay && manager.gatewayStartGeneration == generation)
-                    try #require(healthRequests.withLock { $0 } == beforeHello + 1)
-                    // Retry must discard the retired display, not treat its old external owner as ready.
-                    manager.setActive(true, source: .request)
-                    try #require(manager.status == .starting && manager.existingGatewayDetails == nil)
-                    await manager.waitForStartupAttempt()
-                    #expect(self.displaysAttachedPID(currentPID, manager: manager))
-                    #expect(manager.gatewayStartGeneration > generation)
-                    #expect(healthRequests.withLock { $0 } > beforeHello + 1)
-                    #expect(await connection.captureServerLease() == current)
+                    #expect(healthRequests.withLock { $0 } == beforeHello + 1)
+                    #expect(listenerChecks == 0 && descriptorHosts.isEmpty)
+                    #expect(!manager.permitsAppHostedChildStart(generation: generation, port: port))
+                    #expect(manager.status == previousDisplay)
+                    #expect(manager.existingGatewayDetails == previousDetails)
+                    if stillDisplayed, !recoveringConfig {
+                        try #require(!connection.serverLeaseMatchesCurrentState(original))
+                        manager.setActive(true)
+                        await manager.waitForStartupAttempt()
+                        try #require(manager.status == previousDisplay && manager.gatewayStartGeneration == generation)
+                        try #require(healthRequests.withLock { $0 } == beforeHello + 1)
+                        // Retry must discard the retired display, not treat its old external owner as ready.
+                        manager.setActive(true, source: .request)
+                        try #require(manager.status == .starting && manager.existingGatewayDetails == nil)
+                        await manager.waitForStartupAttempt()
+                        #expect(self.displaysAttachedPID(currentPID, manager: manager))
+                        #expect(manager.gatewayStartGeneration > generation)
+                        #expect(healthRequests.withLock { $0 } > beforeHello + 1)
+                        #expect(await connection.captureServerLease() == current)
+                    }
                 }
+                #expect(try Data(contentsOf: configURL) == originalConfig)
                 #expect(manager.desiredActive)
                 #expect(manager.gatewayOwnership?.port == port)
                 #expect(manager.gatewayOwnership?.installation == .external)
@@ -1382,7 +1545,10 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(.testWaitLimit) func `generic recovery reattaches an external Gateway when its listener returns`() async throws {
+    @Test(.testWaitLimit, arguments: [false, true])
+    func `generic recovery publishes only the verified endpoint PID when a listener returns`(
+        ambiguousAtPublication: Bool) async throws
+    {
         let original = self.gatewayTask(healthSucceedsAfter: 0)
         try await self.withExternalSocketReplacement(original: original, replacement: {
             self.gatewayTask(healthSucceedsAfter: 0)
@@ -1397,15 +1563,33 @@ struct GatewayProcessManagerTests {
 
             // Observe the wire only: no ControlChannel can reconcile the new hello or trigger recovery.
             let replacement = try await self.replaceExternalSocket(original, on: connection)
-            await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
             // An audit may confirm the old lease, but cannot take over its replacement.
             try #require(await !manager.waitForGatewayReady(timeout: 0.5))
             try #require(manager.status == .stopped)
             try #require(manager.existingGatewayDetails == nil)
+            let config = try Data(contentsOf: OpenClawPaths.configURL)
+            manager._testClearControlChannelRefreshForces()
+            var descriptorHosts: [String?] = []
+            manager.readinessListenerDescriptor = { requestedPort, host in
+                #expect(requestedPort == port)
+                descriptorHosts.append(host)
+                guard host == "127.0.0.1" else { return self.gatewayDescriptor(pid: 4999) }
+                if ambiguousAtPublication, descriptorHosts.count > 1 { return nil }
+                return self.gatewayDescriptor(pid: 4545)
+            }
             manager.recoveryListenerPresence = { _ in .present }
             manager.setActive(true, source: .recovery)
             await manager.waitForStartupAttempt()
-            #expect(self.displaysAttachedPID(4545, manager: manager))
+            #expect(descriptorHosts.count >= 2 && descriptorHosts.allSatisfy { $0 == "127.0.0.1" })
+            if ambiguousAtPublication {
+                #expect(manager.status == .stopped && manager.existingGatewayDetails == nil)
+                #expect(manager._testControlChannelRefreshForces().isEmpty)
+                #expect(!manager.permitsAppHostedChildStart(generation: generation, port: port))
+                #expect(try Data(contentsOf: OpenClawPaths.configURL) == config)
+                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().allSatisfy { $0.first == "status" })
+            } else {
+                #expect(self.displaysAttachedPID(4545, manager: manager))
+            }
             #expect(await connection.captureServerLease() == replacement)
             #expect(manager.gatewayOwnership?.port == port)
             #expect(manager.gatewayOwnership?.installation == .external)
@@ -1508,7 +1692,7 @@ struct GatewayProcessManagerTests {
             let release = AsyncTestGate()
             defer { release.open() }
             let listener = self.gatewayDescriptor(pid: 4343)
-            manager.readinessListenerDescriptor = { requestedPort in
+            manager.readinessListenerDescriptor = { requestedPort, _ in
                 #expect(requestedPort == port)
                 validating.open()
                 await release.wait()
@@ -1690,7 +1874,7 @@ struct GatewayProcessManagerTests {
                 return .present
             }
             let listener = self.gatewayDescriptor(pid: 4545)
-            manager.readinessListenerDescriptor = { requestedPort in
+            manager.readinessListenerDescriptor = { requestedPort, _ in
                 #expect(requestedPort == port)
                 // The first descriptor admits the attach. The next follows its ready RPC on the new socket.
                 if health.withLock({ $0 }) == 1 {
@@ -1791,7 +1975,7 @@ struct GatewayProcessManagerTests {
             let release = AsyncTestGate()
             var lookups = 0
             let originalListener = self.gatewayDescriptor(pid: 4343)
-            manager.readinessListenerDescriptor = { requestedPort in
+            manager.readinessListenerDescriptor = { requestedPort, _ in
                 #expect(requestedPort == port)
                 lookups += 1
                 if stage == "ready-validation" && lookups == 1 {
@@ -2411,6 +2595,7 @@ struct GatewayProcessManagerTests {
 
     private func withExternalGatewayFixture(
         port: Int, connection: GatewayConnection, manager: GatewayProcessManager, hosting: GatewayHosting = .app,
+        fakeSupervisorToDrain: GatewayChildSupervisor? = nil,
         _ body: @MainActor () async throws -> Void) async throws
     {
         try await self.withLaunchAgentEnvironment(port: port) {
@@ -2440,6 +2625,7 @@ struct GatewayProcessManagerTests {
             @MainActor func cleanup() async {
                 manager.desiredActive = false
                 await manager.waitForStartupAttempt()
+                await fakeSupervisorToDrain?.stop()
                 await connection.shutdown()
                 await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
             }

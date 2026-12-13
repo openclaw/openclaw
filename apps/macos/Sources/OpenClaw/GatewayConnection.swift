@@ -114,6 +114,17 @@ actor GatewayConnection: Observable {
             self.generation == other.generation && self.authority == other.authority && self.url == other.url
         }
 
+        /// A repaired endpoint can have the same settings without owning the previous activation.
+        func hasSameEndpointSettings(as other: Route) -> Bool {
+            self.authority == other.authority &&
+                self.url == other.url &&
+                self.token == other.token &&
+                self.password == other.password &&
+                GatewayTLSRoute.hasSameConnectionIdentity(self.tls, other.tls) &&
+                self.deviceAuthGatewayID == other.deviceAuthGatewayID &&
+                self.browserSession == other.browserSession
+        }
+
         func matches(config: Config) -> Bool {
             self.url == config.url && self.token == config.token && self.password == config.password
         }

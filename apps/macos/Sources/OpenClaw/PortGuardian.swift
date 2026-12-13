@@ -414,6 +414,131 @@ actor PortGuardian {
         return Descriptor(pid: listener.pid, command: listener.command, executablePath: path)
     }
 
+    /// Attribute an external route only if the complete socket listing identifies one eligible process.
+    func describe(port: Int, host: String) async -> Descriptor? {
+        guard (1...65535).contains(port), Self.listenerDestinations(host) != nil else { return nil }
+        #if DEBUG
+        if let descriptor = self.testingDescriptors[port] { return descriptor }
+        #endif
+        let result = await ShellExecutor.runDetailed(
+            command: ["/usr/sbin/lsof", "-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpcftn0"],
+            cwd: nil,
+            env: nil,
+            timeout: 5)
+        guard let listener = Self.verifiedListener(from: result, host: host, port: port) else { return nil }
+        return Descriptor(
+            pid: listener.pid,
+            command: listener.command,
+            executablePath: ProcessIdentity.executablePath(pid: listener.pid))
+    }
+
+    /// With -F0, each process or file set ends in NL; each field, including the last, ends in NUL.
+    nonisolated static func verifiedListener(
+        from result: ShellExecutor.ShellResult, host: String, port: Int) -> (pid: Int32, command: String)?
+    {
+        guard result.success, result.exitCode == 0, !result.timedOut, result.terminationSignal == nil,
+              result.preflightError == nil, result.errorMessage == nil, result.stderr.isEmpty,
+              result.stdout.last == "\n", (1...65535).contains(port), let destinations = self.listenerDestinations(host)
+        else { return nil }
+
+        var process: (pid: Int32, command: String)?
+        var match: (pid: Int32, command: String)?
+        var processes = Set<Int32>()
+        var files: [Int32: Substring] = [:]
+        for row in result.stdout.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
+            guard row.last == "\0" else { return nil }
+            let fields = row.dropLast().split(separator: "\0", omittingEmptySubsequences: false)
+            guard let first = fields.first, let number = self.lsofNumber(first.dropFirst()) else { return nil }
+            switch first.first {
+            case "p":
+                guard process == nil || !files.isEmpty, number > 0, processes.insert(number).inserted,
+                      fields.count == 2, fields[1].first == "c"
+                else { return nil }
+                let command = fields[1].dropFirst()
+                guard !command.isEmpty, !command.allSatisfy(\.isWhitespace), !command.contains("\u{FFFD}"),
+                      !command.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                else { return nil }
+                process = (number, String(command))
+                files.removeAll(keepingCapacity: true)
+            case "f":
+                guard let process, fields.count == 3,
+                      let type = fields.first(where: { $0.first == "t" }),
+                      let name = fields.first(where: { $0.first == "n" }),
+                      let matches = self.listenerMatches(
+                          name: name.dropFirst(), type: type.dropFirst(), port: port, destinations: destinations)
+                else { return nil }
+                if let previous = files.updateValue(row, forKey: number), previous != row { return nil }
+                if matches {
+                    guard match == nil || match?.pid == process.pid else { return nil }
+                    match = process
+                }
+            default:
+                return nil
+            }
+        }
+        return files.isEmpty ? nil : match
+    }
+
+    private static func lsofNumber(_ digits: Substring) -> Int32? {
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Int32(digits)
+    }
+
+    private static func listenerDestinations(_ host: String) -> [Data]? {
+        if ["localhost", "localhost."].contains(host.lowercased()) {
+            return [Data([127, 0, 0, 1]), Data(repeating: 0, count: 15) + Data([1])]
+        }
+        guard let ip = self.listenerIP(host[...]) else { return nil }
+        let destination = self.unmappedIP(ip)
+        return destination.contains(where: { $0 != 0 }) ? [destination] : nil
+    }
+
+    /// Compare numeric addresses in network byte order, never via DNS or display spelling.
+    private static func listenerIP(_ text: Substring) -> Data? {
+        guard !text.utf8.contains(0) else { return nil }
+        let bracketed = text.first == "["
+        if bracketed, text.last != "]" { return nil }
+        let literal = String(bracketed ? text.dropFirst().dropLast() : text)
+        var v4 = in_addr()
+        if !bracketed, literal.withCString({ inet_pton(AF_INET, $0, &v4) }) == 1 {
+            return withUnsafeBytes(of: &v4) { Data($0) }
+        }
+        var v6 = in6_addr()
+        guard literal.withCString({ inet_pton(AF_INET6, $0, &v6) }) == 1 else { return nil }
+        return withUnsafeBytes(of: &v6) { Data($0) }
+    }
+
+    private static func unmappedIP(_ ip: Data) -> Data {
+        if ip.count == 16, ip.starts(with: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]) {
+            return Data(ip.suffix(4))
+        }
+        return ip
+    }
+
+    private static func listenerMatches(
+        name: Substring, type: Substring, port: Int, destinations: [Data]) -> Bool?
+    {
+        guard type == "IPv4" || type == "IPv6", let colon = name.lastIndex(of: ":"),
+              name[name.index(after: colon)...] == String(port)
+        else { return nil }
+        let host = name[..<colon]
+        let size = type == "IPv4" ? 4 : 16
+        if host != "*" {
+            guard size != 16 || (host.first == "[" && host.last == "]"),
+                  let ip = self.listenerIP(host), ip.count == size
+            else { return nil }
+            if ip.contains(where: { $0 != 0 }) {
+                let address = self.unmappedIP(ip)
+                guard address.contains(where: { $0 != 0 }) else { return nil }
+                return destinations.contains(address)
+            }
+        }
+        // lsof does not report IPV6_V6ONLY. An IPv6 wildcard may also own a v4 connection;
+        // neither select it nor silently discard it in favor of a different v4 listener.
+        if size == 16, destinations.contains(where: { $0.count == 4 }) { return nil }
+        return destinations.contains(where: { $0.count == size })
+    }
+
     // MARK: - Internals
 
     private struct Listener {

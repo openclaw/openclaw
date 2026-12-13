@@ -342,6 +342,16 @@ extension GatewayProcessManager {
             }
             guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             let presence = await self.recoveryListenerPresence(port)
+            if presence == .unknown, self.childSupervisor.processIdentifier != nil {
+                // The supervisor retains the PID, not its launch port. Even if the configured port
+                // changed during inspection, we can report uncertainty without acting on either port.
+                let currentPort = GatewayEnvironment.gatewayPort()
+                guard self.status == .starting, !self.hostingChangeInProgress,
+                      self.permitsAppHostedChildStart(generation: startGeneration, port: currentPort) else { return }
+                self.fail("Could not verify the existing app-hosted Gateway on port \(currentPort). " +
+                    "No new Gateway was started. Stop the existing Gateway, then Retry.")
+                return
+            }
             guard self.status == .starting,
                   self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             switch presence {
