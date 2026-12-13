@@ -200,7 +200,12 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   ): Promise<boolean>;
   fail(
     idOrClaim: string | ChannelIngressQueueClaimRef,
-    options: { reason: string; message?: string; failedAt?: number },
+    options: {
+      reason: string;
+      message?: string;
+      failedAt?: number;
+      omitMetadataKeys?: readonly string[];
+    },
   ): Promise<boolean>;
   resubmit?(
     id: string,

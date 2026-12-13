@@ -516,6 +516,8 @@ export function createChannelIngressQueue<
         ...mutation(value, failOptions.failedAt ?? now()),
         reason: failOptions.reason,
         message: failOptions.message,
+        omitMetadataKeys:
+          typeof value === "string" ? undefined : failOptions.omitMetadataKeys?.slice(),
       }),
     async resubmit(id, resubmitOptions) {
       const result = await execute("channelIngress.resubmit", {

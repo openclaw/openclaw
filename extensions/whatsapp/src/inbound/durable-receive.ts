@@ -127,7 +127,14 @@ export function createWhatsAppIngressMonitor(params: {
     WhatsAppDurableInboundPayload,
     WhatsAppIngressMetadata
   >({
-    queue: params.queue,
+    queue: {
+      ...params.queue,
+      fail: (claim, options) =>
+        params.queue.fail(claim, {
+          ...options,
+          omitMetadataKeys: ["groupHistory", "groupHistoryIngressIds"],
+        }),
+    },
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,

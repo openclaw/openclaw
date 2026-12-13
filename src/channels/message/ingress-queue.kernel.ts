@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { Expression } from "kysely";
+import { jsonRemoveKey } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -445,7 +447,11 @@ export function releaseChannelIngressInDatabase(
 
 export function failChannelIngressInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation & { reason: string; message?: string },
+  input: ChannelIngressMutation & {
+    reason: string;
+    message?: string;
+    omitMetadataKeys?: readonly string[];
+  },
 ): boolean {
   return executeMutation(
     db,
@@ -454,6 +460,10 @@ export function failChannelIngressInDatabase(
       failed_at: input.now,
       failed_reason: input.reason,
       last_error: input.message ?? null,
+      metadata_json: input.omitMetadataKeys?.reduce<Expression<string | null>>(
+        (value, key) => jsonRemoveKey(db, value, key),
+        eb.ref("metadata_json"),
+      ),
       payload_json: eb
         .case()
         .when("payload_json", "=", "null")
