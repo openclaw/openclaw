@@ -341,7 +341,11 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       ...rejected,
       reason: "post_rejected",
     });
-    expect(await invoke(rejectedText, "rejected")).toMatchObject(rejected);
+    const refusedReplay = await invoke(rejectedText, "rejected");
+    expect(refusedReplay).toMatchObject(rejected);
+    expect(refusedReplay).toMatchObject({
+      nextStep: expect.stringContaining("rejected or interrupted"),
+    });
     expect(rejectedAttempts).toBe(1);
     const lost = {
       post: "unknown",
