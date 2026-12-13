@@ -42,7 +42,8 @@ extension OpenClawSnapshotUITests {
                 } else if id == "anthropic" {
                     let remove = app.buttons["model-auth-remove-anthropic:default"]
                     XCTAssertEqual(remove.label, "Remove access token")
-                    XCTAssertGreaterThan(remove.frame.minY, listedModel.frame.maxY)
+                    // Removal floats over the list, so it is reachable without scrolling.
+                    XCTAssertTrue(remove.isHittable)
                 }
                 app.buttons["BackButton"].tap()
             }
@@ -61,7 +62,6 @@ extension OpenClawSnapshotUITests {
         pickerSignInRow(in: app).tap()
         app.buttons["model-auth-provider-anthropic"].tap()
         let remove = app.buttons["model-auth-remove-anthropic:default"]
-        if !remove.isHittable { app.swipeUp() }
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
         let confirm = app.buttons["model-auth-confirm-removal"].firstMatch
@@ -89,7 +89,10 @@ extension OpenClawSnapshotUITests {
         let second = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Work account"))
             .firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 10), app.debugDescription)
-        if !remove.isHittable { app.swipeUp() }
+        // With two removable sign-ins the floating action opens a menu that names each one.
+        let removeMenu = app.buttons["model-auth-remove"]
+        if removeMenu.exists { removeMenu.tap() }
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
