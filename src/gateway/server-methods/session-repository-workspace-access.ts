@@ -145,12 +145,17 @@ export async function resolveDeviceFolderWorkspaceAccess(
     if (!placement || !environments) {
       throw new DeviceFolderOfflineError();
     }
+    // Device paths are literal selections; a leading @ is part of the name, not a reference.
+    const literal =
+      "path" in request && typeof request.path === "string" && request.path.startsWith("@")
+        ? { ...request, path: `./${request.path}` }
+        : request;
     const result = await runPlacementInspection({
       environments,
       placement,
       sessionKey: loaded.canonicalKey,
       operation,
-      request,
+      request: literal,
       assertCurrent: assertOperation,
       errors: {
         ownerChanged: "The device folder tunnel owner changed; retry.",

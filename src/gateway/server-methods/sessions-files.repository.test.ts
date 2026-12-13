@@ -758,6 +758,15 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   expect(opened.content).toBe("device notes\n");
   // Device folders are read-only here, so the UI must not offer an edit.
   expect(opened.hash).toBeUndefined();
+  // A listed @-prefixed name is literal, even beside its unprefixed sibling.
+  writeFile("@report.txt", "literal at\n");
+  writeFile("report.txt", "sibling\n");
+  expect((await files.ok("get", "@report.txt")).file.content).toBe("literal at\n");
+  const literal = await files.ok("download", "@report.txt", undefined, connection);
+  expect(literal.filename).toBe("@report.txt");
+  expect(Buffer.from((await connection.fetch(literal.url)).body as Uint8Array).toString()).toBe(
+    "literal at\n",
+  );
   const download = await files.ok("download", "notes.txt", undefined, connection);
   expect(download.filename).toBe("notes.txt");
   const fetched = await connection.fetch(download.url);

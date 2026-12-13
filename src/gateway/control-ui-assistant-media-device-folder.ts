@@ -61,9 +61,7 @@ export function deviceFolderRelativePath(source: string, folder: DeviceFolder): 
   ) {
     return undefined;
   }
-  const workspacePath = relative.split(paths.sep).join("/");
-  // Workspace reads treat a leading @ as a file-reference marker; keep the literal name.
-  return workspacePath.startsWith("@") ? `./${workspacePath}` : workspacePath;
+  return relative.split(paths.sep).join("/");
 }
 
 class DeviceFolderMediaError extends Error {
