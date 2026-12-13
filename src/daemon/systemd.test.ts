@@ -110,12 +110,20 @@ function mockMissingBase() {
 }
 
 function mockUninstalledManager() {
-  vi.spyOn(systemdExec, "execBusctlUser").mockImplementation(async (env) => ({
-    code: 1,
-    termination: "exit",
-    stdout: "",
-    stderr: `Call failed: Unit ${env.OPENCLAW_SYSTEMD_UNIT ?? "openclaw-gateway-work"}.service not found.`,
-  }));
+  vi.spyOn(systemdExec, "execBusctlUser").mockImplementation(async (env, args) => {
+    const selected =
+      args.includes("GetUnit") || args.includes("LoadUnit")
+        ? args.at(-1)
+        : env.OPENCLAW_SYSTEMD_UNIT;
+    const name = selected ?? "openclaw-gateway-work";
+    const unit = name.endsWith(".service") ? name : `${name}.service`;
+    return {
+      code: 1,
+      termination: "exit",
+      stdout: "",
+      stderr: `Call failed: Unit ${unit} not found.`,
+    };
+  });
 }
 
 function readCommand(options?: Parameters<typeof readServiceCommand>[1]) {
@@ -2076,6 +2084,8 @@ describe("uninstallLegacySystemdUnits", () => {
     const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
     if (kind === "absent" || kind === "quiescent") {
       await expect(removal).resolves.toEqual([]);
+    } else if (kind === "unavailable") {
+      await expect(removal).rejects.toThrow();
     } else {
       await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
     }
