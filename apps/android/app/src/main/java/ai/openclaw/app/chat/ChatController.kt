@@ -2543,13 +2543,9 @@ class ChatController internal constructor(
         updateErrorText(null)
       } ?: return false
       if (lease == null) throw GatewayRequestNotEnqueued("not connected")
-      val inheritParent =
-        synchronized(gatewayScopeApplyLock) {
-          // Plain New starts independently of a native thread. Explicit worktree
-          // requests retain their parent so the creation guard can reject them.
-          !_sessionId.value.isNullOrBlank() &&
-            (worktree || !isSessionModelSelectionLocked(sessionSettingsKey(parentKey, createGatewayScope, ownerAgentId)))
-        }
+      // Sidebar and Overview New use agent defaults. Only an explicit worktree
+      // request keeps the selected parent so the Gateway can check that lineage.
+      val inheritParent = worktree && synchronized(gatewayScopeApplyLock) { !_sessionId.value.isNullOrBlank() }
       val params =
         buildJsonObject {
           put("agentId", JsonPrimitive(ownerAgentId))

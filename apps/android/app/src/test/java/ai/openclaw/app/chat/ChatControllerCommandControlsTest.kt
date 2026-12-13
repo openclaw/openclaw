@@ -183,7 +183,7 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatCreatesUnnamedWriteScopedSessionAndReloadsHistory() =
+  fun startNewChatCreatesStandaloneUnnamedWriteScopedSessionAndReloadsHistory() =
     runTest {
       val (controller, requests) =
         chatControllerTestSetup {
@@ -193,16 +193,16 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[]}""")
         }
       controller.handleGatewayEvent("health", null)
-      controller.load("main")
+      controller.load("agent:main:dashboard:previous")
       advanceUntilIdle()
 
       assertTrue(controller.startNewChatAwait())
 
       val create = requests.first { it.first == "sessions.create" }
       assertTrue(create.second.orEmpty().contains("\"agentId\":\"main\""))
-      assertTrue(create.second.orEmpty().contains("\"parentSessionKey\":\"main\""))
-      assertTrue(create.second.orEmpty().contains("\"emitCommandHooks\":true"))
-      assertTrue(create.second.orEmpty().contains("\"succeedsParent\":false"))
+      assertFalse(create.second.orEmpty().contains("\"parentSessionKey\""))
+      assertFalse(create.second.orEmpty().contains("\"emitCommandHooks\""))
+      assertFalse(create.second.orEmpty().contains("\"succeedsParent\""))
       assertFalse(create.second.orEmpty().contains("\"label\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals("fresh-session", controller.sessionId.value)
@@ -313,7 +313,7 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatRetriesWithoutParentLifecycleAgainstOlderGateway() =
+  fun startNewWorktreeRetriesWithoutParentLifecycleAgainstOlderGateway() =
     runTest {
       var createCalls = 0
       val (controller, requests) =
@@ -339,10 +339,11 @@ class ChatControllerCommandControlsTest {
       controller.load("main")
       advanceUntilIdle()
 
-      assertTrue(controller.startNewChatAwait())
+      assertTrue(controller.startNewChatAwait(worktree = true))
 
       val creates = requests.filter { it.first == "sessions.create" }
       assertEquals(2, creates.size)
+      assertTrue(creates.all { it.second.orEmpty().contains("\"worktree\":true") })
       assertTrue(creates[0].second.orEmpty().contains("\"succeedsParent\":false"))
       assertEquals(false, creates[1].second.orEmpty().contains("\"succeedsParent\""))
       assertEquals(false, creates[1].second.orEmpty().contains("\"parentSessionKey\""))
@@ -991,7 +992,7 @@ class ChatControllerCommandControlsTest {
 
       val create = requests.first { it.first == "sessions.create" }
       assertTrue(create.second.orEmpty().contains("\"agentId\":\"ops\""))
-      assertTrue(create.second.orEmpty().contains("\"parentSessionKey\":\"agent:ops:dashboard:parent\""))
+      assertFalse(create.second.orEmpty().contains("\"parentSessionKey\""))
       assertEquals("agent:ops:dashboard:fresh", controller.sessionKey.value)
     }
 
@@ -1032,9 +1033,9 @@ class ChatControllerCommandControlsTest {
       assertTrue(controller.startNewChatAwait())
 
       val create = requests.first { it.first == "sessions.create" }.second.orEmpty()
-      assertTrue(create.contains("\"parentSessionKey\":\"main\""))
-      assertTrue(create.contains("\"emitCommandHooks\":true"))
-      assertTrue(create.contains("\"succeedsParent\":false"))
+      assertFalse(create.contains("\"parentSessionKey\""))
+      assertFalse(create.contains("\"emitCommandHooks\""))
+      assertFalse(create.contains("\"succeedsParent\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals(0, controller.pendingRunCount.value)
       assertTrue(requests.none { it.first == "chat.abort" || it.first == "chat.stop" })
