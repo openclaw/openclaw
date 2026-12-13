@@ -712,9 +712,10 @@ export function applyOutcomeToAuthoritativeJob(
   }
 
   const ownsOnceDisarm =
-    scheduleOwnership === "current" ||
-    (result.onceIntervalChangeId !== undefined &&
-      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
+    !result.onceTaskReplaced &&
+    (scheduleOwnership === "current" ||
+      (result.onceIntervalChangeId !== undefined &&
+        result.onceIntervalChangeId === job.state.runningScheduleChangeId));
   const shouldDelete = applyJobResult(state, job, result, {
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:

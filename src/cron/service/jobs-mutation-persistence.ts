@@ -151,7 +151,6 @@ export async function persistUpdatedJob(params: {
             isDeepStrictEqual(oldSource, { ...newSource, sourceRunId: oldSource.sourceRunId })
           : !newSource || cadenceEdit;
         const sameOperatorAcrossClients =
-          cadenceEdit &&
           oldSource &&
           newSource &&
           isDirectGatewaySource(oldSource) &&
@@ -159,7 +158,8 @@ export async function persistUpdatedJob(params: {
           oldSource.snapshot.sourceIngress !== newSource.snapshot.sourceIngress &&
           oldSource.snapshot.profileId === newSource.snapshot.profileId &&
           oldSource.agentId === newSource.agentId;
-        const sameWatcher =
+        const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
+        const sameTask =
           runningOnce &&
           !ownerChanged &&
           (!scheduleChanged || cadenceEdit) &&
@@ -167,15 +167,16 @@ export async function persistUpdatedJob(params: {
           resolveCronJobRunRevision({
             ...committedJob,
             name: previousJob.name,
+            delivery: previousJob.delivery,
             schedule: previous,
           }) === resolveCronJobRunRevision(previousJob);
         if (scheduleChanged || ownerChanged) {
           noteActiveCronJobScheduleMutation(
             nextJob.id,
-            sameWatcher ? committedJob.state.runningScheduleChangeId : undefined,
+            sameTask && !deliveryChanged ? committedJob.state.runningScheduleChangeId : undefined,
           );
-        } else if (!sameWatcher) {
-          noteActiveCronJobWatcherReplacement(nextJob.id);
+        } else if (!sameTask || deliveryChanged) {
+          noteActiveCronJobWatcherReplacement(nextJob.id, sameTask ? "delivery" : "task");
         }
       }
       try {

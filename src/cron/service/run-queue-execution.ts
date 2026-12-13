@@ -336,7 +336,6 @@ export async function launchCronRun(
         job: admittedJob,
         taskRunId,
         activeJobMarker,
-        onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
         runReceipt: entry.runReceipt,
         runReceiptContext: pending.context,
         startedAt: entry.runReceipt.startedAtMs,

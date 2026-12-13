@@ -613,7 +613,21 @@ describe("cron trigger evaluation", () => {
   const editedCron = { kind: "cron", expr: "*/2 * * * * *", tz: "UTC", staggerMs: 0 } as const;
   const originalCron = { ...editedCron, expr: "* * * * * *" };
   const messageEdit = { payload: { kind: "agentTurn", message: "replacement" } } as const;
+  it("disarms when completion queues behind the first cron edit", async () => {
+    const pending = await pendingWatcher({ schedule: originalCron });
+    const { h, jobId } = pending;
+    await h.cron.updateWithPrecondition(jobId, { schedule: editedCron }, async () => {
+      const editing = h.state.op;
+      pending.complete();
+      await vi.waitFor(() => expect(h.state.op).not.toBe(editing));
+    });
+    await finishWatcherRun({ ...pending, recover: false });
+    expect(h.cron.getJob(jobId)).toMatchObject({ schedule: editedCron, enabled: false });
+    expect(h.cron.getJob(jobId)?.state.nextRunAtMs).toBeUndefined();
+  });
+
   it.each([
+    { first: messageEdit },
     { first: { schedule: { ...editedCron, tz: "Europe/Paris" } } },
     { first: { schedule: { ...editedCron, staggerMs: 500 } } },
     { first: { schedule: editedCron }, second: messageEdit },
@@ -642,7 +656,11 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it.each(["owner", "other"])("saves a cron edit across clients as %s", async (profile) => {
+  it.each([
+    { profile: "owner", schedule: editedCron },
+    { profile: "other", schedule: editedCron },
+    { profile: "other", schedule: undefined },
+  ])("saves across clients as $profile ($schedule)", async ({ profile, schedule }) => {
     const operatorSource = {
       version: 1,
       kind: "gateway",
@@ -653,23 +671,19 @@ describe("cron trigger evaluation", () => {
     const pending = await pendingWatcher({ schedule: originalCron }, { operatorSource });
     const { h, jobId } = pending;
     const current = h.cron.getJob(jobId)!;
-    await h.cron.update(
-      jobId,
-      { schedule: editedCron },
-      {
-        operatorSource: {
-          ...operatorSource,
-          sourceRunId: "save",
-          snapshot: operatorRecoverySnapshotFixture(profile, "browser", {
-            sourceIngress: "control-ui",
-          }),
-        },
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-          ...current,
-          schedule: editedCron,
+    await h.cron.update(jobId, schedule ? { schedule } : { enabled: true }, {
+      operatorSource: {
+        ...operatorSource,
+        sourceRunId: "save",
+        snapshot: operatorRecoverySnapshotFixture(profile, "browser", {
+          sourceIngress: "control-ui",
         }),
       },
-    );
+      operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+        ...current,
+        schedule: schedule ?? originalCron,
+      }),
+    });
     await finishWatcherRun({ ...pending, recover: false });
     const saved = h.cron.getJob(jobId)!;
     expect(saved.operatorSource?.source.snapshot.profileId).toBe(profile);
