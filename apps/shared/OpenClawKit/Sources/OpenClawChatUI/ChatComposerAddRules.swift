@@ -64,12 +64,13 @@ extension OpenClawChatViewModel {
         if !self.composerSkillEnabled(skill) {
             let session = self.currentSessionSnapshot()
             let revision = self.composerRevision(for: session.key)
+            let sendRevision = self.localSendRevision
             let target = self.currentModelPatchTarget()
             self.toggleComposerSkill(skill)
             await self.waitForPendingSessionSettings(for: target)
-            guard self.isCurrentSession(session), self.composerRevision(for: session.key) == revision else {
-                return false
-            }
+            guard self.isCurrentSession(session),
+                  self.composerRevision(for: session.key) == revision,
+                  self.localSendRevision == sendRevision else { return false }
         }
         guard self.composerSkillEnabled(skill) else { return false }
         self.insertComposerSkill(skill)
