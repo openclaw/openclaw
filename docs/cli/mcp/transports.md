@@ -29,10 +29,9 @@ Launches a local child process and communicates over stdin/stdout.
 | `env`     | Extra environment variables       |
 | `cwd`     | Working directory for the process |
 
-`workingDirectory` is a retired alias for `cwd`. Existing values are normalized
-to `cwd` on load and repaired by `openclaw doctor --fix`, and the MCP server
-schema rejects it with `Unrecognized key: "workingDirectory"`. Use `cwd` in new
-config.
+`workingDirectory` is a retired alias for `cwd`. The MCP server schema rejects
+it with `Unrecognized key: "workingDirectory"`. Use `cwd` in new config; run
+`openclaw doctor --fix` to migrate existing values to `cwd`.
 
 Shutdown can force a slow anchor and relay to exit after their control, output,
 and lineage pipes close. A still-live anchor is killed and reaped through its
