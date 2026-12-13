@@ -377,8 +377,11 @@ schedule), after a miss (the prewarm read less than half the prompt or wrote
 more than it read), after an error (the provider pauses for 15 minutes), after
 12 hours, and after a budget that keeps all prewarms below half the cost of
 one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
-most 24, or 3 when the route has no prices. A wake that arrives after the cache
-may have expired sends nothing.
+most 24, or 3 when the route has no prices. A prewarm that cannot leave at
+least 10 seconds before the cache expires sends nothing; one delayed behind
+other sessions' prewarms still sends while it can. An idle summary keeps the
+earlier cutoff: it starts only in the first half of the time between its due
+point and the cache's expiry.
 
 When a session whose last settled reply had a prompt of at least 50,000 tokens
 is ruled out by one of these reasons, the Gateway logs
