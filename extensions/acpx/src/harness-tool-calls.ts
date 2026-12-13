@@ -130,6 +130,11 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
+    /** The OpenClaw tool this call was recognized as, if any. */
+    openclawToolName(toolCallId: string): string | undefined {
+      const call = calls.get(toolCallId);
+      return call?.unwrapped ? call.name : undefined;
+    },
     async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
         return;

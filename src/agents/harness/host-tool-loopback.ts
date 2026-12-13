@@ -58,9 +58,9 @@ import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agen
 import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
+import { isReplaySafeToolCall } from "../tool-mutation.js";
 import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
 import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
-import { isReplaySafeToolCall } from "../tool-mutation.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
@@ -96,6 +96,8 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     successfulCronAdds: number;
     /** A tool call that was not blocked and is not proven replay-safe. */
     hadPotentialSideEffects?: true;
+    /** One name per tool call the host handled and did not block. */
+    executedToolNames?: string[];
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;
   };
@@ -425,8 +427,11 @@ export async function openHarnessToolLoopback(params: {
           resultContentSource,
           toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
         });
-        if (call.outcome !== "blocked" && !isReplaySafeToolCall(toolName, args)) {
-          facts.hadPotentialSideEffects = true;
+        if (call.outcome !== "blocked") {
+          (facts.executedToolNames ??= []).push(toolName);
+          if (!isReplaySafeToolCall(toolName, args)) {
+            facts.hadPotentialSideEffects = true;
+          }
         }
         facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, args)) {

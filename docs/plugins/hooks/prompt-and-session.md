@@ -316,8 +316,10 @@ answer. It does not run on `/stop` or a user abort.
 | Nothing                           | Continues normally.                                          |
 
 Handlers have a 15s default budget; a timeout is logged and other handlers' decisions
-are kept. The embedded runner supports this hook, and Codex native `Stop` hooks are
-relayed into it. The Copilot harness does not dispatch it.
+are kept. The embedded runner, the native hook relay and the ACPX harness support this
+hook, and Codex native `Stop` hooks are relayed into it. The Copilot harness does not
+dispatch it. On ACP (ACPX) turns, a registered `before_agent_finalize` hook holds the
+candidate text until the hook accepts it, so the reply does not stream live.
 
 Add `retry` to bound repeated revision requests within a run:
 

@@ -5712,13 +5712,20 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
   });
 
-  function toolThenReply(tool: { kind?: "edit" | "execute" | "read" | "other"; title: string }) {
+  function toolThenReply(
+    tool: { kind?: "edit" | "execute" | "read" | "other"; title: string },
+    toolCallIds = ["call-1"],
+    // acpx fills the title an update omits with "tool call".
+    updateTitle = "tool call",
+  ) {
     streamMock.consume.mockImplementation(
       async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
-        const call = { type: "tool_call" as const, toolCallId: "call-1", text: tool.title };
-        await params.onOutputEvent({ ...call, ...tool, status: "in_progress" });
-        // Updates may omit the kind and title the first event carried.
-        await params.onOutputEvent({ ...call, status: "completed" });
+        for (const toolCallId of toolCallIds) {
+          const call = { type: "tool_call" as const, toolCallId, text: tool.title };
+          await params.onOutputEvent({ ...call, ...tool, status: "in_progress" });
+          // Updates may omit the kind.
+          await params.onOutputEvent({ ...call, title: updateTitle, status: "completed" });
+        }
         await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Done." });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -5741,17 +5748,36 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
   });
 
   it.each([
-    { kind: "read" as const, title: "File note.txt" },
-    { kind: "other" as const, title: "openclaw_message" },
+    { kind: "read" as const, title: "File note.txt", executedToolNames: [] },
+    { kind: "other" as const, title: "openclaw_message", executedToolNames: ["message"] },
   ])("still revises after a $kind tool call titled $title", async (tool) => {
     toolThenReply(tool);
-    toolsMock.close.mockResolvedValue(noEffects);
+    toolsMock.close.mockResolvedValue({ ...noEffects, executedToolNames: tool.executedToolNames });
     installFinalizeHook({ action: "revise", reason: "Revise." });
 
     const result = await runToolsTurn();
 
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
   });
+
+  it.each([
+    { reports: ["call-1"], executedToolNames: [] },
+    { reports: ["call-1"], executedToolNames: ["sessions_list"] },
+    { reports: ["call-1", "call-2"], executedToolNames: ["message"] },
+  ])(
+    "keeps the reply when the host ran $executedToolNames but ACP reports $reports",
+    async ({ reports, executedToolNames }) => {
+      const title = "openclaw_message";
+      toolThenReply({ kind: "other", title }, reports, title);
+      toolsMock.close.mockResolvedValue({ ...noEffects, executedToolNames });
+      installFinalizeHook({ action: "revise", reason: "Revise." });
+
+      const result = await runToolsTurn();
+
+      expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+      expect(result.assistantTexts).toEqual(["Done."]);
+    },
+  );
 
   it("does not ask the hook to review the failed-tool notice", async () => {
     failedToolStream();
