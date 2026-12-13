@@ -182,7 +182,6 @@ describe("secret store mutation lifecycle", () => {
           { details: { reason: "STATE_OWNER_CHANGED", mutationAccepted: false } },
         ]);
 
-        // A different policy with identical timestamps is still stale.
         expect(
           await invoke("secrets.store.allowedHosts", {
             ...edit,
@@ -384,8 +383,6 @@ describe("secret store mutation lifecycle", () => {
           { ok: true, reloaded: true },
         ]);
         expectCold();
-        // Environment entries remain an operator-owned write path, and unrelated
-        // names must not refresh every auth profile on the Gateway.
         expect(
           await invoke("secrets.store.set", {
             name: "UNRELATED_SETTING",
