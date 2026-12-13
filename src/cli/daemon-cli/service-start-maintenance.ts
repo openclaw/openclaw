@@ -227,6 +227,13 @@ async function waitForServiceStartupMaintenance<T extends object>(
       );
     }
   } catch (error) {
+    if (
+      error === timeoutError &&
+      !attributed &&
+      held instanceof StateDatabaseAdmissionPendingError
+    ) {
+      return undefined;
+    }
     if (action === "start" && attributed && error === timeoutError) {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({

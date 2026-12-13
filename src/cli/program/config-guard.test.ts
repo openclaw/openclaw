@@ -285,15 +285,22 @@ describe("ensureConfigReady", () => {
   it.each([
     { servicePid: process.ppid, holderPid: process.pid, local: true, waits: true },
     { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false },
+    { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false, timeout: true },
     { servicePid: process.ppid, holderPid: process.pid, local: false, waits: false },
   ])("checks the local schema holder before retrying a worker read: %o", async (testCase) => {
     const { servicePid, holderPid, local, waits } = testCase;
     const services = await import("../../daemon/service.js");
     const service = services.resolveGatewayService();
     using resolve = vi.spyOn(services, "resolveGatewayService");
+    using clock = vi.spyOn(performance, "now");
     resolve.mockReturnValue({
       ...service,
-      readRuntime: async () => ({ status: "running", pid: servicePid }),
+      readRuntime: async (_env, options) => {
+        if (testCase.timeout) {
+          clock.mockReturnValue(performance.now() + (options?.timeoutMs ?? 0) + 1);
+        }
+        return { status: "running", pid: servicePid };
+      },
     });
     const owners = await import("../../infra/gateway-state-owner.js");
     using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
