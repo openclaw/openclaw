@@ -358,6 +358,14 @@ describe("recoverPendingContinuationDelegates", () => {
       },
     });
     const sessionKey = "agent:main:subagent:hedge-fold-clear";
+    loadSessionStoreForRecoveryMock.mockReturnValue({
+      [sessionKey]: {
+        sessionId: "session-child",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: 100_000,
+      },
+    });
     await enqueuePendingDelegate(sessionKey, { task: "delayed hop one", delayMs: 30_000 });
     await enqueuePendingDelegate(sessionKey, { task: "delayed hop two", delayMs: 60_000 });
     // One completion's cost, copied onto both delayed rows.
@@ -367,14 +375,6 @@ describe("recoverPendingContinuationDelegates", () => {
       {},
       "continuation-fold-shared",
     );
-    loadSessionStoreForRecoveryMock.mockReturnValue({
-      [sessionKey]: {
-        sessionId: "session-child",
-        continuationChainCount: 0,
-        continuationChainStartedAt: 1_700_000_000_000,
-        continuationChainTokens: 100_000,
-      },
-    });
 
     await recoverPendingContinuationDelegates({});
 
