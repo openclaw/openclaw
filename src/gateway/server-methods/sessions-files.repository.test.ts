@@ -953,3 +953,32 @@ it("cancels device-folder download preparation when the browser leaves", async (
   // The device command preparing the redeemed download stops with the browser.
   await vi.waitFor(() => expect(signal?.aborted).toBe(true));
 });
+
+it("opens equivalent home spellings and absolute-document assets in a device folder", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-literal";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  // Equivalent home-relative spellings open the same file without an update prompt.
+  fs.mkdirSync(workspaceFile("@team"));
+  writeFile("@team/report.txt", "team\n");
+  vi.stubEnv("HOME", path.dirname(workspace));
+  expect(
+    (await files.ok("get", `~/${path.basename(workspace)}/@team/./report.txt`)).file.content,
+  ).toBe("team\n");
+  // Preview assets resolve beside an absolute in-folder document.
+  fs.mkdirSync(workspaceFile("docs"));
+  writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("docs/style.css", "body { color: teal; }\n");
+  const { assets } = await files.ok("assets", {
+    path: workspaceFile("docs/index.html"),
+    refs: ["style.css"],
+  });
+  expect(assets).toEqual([expect.objectContaining({ ref: "style.css", mimeType: "text/css" })]);
+});

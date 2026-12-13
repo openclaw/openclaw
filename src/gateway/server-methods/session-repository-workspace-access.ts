@@ -215,9 +215,11 @@ export async function resolveDeviceFolderWorkspaceAccess(
     // file's canonical path is the evidence; its echoed name is not.
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
       const opened = file?.workspacePath?.replaceAll("\\", "/");
+      // Equivalent spellings of the home-relative request compare by normalized components.
+      const requested = selected?.relative ? literalPath : path.posix.normalize(literalPath);
       const matches = selected?.relative
         ? opened === literalPath
-        : Boolean(opened && literalPath.endsWith(`/${opened}`));
+        : Boolean(opened && (requested === opened || requested.endsWith(`/${opened}`)));
       if (file && !file.missing && !matches) {
         throw new DeviceFolderLiteralNameError(literalPath);
       }

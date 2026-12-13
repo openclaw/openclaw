@@ -27,6 +27,10 @@ import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
 } from "../artifact-download-grants.js";
+import {
+  deviceFolderAbsolutePath,
+  deviceFolderRelativePath,
+} from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
@@ -139,6 +143,13 @@ async function handleSessionFilesRead(
         hostRead.assertCurrent();
         assertReadCurrent?.();
       };
+      // Asset lookups join the document's directory; device folders need its root-relative form.
+      const documentPath = (value: string) => {
+        const folder = source.entry?.deviceFolder;
+        return folder && deviceFolderAbsolutePath(value, folder)
+          ? (deviceFolderRelativePath(value, folder) ?? value)
+          : value;
+      };
       let retainedRepository: SessionWorkspaceAccess;
       try {
         assertCurrent();
@@ -198,7 +209,7 @@ async function handleSessionFilesRead(
             repository?.assertCurrent();
             hostRead.assertCurrent();
           };
-          const path = loaded.readPath?.path ?? request.params.path;
+          const path = loaded.readPath?.path ?? documentPath(request.params.path);
           await respondSessionFilePreview({
             options,
             params: request.params,
@@ -267,7 +278,7 @@ async function handleSessionFilesRead(
         } else if (request.kind === "assets") {
           result = await getSessionWorkspaceAssets({
             ...loaded,
-            path: loaded.readPath?.path ?? request.params.path,
+            path: loaded.readPath?.path ?? documentPath(request.params.path),
             refs: request.params.refs,
             authorizeHostRead: hostRead.authorizeHostRead,
             assertCurrent,
