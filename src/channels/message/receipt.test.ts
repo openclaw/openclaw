@@ -38,6 +38,32 @@ describe("createMessageReceiptFromOutboundResults", () => {
     expect(receipt.raw?.[0]).toBe(notSent);
   });
 
+  it("reports each accepted event once when progress and error receipts merge", () => {
+    const aggregate = {
+      receipt: {
+        platformMessageIds: ["evt1", "evt2"],
+        parts: [
+          { platformMessageId: "evt1", kind: "text" as const, index: 0 },
+          { platformMessageId: "evt2", kind: "text" as const, index: 1 },
+        ],
+        threadId: "thread-1",
+        sentAt: 123,
+      },
+    };
+    const receipt = createMessageReceiptFromOutboundResults({
+      results: [
+        nestedReceipt("evt1", "thread-1", 123),
+        nestedReceipt("evt2", "thread-1", 123),
+        aggregate,
+      ],
+    });
+    expect(receipt.platformMessageIds).toEqual(["evt1", "evt2"]);
+    expect(receipt.parts.map((part) => [part.platformMessageId, part.index])).toEqual([
+      ["evt1", 0],
+      ["evt2", 1],
+    ]);
+  });
+
   it("builds a multi-part receipt from outbound delivery results", () => {
     const receipt = createMessageReceiptFromOutboundResults({
       results: [

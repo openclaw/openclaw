@@ -131,7 +131,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingFileError: MediaFetchError | undefined;
+      let missingAttachment = storedPlan?.partialDelivery === "missing-attachment";
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -172,17 +172,17 @@ export async function sendMessageMatrix(
             mediaReadFile: opts.mediaReadFile,
           }).catch((error: unknown) => {
             if (error instanceof MediaFetchError && error.status === 404 && messageText.trim()) {
-              missingFileError = error;
+              missingAttachment = true;
               return undefined;
             }
             throw error;
           });
           if (!media) {
             const notice = "[File not found. Send a working link or attach the file directly.]";
-            const pending = [...chunks];
-            const last = pending.pop();
-            pending.push(last ? `${last}\n\n${notice}` : notice);
-            textChunks = pending;
+            textChunks = chunkMatrixText(`${messageText}\n\n${notice}`, {
+              cfg,
+              accountId: opts.accountId,
+            }).chunks;
           } else {
             const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
               contentType: media.contentType,
@@ -275,6 +275,7 @@ export async function sendMessageMatrix(
                   wireEventType: dispatch.eventType,
                   events: plannedEvents,
                   dispatch,
+                  ...(missingAttachment ? { partialDelivery: "missing-attachment" as const } : {}),
                 });
                 await opts.onPlatformSendDispatch?.();
               }
@@ -311,9 +312,9 @@ export async function sendMessageMatrix(
         events: acceptedEvents,
         threadId,
       });
-      if (missingFileError) {
+      if (missingAttachment) {
         if (!receipt.platformMessageIds.length) {
-          throw missingFileError;
+          throw new Error("File not found. Send a working link or attach the file directly.");
         }
         throw createChannelPartialDeliveryError(
           new Error("File not found. Send a working link or attach the file directly."),

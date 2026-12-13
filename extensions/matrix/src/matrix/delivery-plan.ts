@@ -56,6 +56,7 @@ type MatrixDeliveryPlan = {
   partIndex: number;
   partCount: number;
   events: readonly MatrixPreparedEvent[];
+  partialDelivery?: "missing-attachment";
 };
 
 function createDeliveryPlanStore() {
@@ -138,6 +139,7 @@ function isPlan(value: unknown): value is MatrixDeliveryPlan {
     Number.isSafeInteger(plan.partCount) &&
     (plan.partCount ?? 0) > 0 &&
     (plan.partIndex ?? -1) < (plan.partCount ?? 0) &&
+    (plan.partialDelivery === undefined || plan.partialDelivery === "missing-attachment") &&
     Array.isArray(plan.events) &&
     plan.events.length > 0 &&
     plan.events.every(
@@ -241,6 +243,7 @@ export async function persistMatrixDeliveryPlan(
   params: MatrixDeliveryTarget & {
     events: readonly MatrixPreparedEvent[];
     dispatch: MatrixMessageWireDispatch;
+    partialDelivery?: MatrixDeliveryPlan["partialDelivery"];
   },
 ): Promise<MatrixDeliveryPlan> {
   if (params.events.length === 0) {
@@ -274,6 +277,7 @@ export async function persistMatrixDeliveryPlan(
     partIndex: requireIndex(params.identity.partIndex, "part index"),
     partCount,
     events: params.events,
+    ...(params.partialDelivery ? { partialDelivery: params.partialDelivery } : {}),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(plan));
   const store = createDeliveryPlanStore();
@@ -383,6 +387,7 @@ export async function reconcileMatrixUnknownSend(
                   wireEventType,
                   events: plan.events,
                   dispatch,
+                  partialDelivery: plan.partialDelivery,
                 });
               },
             );
@@ -401,6 +406,13 @@ export async function reconcileMatrixUnknownSend(
           events: [...results.values()],
           threadId: resolveMatrixThreadRootId(orderedPlans[0]!.events[0]!.content),
         });
+        if (orderedPlans.some((plan) => plan.partialDelivery === "missing-attachment")) {
+          return {
+            status: "unresolved",
+            retryable: false,
+            error: `Matrix attachment was not delivered (file not found); accepted text events: ${receipt.platformMessageIds.join(", ")}`,
+          };
+        }
         return {
           status: "sent",
           messageId: receipt.platformMessageIds.at(-1),
