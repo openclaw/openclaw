@@ -91,11 +91,8 @@ export function runRespawnChildWithSignalBridge(params: {
       failed = true;
       clearSignalTimers();
       try {
-        // Failed-spawn diagnostics belong to completion, including formatter failure.
         reporting = Promise.resolve(onError(error)).catch(() => undefined);
-      } catch {
-        // A synchronous formatter failure must still settle the failed spawn.
-      }
+      } catch {}
     });
     child.once("close", (code, signal) => {
       childExited = true;
