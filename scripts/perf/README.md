@@ -2,7 +2,7 @@
 
 ## Knowledge hot import through a real Gateway
 
-`knowledge-hot-import-measure.ts` runs a real model-backed 32 MiB Knowledge import for a member conversation granted private read-write access. It uses an environment-backed OpenAI credential, isolated Gateway state, the shared benchmark transport/setup owners, and a read-only durable-receipt observer. Each invocation requires a new output directory and an authorized `OPENAI_API_KEY`. `--root` selects a clean, already-built checkout; `--head` must match both HEAD and build metadata.
+`knowledge-hot-import-measure.ts` runs a real model-backed 32 MiB Knowledge import for a member conversation granted private read-write access. It uses an environment-backed OpenAI credential, fresh private Gateway state, the existing credentialed browser-delegation test fixture, shared benchmark transport/setup owners, and a read-only durable-receipt observer. The fixture verifies missing/wrong-key and ordinary-header refusal, distinct synthetic profiles, and the member's session-only scope before model turns. Its private delegation key is removed after the owned Gateway stops. It does not assert a real Enterprise identity or isolate processes running as the same OS user. Each invocation requires a new output directory and an authorized `OPENAI_API_KEY`. `--root` selects a clean, already-built checkout; `--head` must match both HEAD and build metadata.
 
 ```sh
 node --import ./scripts/tsx.mjs scripts/perf/knowledge-hot-import-measure.ts \

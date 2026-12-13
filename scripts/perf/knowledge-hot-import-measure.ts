@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, readFileSync, watch } from "node:fs";
 import fs from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import { createRedactingStreamWriter } from "../../src/logging/redacting-stream.js";
 import { stopChild } from "../lib/gateway-bench-child.ts";
 import {
   configureLiveGatewayBenchmark,
@@ -30,6 +31,7 @@ import {
   writeGatewayBenchConfig,
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { inspectManagedProcessGroup } from "../lib/managed-child-process.mts";
 
 const { values } = parseArgs({
   options: {
@@ -57,24 +59,28 @@ assert.equal(
   "Selected source must be clean",
 );
 const build = z
-  .object({ commit: z.string() })
+  .object({ commit: z.string(), buildId: z.string().min(1) })
   .passthrough()
   .parse(JSON.parse(readFileSync(path.join(repo, "dist/build-info.json"), "utf8")));
 assert.equal(build.commit, values.head, "Selected build is stale");
 const root = path.resolve(values.output);
-await fs.mkdir(root);
+await fs.mkdir(root, { mode: 0o700 });
+assert.equal((await fs.stat(root)).mode & 0o777, 0o700, "Benchmark state must be private");
 const workspace = path.join(root, "workspace");
 await fs.mkdir(workspace);
 const bytes = Buffer.alloc(32 * 1024 * 1024, 65);
 const sha256 = createHash("sha256").update(bytes).digest("hex");
 await fs.writeFile(path.join(workspace, "large.txt"), bytes);
 const port = await getFreePort();
+const origin = `http://127.0.0.1:${port}`;
 const model = "openai/gpt-4.1-mini";
-const scopes: ("operator.read" | "operator.write")[] = ["operator.read", "operator.write"];
+const memberScope = "operator.sessions.write";
 const identities = {
-  owner: "knowledge-owner@example.test",
-  member: "knowledge-member@example.test",
+  owner: `oce:v1:${randomBytes(32).toString("hex")}`,
+  member: `oce:v1:${randomBytes(32).toString("hex")}`,
 };
+const delegationKey = randomBytes(32).toString("hex");
+const delegationKeyFile = path.join(root, "browser-delegation-key");
 const config: OpenClawConfig = structuredClone(BASE_GATEWAY_BENCH_CONFIG);
 configureLiveGatewayBenchmark(config, root, 1);
 assert(config.models?.providers?.openai && config.agents?.defaults);
@@ -90,29 +96,31 @@ config.tools = {
 };
 config.gateway = {
   ...config.gateway,
+  controlUi: { ...config.gateway?.controlUi, allowedOrigins: [origin] },
   roles: {
     default: "maintainer",
     definitions: {
       maintainer: {
-        scopes: ["operator.admin", ...scopes],
+        scopes: ["operator.admin"],
         agents: "*",
         sessions: { others: "write" },
       },
-      invited: { scopes, agents: "*", sessions: { others: "invited", maxInvitedAccess: "send" } },
+      invited: {
+        scopes: [memberScope],
+        agents: "*",
+        sessions: { others: "invited", maxInvitedAccess: "send" },
+      },
     },
   },
   trustedProxies: ["127.0.0.1"],
   auth: {
     mode: "trusted-proxy",
-    identityScopes: {
-      [identities.owner]: ["operator.admin", ...scopes],
-      [identities.member]: scopes,
-    },
     trustedProxy: {
-      userHeader: "x-forwarded-user",
+      userHeader: "x-occ-identity",
       requiredHeaders: ["x-forwarded-proto", "x-forwarded-host"],
       allowUsers: Object.values(identities),
       allowLoopback: true,
+      delegation: { credentialFile: delegationKeyFile },
     },
   },
 };
@@ -148,6 +156,16 @@ const nodeArgs = values.profile
       path.join(repo, "scripts/lib/gateway-bench-profile-preload.ts"),
     ]
   : [];
+await using lifetime = new AsyncDisposableStack();
+let keyMayBeRemoved = true;
+await fs.writeFile(delegationKeyFile, delegationKey, { mode: 0o600, flag: "wx" });
+lifetime.defer(async () => {
+  if (keyMayBeRemoved) {
+    await fs.rm(delegationKeyFile, { force: true });
+  }
+});
+const delegationKeyMode = (await fs.stat(delegationKeyFile)).mode & 0o777;
+assert.equal(delegationKeyMode, 0o600);
 const child = spawn(
   process.execPath,
   buildGatewayBenchChildArgs(entry, port, nodeArgs, "trusted-proxy"),
@@ -158,10 +176,26 @@ const child = spawn(
     stdio: ["pipe", "pipe", "pipe", "ipc"],
   },
 );
+keyMayBeRemoved = false;
+let stopped: ReturnType<typeof stopChild> | undefined;
+const stop = () => (stopped ??= stopChild(child, { teardownGraceMs: 90000 }));
+lifetime.defer(async () => {
+  await stop();
+  keyMayBeRemoved = inspectManagedProcessGroup(child, { errorPolicy: "alive-on-eperm" }) === "dead";
+});
+let launchError: Error | undefined;
+child.once("error", (error) => {
+  launchError = error;
+});
 const log = createWriteStream(path.join(root, "gateway.log"));
 assert(child.stdout && child.stderr);
-child.stdout.on("data", (chunk) => log.write(chunk));
-child.stderr.on("data", (chunk) => log.write(chunk));
+const redactValues = [delegationKey, process.env.OPENAI_API_KEY, proxyUrl].filter(
+  (value): value is string => Boolean(value),
+);
+const stdout = createRedactingStreamWriter(log, redactValues);
+const stderr = createRedactingStreamWriter(log, redactValues);
+child.stdout.on("data", stdout.write);
+child.stderr.on("data", stderr.write);
 const clients: ReturnType<typeof createGatewayWsClient>[] = [];
 const report: Record<string, unknown> = {
   source: values.head,
@@ -204,11 +238,14 @@ async function action<T>(
     )
   ).result;
 }
-async function connect(person: keyof typeof identities) {
+async function handshake(subject: string, scope: string, credential?: string) {
   const client = createGatewayWsClient({
     url: `ws://127.0.0.1:${port}`,
+    origin,
     headers: {
-      "x-forwarded-user": identities[person],
+      "x-occ-identity": subject,
+      "x-openclaw-scopes": scope,
+      ...(credential ? { "x-occ-browser-key": credential } : {}),
       "x-forwarded-for": "198.51.100.8",
       "x-forwarded-proto": "https",
       "x-forwarded-host": "knowledge-benchmark.invalid",
@@ -219,20 +256,63 @@ async function connect(person: keyof typeof identities) {
   const { PROTOCOL_VERSION } = await import(
     pathToFileURL(path.join(repo, "dist/gateway/protocol/index.js")).href
   );
-  await rpc(
-    client,
+  const response = await client.request(
     "connect",
     {
       minProtocol: PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,
-      client: { id: "gateway-client", version: "1", platform: process.platform, mode: "backend" },
+      client: {
+        id: "openclaw-control-ui",
+        version: "1",
+        buildId: build.buildId,
+        platform: process.platform,
+        mode: "webchat",
+      },
       role: "operator",
-      scopes: person === "owner" ? ["operator.admin", ...scopes] : scopes,
+      scopes: [scope],
       caps: [],
     },
-    z.unknown(),
+    180000,
   );
+  return { client, response };
+}
+async function connect(person: keyof typeof identities) {
+  const scope = person === "owner" ? "operator.admin" : memberScope;
+  const { client, response } = await handshake(identities[person], scope, delegationKey);
+  assert(response.ok, "Authenticated benchmark connection was refused");
+  const hello = z
+    .object({
+      auth: z.object({ scopes: z.array(z.string()), deviceToken: z.undefined().optional() }),
+    })
+    .parse(response.payload);
+  assert.deepEqual(hello.auth.scopes, [scope]);
   return client;
+}
+async function verifyIngress() {
+  for (const [name, subject, credential, reason] of [
+    ["missing-key", identities.owner, undefined, "trusted_proxy_delegation_denied"],
+    [
+      "wrong-key",
+      identities.owner,
+      randomBytes(32).toString("hex"),
+      "trusted_proxy_delegation_denied",
+    ],
+    [
+      "ordinary-header",
+      "benchmark-untrusted@example.test",
+      undefined,
+      "trusted_proxy_user_not_allowed",
+    ],
+  ] as const) {
+    const { client, response } = await handshake(subject, "operator.admin", credential);
+    client.close();
+    assert.equal(response.ok, false, `Benchmark ingress admitted ${name}`);
+    z.object({
+      code: z.literal("INVALID_REQUEST"),
+      details: z.object({ authReason: z.literal(reason) }),
+    }).parse(response.error);
+  }
+  report.ingress = { missingKey: "refused", wrongKey: "refused", ordinaryHeader: "refused" };
 }
 const receiptSchema = z.object({
   state: z.literal("complete"),
@@ -463,20 +543,37 @@ try {
     path: "/readyz",
     startAt: performance.now(),
     deadlineAt: performance.now() + 240000,
-    isDone: () => child.exitCode !== null || child.signalCode !== null,
+    isDone: () => launchError !== undefined || child.exitCode !== null || child.signalCode !== null,
   });
+  if (launchError) {
+    throw launchError;
+  }
   assert.equal(ready.status, 200, "Gateway did not become ready");
   const owner = await connect("owner");
+  await verifyIngress();
   let member = await connect("member");
+  const ownerSelf = await rpc(
+    owner,
+    "users.self",
+    {},
+    z.object({ profile: z.object({ id: z.string() }) }),
+  );
   const { profile } = await rpc(
     member,
     "users.self",
     {},
     z.object({ profile: z.object({ id: z.string() }) }),
   );
+  assert.notEqual(profile.id, ownerSelf.profile.id);
   await rpc(owner, "users.setRole", { profileId: profile.id, role: "invited" }, z.unknown());
   member.close();
   member = await connect("member");
+  const administrative = await member.request("exec.approvals.get", {});
+  assert.equal(administrative.ok, false, "Member acquired administrative access");
+  assert(
+    z.object({ message: z.string() }).parse(administrative.error).message.includes("missing scope"),
+  );
+  report.authentication = { distinctProfiles: true, memberScope, administration: "refused" };
   const key = "agent:main:knowledge-hot-import-" + randomUUID();
   const created = await rpc(
     member,
@@ -590,19 +687,56 @@ try {
     "Invalid timing sample: first chunk or ordered durable completion was not observed",
   );
 } catch (error) {
-  report.error = redactLiveBenchmarkText(
+  let message = redactLiveBenchmarkText(
     error instanceof Error ? (error.stack ?? error.message) : String(error),
   );
+  for (const value of redactValues) {
+    message = message.replaceAll(value, "<redacted>");
+  }
+  report.error = message;
   process.exitCode = 1;
 } finally {
   for (const client of clients) {
     client.close();
   }
+  const gateway = await stop();
+  const processGroup = inspectManagedProcessGroup(child, { errorPolicy: "alive-on-eperm" });
+  keyMayBeRemoved = processGroup === "dead";
+  if (keyMayBeRemoved) {
+    await fs.rm(delegationKeyFile, { force: true });
+  }
   report.cleanup = {
-    gateway: await stopChild(child, { teardownGraceMs: 90000 }),
-    credentials: "environment SecretRef only; no saved profile",
+    gateway,
+    processGroup,
+    credentials: keyMayBeRemoved
+      ? "environment SecretRef; delegation key removed"
+      : "delegation key retained until Gateway cleanup is confirmed",
   };
+  if (processGroup !== "dead") {
+    report.error ??= "Owned Gateway cleanup is unconfirmed";
+    process.exitCode = 1;
+  }
+  stdout.flush();
+  stderr.flush();
+  await new Promise<void>((resolve) => {
+    log.end(resolve);
+  });
+  const keyAbsentFromArtifacts = [
+    await fs.readFile(configPath, "utf8"),
+    JSON.stringify(child.spawnargs),
+    JSON.stringify(report),
+    await fs.readFile(path.join(root, "gateway.log"), "utf8"),
+  ].every((value) => !value.includes(delegationKey));
+  report.keyCustody = {
+    rootMode: (await fs.stat(root)).mode & 0o777,
+    keyMode: delegationKeyMode,
+    keyRemovedAfterProcessGroupDeath: keyMayBeRemoved,
+    keyAbsentFromArtifacts,
+  };
+  if (!keyAbsentFromArtifacts) {
+    report.error ??= "Delegation key appeared in a retained benchmark artifact";
+    process.exitCode = 1;
+  }
   await save();
-  log.end();
   console.log(JSON.stringify(report));
 }
