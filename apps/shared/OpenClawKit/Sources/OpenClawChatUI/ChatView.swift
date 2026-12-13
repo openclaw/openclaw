@@ -487,8 +487,7 @@ extension OpenClawChatView {
                     scroll: self.scroll,
                     load: self.loadOlderHistory)
                 .onAppear {
-                    let history = self.listHistory
-                    self.scroll.readingPosition.listCells = { history.cells }
+                    self.scroll.readingPosition.listHistory = self.listHistory
                     self.scroll.readingPosition.seekPrependRow = { id in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
@@ -498,7 +497,7 @@ extension OpenClawChatView {
                 .onDisappear {
                     self.scroll.readingPosition.endOlderPageLanding()
                     self.scroll.readingPosition.seekPrependRow = nil
-                    self.scroll.readingPosition.listCells = nil
+                    self.scroll.readingPosition.listHistory = nil
                 }
             }
             #else
@@ -1577,20 +1576,23 @@ extension OpenClawChatView {
             return
         }
         let transcriptRows = rows()
-        let visibleTurnStartIDs = transcriptRows.compactMap { $0.startsTurn ? $0.id : nil }
+        let rowIDs = transcriptRows.lazy.map(\.id)
         switch chatReaderUserTransition(
             previousID: self.lastTurnStartID,
-            visibleIDs: visibleTurnStartIDs)
+            visibleIDs: rowIDs,
+            startsTurn: { transcriptRows[$0].startsTurn })
         {
         case let .removed(latestRemainingID):
             self.scrollCommand.cancel(targetID: self.lastTurnStartID)
-            self.lastTurnStartID = latestRemainingID
             if case let .turn(messageID) = self.scroll.followTarget,
-               !visibleTurnStartIDs.contains(messageID)
+               messageID == self.lastTurnStartID || !rowIDs.indices.reversed().contains(where: {
+                   rowIDs[$0] == messageID && transcriptRows[$0].startsTurn
+               })
             {
                 self.scroll.followTarget = nil
                 self.scroll.hasNewerContentBelow = false
             }
+            self.lastTurnStartID = latestRemainingID
             return
         case let .added(latestTurnStartID):
             self.lastTurnStartID = latestTurnStartID
@@ -1621,9 +1623,13 @@ extension OpenClawChatView {
         case let .turn(messageID):
             // Reader policy stays on this turn after the one-shot scroll command completes. Reissuing
             // that target for every streaming delta can loop SwiftUI layout and starve interaction.
+            if messageID == self.lastTurnStartID, transcriptRows.last?.id != messageID {
+                self.scroll.hasNewerContentBelow = true
+                return
+            }
             self.scroll.hasNewerContentBelow = chatReaderHasNewerContent(
                 after: messageID,
-                visibleIDs: transcriptRows.map(\.id),
+                visibleIDs: rowIDs,
                 hasTransientContent: self.hasVisibleTransientContent)
         case nil:
             self.scroll.hasNewerContentBelow = true
