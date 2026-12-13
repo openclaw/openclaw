@@ -4973,7 +4973,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
                   },
                 } as never);
               },
-              { agentId: nestedRun.childAgentId, storePath: nestedStorePath },
+              { agentId: nestedRun.childAgentId },
             );
             // Savepoint released! Now competing process commits cleanup BEFORE outer COMMIT.
             const competingDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
@@ -4988,13 +4988,12 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
               .run(JSON.stringify(parsed), nestedRun.runId);
             competingDb.close();
           },
-          { agentId: nestedRun.childAgentId, storePath: nestedStorePath },
+          { agentId: nestedRun.childAgentId },
         ),
       ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
       await closeOpenClawAgentDatabasesForTestAsync();
       const verifyNestedDb = openOpenClawAgentDatabase({
         agentId: nestedRun.childAgentId,
-        storePath: nestedStorePath,
       });
       const nestedCount = verifyNestedDb.db
         .prepare("SELECT count(*) AS cnt FROM transcript_events WHERE session_id = ?")
