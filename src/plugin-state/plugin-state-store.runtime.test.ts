@@ -525,6 +525,34 @@ describe("plugin-state-store.runtime", () => {
     expect(await current.lookup("key")).toBe("successor");
   });
 
+  it("refuses a Blob write dispatched before its plugin retires", async ({ state: _state }) => {
+    const previous = setup("queued-blob-replacement");
+    const old = previous.runtime.openBlobStore<string>(blobOptions);
+    await old.register("key", new Uint8Array([1]), "before");
+    const postMessage = Worker.prototype.postMessage;
+    const dispatch = vi.spyOn(Worker.prototype, "postMessage");
+    let retired = false;
+    dispatch.mockImplementation(function (this: Worker, message, transferList) {
+      if (!retired && workerCommand(message)?.type === "pluginBlob.register") {
+        retired = true;
+        markPluginRegistryRetired(previous.registry.registry);
+      }
+      return postMessage.call(this, message, transferList);
+    });
+    try {
+      await expect(old.register("key", new Uint8Array([2]), "late")).rejects.toMatchObject({
+        code: "PLUGIN_BLOB_WRITE_FAILED",
+      });
+      expect(retired).toBe(true);
+    } finally {
+      dispatch.mockRestore();
+    }
+    const successor = setup(previous.record.id).runtime.openBlobStore<string>(blobOptions);
+    expect((await successor.lookup("key"))?.metadata).toBe("before");
+    await successor.register("key", new Uint8Array([3]), "B");
+    expect((await successor.lookup("key"))?.metadata).toBe("B");
+  });
+
   it.for(["keyed", "v2", "retained", "blob", "native"] as const)(
     "settles transaction-admitted %s writes across managed replacement",
     async (kind, { state: _state }) => {
