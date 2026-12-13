@@ -1081,6 +1081,36 @@ describe("plugin wiring", () => {
     ).toEqual(["kilo-auto/balanced"]);
   });
 
+  it("preserves an authored Kilo endpoint under a mixed-case provider key", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          mode: "replace",
+          providers: {
+            KiloCode: { api: "openai-responses", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+    expect(result.configPatch?.models?.providers?.kilocode).toMatchObject({
+      api: "openai-responses",
+      baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+    });
+    expect(
+      result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
+    ).toEqual(["kilo-auto/balanced"]);
+  });
+
   it("rejects full OAuth onboarding with an unapproved Kilo baseUrl before consent", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
@@ -1093,7 +1123,12 @@ describe("plugin wiring", () => {
         },
       },
     });
-    await expect(method.run(ctx)).rejects.toThrow(/custom baseUrl.*kilocode-api-key/u);
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /custom baseUrl.*kilocode-api-key/u,
+    );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 
@@ -1109,7 +1144,33 @@ describe("plugin wiring", () => {
         },
       },
     });
-    await expect(method.run(ctx)).rejects.toThrow(/OrganizationId.*kilocode-api-key/u);
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /OrganizationId.*kilocode-api-key/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a nested request organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          providers: {
+            kilocode: { request: { headers: { "X-KiloCode-OrganizationId": "org-123" } } },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /OrganizationId.*kilocode-api-key/u,
+    );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 

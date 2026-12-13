@@ -4,7 +4,7 @@ import {
   positiveSecondsToSafeMilliseconds,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
-import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawConfig, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   ProviderAuthFailure,
   providerAuthFailureFromOAuthError,
@@ -959,14 +959,17 @@ export function assertKilocodeOAuthGatewayBase(baseUrl: string | undefined): str
   return normalized;
 }
 
-export function assertCompatibleKilocodeOAuthConfig(config: {
-  models?: {
-    providers?: {
-      kilocode?: { baseUrl?: string; headers?: Record<string, unknown> };
-    };
-  };
-}): void {
-  const provider = config.models?.providers?.kilocode;
+export function findConfiguredKilocodeProvider(config: OpenClawConfig) {
+  for (const [key, provider] of Object.entries(config.models?.providers ?? {})) {
+    if (key.trim().toLowerCase() === "kilocode") {
+      return provider;
+    }
+  }
+  return undefined;
+}
+
+export function assertCompatibleKilocodeOAuthConfig(config: OpenClawConfig): void {
+  const provider = findConfiguredKilocodeProvider(config);
   if (!provider) {
     return;
   }
@@ -974,19 +977,22 @@ export function assertCompatibleKilocodeOAuthConfig(config: {
     try {
       assertKilocodeOAuthGatewayBase(provider.baseUrl);
     } catch (cause) {
-      throw new Error(
-        "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or switch to API-key authentication (kilocode-api-key).",
-        { cause },
-      );
+      throw new ProviderAuthFailure("client_misconfigured", {
+        providerDetail:
+          "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or switch to API-key authentication (kilocode-api-key).",
+        cause,
+      });
     }
   }
-  if (
-    provider.headers &&
-    Object.keys(provider.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
-  ) {
-    throw new Error(
-      "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or switch to API-key authentication (kilocode-api-key).",
-    );
+  const hasOrganizationHeader = [provider.headers, provider.request?.headers].some(
+    (headers) =>
+      headers && Object.keys(headers).some((name) => name.trim().toLowerCase() === ORG_HEADER),
+  );
+  if (hasOrganizationHeader) {
+    throw new ProviderAuthFailure("client_misconfigured", {
+      providerDetail:
+        "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or switch to API-key authentication (kilocode-api-key).",
+    });
   }
 }
 

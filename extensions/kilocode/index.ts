@@ -88,7 +88,7 @@ export default defineSingleProviderPluginEntry({
           ];
           const configPatch = ctx.credentialOnly ? undefined : applyKilocodeConfig(ctx.config);
           if (configPatch) {
-            const existingProvider = ctx.config.models?.providers?.kilocode;
+            const existingProvider = oauth.findConfiguredKilocodeProvider(ctx.config);
             const patchedProvider = configPatch.models?.providers?.kilocode;
             if (existingProvider && patchedProvider) {
               if (existingProvider.baseUrl) {
