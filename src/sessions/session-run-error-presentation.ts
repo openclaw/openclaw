@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION } from "../agents/failover/selected-auth-profile-copy.js";
 import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
@@ -10,10 +11,47 @@ import {
 import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
+  readRunFailureCause,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
   type RunFailurePresentation,
 } from "../shared/run-failure-notice.js";
+import { SKILL_READ_RECOVERY_COPY } from "../skills/skill-read-error.js";
+
+const managedWorktreeRecovery = {
+  bindingChanged: {
+    title: "OpenClaw could not start this run because the managed worktree binding changed.",
+    description: "Check the session's worktree before retrying.",
+  },
+  removed: {
+    title: "The managed worktree was removed before this run could start.",
+    description: "Select an available worktree or create a new one.",
+  },
+  removing: {
+    title: "The managed worktree is being removed.",
+    description: "Wait for removal to finish, then select or create a worktree before retrying.",
+  },
+  inUse: {
+    title: "The managed worktree is in use.",
+    description: "Wait for its current run or publication to finish, then try again.",
+  },
+  lockFailed: {
+    title: "OpenClaw could not lock the managed worktree.",
+    description: "Repair its Git metadata or create a new worktree before retrying.",
+  },
+} satisfies Record<string, RunFailurePresentation>;
+
+const skillReadRecovery = Object.values(SKILL_READ_RECOVERY_COPY);
+const hostRecoveryBySummary = new Map<string, RunFailurePresentation>([
+  ...[
+    SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION,
+    ...Object.values(managedWorktreeRecovery),
+    ...skillReadRecovery,
+  ].map((copy) => [formatRunFailurePresentationText(copy), copy] as const),
+  ...skillReadRecovery.map(
+    (copy) => [`⚠️ ${formatRunFailurePresentationText(copy)}`, copy] as const,
+  ),
+]);
 
 export const STATE_CONTENTION_SUMMARY = formatRunFailurePresentationText(
   STATE_CONTENTION_PRESENTATION,
@@ -71,6 +109,12 @@ export function projectSessionRunFailurePresentation(params: {
   if (params.summary && observation?.providerErrorCode === DEGENERATE_OUTPUT_ERROR_CODE) {
     return { title: plainTextProviderRejection(params.summary).replace(/^⚠️ /u, "") };
   }
+  if (params.summary && !params.summaryAsTitle) {
+    const hostRecovery = hostRecoveryBySummary.get(params.summary);
+    if (hostRecovery && !readRunFailureCause(observation)) {
+      return hostRecovery;
+    }
+  }
   return readProviderRunFailurePresentation(observation, { names: params.names });
 }
 
@@ -80,23 +124,23 @@ export function renderManagedWorktreeFailureCopy(diagnostic: string): string | u
     diagnostic === "Managed worktree binding source changed." ||
     diagnostic === "Worktree owner or binding changed; checkout preserved"
   ) {
-    return "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.";
+    return formatRunFailurePresentationText(managedWorktreeRecovery.bindingChanged);
   }
   if (diagnostic.startsWith("managed worktree was removed: ")) {
-    return "The managed worktree was removed before this run could start. Select an available worktree or create a new one.";
+    return formatRunFailurePresentationText(managedWorktreeRecovery.removed);
   }
   if (diagnostic.startsWith("managed worktree removal is in progress: ")) {
-    return "The managed worktree is being removed. Wait for removal to finish, then select or create a worktree before retrying.";
+    return formatRunFailurePresentationText(managedWorktreeRecovery.removing);
   }
   if (diagnostic === "The worktree is in use; wait for its current run or publication to finish.") {
-    return "The managed worktree is in use. Wait for its current run or publication to finish, then try again.";
+    return formatRunFailurePresentationText(managedWorktreeRecovery.inUse);
   }
   if (
     diagnostic.startsWith(
       "managed worktree is unusable because its Git removal guard could not be acquired: ",
     )
   ) {
-    return "OpenClaw could not lock the managed worktree. Repair its Git metadata or create a new worktree before retrying.";
+    return formatRunFailurePresentationText(managedWorktreeRecovery.lockFailed);
   }
   return undefined;
 }

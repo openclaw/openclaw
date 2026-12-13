@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -15,6 +16,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { projectSessionMessagePayload } from "../session-transcript-message.js";
+import { readSessionMessagesAsync } from "../session-transcript-readers.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
@@ -478,6 +480,63 @@ it.each([
   expect(page.messages.slice(1)).toMatchObject(expected);
   expect(delta.messages.slice(1).map((envelope) => envelope.message)).toMatchObject(expected);
   expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
+it("projects saved-login guidance without a provider cause from old and new terminal receipts", async () => {
+  const { scope, cursor } = await createTranscript();
+  const title = "This saved login isn't available.";
+  const description =
+    "Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+  const summary = `${title} ${description}`;
+  await appendMessage(scope, { role: "user", content: "Check the example project." }, "question");
+  await expect(
+    appendSessionTranscriptReport(scope, {
+      kind: "custom",
+      customTypes: ["run-failed-before-reply"],
+      selectReport: () => ({
+        customType: "run-failed-before-reply",
+        content: summary,
+        display: true,
+        excludeFromContext: true,
+        details: { runId: "legacy", error: "PRIVATE_LOGIN_DIAGNOSTIC" },
+      }),
+    }),
+  ).resolves.toMatchObject({ ok: true });
+  await recordGatewaySessionRunFailure({
+    target: scope,
+    runId: "current",
+    error: "PRIVATE_LOGIN_DIAGNOSTIC",
+    notice: summary,
+  });
+  const expected = ["legacy", "current"].map((runId) => ({
+    runId,
+    summary,
+    presentation: { title, description },
+  }));
+  const raw = await readSessionMessagesAsync(scope, { mode: "full", reason: "recovery receipts" });
+  const receipts = raw.flatMap((message) => {
+    const receipt = asOptionalRecord(message);
+    return receipt?.customType === "run-failed-before-reply" ? [receipt] : [];
+  });
+  expect(receipts).toHaveLength(2);
+  expect(receipts[0]?.details).not.toHaveProperty("presentation");
+  expect(receipts[1]?.details).toHaveProperty("presentation", { title, description });
+  const live = receipts.map(
+    (message) =>
+      projectSessionMessagePayload({ sessionKey, message, historyDelta: true }).payload?.message,
+  );
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  for (const messages of [
+    live,
+    page.messages.slice(1),
+    delta.messages.slice(1).map((row) => row.message),
+  ]) {
+    expect(messages.map((message) => asOptionalRecord(message)?.openclawRunError)).toEqual(
+      expected,
+    );
+    expect(JSON.stringify(messages)).not.toContain("PRIVATE_LOGIN_DIAGNOSTIC");
+  }
 });
 
 it("delivers committed failure notices once across cursor refresh", async () => {

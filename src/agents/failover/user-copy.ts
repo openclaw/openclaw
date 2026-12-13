@@ -43,6 +43,7 @@ import {
   classifyProviderRequestFacets,
   type ProviderRequestFacet,
 } from "./request-error-facets.js";
+import { SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT } from "./selected-auth-profile-copy.js";
 import type { FailoverClassification, FailoverReason } from "./signal.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "./temporary-authorization-copy.js";
 
@@ -56,8 +57,6 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
-const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
-  "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
   code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT

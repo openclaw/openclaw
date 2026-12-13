@@ -13,6 +13,16 @@ const partial = "I found three items worth reviewing.";
 const fixtures = {
   inline: { title: "OpenClaw couldn’t finish this reply.", details: "Synthetic inline diagnostic" },
   fallback: { title: "Couldn’t finish this reply" },
+  savedLogin: {
+    title: "This saved login isn't available.",
+    description:
+      "Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
+  },
+  temporarySignIn: {
+    title: "OpenClaw couldn't check your sign-in.",
+    description: "Wait a moment, then try again.",
+    recoveries: ["retry"],
+  },
   card: {
     title: "Sign-in failed",
     description: "OpenClaw couldn’t sign in to OpenAI.",
@@ -27,6 +37,9 @@ suite.define(() => {
   it.each([
     ["inline", 1280],
     ["fallback", 320],
+    ["savedLogin", 1280],
+    ["savedLogin", 320],
+    ["temporarySignIn", 1280],
     ["card", 1280],
     ["card", 320],
   ] as const)("shows the %s failure after partial output at %ipx", async (kind, width) => {
@@ -34,7 +47,10 @@ suite.define(() => {
       { locale: "en-US", colorScheme: "dark", viewport: { width, height: 900 } },
       async ({ page }) => {
         const notice = fixtures[kind];
-        const summary = "Synthetic failure summary: do not show in chat.";
+        const summary =
+          kind === "savedLogin"
+            ? `${fixtures.savedLogin.title} ${fixtures.savedLogin.description}`
+            : "Synthetic failure summary: do not show in chat.";
         const historyMessages = [
           {
             role: "user",
@@ -138,6 +154,19 @@ suite.define(() => {
             const retry = row.getByRole("button", { name: "Try again", exact: true });
             expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
             expect(await row.getByRole("button").count()).toBe(1);
+          } else if (kind === "savedLogin") {
+            expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
+              fixtures.savedLogin.description,
+            );
+            expect(await row.locator(".chat-run-failure--card").count()).toBe(1);
+            expect(await row.getByRole("button").count()).toBe(0);
+            expect(await row.getByRole("link").count()).toBe(0);
+          } else if (kind === "temporarySignIn") {
+            expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
+              fixtures.temporarySignIn.description,
+            );
+            expect(await row.getByRole("button").count()).toBe(1);
+            expect(await row.getByRole("link").count()).toBe(0);
           } else {
             expect(await row.getByRole("button").count()).toBe(0);
             expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
@@ -181,7 +210,17 @@ suite.define(() => {
           }
         }
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        if (!stage && (kind === "inline" || (kind === "card" && width === 320))) {
+        if (kind === "temporarySignIn") {
+          await row.getByRole("button", { name: "Try again", exact: true }).click();
+          expect(await gateway.waitForRequest("chat.send")).toMatchObject({
+            params: { idempotencyKey: `retry:${runId}` },
+          });
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        }
+        if (
+          !stage &&
+          (kind === "inline" || ((kind === "card" || kind === "savedLogin") && width === 320))
+        ) {
           const newer = "A later accepted request.";
           const settled = {
             key: sessionKey,
