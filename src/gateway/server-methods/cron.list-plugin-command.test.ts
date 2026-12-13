@@ -81,7 +81,6 @@ it("reports a stored plugin-command schedule's kind while keeping its compatible
     message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
     toolsAllow: ["sessions_spawn", "agents_wait"],
   });
-  // The descriptor names the kind only; the private envelope and requester arguments stay private.
   const serialized = JSON.stringify(command);
   for (const secret of [
     schedule.args!,
@@ -99,7 +98,6 @@ it("reports a stored plugin-command schedule's kind while keeping its compatible
   expect(ordinary).not.toHaveProperty("payloadSource");
   expect(ordinary?.payload).toEqual({ kind: "agentTurn", message: "Summarize the inbox." });
 
-  // Both rows satisfy the published job contract without the list-only effective agent.
   for (const row of [command, ordinary]) {
     const { effectiveAgentId: _effectiveAgentId, ...job } = row!;
     expect([...Value.Errors(CronJobSchema, job)]).toEqual([]);
