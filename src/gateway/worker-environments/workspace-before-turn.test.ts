@@ -231,7 +231,10 @@ it("retains recovery custody when input publication fails before execution", asy
   await f.stage();
   const claim = await f.claim("interrupted-input");
   f.interruptPublication();
-  await expect(f.execute(claim, true)).rejects.toThrow("fixture publication interrupted");
+  await expect(f.execute(claim, true)).rejects.toMatchObject({
+    name: "WorkerWorkspaceReconciliationError",
+    message: "Cloud worker workspace recovery could not complete: fixture publication interrupted",
+  });
   expect(placements.validateTurnClaim(claim)).toBe(true);
   const [pending] = await placements.listPendingWorkspaceResultsAsync();
   expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
