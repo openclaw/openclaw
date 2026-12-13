@@ -564,9 +564,7 @@ export function createChatPaneSessionActionCallbacks(params: {
     const session = selectedChatSessionRow(state);
     const invited = invitedSessionAccess(session) === "send";
     const exact =
-      invited ||
-      session?.classification === "subagent" ||
-      isSubagentSessionKey(sessionKey);
+      invited || session?.classification === "subagent" || isSubagentSessionKey(sessionKey);
     const access = readChatSessionActionAccess(snapshot, Boolean(runId) && exact, {
       session,
       runId,
