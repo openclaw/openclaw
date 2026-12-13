@@ -49,8 +49,11 @@ Choose **Kilo Gateway API key**, pass `--kilocode-api-key`, or set
 - **Local logout** (removing the OpenClaw profile) only deletes the credential
   saved on this OpenClaw host. The grant at Kilo stays active until it expires
   or is revoked.
-- **Gateway Disconnect** removes the local sign-in and revokes the grant at
-  Kilo (`https://uts.kiloapps.io/revoke`).
+- **Gateway Disconnect** removes the local sign-in and, when the Kilo provider
+  is loaded in the Gateway, revokes the grant at Kilo
+  (`https://uts.kiloapps.io/revoke`). Otherwise, local sign-out removes the
+  profile only, and consent can be withdrawn at
+  <https://uts.kiloapps.io/signin/apps>.
 - You can also review and withdraw consent for connected apps at
   <https://uts.kiloapps.io/signin/apps>.
 

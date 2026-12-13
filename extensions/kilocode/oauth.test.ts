@@ -1051,6 +1051,36 @@ describe("plugin wiring", () => {
     });
   });
 
+  it("preserves an authored Kilo endpoint during full OAuth onboarding", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          mode: "replace",
+          providers: {
+            kilocode: { api: "openai-responses", baseUrl: "https://custom.example/v1" },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+    expect(result.configPatch?.models?.providers?.kilocode).toMatchObject({
+      api: "openai-responses",
+      baseUrl: "https://custom.example/v1",
+    });
+    expect(
+      result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
+    ).toEqual(["kilo-auto/balanced"]);
+  });
+
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;

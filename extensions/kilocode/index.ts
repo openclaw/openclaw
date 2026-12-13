@@ -82,8 +82,21 @@ export default defineSingleProviderPluginEntry({
           const login = await (await loadOAuth()).loginKilocodeOAuth(ctx);
           ctx.assertCurrent?.();
           const notes = [
-            "Kilo Gateway OAuth tokens refresh automatically. Disconnecting in OpenClaw removes the local sign-in; Gateway Disconnect also revokes the grant at Kilo.",
+            "Kilo Gateway OAuth tokens refresh automatically. When the Kilo provider is loaded in the Gateway, Gateway Disconnect revokes the grant at Kilo; otherwise local sign-out removes the profile and consent can be withdrawn at https://uts.kiloapps.io/signin/apps.",
           ];
+          const configPatch = ctx.credentialOnly ? undefined : applyKilocodeConfig(ctx.config);
+          if (configPatch) {
+            const existingProvider = ctx.config.models?.providers?.kilocode;
+            const patchedProvider = configPatch.models?.providers?.kilocode;
+            if (existingProvider && patchedProvider) {
+              if (existingProvider.baseUrl) {
+                patchedProvider.baseUrl = existingProvider.baseUrl;
+              }
+              if (existingProvider.api) {
+                patchedProvider.api = existingProvider.api;
+              }
+            }
+          }
           const credentialExtra = {
             clientId: KILOCODE_OAUTH_CLIENT_ID,
             issuer: KILOCODE_OAUTH_ISSUER,
@@ -106,7 +119,7 @@ export default defineSingleProviderPluginEntry({
             ...(login.email ? { email: login.email } : {}),
             ...(login.displayName ? { displayName: login.displayName } : {}),
             credentialExtra,
-            ...(ctx.credentialOnly ? {} : { configPatch: applyKilocodeConfig(ctx.config) }),
+            ...(configPatch ? { configPatch } : {}),
             notes,
           });
           if (ctx.credentialOnly) {

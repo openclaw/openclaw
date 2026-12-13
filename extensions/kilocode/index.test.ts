@@ -66,8 +66,9 @@ describe("kilocode provider plugin", () => {
   });
 
   it("does not load the OAuth module for API-key runtime auth", async () => {
-    oauthLoaded.mockClear();
+    expect(oauthLoaded).not.toHaveBeenCalled();
     const provider = await registerSingleProviderPlugin(plugin);
+    expect(oauthLoaded).not.toHaveBeenCalled();
     const ctx: ProviderPrepareRuntimeAuthContextV2 = {
       capability: "chat",
       env: {},
