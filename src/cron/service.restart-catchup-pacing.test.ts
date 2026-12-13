@@ -221,13 +221,10 @@ function commandService(
 describe("CronService restart catch-up after a schedule change", () => {
   beforeEach(() => vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z")));
   it("does not replay a cron slot that predates the new schedule", async () => {
-    // Real report: a daily 19:00 job edited to 21:00 at 10:18 fired
-    // immediately when the gateway restarted at 13:18. Yesterday's 21:00 slot
-    // never existed under the old schedule, so it is not a missed run.
     const store = await makeStorePath();
     const runCommandJob = vi.fn(async () => ({ status: "ok" as const, summary: "done" }));
     const jobId = "restart-pre-activation-slot";
-    const lastRunUnderOldSchedule = Date.parse("2026-07-27T16:00:00.000Z"); // 27 Jul 19:00 +03
+    const lastRunUnderOldSchedule = Date.parse("2026-07-27T16:00:00.000Z");
     const createService = () => commandService(store.storePath, runCommandJob);
 
     vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z")); // 10:18 Europe/Istanbul
@@ -238,7 +235,7 @@ describe("CronService restart catch-up after a schedule change", () => {
           ...dailyJob(
             jobId,
             {
-              nextRunAtMs: Date.parse("2026-07-28T16:00:00.000Z"), // 28 Jul 19:00 +03
+              nextRunAtMs: Date.parse("2026-07-28T16:00:00.000Z"),
               lastRunAtMs: lastRunUnderOldSchedule,
               lastStatus: "ok",
             },
@@ -269,7 +266,6 @@ describe("CronService restart catch-up after a schedule change", () => {
     } finally {
       editor.stop();
     }
-    // The edit itself is not a run; catch-up must stay quiet before the restart.
     expect(runCommandJob).not.toHaveBeenCalled();
 
     vi.setSystemTime(new Date("2026-07-28T10:18:00.000Z")); // 13:18 Europe/Istanbul
