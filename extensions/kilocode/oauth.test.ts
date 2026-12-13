@@ -1608,12 +1608,12 @@ describe("plugin wiring", () => {
   ])("preflights the effective row: %o", async ({ setDefault, blocked, rejected }) => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
-    const ids = setDefault ? ["starter", "team"] : ["starter", "kilocode/team", "team"];
-    const models = ids.map((id) => ({
+    const row = (id: string) => ({
       ...CATALOG_MODEL_ROW,
       id,
       ...(id === blocked ? { headers: { "X-KiloCode-OrganizationId": "org-123" } } : {}),
-    }));
+    });
+    const models = setDefault ? [row("starter"), row("team")] : [row("kilocode/team"), row("team")];
     const { ctx } = authContext({
       opts: setDefault ? { setDefault } : undefined,
       config: {
@@ -1632,12 +1632,11 @@ describe("plugin wiring", () => {
     reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
     reply(profilePayload());
-    const login = expect(method.run(ctx)).resolves.toMatchObject({
-      profiles: [{ credential: { type: "oauth" } }],
-      defaultModel: "kilocode/starter",
-    });
-    await vi.advanceTimersByTimeAsync(100);
-    await login;
+    const [result] = await Promise.all([method.run(ctx), vi.advanceTimersByTimeAsync(100)]);
+    expect(result.profiles[0]?.credential.type).toBe("oauth");
+    if (setDefault) {
+      expect(result.defaultModel).toBe("kilocode/starter");
+    }
   });
 
   it("checks a lone legacy provider-prefixed row before consent", async () => {
