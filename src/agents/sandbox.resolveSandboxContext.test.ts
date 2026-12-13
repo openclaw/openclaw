@@ -662,14 +662,14 @@ describe("resolveSandboxContext", () => {
     15_000,
   );
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "uses private skills when the local operator directory denies creation",
-    async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([0o555, 0o444])(
+    "uses private skills when the operator directory denies creation or lookup (mode %i)",
+    async (mode) => {
       const workspaceDir = await createSandboxFixtureDir("exec-workspace");
       const stateDir = await createSandboxFixtureDir("exec-state");
       const scratch = await createSandboxFixtureDir("exec-temp");
       const parent = path.join(stateDir, "sandbox");
-      await fs.mkdir(parent, { mode: 0o555 });
+      await fs.mkdir(parent, { mode });
       await using lifetime = new AsyncDisposableStack();
       pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
       try {

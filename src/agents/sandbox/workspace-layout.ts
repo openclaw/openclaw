@@ -171,14 +171,13 @@ export async function ensureSandboxWorkspaceLayout(
       try {
         await prepareSources(skillsDir);
       } catch (error) {
-        // A writable Docker bind can still deny mkdir. fs-safe wraps that errno as path-alias.
+        const cause =
+          error instanceof Error && hasErrnoCode(error, "path-alias") ? error.cause : error;
         if (
           reusableSkills &&
-          error instanceof Error &&
-          hasErrnoCode(error, "path-alias") &&
-          (hasErrnoCode(error.cause, "EACCES") ||
-            hasErrnoCode(error.cause, "EPERM") ||
-            hasErrnoCode(error.cause, "EROFS"))
+          (hasErrnoCode(cause, "EACCES") ||
+            hasErrnoCode(cause, "EPERM") ||
+            hasErrnoCode(cause, "EROFS"))
         ) {
           assertCurrent?.();
           return undefined;
