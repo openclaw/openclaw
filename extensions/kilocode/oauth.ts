@@ -1021,7 +1021,7 @@ export function assertCompatibleKilocodeOAuthConfig(
   if (primaryRef?.trim()) {
     const primaryProfile = splitTrailingAuthProfile(primaryRef.trim()).profile;
     let pinnedToApiKey = false;
-    if (options.credentialOnly === true && primaryProfile !== undefined) {
+    if (primaryProfile !== undefined) {
       const storedProfile = options.existingProfiles?.find(
         (profile) => profile.profileId === primaryProfile,
       );
