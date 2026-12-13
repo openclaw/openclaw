@@ -105,12 +105,18 @@ struct PhoneVoiceNoteRecordingRow: View {
             ChatComposerPrimaryButton(
                 role: .send,
                 send: .init(
-                    isEnabled: enabled, isReplyRunning: false, keepsReply: true,
-                    fill: OpenClawChatTheme.accent, disabledFill: OpenClawChatTheme.accent.opacity(0.4),
-                    ink: .white.opacity(enabled ? 1 : 0.7), borderOpacity: enabled ? 0.18 : 0,
-                    queueModes: [], action: { _ in self.send() }),
+                    isEnabled: enabled,
+                    isReplyRunning: false,
+                    keepsReply: true,
+                    fill: OpenClawChatTheme.accent,
+                    disabledFill: OpenClawChatTheme.accent.opacity(0.4),
+                    ink: .white.opacity(enabled ? 1 : 0.7),
+                    borderOpacity: enabled ? 0.18 : 0,
+                    queueModes: [],
+                    action: { _ in self.send() }),
                 stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
-                talkControl: nil, sessionKey: self.sessionKey,
+                talkControl: nil,
+                sessionKey: self.sessionKey,
                 controlSize: CleanChatComposerMetrics.controlTouchSize,
                 visualSize: CleanChatComposerMetrics.primaryVisualSize)
                 .accessibilityLabel("Send voice note")
