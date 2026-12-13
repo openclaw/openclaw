@@ -70,6 +70,12 @@ vi.mock("./agy-contained.js", async (importOriginal) => {
   return { ...actual, prepareAgyContainedLaunch: containedMock.prepare };
 });
 
+const nativeLaunchMock = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock("./native-cli-launch.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./native-cli-launch.js")>();
+  return { ...actual, resolveNativeCliLaunch: nativeLaunchMock.resolve };
+});
+
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -89,6 +95,13 @@ beforeEach(async () => {
     command: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
     cwd: "/contained/cwd",
   });
+  nativeLaunchMock.resolve
+    .mockReset()
+    .mockImplementation((agentId: string) =>
+      agentId === "antigravity"
+        ? { argv: ["agy", "acp"], signInCommand: [], updateCommand: [] }
+        : undefined,
+    );
   toolsMock.open.mockReset().mockImplementation(async () => loopback());
   toolsMock.close.mockReset().mockResolvedValue(undefined);
   sessionMock.openModelContext.mockReset();
@@ -186,13 +199,14 @@ async function runAttempt(
   input: AgentHarnessAttemptParamsV2,
   runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
+  agent = "fixture",
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
-      agent: "fixture",
-      harnessId: "acp-fixture",
+      agent,
+      harnessId: `acp-${agent}`,
       label: "Fixture ACP",
       command,
       generationSignal: new AbortController().signal,
@@ -286,9 +300,9 @@ it("releases the probe before reattachment and the attached admission on abort",
         return handle;
       });
       const result = await runAttempt(
-        withTools(makeInput({ abortSignal: abort.signal })),
+        withTools(makeInput({ abortSignal: abort.signal, modelId: "selected" })),
         runtime,
-        [process.execPath, ownerAgentScript, directory, "--http-mcp"],
+        [process.execPath, ownerAgentScript, directory, "--http-mcp", "--model-controls"],
       );
       expect(result.terminal.kind).toBe("aborted");
       expect(lifecycle).toEqual(["ensure:1", "released:1", "ensure:2", "released:2"]);
@@ -316,9 +330,11 @@ it.each([true, false])(
   async (supported) => {
     const runtime = toolsRuntime();
     runtime.advertisesHttpMcp.mockResolvedValueOnce(true).mockResolvedValue(supported);
-    runtime.getStatus.mockRejectedValueOnce(
-      new AcpRuntimeError("ACP_TURN_FAILED", "stale", { detailCode: ACPX_STALE_HANDLE }),
-    );
+    runtime.ensureSession
+      .mockImplementationOnce(runtime.ensureSession.getMockImplementation()!)
+      .mockRejectedValueOnce(
+        new AcpRuntimeError("ACP_TURN_FAILED", "stale", { detailCode: ACPX_STALE_HANDLE }),
+      );
     const first = loopback("first");
     const close = vi.fn(async () => undefined);
     toolsMock.open
@@ -558,6 +574,105 @@ it("offers no tool server to an agent that does not advertise HTTP MCP", async (
   ]);
 });
 
+it.each(["claude", "codex", "gemini"])(
+  "attaches the turn's tool server to %s only when it advertises HTTP MCP",
+  async (agent) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+    expect((await runAttempt(withTools(), silent, [agent], agent)).terminal.kind).toBe("ok");
+    expect(toolsMock.open).not.toHaveBeenCalled();
+    expect(silent.ensureSession.mock.calls.at(-1)?.[0]).not.toMatchObject({
+      bridgeSession: { mcpServers: [expect.anything()] },
+    });
+
+    toolsMock.open.mockResolvedValueOnce(loopback(agent));
+    const advertising = toolsRuntime();
+    expect((await runAttempt(withTools(), advertising, [agent], agent)).terminal.kind).toBe("ok");
+    expect(toolsMock.open).toHaveBeenCalledTimes(1);
+    expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+      bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+    });
+  },
+);
+
+it.each([
+  [["message", "read"], true],
+  [["read"], false],
+])(
+  "offers message delivery from the authorized tools behind the catalog controls (%j)",
+  async (targetToolNames, available) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({
+      ...loopback(),
+      toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+      targetToolNames,
+    });
+    expect((await runToolsTurn()).terminal.kind).toBe("ok");
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText.includes("`send`: `target` + `message`")).toBe(available);
+  },
+);
+
+it("gives the native Antigravity launch the turn's tool server although it does not advertise HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  toolsMock.open.mockResolvedValueOnce(loopback("agy"));
+  const runtime = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  const result = await runAttempt(withTools(), runtime, ["agy", "acp"], "antigravity");
+  expect(result.terminal.kind).toBe("ok");
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+  });
+});
+
+it("attaches the turn's tool server to a replacement Antigravity command only when it advertises HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const replacement = ["other-acp", "serve"];
+  const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  expect((await runAttempt(withTools(), silent, replacement, "antigravity")).terminal.kind).toBe(
+    "ok",
+  );
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(silent.ensureSession.mock.calls.at(-1)?.[0]).not.toMatchObject({
+    bridgeSession: { mcpServers: [expect.anything()] },
+  });
+
+  toolsMock.open.mockResolvedValueOnce(loopback("replacement"));
+  const advertising = toolsRuntime();
+  expect(
+    (await runAttempt(withTools(), advertising, replacement, "antigravity")).terminal.kind,
+  ).toBe("ok");
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+  });
+});
+
+it("finishes a pending prompt successfully when the host confirms a final source reply", async () => {
+  vi.useFakeTimers();
+  const delivered = new AbortController();
+  const drain = Promise.withResolvers<{ didDeliverSourceReplyViaMessageTool: true }>();
+  toolsMock.open.mockResolvedValue({ ...loopback(), finalSourceReplySignal: delivered.signal });
+  toolsMock.close.mockReturnValue(drain.promise);
+  streamMock.consume.mockImplementation(
+    async ({ turn }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+      const stopped = new Promise<void>((resolve) => {
+        turn.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      delivered.abort();
+      await vi.advanceTimersByTimeAsync(500);
+      drain.resolve({ didDeliverSourceReplyViaMessageTool: true });
+      expect(turn.signal?.aborted).toBe(false);
+      await stopped;
+      return { sawOutput: true, terminalStatus: "cancelled" };
+    },
+  );
+  const result = await runToolsTurn(makeInput({ timeoutMs: 500 }));
+  expect(result.terminal.kind).toBe("ok");
+  expect(result.didDeliverSourceReplyViaMessageTool).toBe(true);
+  expect(result.lastAssistant?.stopReason).toBe("stop");
+});
+
 it("keeps a completed reply while the tools drain past the deadline", async () => {
   const onAttemptTimeout = vi.fn();
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
@@ -608,6 +723,132 @@ it("re-attaches the session with each turn's own bearer before the prompt", asyn
   expect(toolsMock.open).toHaveBeenCalledWith({ excludedTools: ["sessions_yield"] });
 });
 
+it("applies model and thinking controls before re-attaching with the turn's tool bearer", async () => {
+  const order: string[] = [];
+  let currentModelId = "old-model";
+  const thoughtOption = (value: string) => ({
+    id: "thought_level",
+    name: "Thought level",
+    category: "thought_level",
+    type: "select",
+    currentValue: value,
+    options: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+  });
+  const runtime = Object.assign(toolsRuntime(), {
+    advertisesHttpMcp: vi.fn(async () => {
+      order.push("advertisesHttpMcp");
+      return true;
+    }),
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId, availableModelIds: ["old-model", "test-model"] },
+      details: { configOptions: [thoughtOption("low")] },
+    })),
+    setModel: vi.fn(async ({ model }: { model: string }) => {
+      order.push(`setModel:${model}`);
+      currentModelId = model;
+    }),
+    setConfigOption: vi.fn(async ({ key, value }: { key: string; value: string }) => {
+      order.push(`setConfigOption:${key}=${value}`);
+      return { configOptions: [thoughtOption(value)] };
+    }),
+  });
+  vi.mocked(runtime.ensureSession).mockImplementation(async (input) => {
+    const target: typeof input & {
+      bridgeSession?: { mcpServers?: Array<{ headers: unknown }> };
+    } = input;
+    const servers = target.bridgeSession?.mcpServers;
+    order.push(servers ? `ensure ${JSON.stringify(servers[0]?.headers)}` : "ensure");
+    return { sessionKey: "native-session-1" } as never;
+  });
+  toolsMock.open.mockImplementationOnce(async () => {
+    order.push("open");
+    return loopback("b1");
+  });
+  runtime.close.mockImplementation(async () => {
+    order.push("close");
+  });
+  streamMock.consume.mockImplementation(async () => {
+    order.push("prompt");
+    return { sawOutput: true, terminalStatus: "completed" };
+  });
+
+  const result = await runToolsTurn(makeInput({ requestedThinkLevel: "high" }), runtime);
+  expect(result.terminal).toEqual({ kind: "ok" });
+  expect(order).toEqual([
+    "ensure",
+    "advertisesHttpMcp",
+    "setModel:test-model",
+    "setConfigOption:thought_level=high",
+    "open",
+    "close",
+    `ensure ${JSON.stringify([{ name: "Authorization", value: "Bearer b1" }])}`,
+    "prompt",
+  ]);
+  expect(runtime.close).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reason: "native-tools-reattach",
+      discardPersistentState: false,
+    }),
+  );
+});
+
+it("does not open the tool loopback or close the session when a control fails", async () => {
+  const runtime = Object.assign(toolsRuntime(), {
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId: "old-model", availableModelIds: ["old-model", "test-model"] },
+    })),
+    setModel: vi.fn(async () => {
+      throw new Error("model unsupported");
+    }),
+  });
+  const result = await runToolsTurn(makeInput(), runtime);
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    error: expect.objectContaining({ message: "model unsupported" }),
+  });
+  expect(runtime.advertisesHttpMcp).toHaveBeenCalledTimes(1);
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(runtime.close).not.toHaveBeenCalled();
+});
+
+it("does not open the tool loopback when Stop lands during the post-switch status lookup", async () => {
+  const controller = new AbortController();
+  let lookups = 0;
+  const thoughtHigh = {
+    id: "thought_level",
+    name: "Thought level",
+    category: "thought_level",
+    type: "select",
+    currentValue: "high",
+    options: [{ value: "high", name: "High" }],
+  };
+  const runtime = Object.assign(toolsRuntime(), {
+    getStatus: vi.fn(async () => {
+      if (++lookups === 1) {
+        return {
+          models: { currentModelId: "old-model", availableModelIds: ["old-model", "test-model"] },
+        };
+      }
+      controller.abort();
+      return {
+        models: { currentModelId: "test-model", availableModelIds: ["old-model", "test-model"] },
+        details: { configOptions: [thoughtHigh] },
+      };
+    }),
+    setModel: vi.fn(async () => {}),
+  });
+  const result = await runToolsTurn(
+    makeInput({ abortSignal: controller.signal, requestedThinkLevel: "high" }),
+    runtime,
+  );
+  expect(result.terminal.kind).toBe("aborted");
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(runtime.close).not.toHaveBeenCalled();
+});
+
 it("allows OpenClaw tool permission requests and keeps native ones behind approval", async () => {
   const outcomes: unknown[] = [];
   streamMock.consume.mockImplementation(
@@ -635,7 +876,7 @@ it("allows OpenClaw tool permission requests and keeps native ones behind approv
   );
   const input = makeInput();
   await runToolsTurn(input);
-  expect(outcomes).toEqual([{ outcome: "allow_once" }, { outcome: "reject_once" }]);
+  expect(outcomes).toEqual([{ outcome: "allow_once" }, { outcome: "cancel" }]);
   expect(input.hostCapabilities.requestApproval).toHaveBeenCalledTimes(1);
   expect(input.hostCapabilities.requestApproval).toHaveBeenCalledWith(
     expect.objectContaining({ toolCallId: "bash" }),
@@ -1148,7 +1389,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
   ])("asks for approval under %s", async (_label, overrides) => {
     const { decision, requestApproval } = await answerPermission(overrides);
     expect(requestApproval).toHaveBeenCalledTimes(1);
-    expect(decision).toEqual({ outcome: "allow_once" });
+    expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
   it("fails the turn when a denied request leaves no answer", async () => {
@@ -1303,8 +1544,57 @@ describe("runAcpHarnessAttempt contained turns", () => {
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
       excludedTools: ["sessions_yield"],
     });
-    expect(decisions).toEqual([{ outcome: "reject_once" }, { outcome: "allow_once" }]);
+    expect(decisions).toEqual([
+      { outcome: "selected", optionId: "reject" },
+      { outcome: "allow_once" },
+    ]);
     expect(requestApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["accepts a matching", ["read", "message"], "ok"],
+    ["refuses a narrower", ["read"], "failed"],
+  ])(
+    "%s prompt-hook restriction by the callable tools behind the catalog controls, not an unavailable widget",
+    async (_label, toolsAllow, kind) => {
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_prompt_build", handler: () => ({ toolsAllow }) },
+        ]),
+      );
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      toolsMock.open.mockResolvedValueOnce({
+        ...loopback(),
+        toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+        targetToolNames: ["read", "message"],
+      });
+      const result = await runContained(
+        makeInput({ pluginHarnessToolPolicyRestricted: true }),
+        containedRuntime(["default"]),
+      );
+      expect(result.terminal.kind).toBe(kind);
+    },
+  );
+
+  it("refuses a prompt-hook restriction it cannot check behind the catalog controls", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["read", "message"] }) },
+      ]),
+    );
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({
+      ...loopback(),
+      toolNames: ["tool_search", "tool_describe", "dispatch_action", "read", "message"],
+    });
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
+    });
   });
 
   it("fails before the prompt when Antigravity will not leave auto mode", async () => {
@@ -1333,6 +1623,31 @@ describe("runAcpHarnessAttempt contained turns", () => {
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1",
       agentCommand: ["agy", "acp"],
     });
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText).toContain("hello");
+    expect(promptText).not.toContain("Antigravity built-in tools are disabled in this turn");
+  });
+
+  it("tells contained turns that native tools are denied and to use the openclaw MCP server", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = containedRuntime(["default"]);
+    await runContained(makeInput({ pluginHarnessToolPolicyRestricted: true }), runtime);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText).toContain("Antigravity built-in tools are disabled in this turn");
+    expect(promptText).toContain("Use only tools from the `openclaw` MCP server.");
+  });
+
+  it("tells contained turns without OpenClaw tools to answer without calling tools", async () => {
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames: [] });
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = containedRuntime(["default"]);
+    await runContained(makeInput({ pluginHarnessToolPolicyRestricted: true }), runtime);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText).toContain("Antigravity built-in tools are disabled in this turn");
+    expect(promptText).toContain("no other tools are available. Answer without calling tools.");
   });
 });
 

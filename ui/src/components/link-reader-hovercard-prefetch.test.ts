@@ -11,10 +11,6 @@ customElements.define(TAG, class extends LinkReaderHovercardProvider {});
 const ISSUE_HREF = "https://github.com/openclaw/openclaw/issues/99815";
 const GITHUB_HOVERCARD_CLOSE_DELAY_MS = 120;
 
-function issuePreviewResponse(overrides: Record<string, unknown> = {}) {
-  return { ...testLinkPreview(), ...overrides };
-}
-
 function createIssueLink() {
   const provider = document.createElement(TAG) as LinkReaderHovercardProvider;
   provider.readers = [TEST_LINK_READER];
@@ -23,7 +19,7 @@ function createIssueLink() {
   anchor.textContent = "#99815";
   provider.append(anchor);
   document.body.append(provider);
-  const request = vi.fn().mockResolvedValue(issuePreviewResponse());
+  const request = vi.fn().mockResolvedValue(testLinkPreview());
   provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
   return { provider, anchor, request };
 }
@@ -82,7 +78,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
     const nested = rows[2]!;
     nested.anchor.className = "markdown-github-item";
     nested.request.mockResolvedValue(
-      issuePreviewResponse({ badge: { label: "Nested scope", tone: "accent" } }),
+      testLinkPreview({ badge: { label: "Nested scope", tone: "accent" } }),
     );
     first.provider.append(nested.provider);
     await nested.provider.prefetch(
@@ -123,7 +119,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
         other.href = "https://github.com/another/project/pull/142276";
         provider.append(other);
         request.mockResolvedValue(
-          issuePreviewResponse({ url: anchor.href, badge: { label: "Merged", tone: "accent" } }),
+          testLinkPreview({ url: anchor.href, badge: { label: "Merged", tone: "accent" } }),
         );
       }
       await provider.prefetch(
@@ -163,7 +159,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
     provider.client = client as unknown as GatewayBrowserClient;
     const target = resolveLinkReaderTarget(anchor.href, [TEST_LINK_READER])!;
     const pending =
-      phase === "pending" ? createDeferred<ReturnType<typeof issuePreviewResponse>>() : undefined;
+      phase === "pending" ? createDeferred<ReturnType<typeof testLinkPreview>>() : undefined;
     if (pending) {
       request.mockReturnValueOnce(pending.promise);
     }
@@ -180,7 +176,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
     }
     let chip = anchor;
     if (pending) {
-      pending.resolve(issuePreviewResponse());
+      pending.resolve(testLinkPreview());
       await loading;
       expect(chip.dataset.linkReaderTone).toBeUndefined();
     } else {
@@ -199,7 +195,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
   it.each(["hover", "prefetch", "focus"])(
     "keeps shared warming alive when the %s consumer leaves",
     async (consumer) => {
-      const deferred = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const deferred = createDeferred<ReturnType<typeof testLinkPreview>>();
       const { anchor, provider, request } = createIssueLink();
       request.mockReturnValue(deferred.promise);
       const firstScope = new AbortController();
@@ -235,7 +231,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
       if (consumer === "hover") {
         await hover(anchor);
       }
-      deferred.resolve(issuePreviewResponse());
+      deferred.resolve(testLinkPreview());
       await Promise.all([first, survivor]);
       if (consumer === "hover") {
         await vi.advanceTimersByTimeAsync(0);
@@ -273,7 +269,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
   it.each(["agent", "client", "disconnect"])(
     "retires pending prefetch on %s changes",
     async (change) => {
-      const old = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const old = createDeferred<ReturnType<typeof testLinkPreview>>();
       const { anchor, provider, request } = createIssueLink();
       request.mockReturnValueOnce(old.promise);
       await provider.updateComplete;
@@ -293,7 +289,7 @@ describe("GitHub hovercard prefetch subscriptions", () => {
       }
       expect(signal.aborted).toBe(true);
       await hover(anchor);
-      old.resolve(issuePreviewResponse({ title: "Retired identity" }));
+      old.resolve(testLinkPreview({ title: "Retired identity" }));
       await pending;
       await vi.advanceTimersByTimeAsync(0);
       expect(hovercard()?.textContent).toContain("Keep hover previews reachable");

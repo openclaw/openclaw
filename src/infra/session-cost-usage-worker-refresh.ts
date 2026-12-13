@@ -236,9 +236,13 @@ export function createUsageCostWorkerPriceResolver(
   resolveMissing: (
     pairs: Array<{ provider?: string; model?: string }>,
   ) => Promise<Array<ModelCostConfig | undefined>>,
+  maxCachedPrices = Infinity,
 ) {
   const prices = new Map<string, ModelCostConfig | undefined>();
   return async (pairs: Array<{ provider?: string; model?: string }>) => {
+    if (prices.size + pairs.length > maxCachedPrices) {
+      prices.clear();
+    }
     const missing = new Map(
       pairs
         .filter((pair) => !prices.has(JSON.stringify(pair)))
@@ -622,7 +626,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     }
     const { entries, timing, visibleLeafId } = continuation
       ? { ...continuation, timing: undefined }
-      : selection.select();
+      : selection.select("rollup");
     const scan = createUsageRollupScan({ ...params, appendOnly: continuation !== undefined });
     const mode = params.sqliteRollup;
     if (mode.kind === "quarters") {

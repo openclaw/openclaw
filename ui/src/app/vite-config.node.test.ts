@@ -382,14 +382,19 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   }
 });
 
-it("omits sidecars below 24 KiB for deferred scripts but keeps them for startup scripts", async () => {
+it("omits sidecars below 128 KiB for deferred scripts but keeps startup compression", async () => {
   const file = "assets/deferred.js";
-  const small = "x".repeat(24 * 1024 - 1);
+  const small = "x".repeat(128 * 1024 - 1);
   await expectEncodings(file, small);
   await expectEncodings(file, small, ["br", "gz"], new Set([file]));
-  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", small, ["br", "gz"]);
+  const smallStartup = "x".repeat(24 * 1024);
+  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", smallStartup, [
+    "br",
+    "gz",
+  ]);
+  await expectEncodings("sw.js", smallStartup, ["br", "gz"]);
   await expectEncodings("assets/locale-namespace-es-configView-AbCd1234.js", small);
-  const boundary = "é".repeat(12 * 1024);
+  const boundary = "é".repeat(64 * 1024);
   const variants = await expectEncodings(file, boundary, ["br", "gz"]);
   for (const variant of variants) {
     expect(variant.source.byteLength).toBeLessThan(Buffer.byteLength(boundary));
@@ -786,7 +791,8 @@ it("defers page and config-hint translations until their namespace loads", async
   const loadingEntry = [...loadControlUiTranslationMemory(memoryPath).values()].find(
     (entry) =>
       (entry.segment_id === "common.loading" || entry.segment_ids?.includes("common.loading")) &&
-      entry.text_hash === hashControlUiTranslationText(loadingText),
+      (entry.text_hash ?? hashControlUiTranslationText(entry.text)) ===
+        hashControlUiTranslationText(loadingText),
   );
   expect(loadingEntry).toBeDefined();
   expect(flattenTranslations(catalog).get("common.loading")).toBe(loadingEntry?.translated);

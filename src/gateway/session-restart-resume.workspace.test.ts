@@ -1,4 +1,3 @@
-// Load the Gateway and model runtime outside the test's authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
@@ -69,7 +68,6 @@ it(
         receipts.push(receipt);
         return receipt;
       });
-    // Hold the real checkout at its I/O boundary, without manufacturing readiness or admission.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const create = ManagedWorktreeService.prototype.createWithOutcome;
     const checkoutObserver = vi

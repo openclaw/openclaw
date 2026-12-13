@@ -1,4 +1,3 @@
-// Tests /learn prompt rewriting, defaults, standards, and availability gating.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -11,8 +10,6 @@ import { handleLearnCommand } from "./commands-learn.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 
-// A skills-medium contribution shaped like the skill-workshop plugin's; the plugin tests its
-// own guidance and subcommand results.
 const SKILLS_GUIDANCE = "Skills: write with skill_workshop.";
 const SKILLS_APPENDIX = ["Skills appendix: standards.", "Skills appendix: do not capture."];
 const undoSkillChange = vi.fn<NonNullable<LearnContribution["subcommands"]>[number]["handle"]>();
@@ -282,7 +279,6 @@ describe("learn command", () => {
       );
 
       buildGuidance.mockClear();
-      // Skill Workshop is a plugin too, so group:plugins also hides its skills medium.
       for (const [deny, skillsAvailable] of [
         [["acme-memory"], true],
         [["group:plugins"], false],
@@ -299,7 +295,6 @@ describe("learn command", () => {
       const handle = vi.fn(({ args }: { args: string }) => ({ prompt: `Review notes: ${args}` }));
       registeredContributions = [
         skillsContribution,
-        // Same medium, sorted first: its reply must not stand in for the selected subcommand's.
         {
           pluginId: "acme-alpha",
           contribution: {
@@ -325,7 +320,6 @@ describe("learn command", () => {
       expect(await learn(params)).toEqual({ shouldContinue: true });
       expect(params.ctx.BodyForAgent).toBe("Review notes: last week");
 
-      // Its own reply, whether the other medium can learn or no tools are available at all.
       const denied = buildLearnParams("/learn notes", { tools: { deny: ["memory_save"] } });
       expect((await learn(denied))?.reply?.text).toBe("Memory notes are not available.");
       const disabled = buildLearnParams("/learn notes");

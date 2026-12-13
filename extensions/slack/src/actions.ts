@@ -46,7 +46,7 @@ import { sendMessageSlack } from "./send.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { resolveSlackBotToken } from "./token.js";
 import { countSlackTextUtf8Bytes, truncateSlackTextByUtf8Bytes } from "./truncate.js";
-import type { SlackAttachment } from "./types.js";
+import type { SlackAttachment, SlackFile } from "./types.js";
 import { addSlackUserProfiles, type SlackMessageUserProfile } from "./user-profiles.js";
 
 export type { SlackActionClientOpts } from "./action-context.js";
@@ -715,11 +715,18 @@ function hasSlackScopeProof(params: {
 /**
  * Downloads a Slack file by ID and saves it to the local media store.
  * Fetches a fresh download URL via files.info to avoid using stale private URLs.
- * Returns null when the file cannot be found or downloaded.
+ * Returns null when the file cannot be found or downloaded; `onOverLimit` fires when the file is
+ * larger than `maxBytes`.
  */
 export async function downloadSlackFile(
   fileId: string,
-  opts: SlackActionClientOpts & { maxBytes: number; channelId: string; threadId?: string },
+  opts: SlackActionClientOpts & {
+    maxBytes: number;
+    overLimitReason?: string;
+    onOverLimit?: () => void;
+    channelId: string;
+    threadId?: string;
+  },
 ): Promise<SlackMediaResult | null> {
   const token = resolveToken(opts.token, opts.accountId, opts.cfg);
   const client = await getClient(opts);
@@ -736,6 +743,7 @@ export async function downloadSlackFile(
     return null;
   }
 
+  const unavailableFiles = new Map<SlackFile, string>();
   const results = await resolveSlackMedia({
     files: [
       {
@@ -750,7 +758,15 @@ export async function downloadSlackFile(
     isRefreshedFileAllowed: isFileAllowed,
     token,
     maxBytes: opts.maxBytes,
+    overLimitReason: opts.overLimitReason,
+    unavailableFiles,
   });
-
-  return results?.[0] ?? null;
+  const media = results?.[0];
+  if (media) {
+    return media;
+  }
+  if (opts.overLimitReason && unavailableFiles.values().next().value === opts.overLimitReason) {
+    opts.onOverLimit?.();
+  }
+  return null;
 }

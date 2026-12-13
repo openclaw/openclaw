@@ -355,7 +355,6 @@ it.each([
     const entered = createDeferredCore();
     const release = createDeferredCore();
     let lookup = 0;
-    // Hold the invoke's lookup after node enumeration captured the original proof.
     f.holdPairing(async () => {
       if (++lookup === 2) {
         entered.resolve();

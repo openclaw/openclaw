@@ -120,7 +120,6 @@ async function prepareNativeSessionRuntime(
         }
       };
       assertCurrent();
-      // Native auth must retain live authority for the entire ownership hook.
       const stop = sessionChanges.subscribeFacts((change) => {
         changed ||= sessionChangeAffectsStoredRow(change, {
           ...publication,
@@ -196,7 +195,6 @@ async function prepareNativeSessionRuntime(
       (...source) => publication.prepareSource(...source),
     );
   };
-  // Admission precedes the lane's writer claim; a snapshot without that claim must be reread.
   const expectedWriter = runParams.sessionTarget?.expectedWriterRunId;
   const ownership = await readOwnership(
     expectedWriter === undefined || admission.entry.activeWriterRunId === expectedWriter
@@ -226,7 +224,6 @@ async function prepareNativeSessionRuntime(
             return currentOwnership.modelRef;
           },
         }),
-    // Compare host-prepared auth against its exact tuple; native auth may follow its owner's model.
     assertCurrent: async () => {
       const current = await readOwnership();
       assertOperatorModelAllowed(operatorAuthority, current?.modelRef);
@@ -417,7 +414,6 @@ export async function resolveEmbeddedRunModelSetup(params: {
       model: nativeModel,
       ...createEmptyAgentDiscoveryStores(),
     };
-    // Native capability rows omit transport; keep the picker routes captured for this turn.
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowedSnapshot = generation
       ? getPreparedModelRuntimeBorrowedSnapshot(generation)

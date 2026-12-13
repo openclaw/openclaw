@@ -610,6 +610,7 @@ export function projectChatTranscript(
         hasQuestions ? asyncQuestionGeneration : undefined,
         hasTools ? presented : undefined,
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
+        hasTools ? props.retainGroupedToolOutput : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
         hasTools

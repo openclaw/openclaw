@@ -118,8 +118,6 @@ async function startHeartbeat(
     return { database, close: () => closeTrackedStateDatabase(database) };
   }
   function openHeartbeatDatabase() {
-    // The parent's bound is a retry deadline, not ownership. Renewal below still
-    // checks the exact current persisted owner/expiry before changing the row.
     const remaining = () =>
       Math.min(startupDeadline, Number(Atomics.load(shared, state.expiresAt))) - Date.now();
     while (remaining() > 0 && Atomics.load(shared, state.status) === state.starting) {
@@ -165,9 +163,6 @@ async function startHeartbeat(
       if (!isPostgresSqlConnection(db) || db.isOpen) {
         throw error;
       }
-      // Only heartbeat reads and conditional renewals are repeated. Each renewal
-      // still requires the same persisted owner and an unexpired lease, even if
-      // the interrupted write committed. A second failure keeps the loss path.
       database.close();
       Object.assign(database, openHeartbeatDatabaseOnce());
       db = database.database;
@@ -236,7 +231,6 @@ async function startHeartbeat(
     params.lossPort.postMessage(loss, []);
   };
   const lose = (loss: LeaseHeartbeatLoss) => {
-    // Queue the cause before making loss observable to a synchronous parent.
     recordLoss(loss);
     Atomics.compareExchange(shared, state.status, state.starting, state.lost);
     Atomics.compareExchange(shared, state.status, state.ready, state.lost);
@@ -257,7 +251,6 @@ async function startHeartbeat(
       if (outcome && "error" in outcome) {
         throw outcome.error;
       }
-      // Native lookup can be slow; keep it outside write admission and startup readiness.
       if (
         processOwner?.identity.startedAt === null &&
         Atomics.load(shared, state.status) === state.ready
@@ -318,8 +311,6 @@ async function startHeartbeat(
       }
       contentionError = error;
       if (!isPostgresSqlConnection(db) && Atomics.load(shared, state.ownerFence) === 1n) {
-        // The owner holds this file's only writer. Its committed expiry cannot
-        // establish loss until that transaction settles. Resume renewal afterward.
         clearTimeout(heartbeat);
         retainedDatabase?.renewals.cancel(scheduledRenewal);
         if (!fenced) {
@@ -344,8 +335,6 @@ async function startHeartbeat(
       }
       return undefined;
     }
-    // Contention may delay renewal, but must never delay expiry detection by a
-    // full heartbeat interval or authorize renewal after the persisted deadline.
     clearTimeout(heartbeat);
     retainedDatabase?.renewals.cancel(scheduledRenewal);
     if (
@@ -373,14 +362,12 @@ async function startHeartbeat(
       ),
     );
     heartbeat.unref();
-    // A still-valid old expiry permits automatic retry, not renewal success.
     if (explicit && contentionError !== undefined) {
       throw toErrorObject(contentionError, "state lease heartbeat renewal was delayed");
     }
     return expiresAt;
   };
 
-  // The carrier joins native renewal settlement before terminating this worker.
   function withRenewalProgress<T>(operation: () => T): T {
     Atomics.add(renewalProgress, 0, 1n);
     try {
@@ -491,7 +478,6 @@ async function startHeartbeat(
       };
     }
     if (lost) {
-      // Preserve the first loss before the existing request rejection can escape.
       recordLoss({ path, outcome, leaseLoss });
     }
     port.postMessage(reply, []);
@@ -533,7 +519,6 @@ async function startHeartbeat(
       retainedDatabase = existingDatabase;
       retainedDatabase.references++;
     } else {
-      // Only the first registration opens SQLite; later leases cannot stall active renewals.
       const opened = withDatabaseAdmission(openHeartbeatDatabase);
       const database: HeartbeatDatabase = {
         ...opened,

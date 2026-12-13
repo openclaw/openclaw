@@ -15,7 +15,6 @@ export const NO_CONFIGURED_CHAT_CHANNELS_LINE =
 
 export { requireValidConfigForWrite } from "../config-validation.js";
 
-/** Load valid channel command config with read-only secret resolution applied. */
 export async function requireValidChannelConfig(
   runtime: RuntimeEnv,
 ): Promise<OpenClawConfig | null> {
@@ -49,7 +48,6 @@ export function formatChannelAccountLabel(params: {
   return `${styledChannel} ${styledAccount}`;
 }
 
-/** Append canonical state fragments and genuine runtime failures for account output. */
 export function appendEnabledConfiguredLinkedBits(
   bits: string[],
   account: Record<string, unknown>,
@@ -90,7 +88,6 @@ export function appendModeBit(bits: string[], account: Record<string, unknown>) 
   }
 }
 
-/** Append credential source fragments, preserving unavailable-secret state. */
 export function appendTokenSourceBits(bits: string[], account: Record<string, unknown>) {
   const appendSourceBit = (label: string, sourceKey: string, statusKey: string) => {
     const source = account[sourceKey];

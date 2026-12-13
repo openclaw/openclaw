@@ -69,7 +69,12 @@ export function showWorkRow(
   );
 }
 
-export function hasChatPullRequests(props: ChatPullRequestsProps): boolean {
+export function hasChatPullRequests(
+  props: Pick<
+    ChatPullRequestsProps,
+    "branch" | "branchDismissed" | "publication" | "pullRequests" | "publishedOnly"
+  >,
+): boolean {
   return (
     props.pullRequests.length > 0 ||
     (props.publishedOnly ? props.publication?.result?.status === "published" : showWorkRow(props))

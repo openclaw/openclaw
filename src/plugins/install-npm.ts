@@ -74,7 +74,6 @@ export async function installPluginFromNpmSpec(
   }
   const parsedSpec = parsed.parsed;
 
-  // A channel fallback changes the attempt's spec and must resolve its own metadata.
   const preparedMetadata = params.npmMetadata?.spec === spec ? params.npmMetadata : undefined;
   const metadataResult = preparedMetadata
     ? { ok: true as const, metadata: preparedMetadata.metadata }
@@ -123,7 +122,6 @@ export async function installPluginFromNpmSpec(
         resolvedAt: npmResolution.resolvedAt,
       });
     } else if (trustedResolution?.kind === "allow-prerelease-only") {
-      // Keep the original prerelease resolution. The package has no stable line yet.
     } else {
       return {
         ok: false,

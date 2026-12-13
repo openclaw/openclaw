@@ -7168,11 +7168,12 @@ the existing commit receipts. Manager ordering, live write authority, and commit
 view adoption remain unchanged. Released synchronous persistence methods retain
 their separate native adapter.
 
-The hydration owner freezes decoded transcript snapshots once, including navigation
-maps. Actor seeding, retained exact reads, and identical in-flight readers share the
-same snapshot; bounded selections own their navigation containers and share frozen
-payloads. Public SessionManager getters detach only the hydrated entries they expose, and
-extension context hooks retain writable copies. Rewrite preparation, publication,
+The hydration owner freezes shared bounded transcript snapshots, including navigation
+maps. Actor seeding consumes row sizes and sequences before publishing the shared
+read. Actor replicas and identical in-flight readers share sealed event payloads.
+Full exports and compaction reads each own their decoded events. Public SessionManager
+getters detach shared hydrated entries before exposing them, and extension context
+hooks retain writable copies. Rewrite preparation, publication,
 and rollback keep their separate writable snapshots. Opaque structured-cloneable
 SDK data retains native snapshot semantics. Worker ordering and stored bytes are unchanged.
 

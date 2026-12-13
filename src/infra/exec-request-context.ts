@@ -151,7 +151,7 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
 }
 
 /** Explicit services retain their requester with a lifetime independent of ordinary Stop. */
-export function forkExecRequestOwners(
+function forkExecRequestOwners(
   owners: readonly ExecRequestOwner[] | undefined,
 ): readonly ExecRequestOwner[] | undefined {
   return owners?.map((owner) => {

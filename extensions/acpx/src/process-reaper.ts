@@ -5,7 +5,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isPidAlive, runExec } from "openclaw/plugin-sdk/process-runtime";
+import { isPidAlive, runExec, signalProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { CODEX_ACP_PACKAGE, LEGACY_CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 import type { AcpxAgentCommand } from "./command-line.js";
@@ -262,12 +262,30 @@ function uniquePids(processes: AcpxProcessInfo[]): number[] {
   );
 }
 
-export async function terminateChildAcpxProcessTree(rootPid: number): Promise<void> {
+async function childAcpxProcessTree(rootPid: number) {
   const processes = await listPlatformProcesses();
-  if (!processes?.some((entry) => entry.pid === rootPid && entry.ppid === process.pid)) {
-    return;
+  if (!processes) {
+    return undefined;
   }
-  await terminatePids(uniquePids(collectProcessTree(processes, rootPid).toReversed()), undefined);
+  return processes.some((entry) => entry.pid === rootPid && entry.ppid === process.pid)
+    ? uniquePids(collectProcessTree(processes, rootPid).toReversed())
+    : [];
+}
+
+export async function terminateChildAcpxProcessTree(rootPid: number): Promise<void> {
+  await terminatePids((await childAcpxProcessTree(rootPid)) ?? [], undefined);
+}
+
+export async function forceStopAcpxWorker(
+  rootPid: number,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const targets = process.platform === "darwin" ? await childAcpxProcessTree(rootPid) : [rootPid];
+  if (isCurrent()) {
+    for (const pid of targets ?? [rootPid]) {
+      signalProcessTree(pid, targets ? "SIGKILL" : "SIGTERM", { detached: false });
+    }
+  }
 }
 
 async function terminatePids(

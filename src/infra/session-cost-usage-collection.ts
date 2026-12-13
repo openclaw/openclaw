@@ -281,8 +281,8 @@ async function resolveUsageCostTranscriptSource(
       mtimeMs: stats.mtimeMs,
       stats,
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return ignoreMissingPath(error);
   }
 }
 
@@ -309,10 +309,13 @@ async function resolveUsageCostTranscriptSources(
     }
     return () => resolveUsageCostTranscriptSource(sessionFile, access);
   });
-  const { results } = await runTasksWithConcurrency({
+  const { results, hasError, firstError } = await runTasksWithConcurrency({
     tasks,
     limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
   });
+  if (hasError) {
+    throw firstError;
+  }
   return results;
 }
 

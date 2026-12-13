@@ -32,8 +32,6 @@ export function stageDuplicateNpmPluginAlias(params: {
       replacementRecord: params.installs[replacementPluginId],
     })
   ) {
-    // Keep the working alias authoritative until the canonical payload has
-    // passed this update flow. A failed replacement must not persist removal.
     params.aliases.set(params.pluginId, replacementPluginId);
     if (!params.skipIds?.has(replacementPluginId)) {
       params.targets.add(replacementPluginId);

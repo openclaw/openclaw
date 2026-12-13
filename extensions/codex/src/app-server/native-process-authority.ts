@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import { protectCodexAppServerLiveThread } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { NativeModelSource } from "./native-subagent-monitor-types.js";
@@ -13,6 +14,9 @@ import { retainSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 type NativeTurn = { threadId: string; turnId: string };
 type NativeCommand = NativeTurn & { itemId: string };
 type ProcessCustody = { terminate: () => Promise<void> };
+type RequestCustody = ReturnType<
+  NonNullable<EmbeddedRunAttemptParamsV2["hostCapabilities"]["captureRequestCustody"]>
+>;
 type CommandAdmission = NativeCommand & {
   owner: CodexNativeProcessAuthority;
   client: CodexNativeProcessClient;
@@ -26,6 +30,23 @@ type CommandAdmission = NativeCommand & {
 };
 
 const clients = new WeakMap<CodexAppServerClient, CodexNativeProcessClient>();
+
+/**
+ * Session Stop owns commands a finished foreground turn left running. They keep
+ * the bound thread protected while no host run exists, so ordinary Stop would
+ * otherwise report nothing to stop and every follow-up stays refused.
+ */
+export function cancelRetainedCodexNativeThreadCommands(
+  client: CodexAppServerClient,
+  threadId: string,
+  acceptsRequest: (custody: RequestCustody) => boolean,
+  assertCurrent: () => void,
+): Promise<{ killed: number; errors: unknown[] }> {
+  return (
+    clients.get(client)?.cancelRetainedThreadCommands(threadId, acceptsRequest, assertCurrent) ??
+    Promise.resolve({ killed: 0, errors: [] })
+  );
+}
 
 /** A physical client joins native call receipts to its concrete sandbox processes. */
 export function getCodexNativeProcessClient(
@@ -258,6 +279,46 @@ export class CodexNativeProcessClient {
     );
   }
 
+  async cancelRetainedThreadCommands(
+    threadId: string,
+    acceptsRequest: (custody: RequestCustody) => boolean,
+    assertCurrent: () => void,
+  ): Promise<{ killed: number; errors: unknown[] }> {
+    // Active turns cancel their own commands; only accepted requesters' leftovers qualify.
+    const retained = [...(this.threads.get(threadId)?.values() ?? [])].filter(
+      (command) => !command.accepting && acceptsRequest(command.owner.requestCustody),
+    );
+    let killed = 0;
+    const errors: unknown[] = [];
+    for (const command of retained) {
+      try {
+        assertCurrent();
+        if (command.background) {
+          const processId = command.background.processId;
+          if (!processId) {
+            throw new Error(`Codex native command ${command.itemId} has no termination handle`);
+          }
+          // A negative acknowledgment is ambiguous, not a native completion receipt.
+          const result = await this.client.request(
+            "thread/backgroundTerminals/terminate",
+            { threadId, processId },
+            { timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS, assertCurrent },
+          );
+          if (!result.terminated) {
+            throw new Error(`Codex native command ${command.itemId} termination was not confirmed`);
+          }
+        }
+        assertCurrent();
+        // A completion notification may already have settled this admission.
+        await terminateCommands([command]);
+        killed += 1;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    return { killed, errors };
+  }
+
   private forgetSettled(command: CommandAdmission): void {
     if (command.accepting || command.background || command.processes.size > 0) {
       return;
@@ -279,6 +340,8 @@ export class CodexNativeProcessClient {
 /** Original-source custody outlives foreground authority, never permitting new admission after release. */
 export class CodexNativeProcessAuthority {
   readonly commands = new Set<CommandAdmission>();
+  /** The admitting request's actor; session Stop authorizes against it after the turn ends. */
+  readonly requestCustody: RequestCustody;
   private holds = 1;
   private cancelled = false;
   private released = false;
@@ -296,6 +359,7 @@ export class CodexNativeProcessAuthority {
     private readonly onCleanupFailure: (error: unknown) => void,
     readonly requiresProcessAdmission = true,
   ) {
+    this.requestCustody = host.captureRequestCustody?.();
     this.source = host.retainSourceAuthority?.();
     this.source?.signal?.addEventListener("abort", this.onAbort, { once: true });
     if (this.source?.signal?.aborted) {

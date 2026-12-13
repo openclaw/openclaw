@@ -201,8 +201,6 @@ export function projectProviderRequestConfig(config: {
   }
 
   return {
-    // File-authored endpoints authorize these settings; generated destinations do not.
-    // Route-less runtime registrations retain their explicit caller-owned scope.
     baseUrls: config.baseUrl
       ? [config.baseUrl, ...(config.models ?? []).flatMap((model) => model.baseUrl ?? [])]
       : undefined,
@@ -213,20 +211,6 @@ export function projectProviderRequestConfig(config: {
   };
 }
 
-/**
- * Admits generated providers the catalog plugin still owns, then describes their listed models
- * with the effective catalog rows (bundled plus hosted). Read-time only: callers that persist
- * generated rows use the plain admission filter so stored rows stay as discovered.
- *
- * The account listing alone decides which models exist: an unlisted catalog row is never added,
- * and a listed ID without a catalog row keeps its discovered values. For a listed ID with a catalog
- * row, the catalog owns the metadata field by field. Generated rows carry no marker separating a
- * provider-reported value from a discovery default (128k context, a $0 cost placeholder), so this
- * applies the rule live discovery already applies to a plugin's own static rows: the catalog value
- * wins and a discovered value fills only what the catalog omits. The row keeps its ID, route and a
- * declared non-chat kind. Explicitly reported reasoning effort lists also remain authoritative,
- * including an empty list: catalog defaults must not widen account capabilities.
- */
 export function readGeneratedPluginModelCatalogProviders<
   T extends {
     models?: readonly {
@@ -267,7 +251,6 @@ export function readGeneratedPluginModelCatalogProviders<
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
         const { inference: discoveredInference, ...discovered } = model;
-        // A declared non-chat kind is listing evidence; weak "unlikely" evidence yields to the row.
         const inference = discoveredInference?.chat === false ? discoveredInference : row.inference;
         return {
           ...discovered,

@@ -75,7 +75,6 @@ function buildRequestBody(
   }
 
   if (context.tools) {
-    // Explicit false prevents the backend from normalizing optional properties into required ones.
     const tools = convertResponsesToolPayload(context.tools, {
       strict: false,
       mutableParameters: Boolean(options?.onPayload),
@@ -103,10 +102,6 @@ function buildRequestBody(
   return body;
 }
 
-/**
- * Build the Codex request body, apply the host payload hook with caller
- * cancellation, then restore the users a V2 compaction replay must keep.
- */
 export async function buildHookedRequestBody(params: {
   model: Model<"openai-chatgpt-responses">;
   context: Context;

@@ -316,9 +316,11 @@ suite.define(() => {
       expect(await popover.getByRole("progressbar").count()).toBe(1);
       expect(await quota.getAttribute("aria-valuenow")).toBe("71");
       expect(await quota.getAttribute("aria-valuetext")).toBe("71%");
-      expect(await quota.locator(".context-usage__limit-reset").textContent()).toBe("Sun");
+      expect(await quota.locator(".context-usage__limit-reset").textContent()).toBe(
+        "Oct 25, 12:00 PM",
+      );
       expect(await quota.locator(".context-usage__limit-reset").getAttribute("title")).toBe(
-        "Resets Sun",
+        "Resets Oct 25, 12:00 PM",
       );
       expect((await popover.textContent()) ?? "").not.toContain("Copilot");
       expect(await popover.locator('[data-chat-usage-account="true"]').textContent()).toBe(
@@ -343,8 +345,8 @@ suite.define(() => {
         expect(await page.locator(".context-usage__plan-badge").textContent()).toBe("Max (20x)");
         expect(await popover.getByRole("progressbar").count()).toBe(4);
         for (const [label, percent, value, reset] of [
-          ["5-hour", "22", "22%", "4:48 PM"],
-          ["Weekly", "25", "25%", "Fri"],
+          ["5-hour", "22", "22%", "Oct 21, 4:48 PM"],
+          ["Weekly", "25", "25%", "Oct 23, 12:00 PM"],
           ["Fable", "45", "45%", "—"],
           ["Usage credits", "39", "$157.85 of $400.00", null],
         ] as const) {

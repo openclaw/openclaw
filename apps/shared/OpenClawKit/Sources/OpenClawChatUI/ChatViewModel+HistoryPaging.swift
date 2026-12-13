@@ -71,6 +71,11 @@ extension OpenClawChatViewModel {
             }
             let payload = try await request
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            let next = payload.hasMore == false ? nil : payload.olderCursor
+            if !self.provisionalOlderHistoryIDs.isEmpty, payload.windowReset == true || next == cursor {
+                guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
+                else { return .stopped }
+            }
             if payload.windowReset == true {
                 guard cursorGeneration == self.historyCursorGeneration else { return .stopped }
                 _ = self.replaceProvisionalOlderHistory(with: [])
@@ -87,7 +92,6 @@ extension OpenClawChatViewModel {
                 }
                 return .stopped
             }
-            let next = payload.hasMore == false ? nil : payload.olderCursor
             if next == cursor {
                 // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
                 chatUILogger.error("older history returned the same boundary")
@@ -164,9 +168,10 @@ extension OpenClawChatViewModel {
         let updated = canonical + remaining
         if updated != self.messages {
             if !finishing { self.olderHistoryWillPrepend?() }
+            if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
             self.replaceMessages(updated)
         }
-        return true
+        return finishing || !canonical.isEmpty
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
@@ -225,7 +230,7 @@ extension OpenClawChatViewModel {
         return true
     }
 
-    static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
+    nonisolated static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
         if let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) { return "id:\(id)" }
         if let seq = message.sourceMetadata?.seq, seq > 0 { return "seq:\(seq)" }
         return nil
@@ -243,6 +248,18 @@ extension OpenClawChatViewModel {
     {
         guard !isDelta else { return }
         if replacingCanonicalHistory { self.resetOlderHistory() }
+        if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {
+            return
+        }
+        self.olderHistoryMessageIDs = []
+        self.olderHistoryDepth = 0
+        self.historyOlderCursor = payload.hasMore == false ? nil : payload.olderCursor
+    }
+
+    private func retainOlderHistory(
+        before page: [OpenClawChatMessage],
+        in nextMessages: inout [OpenClawChatMessage]) -> Bool
+    {
         let pageIDs = Set(page.map(\.id))
         let pageSources = Set(page.compactMap(Self.historySourceIdentity(for:)))
         let isOnPage = { (message: OpenClawChatMessage) in
@@ -250,32 +267,34 @@ extension OpenClawChatViewModel {
                 Self.historySourceIdentity(for: message).map { pageSources.contains($0) } ?? false
         }
         let loadedOlderIDs = self.olderHistoryMessageIDs
-        let retained = self.messages.filter { loadedOlderIDs.contains($0.id) && !isOnPage($0) }
-        if !retained.isEmpty {
-            let canonicalIDs = self.historyDeltaMessageIDs
-            let firstOverlap = self.messages.firstIndex { message in
-                (loadedOlderIDs.contains(message.id) || canonicalIDs.contains(message.id)) && isOnPage(message)
+        let canonicalIDs = self.historyDeltaMessageIDs
+        let current = self.messages
+        var retained = [Int]()
+        retained.reserveCapacity(loadedOlderIDs.count)
+        var bridge = [Int]()
+        var overlaps = false
+        for index in current.indices {
+            let older = loadedOlderIDs.contains(current[index].id)
+            guard older || (!overlaps && canonicalIDs.contains(current[index].id)) else { continue }
+            if isOnPage(current[index]) {
+                overlaps = true
+            } else if older {
+                retained.append(index)
+            } else if !page.isEmpty {
+                bridge.append(index)
             }
-            // The canonical rows before the overlap bridge the previously loaded history to the
-            // new page. Local and provisional rows still belong to the normal reconciliation path.
-            if page.isEmpty || firstOverlap != nil {
-                let bridge = self.messages.prefix(firstOverlap ?? 0)
-                    .filter { canonicalIDs.contains($0.id) && !loadedOlderIDs.contains($0.id) }
-                let retainedPrefix = retained + bridge
-                let retainedIDs = Set(retainedPrefix.map(\.id))
-                self.olderHistoryMessageIDs = retainedIDs
-                // Local-row retention may already have placed some of them; older rows lead the transcript.
-                nextMessages = retainedPrefix + nextMessages.filter { !retainedIDs.contains($0.id) }
-                return
-            }
-            // A nonempty page without overlap leaves an unverified gap. Restart at its boundary.
-            let retainedIDs = Set(retained.map(\.id))
-            self.resetOlderHistory()
-            nextMessages.removeAll { retainedIDs.contains($0.id) }
         }
-        self.olderHistoryMessageIDs = []
-        self.olderHistoryDepth = 0
-        self.historyOlderCursor = payload.hasMore == false ? nil : payload.olderCursor
+        guard !retained.isEmpty else { return false }
+        if overlaps { retained.append(contentsOf: bridge) }
+        let retainedIDs = Set(retained.lazy.map { current[$0].id })
+        nextMessages.removeAll { retainedIDs.contains($0.id) }
+        if !page.isEmpty, !overlaps {
+            self.resetOlderHistory()
+            return false
+        }
+        self.olderHistoryMessageIDs = retainedIDs
+        nextMessages = retained.lazy.map { current[$0] } + nextMessages
+        return true
     }
 
     func resetOlderHistory() {

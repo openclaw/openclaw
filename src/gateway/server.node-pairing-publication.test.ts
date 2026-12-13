@@ -32,10 +32,8 @@ vi.mock("../infra/device-pairing-node-state.js", async (importOriginal) => {
   return {
     ...actual,
     resolveCurrentPairedDeviceNodeBinding: async (nodeId: string) => {
-      // Capture before awaiting to distinguish dispatch from background notifications.
       const caller = new Error().stack ?? "";
       const current = await actual.resolveCurrentPairedDeviceNodeBinding(nodeId);
-      // Interleave after the real lookup, before the registry's synchronous authority check.
       await pairingHook.afterResolve?.(nodeId, caller);
       return current;
     },
@@ -274,7 +272,6 @@ test("delivers node commands and node requests during an unrelated pending pairi
           ]),
           signal,
         );
-        // Receiving the frame before releasing the writer proves delivery during the mutation.
         expect.soft(nodeA.received).toHaveLength(1);
         const answered = frame ? answerSnapshot(nodeA, frame) : undefined;
         release.resolve();
@@ -292,7 +289,6 @@ test("delivers node commands and node requests during an unrelated pending pairi
           signal,
         );
         expect.soft(authorization.error).toBeNull();
-        // The handler performs another pairing lookup, which legitimately waits for this lock.
         release.resolve();
         await expect.soft(withinTest(requested, signal)).resolves.toEqual(unsupportedResult);
       }
@@ -362,7 +358,6 @@ test.each(["token revoke", "token rotate", "unpair", "node reapproval"] as const
     expect(result.error?.message).toBe("node pairing changed while invocation was active");
     expect(node.received).toEqual([]);
     if (change === "node reapproval") {
-      // Reapproval refreshes the live session, while the old prepared invoke remains refused.
       await expect(node.client.request("node.event", unsupportedEvent)).resolves.toEqual(
         unsupportedResult,
       );

@@ -55,8 +55,6 @@ export function setupGatewaySessionsWorktreeTestHarness() {
   async function initializeRemoteBackedGitWorkspace(root: string): Promise<string> {
     const workspace = path.join(root, "workspace");
     const remote = path.join(root, "remote.git");
-    // Only pristine contents are shared. Each case owns its Git metadata, remote,
-    // and later managed worktrees; suite cleanup owns the never-mutated seed.
     await Promise.all([
       fs.cp(path.join(seedRoot, "workspace"), workspace, { recursive: true }),
       fs.cp(path.join(seedRoot, "remote.git"), remote, { recursive: true }),
@@ -96,7 +94,6 @@ export function setupGatewaySessionsWorktreeTestHarness() {
       onError: vi.fn(),
     });
     await clock.advanceBy(130_000);
-    // Finish the startup pass before tests exercise archive-triggered cleanup.
     await clock.advanceBy(0);
     onTestFinished(async () => {
       await maintenance.stop();

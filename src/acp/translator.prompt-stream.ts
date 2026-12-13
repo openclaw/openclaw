@@ -8,7 +8,8 @@ import type {
 } from "@agentclientprotocol/sdk";
 import { readBool, readMetadataString, readNonNegativeInteger } from "@openclaw/acp-core/meta";
 import type { AcpSessionStore } from "@openclaw/acp-core/session";
-import type { AcpServerOptions } from "@openclaw/acp-core/types";
+import type { AcpServerOptions, AcpSession } from "@openclaw/acp-core/types";
+import { createAsyncLock } from "@openclaw/fs-safe/advanced";
 import {
   classifyAgentRunTerminalOutcome,
   resolveAgentRunWaitTerminalFacts,
@@ -29,6 +30,7 @@ import type {
   AcpDisconnectContext,
   AcpPendingApprovalRelay,
   AcpPendingPrompt,
+  AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
 import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
@@ -44,7 +46,7 @@ type ChatSendAck = {
 };
 
 type AcpPendingPromptAdmission = {
-  session: NonNullable<ReturnType<AcpSessionStore["getSession"]>>;
+  session: AcpSession;
   previous?: AcpPendingPromptAdmission;
   closed: boolean;
   closure: Deferred;
@@ -69,8 +71,9 @@ export class AcpTranslatorPromptStream {
   private readonly pendingPrompts = new Map<string, AcpPendingPrompt>();
   private readonly pendingPromptAdmissions = new Map<string, AcpPendingPromptAdmission>();
   private readonly settlingPromptKeys = new Set<string>();
-  /** Session key each ACP session subscribed on the current Gateway connection. */
-  private readonly messageSubscriptions = new Map<string, { key: string; ready: Promise<void> }>();
+  private readonly messageSubscriptions = new Map<string, AcpSessionMessageSubscription>();
+  private legacySubscriptions = new Map<string, number>();
+  private readonly withLegacySubscriptionLock = createAsyncLock();
   private readonly agentEvents: AcpTranslatorAgentEvents;
   private readonly disconnects: AcpTranslatorDisconnects;
   private stopped = false;
@@ -100,6 +103,7 @@ export class AcpTranslatorPromptStream {
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
       (pending, result, context) => this.settleRecoveredPrompt(pending, result, context),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
+      (pending) => this.ensureMessageSubscription(pending.messageSubscription),
       log,
     );
   }
@@ -143,16 +147,18 @@ export class AcpTranslatorPromptStream {
           ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
           limit: 1,
         });
-      const snapshot = readSnapshot(true).catch((err: unknown) => {
-        if (
-          err instanceof GatewayClientRequestError &&
-          err.gatewayCode === "INVALID_REQUEST" &&
-          err.message.includes("unexpected property 'resumeToolEventsForRun'")
-        ) {
-          return readSnapshot(false);
-        }
-        throw err;
-      });
+      const snapshot = Promise.resolve(this.ensureMessageSubscription(pending.messageSubscription))
+        .then(() => readSnapshot(true))
+        .catch((err: unknown) => {
+          if (
+            err instanceof GatewayClientRequestError &&
+            err.gatewayCode === "INVALID_REQUEST" &&
+            err.message.includes("unexpected property 'resumeToolEventsForRun'")
+          ) {
+            return readSnapshot(false);
+          }
+          throw err;
+        });
       pending.recoverToolResults = snapshot
         .then(async ({ inFlightRun: run }) => {
           if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
@@ -203,11 +209,23 @@ export class AcpTranslatorPromptStream {
     }
     void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
+    for (const subscription of this.messageSubscriptions.values()) {
+      void this.ensureMessageSubscription(subscription)?.catch((err: unknown) => {
+        this.log(`sessions.messages.subscribe failed: ${String(err)}`);
+      });
+    }
   }
 
   handleGatewayDisconnect(reason: string): void {
-    // The Gateway drops a connection's subscriptions when it closes.
-    this.messageSubscriptions.clear();
+    this.legacySubscriptions = new Map();
+    for (const subscription of this.messageSubscriptions.values()) {
+      subscription.ready = undefined;
+      subscription.legacyRelease = undefined;
+    }
+    for (const pending of this.pendingPrompts.values()) {
+      pending.messageSubscription.ready = undefined;
+      pending.messageSubscription.legacyRelease = undefined;
+    }
     this.disconnects.handleGatewayDisconnect(reason);
   }
 
@@ -413,13 +431,21 @@ export class AcpTranslatorPromptStream {
       }
       const { message, attachments, systemInputProvenance, systemProvenanceReceipt } = input;
       const deliver = readBool(params["_meta"], ["deliver"]);
-      const restoreSubscription = () =>
-        this.subscribeSessionMessages(session.sessionId, session.sessionKey);
-      if (deliver) {
-        await restoreSubscription();
-        if (!this.ownsPromptAdmission(admission)) {
-          return { stopReason: "cancelled" };
-        }
+      const subscription = this.subscribeSessionMessages(
+        session.sessionId,
+        session.sessionKey,
+        session,
+      );
+      const messageSubscription =
+        subscription instanceof Promise
+          ? await Promise.race([subscription, admission.closure.promise])
+          : subscription;
+      if (
+        !messageSubscription ||
+        !this.ownsPromptAdmission(admission) ||
+        messageSubscription.key !== session.sessionKey
+      ) {
+        return { stopReason: "cancelled" };
       }
 
       const abortController = new AbortController();
@@ -447,7 +473,7 @@ export class AcpTranslatorPromptStream {
             pending.confirmAcceptance = undefined;
             return this.sessionUpdates.recordUserPrompt(pending, runId, params.prompt);
           },
-          restoreSubscription: deliver ? restoreSubscription : undefined,
+          messageSubscription,
           disconnectContext: this.disconnects.activeContext ?? undefined,
           resolve,
           reject,
@@ -527,20 +553,103 @@ export class AcpTranslatorPromptStream {
     }
   }
 
-  private subscribeSessionMessages(sessionId: string, key: string): Promise<void> {
+  subscribeSessionMessages(
+    sessionId: string,
+    key: string,
+    owner?: AcpSession,
+  ): AcpSessionMessageSubscription | Promise<AcpSessionMessageSubscription> {
     const current = this.messageSubscriptions.get(sessionId);
     if (current?.key === key) {
-      return current.ready;
+      return this.ensureMessageSubscription(current)?.then(() => current) ?? current;
     }
-    const ready: Promise<void> = this.gateway
-      .request<void>("sessions.messages.subscribe", { key, subscriptionId: `acp:${sessionId}` })
-      .catch((err: unknown) => {
-        if (this.messageSubscriptions.get(sessionId)?.ready === ready) {
-          this.messageSubscriptions.delete(sessionId);
+    const subscription = { key, subscriptionId: `acp:${randomUUID()}` };
+    return Promise.resolve(this.ensureMessageSubscription(subscription)).then(() => {
+      if (
+        owner &&
+        (this.sessionStore.getSession(sessionId) !== owner || owner.sessionKey !== key)
+      ) {
+        void this.unsubscribeSessionMessages(subscription);
+        return subscription;
+      }
+      const previous = this.messageSubscriptions.get(sessionId);
+      this.messageSubscriptions.set(sessionId, subscription);
+      if (previous && this.pendingPrompts.get(sessionId)?.messageSubscription !== previous) {
+        void this.unsubscribeSessionMessages(previous);
+      }
+      return subscription;
+    });
+  }
+
+  private ensureMessageSubscription(subscription: AcpSessionMessageSubscription) {
+    if (subscription.ready) {
+      return subscription.ready === true ? undefined : subscription.ready;
+    }
+    const { key, subscriptionId } = subscription;
+    const legacySubscriptions = this.legacySubscriptions;
+    const ready = this.gateway
+      .request<void>("sessions.messages.subscribe", { key, subscriptionId })
+      .catch(async (err: unknown) => {
+        if (
+          !(err instanceof GatewayClientRequestError) ||
+          err.gatewayCode !== "INVALID_REQUEST" ||
+          legacySubscriptions !== this.legacySubscriptions
+        ) {
+          throw err;
+        }
+        if (err.message === "unknown method: sessions.messages.subscribe") {
+          subscription.legacyRelease = false;
+          return;
+        }
+        if (err.message.includes("unexpected property 'subscriptionId'")) {
+          await this.withLegacySubscriptionLock(async () => {
+            if (legacySubscriptions !== this.legacySubscriptions) {
+              throw err;
+            }
+            const target = await this.gateway.request<{ key: string; agentId?: string }>(
+              "sessions.messages.subscribe",
+              { key },
+            );
+            if (legacySubscriptions !== this.legacySubscriptions) {
+              throw err;
+            }
+            const { key: canonicalKey, agentId } = target;
+            const address = JSON.stringify([canonicalKey, agentId]);
+            legacySubscriptions.set(address, (legacySubscriptions.get(address) ?? 0) + 1);
+            subscription.legacyRelease = () =>
+              this.withLegacySubscriptionLock(async () => {
+                if (legacySubscriptions !== this.legacySubscriptions) {
+                  return;
+                }
+                const owners = legacySubscriptions.get(address) ?? 0;
+                if (owners > 1) {
+                  legacySubscriptions.set(address, owners - 1);
+                } else if (owners === 1) {
+                  legacySubscriptions.delete(address);
+                  await this.gateway.request("sessions.messages.unsubscribe", {
+                    key: canonicalKey,
+                    ...(agentId ? { agentId } : {}),
+                  });
+                }
+              });
+          });
+          return;
         }
         throw err;
-      });
-    this.messageSubscriptions.set(sessionId, { key, ready });
+      })
+      .then(
+        () => {
+          if (subscription.ready === ready) {
+            subscription.ready = true;
+          }
+        },
+        (err: unknown) => {
+          if (subscription.ready === ready) {
+            subscription.ready = undefined;
+          }
+          throw err;
+        },
+      );
+    subscription.ready = ready;
     return ready;
   }
 
@@ -550,15 +659,28 @@ export class AcpTranslatorPromptStream {
       return;
     }
     this.messageSubscriptions.delete(sessionId);
+    if (this.pendingPrompts.get(sessionId)?.messageSubscription !== subscription) {
+      await this.unsubscribeSessionMessages(subscription);
+    }
+  }
+
+  private async unsubscribeSessionMessages(subscription: AcpSessionMessageSubscription) {
+    if (!subscription.ready) {
+      return;
+    }
+    const { key, subscriptionId } = subscription;
     try {
       await subscription.ready;
-      await this.gateway.request("sessions.messages.unsubscribe", {
-        key: subscription.key,
-        subscriptionId: `acp:${sessionId}`,
-      });
+      const legacyRelease = subscription.legacyRelease;
+      if (legacyRelease === undefined) {
+        await this.gateway.request("sessions.messages.unsubscribe", { key, subscriptionId });
+      } else if (legacyRelease) {
+        subscription.legacyRelease = false;
+        await legacyRelease();
+      }
     } catch (err) {
       // A closed Gateway connection already dropped its subscriptions.
-      this.log(`sessions.messages.unsubscribe failed for ${sessionId}: ${String(err)}`);
+      this.log(`sessions.messages.unsubscribe failed: ${String(err)}`);
     }
   }
 
@@ -598,12 +720,17 @@ export class AcpTranslatorPromptStream {
       return;
     }
 
+    const activePrompt = pending?.idempotencyKey === scopedRunId ? pending : undefined;
     this.sessionStore.cancelActiveRun(session.sessionId, scopedRunId);
-    if (pending?.idempotencyKey === scopedRunId && this.claimPendingPrompt(pending)) {
-      pending.resolve({ stopReason: "cancelled" });
+    if (activePrompt && this.claimPendingPrompt(activePrompt)) {
+      activePrompt.resolve({ stopReason: "cancelled" });
     }
 
-    await this.disconnects.abortGatewayRun(session.sessionKey, scopedRunId, abortTimeoutMs);
+    await this.disconnects.abortGatewayRun(
+      activePrompt?.sessionKey ?? session.sessionKey,
+      scopedRunId,
+      abortTimeoutMs,
+    );
     await Promise.all(closingAdmissions);
   }
 
@@ -631,6 +758,9 @@ export class AcpTranslatorPromptStream {
     }
     this.agentEvents.clearApprovalRelaysForPrompt(pending.sessionId, pending.idempotencyKey);
     this.pendingPrompts.delete(pending.sessionId);
+    if (this.messageSubscriptions.get(pending.sessionId) !== pending.messageSubscription) {
+      void this.unsubscribeSessionMessages(pending.messageSubscription);
+    }
     this.sessionStore.clearActiveRun(pending.sessionId, pending.idempotencyKey);
     this.disconnects.clearWhenIdle();
     return true;

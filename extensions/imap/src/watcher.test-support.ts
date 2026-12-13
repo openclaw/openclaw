@@ -222,6 +222,7 @@ export async function startWatcher(
   server.messages.push(...(options.messages ?? existingMail([1])));
   options.configureServer?.(server);
   const port = await server.listen();
+  const { allowedSenders = ["trusted@example.com"], ...accountOverrides } = options.account ?? {};
   const account = resolveImapConfig({
     accounts: {
       inbox: {
@@ -231,14 +232,14 @@ export async function startWatcher(
         user: "reader@example.com",
         password: "fixture-password",
         agentId: "mail_reader",
-        allowedSenders: ["trusted@example.com"],
+        allowedSenders,
       },
     },
   }).accounts.inbox;
   if (!account) {
     throw new Error("fixture account was not configured");
   }
-  Object.assign(account, options.account);
+  Object.assign(account, accountOverrides);
   const {
     runtime,
     state,

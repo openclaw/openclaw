@@ -294,7 +294,7 @@ export async function submitChatGoalDraft(
   draft: ChatGoalDraft,
   submissionAction?: Event,
 ): Promise<boolean> {
-  if (!draft.objective.trim()) {
+  if (draft.action === "edit" && !draft.objective.trim()) {
     return false;
   }
   if (draft.sessionId && draft.sessionId !== host.currentSessionId) {

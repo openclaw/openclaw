@@ -27,7 +27,6 @@ it.each([
     const { id } = ensureProfileForEmail("channel-id-collision@example.test");
     setName(id, "Gateway profile name");
     const sessionKey = "agent:main:slack:channel:c-owner:thread:123.456";
-    // Channel ids are opaque; matching a profile id must not adopt its display or identity.
     await recordInboundSessionMeta({
       storePath: resolveDefaultSessionStorePath("main"),
       sessionKey,

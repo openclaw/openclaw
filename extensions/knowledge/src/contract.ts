@@ -624,6 +624,24 @@ export const contract = defineFeatureContract({
       output: LeanRecordOutput,
       tool: { name: "knowledge_record", label: "Inspect knowledge" },
     },
+    notify_record: {
+      kind: "action",
+      description:
+        "Mention a person in a conversation and open this Knowledge record from their Inbox.",
+      input: Type.Object(
+        {
+          id: RecordInput.properties.id,
+          sessionKey: Type.String({ minLength: 1, maxLength: 512 }),
+          profileId: Type.String({ minLength: 1, maxLength: 256 }),
+          requestId,
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object(
+        { messageId: text(256), replayed: Type.Boolean() },
+        { additionalProperties: false },
+      ),
+    },
     record_detail: {
       kind: "query",
       description:

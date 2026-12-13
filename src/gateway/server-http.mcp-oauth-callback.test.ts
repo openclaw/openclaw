@@ -38,7 +38,6 @@ it.each([true, false])("routes MCP OAuth with callback configured=%s", async (co
     : vi.fn((req: IncomingMessage, res: ServerResponse) =>
         handleMcpOAuthCallback(req, res, { config: {}, log: { warn: vi.fn() } }),
       );
-  // Only the configured scenario has overlapping hooks; otherwise they would claim the fallthrough.
   const hooks = configured ? reply(405) : vi.fn(async () => false);
   const plugin = configured ? vi.fn(async () => false) : reply(200, "plugin");
   await withCallbackServer(

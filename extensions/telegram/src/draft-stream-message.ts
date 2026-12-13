@@ -14,6 +14,7 @@ import {
 
 export type TelegramDraftPreview = {
   text: string;
+  silent?: boolean;
   /** A complete progress update can send before a token stream reaches its debounce threshold. */
   complete?: true;
   /** Suppress link cards for this frame without changing the answer policy. */

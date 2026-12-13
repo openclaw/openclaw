@@ -29,7 +29,6 @@ it("attributes resolved deprecated imports to their plugin", async () => {
   const config = JSON.parse(fs.readFileSync(path.resolve("tsconfig.json"), "utf8")) as {
     compilerOptions: { paths: Record<string, string[]> };
   };
-  // Keep workspace imports while allowing the synthetic host to own its SDK self-imports.
   const tsconfig = writeArtifact(
     path.join(root, "tsconfig.json"),
     JSON.stringify({

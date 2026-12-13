@@ -1248,8 +1248,17 @@ install_openclaw_from_git() {
   fi
 
   classify_git_install_checkout "$repo_dir" "$OPENCLAW_VERSION" || return 1
+  local tools="$PREFIX/tools" new_tools=0
+  [[ -e "$tools" ]] || new_tools=1
   install_node "$(os_detect)" "$(arch_detect)"
   if [[ -z "$GIT_REF_KIND" ]]; then
+    if [[ "$new_tools" == 1 && -d "$tools/node" && "$(cd "$tools" && pwd -P)" == "$repo_dir"/* ]]; then
+      {
+        printf '/.gitignore\n/node\n'
+        git -C "$(node_dir)" ls-files --others --exclude-standard |
+          sed 's|^|/node-v[0-9]*.[0-9]*.[0-9]*/|'
+      } > "$tools/.gitignore"
+    fi
     local git_ref
     git_ref="$(resolve_git_openclaw_ref)"
     log "Using git ref: ${git_ref}"

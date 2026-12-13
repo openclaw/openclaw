@@ -1,4 +1,3 @@
-// Commits detached background results into an existing conversation.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { resolveSessionWorkStartError } from "../config/sessions/lifecycle.js";
@@ -27,31 +26,22 @@ import { captureSessionTarget, runSessionMutation } from "./session-controller.l
 
 type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string };
 
-/** Identifies which background producer wrote a result row. */
 export type BackgroundSessionResultProvenance =
   | { kind: "cron"; jobId: string; runId: string }
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
-  /** A confirmed send made by another conversation's turn, such as a message-tool send. */
   | { kind: "session"; sessionKey: string };
 
-/** Appends a background result without waiting for the target conversation's active turn. */
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
-  /** The result follows the key to the conversation's current transcript. */
   sessionKey: string;
   text: string;
   prepareDisplayContent?: () => Promise<readonly Record<string, unknown>[] | undefined>;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
-  /**
-   * The producing turn ran in this conversation, so its own reply already holds the text in
-   * model context. The row is then for display only and is never placed into model context.
-   */
   displayOnly?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
-  /** Revalidate the producer after preparation and inside the transcript commit. */
   assertCurrent?: () => void;
 }): Promise<BackgroundSessionResultCommit> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
@@ -75,7 +65,6 @@ export async function commitBackgroundResultToSession(params: {
       agentId: params.agentId,
     }),
     signal: params.signal,
-    // The transcript writer orders appends; only destructive mutations need turn settlement.
     policy: "allow-live",
     run: async () => {
       params.assertCurrent?.();
@@ -112,8 +101,6 @@ export async function commitBackgroundResultToSession(params: {
             sessionId,
             storePath,
           };
-          // A retry owns the original committed payload, including its managed-media IDs.
-          // Restaging media would conflict with the transcript's exact replay contract.
           const prior = await findTranscriptEvent(
             scope,
             { kind: "idempotency", key: idempotencyKey },
@@ -184,13 +171,11 @@ export async function commitBackgroundResultToSession(params: {
               },
             ],
             touchSessionEntry: true,
-            // A committed background result is visible chat content.
             sessionLifecyclePatch: {
               lastInteractionAt: message.timestamp,
               lastActivityAt: message.timestamp,
             },
             updateMode: "inline",
-            // A retry can finish media ownership after a committed append failed to publish.
             publishWhen: params.prepareDisplayContent ? "always" : undefined,
             config: params.config,
             onMessageCommitted: params.onMessageCommitted,
