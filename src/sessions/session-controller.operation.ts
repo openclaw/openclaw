@@ -52,7 +52,6 @@ import {
   getAttachedBackend,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
-  operationsByUpstreamAbortSignal,
   producerCompletionByOperation,
   prepareReplyRunKeyUpdate,
   recordOperationBackendRunId,
@@ -60,7 +59,7 @@ import {
   resolveReplyOperationAgentId,
   runAfterReplyOperationClear,
 } from "./session-controller.state.js";
-import { backendReadyByOperation } from "./session-controller.storage.js";
+import * as controllerStorage from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
 import {
@@ -121,15 +120,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return;
     }
     ownerSettled = true;
-    if (operationsByUpstreamAbortSignal.get(operation.abortSignal) === operation) {
-      operationsByUpstreamAbortSignal.delete(operation.abortSignal);
-    }
-    if (
-      upstreamAbortSignal &&
-      operationsByUpstreamAbortSignal.get(upstreamAbortSignal) === operation
-    ) {
-      operationsByUpstreamAbortSignal.delete(upstreamAbortSignal);
-    }
+    controllerStorage.unregisterReplyOperationAbortSignals(operation, upstreamAbortSignal);
     watchdog.close();
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
@@ -557,7 +548,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         mailboxClaim?.mailbox.owner ?? getSessionControllerEntry(update.sessionKey, target);
       backendReady.resolve();
       backendReady = createDeferredCore();
-      backendReadyByOperation.set(operation, backendReady);
+      controllerStorage.backendReadyByOperation.set(operation, backendReady);
       currentSessionKey = update.sessionKey;
       owner = nextOwner;
       adoptReplyOperationController(operation, previousOwner, owner, target, mailboxClaim);
@@ -598,7 +589,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         backendReady.resolve();
         if (!ended() && !state.abortFrozen && !state.cleared) {
           backendReady = createDeferredCore();
-          backendReadyByOperation.set(operation, backendReady);
+          controllerStorage.backendReadyByOperation.set(operation, backendReady);
         }
         attachment.backend = undefined;
         if (!("handle" in attachment) && attachment.projectSessionActive === undefined) {
@@ -690,7 +681,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   };
 
   producerCompletionByOperation.set(operation, producerCompletion.promise);
-  operationsByUpstreamAbortSignal.set(operation.abortSignal, operation);
+  controllerStorage.operationsByUpstreamAbortSignal.set(operation.abortSignal, operation);
   evictReplyOperationByOperation.set(operation, () => {
     if (state.cleared) {
       return;
@@ -711,13 +702,13 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     }
   });
 
-  backendReadyByOperation.set(operation, backendReady);
+  controllerStorage.backendReadyByOperation.set(operation, backendReady);
   installReplyOperationAdmission(operation, admitted, params.mailboxClaim);
   installed = true;
   watchdog.start();
   markProgress("reply_operation:queued");
   if (upstreamAbortSignal) {
-    operationsByUpstreamAbortSignal.set(upstreamAbortSignal, operation);
+    controllerStorage.operationsByUpstreamAbortSignal.set(upstreamAbortSignal, operation);
     const abortFromUpstream = () => {
       if (!state.result) {
         abortWithReason(upstreamAbortSignal.reason);

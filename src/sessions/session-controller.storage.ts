@@ -53,6 +53,21 @@ export const afterClearByOperation = controllerState.afterClearByOperation;
 export const successorBarrierStartsByOperation = controllerState.successorBarrierStartsByOperation;
 export const successorBarrierGroupsByOperation = controllerState.successorBarrierGroupsByOperation;
 
+export function unregisterReplyOperationAbortSignals(
+  operation: ReplyOperation,
+  upstreamAbortSignal: AbortSignal | undefined,
+): void {
+  if (operationsByUpstreamAbortSignal.get(operation.abortSignal) === operation) {
+    operationsByUpstreamAbortSignal.delete(operation.abortSignal);
+  }
+  if (
+    upstreamAbortSignal &&
+    operationsByUpstreamAbortSignal.get(upstreamAbortSignal) === operation
+  ) {
+    operationsByUpstreamAbortSignal.delete(upstreamAbortSignal);
+  }
+}
+
 // Mailbox-only producers allocate this state without loading operation lifecycle
 // runtime. Publish cleanup with the storage owner so a completed test file cannot
 // retain reservations that block the next file's FIFO admission.
