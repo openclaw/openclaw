@@ -1,4 +1,3 @@
-// Fixture adapter for native plutil output on non-macOS test hosts. Only the
 // generated XML fixture subset is supported; native validation is tested separately.
 export function decodeLaunchAgentPlistFixture(
   input: string | Uint8Array,
