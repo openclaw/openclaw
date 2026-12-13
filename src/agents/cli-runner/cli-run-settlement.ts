@@ -16,6 +16,7 @@ import {
   type AuthProfileStore,
 } from "../auth-profiles.js";
 import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import { appendCliResultPart } from "../cli-output-results.js";
 import {
   shouldClearFailedCliSessionBinding,
   shouldClearInterruptedCliSessionBinding,
@@ -546,7 +547,7 @@ export function buildCliRunResult(params: {
     output.preservedToolSplit &&
     !output.toolMediaUrls?.length &&
     preparedReply.finalMessageText
-      ? parts.with(parts.length - 1, preparedReply.finalMessageText)
+      ? appendCliResultPart(parts.slice(0, -1), preparedReply.finalMessageText).textParts
       : parts;
   const payloads =
     sourceReplyMirror.payloads.length > 0

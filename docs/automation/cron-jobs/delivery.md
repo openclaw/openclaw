@@ -113,8 +113,10 @@ This applies to every cron session target, implicit bot selection, and each dest
 
 For text-only Claude CLI announcements, a new answer after a tool call omits
 earlier progress text when the final message matches Claude's nonempty result.
-If Claude repeats an already completed answer, the announcement keeps that
-answer intact and sends it once. Silence and structured media delivery keep
+Channels that prefer final text announce only the final message. Other channels
+keep earlier completed answers in order. If the new answer exactly matches the
+last completed answer, they send that answer once, even when the match appears
+only after removing progress text. Silence and structured media delivery keep
 their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.

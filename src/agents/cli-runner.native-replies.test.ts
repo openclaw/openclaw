@@ -216,9 +216,14 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
 const answer = "Three orders are due today.";
 const note = "Reading back.";
 const detail = "Two are already packed.";
+const multiline = "Orders\nThree are due.";
 const fullAnswer = detail + "\n\n" + answer;
 
 it.each([
+  ["projected repeat", note, answer, true, [answer], answer],
+  ["multiline repeat", note, multiline, true, [multiline], multiline],
+  ["shared prefix", note, answer, true, ["Three", answer], "Three"],
+  ["interactive repeat", note, answer, false, [answer, note + "\n\n" + answer], answer],
   ["repeated continuation", detail, answer, true, [fullAnswer], fullAnswer],
   ["continuation", note, answer, true, [detail, answer], detail],
   ["empty continuation", note, "", true, [detail, note + "\n\n" + answer], detail],
@@ -277,7 +282,7 @@ it.each([
         run?.payloads?.map((payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex),
       ).toEqual(expected.map((_, index) => index));
     }
-    expect(run?.meta.finalAssistantVisibleText).toBe(expected.length ? answer : undefined);
+    expect(run?.meta.finalAssistantVisibleText).toBe(expected.length ? final : undefined);
     if (name === "missing native passage") {
       expect(await loadCliSessionHistoryMessages({ sessionTarget: session.target })).toMatchObject([
         { content: [{ text: first }], endTurn: false, excludeFromContext: true },

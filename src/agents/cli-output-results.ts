@@ -73,19 +73,24 @@ export function withCliRawFinalText(output: CliOutput, finalMessageText: string)
   return current;
 }
 
+export function appendCliResultPart(previousParts: string[], nextText: string) {
+  // Each result commits its own answer. Only assistant snapshots are cumulative;
+  // a shared prefix cannot distinguish a new answer ("Hi" -> "History") from one.
+  const completedText = nextText === previousParts.at(-1) ? "" : nextText;
+  const textParts = completedText ? [...previousParts, completedText] : previousParts;
+  return { textParts, completedText };
+}
+
 /** Keep completed answers distinct while retaining cumulative transcript text. */
 export function appendCliResultText(previous: CliOutput | null, nextText: string) {
   const previousText = previous?.text.trim() ?? "";
-  // Each result commits its own answer. Only assistant snapshots are cumulative;
-  // a shared prefix cannot distinguish a new answer ("Hi" -> "History") from one.
   const previousParts = previous?.textParts ?? (previousText ? [previousText] : []);
-  const completedText = nextText === previousParts.at(-1) ? "" : nextText;
+  const { textParts, completedText } = appendCliResultPart(previousParts, nextText);
   const text = completedText
     ? previousText
       ? `${previousText}\n${completedText}`
       : completedText
     : previousText;
-  const textParts = completedText ? [...previousParts, completedText] : previousParts;
   return { text, textParts, completedText };
 }
 
