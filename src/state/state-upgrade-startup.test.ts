@@ -278,6 +278,7 @@ it.each([
       gateway: { mode: "local" },
       agents: { defaults: { workspace } },
       models: layout === "inline" ? models : { $include: include },
+      ...(trial ? { meta: { lastTouchedVersion: "9999.1.1" } } : {}),
     });
     fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, authored);
     fs.mkdirSync(path.join(stateDir, "state"));
@@ -328,9 +329,10 @@ it.each([
       }
       await upgradeStateOnGatewayStart(env, ({ mode }) => mode === "local");
       expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
-      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject(
-        JSON.parse(authored),
-      );
+      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject({
+        ...JSON.parse(authored),
+        ...(trial ? { meta: { lastTouchedVersion: VERSION } } : {}),
+      });
       if (layout !== "inline") {
         expect(fs.readFileSync(includePath, "utf8")).toBe(JSON.stringify(models));
       }
@@ -338,6 +340,10 @@ it.each([
         const encoded = fs.readFileSync(manifestFile, "utf8");
         const manifest = JSON.parse(encoded);
         expect(manifest.runId).toBe("startup-trial");
+        const configPreimage = manifest.files.find(
+          (entry: { live: string }) => entry.live === env.OPENCLAW_CONFIG_PATH,
+        ).preimage;
+        expect(fs.readFileSync(configPreimage, "utf8")).toBe(authored);
         const previous = manifest.files.find(
           (entry: { live: string }) =>
             entry.live === path.join(stateDir, "state", "openclaw.sqlite"),

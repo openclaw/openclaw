@@ -632,16 +632,24 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 params["voiceSessionId"] = voiceSessionId
             }
             let json = try String(bytes: JSONSerialization.data(withJSONObject: params), encoding: .utf8)!
-            let stream = await gateway.subscribeServerEvents(bufferingNewest: 200)
+            // The Gateway can emit the terminal event before it acknowledges the run ID.
+            let completion = await gateway.makeServerEventSubscription(matching: {
+                GatewayPush.event($0).isTerminalChatEvent
+            })
+            defer { completion.cancel() }
             try Task.checkCancellation()
             try self.checkNotStopped()
             // End Talk keeps an acknowledged run going, so the request is not tied to this task.
-            let res = try await Task { [gateway] in
-                try await gateway.request(
-                    method: "talk.client.toolCall",
-                    paramsJSON: json,
-                    timeoutSeconds: Self.toolCallTimeoutSeconds)
-            }.value
+            let res = try await withTaskCancellationHandler {
+                try await Task { [gateway] in
+                    try await gateway.request(
+                        method: "talk.client.toolCall",
+                        paramsJSON: json,
+                        timeoutSeconds: Self.toolCallTimeoutSeconds)
+                }.value
+            } onCancel: {
+                completion.cancel()
+            }
             let response = try JSONDecoder().decode(TalkRealtimeToolCallResponse.self, from: res)
             guard let runId = response.runId ?? response.idempotencyKey else {
                 throw Self.failure(8, "Gateway did not return a realtime tool run id")
@@ -656,7 +664,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.activeToolRuns[callId] = run
             let result = try await waitForChatResult(
                 run: run,
-                stream: stream,
+                stream: completion.events,
                 timeoutSeconds: Self.toolResultTimeoutSeconds)
             if Task.isCancelled || self.stopped {
                 return
@@ -796,14 +804,15 @@ final class TalkRealtimeWebRTCSession: NSObject {
         return try await withThrowingTaskGroup(of: String.self) { group in
             group.addTask { [runId, target] in
                 for await evt in stream {
-                    guard evt.event == "chat", let payload = evt.payload else { continue }
+                    guard let payload = evt.payload,
+                          payload.dictionaryValue?["runId"]?.stringValue == runId
+                    else { continue }
                     guard let chatEvent = try? GatewayPayloadDecoding.decode(
                         payload,
                         as: OpenClawChatEventPayload.self)
                     else {
                         continue
                     }
-                    guard chatEvent.runId == runId else { continue }
                     if let eventSessionKey = chatEvent.sessionKey,
                        !OpenClawChatSessionKey.matchesIncludingDefaultMainAlias(eventSessionKey, target.sessionKey)
                     {

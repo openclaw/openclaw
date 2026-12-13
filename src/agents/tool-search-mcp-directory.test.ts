@@ -1,7 +1,11 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { projectBundleMcpServerCatalog } from "./agent-bundle-mcp-catalog-projection.js";
+import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
+import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
+import { summarizeServerCapabilities } from "./mcp-metadata.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { addClientToolsToToolCatalog, selectDirectMcpToolNames } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
@@ -17,8 +21,9 @@ function mcpTool(server: string, toolName: string, description: string, name?: s
     description,
     parameters: Type.Object({}, { additionalProperties: false }),
   });
+  // These presentation fixtures supply parameters directly, without the bundle normalizer.
   setPluginToolMeta(tool, {
-    pluginId: "bundle-mcp",
+    pluginId: "fixture-mcp",
     optional: false,
     mcp: { serverName: server, safeServerName: server, toolName, operation: "tool" },
   });
@@ -232,7 +237,32 @@ describe("MCP directory in the system prompt", () => {
         closed,
       ),
     });
-    const mixed = apply([getIssue, opaque, composed, hostile, spaced]).directory;
+    // Hard input constraints ride along with the signature; a constrained schema the
+    // signature cannot show whole keeps describe-first instead of a partial hint.
+    const remember = Object.assign(mcpTool("memory", "remember", "Remember."), {
+      parameters: Type.Object(
+        {
+          items: Type.Array(Type.Object({ text: Type.String({ maxLength: 500 }) }, closed), {
+            minItems: 1,
+            maxItems: 20,
+          }),
+        },
+        closed,
+      ),
+    });
+    const wide = Object.assign(mcpTool("memory", "wide", "Wide."), {
+      parameters: Type.Object(
+        Object.fromEntries(
+          Array.from({ length: 12 }, (_, i) => [`field_${i}`, Type.String({ maxLength: 500 })]),
+        ),
+        closed,
+      ),
+    });
+    const mixed = apply([getIssue, opaque, composed, hostile, spaced, remember, wide]).directory;
+    expect(mixed).toContain(
+      "- mcp:memory:memory__remember { items: Array<{ text: string /* maxLength 500 */ }> /* minItems 1, maxItems 20 */ }",
+    );
+    expect(mixed).toMatch(/^- mcp:memory:memory__wide: /mu);
     for (const name of ["opaque", "composed", "hostile", "spaced"]) {
       const row = mixed
         .split("\n")
@@ -243,6 +273,120 @@ describe("MCP directory in the system prompt", () => {
     expect(mixed.split("\n")[0]).toContain(
       "For a name listed without input, call tool_describe first.",
     );
+  });
+
+  it("only advertises a materialized MCP input when the listed schema is shown in full", async () => {
+    const root = { type: "object" as const, required: ["m"], additionalProperties: false };
+    const plain = {
+      type: "object" as const,
+      properties: { m: { type: "string", enum: ["x", "ok"] } },
+      required: ["m"],
+      additionalProperties: false,
+    };
+    const composed = { ...root, properties: { m: {} } };
+    const listedTools = [
+      { name: "plain", description: "Plain.", inputSchema: plain },
+      {
+        name: "exclusive",
+        description: "Exclusive.",
+        inputSchema: {
+          ...composed,
+          anyOf: [{ properties: { m: { oneOf: [{ const: "x" }, { enum: ["x", "ok"] }] } } }],
+        },
+      },
+      {
+        name: "bounded",
+        description: "Bounded.",
+        inputSchema: {
+          ...composed,
+          anyOf: [
+            { properties: { m: { anyOf: [{ const: "x", maxLength: 0 }, { enum: ["ok"] }] } } },
+          ],
+        },
+      },
+    ];
+    const schemaValidator = createMcpJsonSchemaValidator();
+    for (const { name, inputSchema } of listedTools) {
+      const validate = schemaValidator.getValidator(inputSchema);
+      expect(validate({ m: "x" }).valid, name).toBe(name === "plain");
+      expect(validate({ m: "ok" }).valid, name).toBe(true);
+    }
+
+    const serverCapabilities = { tools: {} };
+    const materialize = (listing: typeof listedTools) => {
+      const { catalog } = projectBundleMcpServerCatalog({
+        serverName: "demo",
+        safeServerName: "demo",
+        launchDescription: "fixture",
+        rawServer: { command: "fixture" },
+        listedTools: listing,
+        schemaValidator,
+        denialMap: undefined,
+        capabilities: summarizeServerCapabilities(serverCapabilities),
+        serverVersion: undefined,
+        serverCapabilities,
+        connection: {
+          transportType: "stdio",
+          requestTimeoutMs: 1000,
+          supportsParallelToolCalls: false,
+        },
+      });
+      return buildBundleMcpToolsFromCatalog({ catalog });
+    };
+    // Warm the directory with identical IDs, descriptions and provider-schema bytes.
+    const warm = materialize(listedTools.map((tool) => ({ ...tool, inputSchema: plain })));
+    expect(apply(warm).directory).toContain(
+      '- mcp:demo:demo__exclusive { m: "x" | "ok" }: Exclusive.',
+    );
+    const tools = materialize(listedTools);
+    // Provider compatibility flattens both restrictive schemas to the same enum as the control.
+    for (const tool of tools) {
+      expect(JSON.stringify(tool.parameters), tool.name).toBe(JSON.stringify(plain));
+    }
+    const { directory, config, catalogRef } = apply(tools);
+    const [guidance, ...rows] = directory.split("\n");
+    const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig(config));
+    for (const { name, inputSchema } of listedTools) {
+      const described = await runtime.describe(`mcp:demo:demo__${name}`);
+      expect(described.parameters).toEqual(inputSchema);
+    }
+    expect(rows).toEqual([
+      "- mcp:demo:demo__bounded: Bounded.",
+      "- mcp:demo:demo__exclusive: Exclusive.",
+      '- mcp:demo:demo__plain { m: "x" | "ok" }: Plain.',
+    ]);
+    expect(guidance).toContain(
+      "call dispatch_action with it as id and args matching its listed input",
+    );
+    expect(guidance).toContain("For a name listed without input, call tool_describe first.");
+
+    // A forwarded bundle descriptor carries the owner and provider parameters, not the
+    // process-local listing. It must not regain the warmed dispatch-ready signature.
+    const forwarded: AnyAgentTool[] = [];
+    for (const tool of tools) {
+      const copy = Object.assign({}, tool);
+      const { pluginId, optional, mcp } = getPluginToolMeta(tool)!;
+      const { serverName, safeServerName, toolName, operation } = mcp!;
+      setPluginToolMeta(copy, {
+        pluginId,
+        optional,
+        mcp: { serverName, safeServerName, toolName, operation },
+      });
+      forwarded.push(copy);
+    }
+    const remote = apply(forwarded);
+    expect(remote.directory).toContain(
+      "dispatch_action only if tool_describe returns an input schema",
+    );
+    expect(remote.directory).not.toContain('m: "x" | "ok"');
+    const remoteRuntime = new ToolSearchRuntime(
+      { catalogRef: remote.catalogRef },
+      resolveToolSearchConfig(remote.config),
+    );
+    await expect(remoteRuntime.describe("mcp:demo:demo__exclusive")).resolves.toMatchObject({
+      parameters: null,
+      inputSchemaUnavailable: "The original MCP input schema is unavailable in this catalog.",
+    });
   });
 
   describe("when not every input fits", () => {

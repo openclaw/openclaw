@@ -1,7 +1,13 @@
-import { expectPairingReplyText } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
+import {
+  createPluginRuntimeMock,
+  expectPairingReplyText,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { buildPairingReply } from "openclaw/plugin-sdk/conversation-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
-import { expect, it, vi } from "vitest";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(),
@@ -51,7 +57,10 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
   buildPreparedModelsProviderData: mocks.buildPreparedModelsProviderData,
 }));
 
+import { resolveMattermostAccount } from "./accounts.js";
+import { createMattermostClient } from "./client.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
+import { createMattermostMonitorResources } from "./monitor-resources.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 
 const scenarios = [
@@ -296,4 +305,70 @@ it.each([
     expect(buildReply).not.toHaveBeenCalled();
   }
   expect(mocks.dispatch).not.toHaveBeenCalled();
+});
+
+it("records a DM picker against its conversation's agent", async () => {
+  vi.clearAllMocks();
+  const state = await createOpenClawTestState({
+    label: "mattermost-picker-route",
+    applyEnv: false,
+  });
+  onTestFinished(() => state.cleanup());
+  const cfg: MattermostMonitorContext["cfg"] = {
+    agents: { ownership: "explicit", entries: { chat: {}, ops: {} } },
+    session: { store: state.path("{agentId}", "sessions.json") },
+    bindings: [
+      { agentId: "chat", match: { channel: "mattermost", accountId: "default" } },
+      { agentId: "ops", match: { channel: "mattermost", teamId: "team-1" } },
+    ],
+  };
+  const core = createPluginRuntimeMock();
+  core.channel.routing.resolveAgentRoute = resolveAgentRoute;
+  const client = createMattermostClient({
+    baseUrl: "https://mattermost.example",
+    botToken: "fixture-token",
+  });
+  const resources = createMattermostMonitorResources({
+    accountId: "default",
+    callbackUrl: "https://gateway.example/callback",
+    client,
+    logger: {},
+    mediaMaxBytes: 1024,
+    saveRemoteMedia: async () => ({ path: state.path("media") }),
+    mediaKindFromMime: () => null,
+  });
+  resources.resolveChannelInfo = async () => ({ id: "dm-1", type: "D" });
+  resources.updateModelPickerPost = async () => ({});
+  const monitor: MattermostMonitorContext = {
+    account: resolveMattermostAccount({ cfg }),
+    cfg,
+    core,
+    client,
+    resources,
+    pairing: createChannelPairingController({ core, channel: "mattermost", accountId: "default" }),
+    botUserId: "bot-1",
+    groupPolicy: "allowlist",
+    runtime: { log: () => {}, error: () => {}, exit: () => {} },
+    logDebugMessage: () => {},
+    logVerboseMessage: () => {},
+  };
+  mocks.parseContext.mockReturnValue({ action: "providers", ownerUserId: "user-1" });
+  mocks.authorize.mockResolvedValue({ ok: true, commandAuthorized: true });
+  const { buildMattermostEventPlan } =
+    await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
+  mocks.buildEventPlan.mockImplementationOnce(buildMattermostEventPlan);
+  mocks.buildPreparedModelsProviderData.mockResolvedValueOnce({ providers: [] });
+  await createMattermostModelPickerInteractionHandler(monitor)({
+    payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
+    userName: "tester",
+    context: {},
+    post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
+  });
+  expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentId: "chat",
+      sessionKey: "agent:chat:main",
+      replyText: "No models available.",
+    }),
+  );
 });

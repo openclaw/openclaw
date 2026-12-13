@@ -15,7 +15,6 @@ import type { DaemonLifecycleOptions } from "./types.js";
 
 const SAFE_RESTART_METADATA_REFRESH_TIMEOUT_MS = 5_000;
 
-/** Flag-conflict failure that keeps its reason through the root CLI renderer. */
 function restartFlagConflictError(message: string): ExpectedCliError {
   return new ExpectedCliError({
     message,
@@ -24,7 +23,6 @@ function restartFlagConflictError(message: string): ExpectedCliError {
   });
 }
 
-/** Reject restart flags that only make sense with (or without) --safe. */
 export function assertNativeRestartFlags(opts: DaemonLifecycleOptions): void {
   if (opts.preserveDefinition && opts.safe) {
     throw restartFlagConflictError(
@@ -47,8 +45,6 @@ export function resolveGatewayRestartIntentOptions(
   }
   return opts.wait === undefined ? undefined : { waitMs: parseDurationMs(opts.wait) };
 }
-
-/** Request an OpenClaw-aware restart through the running Gateway. */
 
 export async function runSafeGatewayRestart(
   opts: DaemonLifecycleOptions,
@@ -90,8 +86,6 @@ export async function runSafeGatewayRestart(
     if (mutationError) {
       reportRefreshError(mutationError);
     } else {
-      // Definition maintenance is best effort. Keep a wedged systemd manager from
-      // suppressing the separately bounded Gateway restart request below.
       await refreshLegacySystemdServiceMetadata(
         process.env,
         SAFE_RESTART_METADATA_REFRESH_TIMEOUT_MS,

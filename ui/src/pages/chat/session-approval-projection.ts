@@ -41,6 +41,7 @@ function projectPendingApproval(
   const presentation = approval.presentation;
   const common = {
     id: approval.id,
+    urlPath: approval.urlPath,
     ...(approval.canDecide !== undefined ? { canDecide: approval.canDecide } : {}),
     request: {
       command: presentation.kind === "exec" ? presentation.commandText : presentation.title,

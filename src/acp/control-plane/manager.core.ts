@@ -4,6 +4,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { toErrorObject } from "../../infra/errors.js";
+import {
+  classifyReplyTurnObjectOwner,
+  isCurrentReplyTurnObjectOwner,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -397,6 +402,7 @@ export class AcpSessionManager {
     });
     const inheritedClaim = getCurrentSessionControllerClaim();
     const inheritedOperation = getCurrentSessionControllerOwner();
+    const enteredFromReply = isCurrentReplyTurnObjectOwner(inheritedOperation);
     const actor = this.actorQueue.capture(acpSessionActorKey(target));
     const assertCurrent = () => {
       if (!actor.isCurrent()) {
@@ -457,32 +463,51 @@ export class AcpSessionManager {
             }
           },
         },
-        async (_operation, turnSignal) => {
+        async (operation, turnSignal) => {
+          const trigger =
+            input.provenance === "human"
+              ? "chat"
+              : input.provenance === "agent"
+                ? "subagent"
+                : "other";
+          if (operation !== inheritedOperation || enteredFromReply) {
+            classifyReplyTurnObjectOwner(operation, "acp", trigger);
+          }
           producer.retainCleanupForSources(getCurrentSessionControllerClaim()?.inputs ?? []);
           try {
             await this.withSessionActor(
               target,
               async (isCurrentActor) => {
                 started = true;
-                await runManagerTurn({
-                  input: { ...input, signal: turnSignal },
-                  ...target,
-                  runtimeHandles: this.runtimeHandles,
-                  activeTurnBySession: this.activeTurnBySession,
-                  resolveSession: this.resolveSessionAsync.bind(this),
-                  prepareSessionControlRead: this.deps.prepareSessionControlRead,
-                  ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-                  setSessionState: this.setSessionState.bind(this),
-                  recordTurnCompletion: this.recordTurnCompletion.bind(this),
-                  reconcileRuntimeSessionIdentifiers:
-                    this.reconcileRuntimeSessionIdentifiers.bind(this),
-                  writeSessionMeta: this.writeSessionMeta.bind(this),
-                  isCurrentActor,
-                  producer,
-                  ownsTurnTerminal:
-                    getCurrentSessionControllerClaim() !== inheritedClaim ||
-                    (_operation !== undefined && _operation !== inheritedOperation),
-                });
+                const turnInput = { ...input, signal: turnSignal };
+                const runTurn = () =>
+                  runManagerTurn({
+                    input: turnInput,
+                    ...target,
+                    runtimeHandles: this.runtimeHandles,
+                    activeTurnBySession: this.activeTurnBySession,
+                    resolveSession: this.resolveSessionAsync.bind(this),
+                    prepareSessionControlRead: this.deps.prepareSessionControlRead,
+                    ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
+                    setSessionState: this.setSessionState.bind(this),
+                    recordTurnCompletion: this.recordTurnCompletion.bind(this),
+                    reconcileRuntimeSessionIdentifiers:
+                      this.reconcileRuntimeSessionIdentifiers.bind(this),
+                    writeSessionMeta: this.writeSessionMeta.bind(this),
+                    isCurrentActor,
+                    producer,
+                    ownsTurnTerminal:
+                      getCurrentSessionControllerClaim() !== inheritedClaim ||
+                      (operation !== undefined && operation !== inheritedOperation),
+                  });
+                await runWithTurnObjectCensus(
+                  "acp",
+                  trigger,
+                  turnInput,
+                  runTurn,
+                  () => "ok",
+                  turnSignal,
+                );
               },
               turnSignal,
             );

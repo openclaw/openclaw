@@ -372,6 +372,7 @@ describe("background completion notifications", () => {
     });
     expect(result.details).toMatchObject({ status: "running" });
     await waitForExecScope(scopeKey);
+    await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
     const receipt = expectDefined(receipts[0], "completion receipt");
     await expect(receipt.accepted).resolves.toEqual({ ok: true });
     expect(peekSystemEventEntries(sessionKey)).toContainEqual(
@@ -408,7 +409,7 @@ describe("background completion notifications", () => {
     );
     const finished = expectDefined(getFinishedSession(id), "finished process");
     expect(finished).toMatchObject({ id, terminalStatus: "completed", exitCode: 0 });
-    expect(receipts).toHaveLength(emits ? 1 : 0);
+    await vi.waitFor(() => expect(receipts).toHaveLength(emits ? 1 : 0), { timeout: 5_000 });
     if (emits) {
       const receipt = expectDefined(receipts[0], "completion receipt");
       await expect(receipt.accepted).resolves.toEqual({ ok: true });

@@ -1,4 +1,3 @@
-/** Preserve model-only overrides and whitespace inside provider/model segments. */
 export function resolveModelRefOverride(raw: string | undefined) {
   const trimmed = raw?.trim();
   if (!trimmed) {

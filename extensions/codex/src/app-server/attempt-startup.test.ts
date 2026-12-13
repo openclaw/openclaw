@@ -740,7 +740,7 @@ describe("startCodexAttemptThread", () => {
     });
 
     await expect(run).rejects.toThrow("environment registration failed");
-    expect(sandboxExecServerRegistry.servers.has(sandbox.runtimeId)).toBe(false);
+    expect(sandboxExecServerRegistry.servers.has(sandbox)).toBe(false);
     expect(
       readHarnessMessages(harness.writes).some((entry) => entry.method === "thread/start"),
     ).toBe(false);

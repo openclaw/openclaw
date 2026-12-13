@@ -104,6 +104,42 @@ function mergeAssistantDisplayContent(
   return content;
 }
 
+/** Split authored text, keeping file links whose prepared group is only an unsupported-format refusal. */
+export function splitAssistantMediaText(
+  text: string,
+  mediaFor: (source: string) => readonly AssistantDisplayContentBlock[] | undefined,
+) {
+  const isUnsupportedFile = (source: string) => {
+    const group = mediaFor(source);
+    return (
+      group !== undefined &&
+      group.length > 0 &&
+      group.every(
+        (media) =>
+          media.type === "attachment_error" &&
+          transcriptEventRecord(media.attachment)?.code === "unsupported-format",
+      )
+    );
+  };
+  const kept: string[] = [];
+  const parsed = splitMediaFromOutput(text);
+  if (
+    !parsed.segments?.some((segment) => segment.type === "media" && isUnsupportedFile(segment.url))
+  ) {
+    return { parsed, segments: parsed.segments, kept };
+  }
+  const { segments } = splitMediaFromOutput(text, {
+    keepFileLink: (destination) => {
+      const keep = isUnsupportedFile(destination);
+      if (keep) {
+        kept.push(destination);
+      }
+      return keep;
+    },
+  });
+  return { parsed, segments, kept };
+}
+
 export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
@@ -199,10 +235,14 @@ export function buildAssistantDisplayRewrite(params: {
       continue;
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
-      const parsed = splitMediaFromOutput(block.text);
-      const segments = parsed.segments ?? [];
+      const mediaBySource = params.mediaBySource;
+      const split = splitAssistantMediaText(block.text, (source) =>
+        mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+      );
+      const parsed = split.parsed;
+      const segments = split.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
-      const hasManagedSlot = segments.some(
+      const hasManagedSlot = (parsed.segments ?? []).some(
         (segment) =>
           segment.type === "media" &&
           params.mediaBySource?.has(normalizeMediaReferenceForComparison(segment.url)),
@@ -233,6 +273,16 @@ export function buildAssistantDisplayRewrite(params: {
             if (text) {
               const { textSignature: _textSignature, ...rest } = block;
               content.push({ ...rest, text });
+            }
+          }
+        }
+        for (const source of split.kept) {
+          for (const sourceBlock of mediaBySource.get(
+            normalizeMediaReferenceForComparison(source),
+          ) ?? []) {
+            const media = preparedBlocks.get(sourceBlock);
+            if (media) {
+              consumedDisplay.add(media);
             }
           }
         }
@@ -611,28 +661,33 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
   if (!idempotencyKey || params.content.length === 0) {
     return null;
   }
-  return await withPreparedTranscriptCorrection(params.scope, async (transcript) => {
-    const events = await transcript.readEvents();
-    const target = findAssistantTranscriptMessageByIdempotencyKeyInEvents(events, idempotencyKey);
-    if (!target) {
-      return null;
-    }
-    const rewrittenEvents = events.map((event) =>
-      transcriptEventId(event) === target.messageId
-        ? Object.assign({}, event as Record<string, unknown>, {
-            message: buildAssistantDisplayRewrite({
-              message: target.message,
-              displayContent: params.content,
-              mediaBySource: params.mediaBySource,
-              responseUsageLine: params.responseUsageLine,
-              managedMediaUrls: params.managedMediaUrls,
-            }),
-          })
-        : event,
-    );
-    await transcript.replaceEvents(rewrittenEvents);
-    return { messageId: target.messageId };
-  });
+  return await withPreparedTranscriptCorrection(
+    params.scope,
+    async (transcript) => {
+      const events = await transcript.readEvents();
+      const target = findAssistantTranscriptMessageByIdempotencyKeyInEvents(events, idempotencyKey);
+      if (!target) {
+        return null;
+      }
+      const rewrittenEvents = events.map((event) =>
+        transcriptEventId(event) === target.messageId
+          ? Object.assign({}, event as Record<string, unknown>, {
+              message: buildAssistantDisplayRewrite({
+                message: target.message,
+                displayContent: params.content,
+                mediaBySource: params.mediaBySource,
+                responseUsageLine: params.responseUsageLine,
+                managedMediaUrls: params.managedMediaUrls,
+              }),
+            })
+          : event,
+      );
+      await transcript.replaceEvents(rewrittenEvents);
+      return { messageId: target.messageId };
+    },
+    undefined,
+    idempotencyKey,
+  );
 }
 
 export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(params: {

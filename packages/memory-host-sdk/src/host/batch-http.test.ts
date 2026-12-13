@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover batch http behavior.
 import { createRetryRunner } from "@openclaw/retry";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { postJsonWithRetry } from "./batch-http.js";

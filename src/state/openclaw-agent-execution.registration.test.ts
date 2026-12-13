@@ -57,7 +57,7 @@ const edge = vi.hoisted(() => {
     })),
     nativeClose: vi.fn(() => {
       database.db.isOpen = false;
-      return true;
+      return "closed" as const;
     }),
     releaseAgent: vi.fn(),
     releaseShared: vi.fn(),
@@ -67,7 +67,6 @@ const edge = vi.hoisted(() => {
   };
 });
 
-// The registered worker handler and backend execute; native opening and process custody are synthetic.
 vi.mock("node:sqlite", () => ({ DatabaseSync: edge.forbidden }));
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
@@ -148,7 +147,7 @@ vi.mock("./openclaw-agent-db-borrower.js", () => ({
 }));
 // mock-isolation: Retirement closes only the synthetic handle; native lifecycle work is forbidden.
 vi.mock("./openclaw-agent-db-lifecycle.js", () => ({
-  closeOpenClawAgentDatabaseByPath: edge.nativeClose,
+  closeAgentDatabaseByPathWithReceipt: edge.nativeClose,
 }));
 vi.mock("./openclaw-state-db.js", () => ({
   openOpenClawStateDatabase: () => ({ db: { isOpen: true, isTransaction: false } }),
@@ -480,7 +479,6 @@ it.each([
         undefined,
         undefined,
       ]);
-      // Even an independently retained refusal must not replace an ordinary native error.
       const failure = await retiredFailure(reply, request, refused);
       if (outcome === "direct refusal") {
         expect(failure).toBe(refused);
@@ -609,7 +607,6 @@ it("recognizes a separately evaluated backend's inner open refusal before comple
   expect(duplicateAdmission.createSqliteWorkerOperationAdmission).not.toBe(
     initialAdmission.createSqliteWorkerOperationAdmission,
   );
-  // Resetting modules alone retains mock factories; install the second actual graph explicitly.
   vi.doMock("../infra/sqlite-worker-operation-admission.js", () => ({
     ...duplicateAdmission,
     requestSqliteWorkerOperationAdmission: edge.request,

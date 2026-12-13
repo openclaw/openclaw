@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-// Optional utility preprocessing keeps its runtime loaders lazy and cancellation explicit.
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
@@ -21,7 +20,6 @@ import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
 const mediaUnderstandingApplyRuntimeLoader = createLazyImportLoader(
@@ -108,7 +106,6 @@ export async function applyLinkUnderstandingIfNeeded(params: {
   }
 }
 
-/** Refuse a changed channel choice before preparing an agent's model or workspace. */
 export async function resolveReplyAgentScope(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;
@@ -137,11 +134,11 @@ export async function resolveReplyAgentScope(params: {
   return { agentSessionKey, agentId };
 }
 
-/** Expose local attachment paths only when this request can actually read them. */
 export async function canReadReplyAttachmentPaths(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey?: string;
+  runtimePolicySessionKey: string;
   sessionCtx: MsgContext;
   workspaceDir: string;
   stagedAttachmentCount: number;
@@ -157,6 +154,7 @@ export async function canReadReplyAttachmentPaths(params: {
     cfg,
     agentId,
     sessionKey,
+    runtimePolicySessionKey: policySessionKey,
     sessionCtx,
     workspaceDir,
     stagedAttachmentCount,
@@ -167,12 +165,6 @@ export async function canReadReplyAttachmentPaths(params: {
     operatorProfileId,
     toolsAllow,
   } = params;
-  const policySessionKey = resolveRuntimePolicySessionKey({
-    cfg,
-    agentId,
-    ctx: sessionCtx,
-    sessionKey,
-  });
   const sandboxed = (
     await resolveSandboxRuntimeStatusAsync({
       cfg,

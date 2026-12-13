@@ -44,7 +44,6 @@ it("clamps GPT OSS thinking levels to Groq's low, medium, and high efforts", () 
   ]);
   for (const row of rows) {
     const model = makeModel(row);
-    // Groq rejects `minimal` for GPT OSS with a 400.
     expect(
       (["minimal", "medium", "xhigh"] as const).map(
         (reasoning) => buildOpenAICompletionsParams(model, context, { reasoning }).reasoning_effort,

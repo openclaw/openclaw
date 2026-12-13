@@ -51,7 +51,7 @@ export function enrichSlackWebApiError(err: unknown): unknown {
   const message = `${err.message || `An API error occurred: ${code}`}${
     details.length ? ` (${details.join("; ")})` : ""
   }`;
-  return message === err.message ? err : new Error(message);
+  return message === err.message ? err : new Error(message, { cause: err });
 }
 
 function addStringDetail(details: string[], label: string, value: unknown) {

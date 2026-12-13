@@ -6,6 +6,7 @@ import { resolveThemeBranding } from "../../../packages/gateway-protocol/src/the
 import type { GatewaySessionRow } from "../api/types.ts";
 import { createApplicationRouter, type RouteId } from "../app-routes.ts";
 import {
+  BROWSER_PANEL_TOGGLE_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
   TERMINAL_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
@@ -166,6 +167,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
   mountShellView(shell);
   window.dispatchEvent(new CustomEvent(TERMINAL_PANEL_TOGGLE_EVENT));
   window.dispatchEvent(new CustomEvent(DESKTOP_PANEL_TOGGLE_EVENT));
+  window.dispatchEvent(new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT));
   refreshShellView(shell);
   await vi.dynamicImportSettled();
   await Promise.resolve();
@@ -174,6 +176,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
     custodianSuppressed: false,
   });
   expect(panel("terminal")).toMatchObject({ agentId: "research", suppressed: true });
+  expect(container.querySelector("openclaw-browser-panel")?.agentId).toBe("research");
 
   shell.routeState = { routeId: "custodian" };
   refreshShellView(shell);

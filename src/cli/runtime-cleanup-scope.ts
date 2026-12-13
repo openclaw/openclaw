@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import "../plugins/plugin-source-capture-context.js";
 import { isMainThread } from "node:worker_threads";
-import type { AgentHarness } from "../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import { PREPARED_MODEL_RUNTIME_LIFETIMES_KEY } from "../agents/prepared-model-runtime.types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool-state.js";
@@ -26,20 +26,16 @@ import {
 
 export type CliHarnessCleanup = {
   scheduler: GatewayScheduler;
-  harnesses: Map<AgentHarness, () => Promise<void>>;
+  harnesses: Map<AgentHarnessImplementation, () => Promise<void>>;
   registries: Set<PluginRegistry>;
-  /** Captured before dispatch so source replacement cannot invalidate cleanup. */
   closeSkillsWatchers: () => Promise<void>;
   closeRootPluginRegistry?: () => Promise<void>;
   harnessRegistryClaims?: Set<() => Promise<void>>;
   closePreparedModelRuntime?: () => Promise<void>;
   pluginResources?: CliPluginInvocationResources;
-  /** Executable routing stays available until admitted command work has settled. */
   releaseManagedProxy?: () => Promise<void>;
 };
 
-// Entry modules must stay runtime-free. Only executable bootstraps grant this scope;
-// exported/programmatic CLI calls and Gateway boot retain their existing lifecycle.
 const scope = resolveGlobalSingleton<AsyncLocalStorage<"process" | CliHarnessCleanup | undefined>>(
   Symbol.for("openclaw.cliRuntimeCleanup"),
   () => new AsyncLocalStorage(),
@@ -53,7 +49,6 @@ export function hasCliProcessScope(): boolean {
   return scope.getStore() !== undefined;
 }
 
-/** Caller-owned programs and Gateway boot have no executable resource owner. */
 export function getCliPluginInvocationResources(): CliPluginInvocationResources | undefined {
   const current = scope.getStore();
   return current && current !== "process" ? current.pluginResources : undefined;
@@ -62,12 +57,10 @@ export function getCliPluginInvocationResources(): CliPluginInvocationResources 
 export function retainCliRootPluginRegistry(close: () => Promise<void>): void {
   const current = scope.getStore();
   if (current && current !== "process") {
-    // Each publication replaces the previous root; registry shutdown joins its retirement too.
     current.closeRootPluginRegistry = close;
   }
 }
 
-/** Finalizers own their Windows descendants until executable process exit. */
 export async function retainCliProcessJobUntilExit(): Promise<void> {
   if (process.platform !== "win32" || !hasCliProcessScope()) {
     return;
@@ -82,8 +75,6 @@ export async function withCliCommandCleanup<T>(
   run: (cleanup?: CliHarnessCleanup) => T | Promise<T>,
 ): Promise<T> {
   if (gatewayRun) {
-    // Gateway owns its process lifetime; borrowed calls must not inherit CLI ownership.
-    // The executable still needs a stop owner until its run loop installs one.
     const executable = scope.getStore() === "process";
     return scope.run(undefined, () => (executable ? withGatewayStartupSignalOwner(run) : run()));
   }
@@ -91,11 +82,8 @@ export async function withCliCommandCleanup<T>(
     return run();
   }
   const { GatewayScheduler } = await import("../infra/gateway-scheduler.js");
-  // Registered owner callbacks survive package replacement without loading dormant runtimes.
   const { prepareCliResourceCleanup, runCliDisposerAfterPending } =
     await import("./runtime-cleanup.js");
-  // The first file log can be the interruption diagnostic. Bind its writer,
-  // not its worker pool, while the executable still has its original files.
   await Promise.all([prepareCliResourceCleanup(), isMainThread && prepareFileLogWriter()]);
   const pluginResources = new CliPluginInvocationResources();
   const releaseSignals = installCliSignalExitHandlers();
@@ -133,7 +121,6 @@ export async function withCliCommandCleanup<T>(
         try {
           return await run(cleanup);
         } finally {
-          // Model generations can hold native workers. Let them settle before shared-state cleanup.
           if (!preparedModelCloseStarted) {
             await runCliDisposerAfterPending("prepared-model-runtime", closePreparedModelRuntime);
           }
@@ -153,7 +140,7 @@ export async function withCliCommandCleanup<T>(
 
 export function retainCliRegistryHarnesses(
   registry: PluginRegistry,
-  dispose: (harness: AgentHarness) => Promise<void>,
+  dispose: (harness: AgentHarnessImplementation) => Promise<void>,
   retain: () => (() => void | Promise<void>) | undefined,
 ): void {
   const current = scope.getStore();
@@ -162,7 +149,6 @@ export function retainCliRegistryHarnesses(
   }
   for (const { harness } of registry.agentHarnesses) {
     if (!current.registries.has(registry)) {
-      // Retain physical custody for terminal teardown, not ordinary invocation authority.
       const release = retain();
       if (release) {
         const claims = current.harnessRegistryClaims;
@@ -177,7 +163,6 @@ export function retainCliRegistryHarnesses(
     }
     current.registries.add(registry);
     if (!current.harnesses.has(harness)) {
-      // Preserve request facts as well as the exact registry binding after helpers unwind.
       current.harnesses.set(
         harness,
         AsyncLocalStorage.bind(() =>

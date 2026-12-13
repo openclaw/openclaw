@@ -105,7 +105,6 @@ export async function exerciseStreamingRendering(
         );
         expect(text(rows)).not.toContain(draft);
         expect(calls).toMatchObject(expectedCalls);
-        // Keep the baseline failure while still proving final delivery and graceful exit.
         expect
           .soft(streamingPrefixFrame(rows), "Ctrl+C hint must preserve the busy frame")
           .toBe(true);

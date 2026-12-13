@@ -14,6 +14,8 @@ import { CONNECTION_CHECK_PROMPT } from "../agents/connection-check.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
 import {
   requiresAgentHarnessPluginSelection,
+  resolveAgentHarnessOwnerPluginIds,
+  resolveSelectedAgentHarnessRuntime,
   type AgentHarnessPluginSelection,
 } from "../agents/harness/runtime-plugin-load-plan.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
@@ -606,6 +608,7 @@ export async function verifySetupInferenceConfig(
   let generation: SetupInferencePluginGeneration | undefined;
   const withGeneration = <T>(run: () => T): T =>
     generation ? withPluginRuntimeGenerationScope(generation, run) : run();
+  let probeRoute = route;
   let stagedOwnerPluginArtifacts: SystemAgentOwnerPluginArtifactSnapshot | undefined;
   if (cache) {
     try {
@@ -615,17 +618,33 @@ export async function verifySetupInferenceConfig(
         !route.agentHarnessRuntimeOverride &&
         requiresAgentHarnessPluginSelection(selection, route.runConfig)
       ) {
+        const workspaceDir = resolveAgentWorkspaceDir(route.runConfig, route.agentId, process.env);
         generation = await loadSetupInferencePluginGeneration({
           cache,
           config: route.runConfig,
-          workspaceDir: resolveAgentWorkspaceDir(route.runConfig, route.agentId, process.env),
+          workspaceDir,
           selection,
         });
+        // Runtime-only auto-enablement can load Codex without a trusted owner in saved config.
+        // Keep the implicit fallback within the probe; never change the authored route.
+        if (
+          withGeneration(() => resolveSelectedAgentHarnessRuntime(selection, route.runConfig)) ===
+            "codex" &&
+          resolveAgentHarnessOwnerPluginIds({
+            runtime: "codex",
+            provider: route.provider,
+            config: route.sourceConfig,
+            workspaceDir,
+            metadataSnapshot: generation.metadataSnapshot,
+          }).length === 0
+        ) {
+          probeRoute = { ...route, agentHarnessRuntimeOverride: "openclaw" };
+        }
       }
       stagedOwnerPluginArtifacts = withGeneration(() =>
         captureSystemAgentOwnerPluginArtifacts({
           config: route.sourceConfig,
-          executionRoute: route,
+          executionRoute: probeRoute,
         }),
       );
     } catch (error) {
@@ -638,7 +657,7 @@ export async function verifySetupInferenceConfig(
   }
   const turn = await withGeneration(() =>
     runSetupInferenceTurn({
-      route,
+      route: probeRoute,
       timeoutMs: params.timeoutMs,
       requireExecutionOwner,
       runtime: params.runtime,

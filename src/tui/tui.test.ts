@@ -161,9 +161,9 @@ describe("resolveGatewayDisconnectState", () => {
       reason: "device token mismatch",
       expected: {
         activityStatus: "gateway authentication needs attention",
-        remediation: expect.stringContaining(
-          "openclaw devices rotate --device <deviceId> --role operator",
-        ),
+        remediation:
+          "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect. " +
+          "If it doesn’t reconnect on its own, pair it again.",
       },
     },
     {

@@ -84,6 +84,8 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 
 .chat-split-view__drop-indicator {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 20;
   pointer-events: none;
   border: 1px solid color-mix(in srgb, var(--accent) 65%, transparent);
@@ -117,8 +119,7 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   .chat-split-view__drop-indicator {
     animation: chat-drop-indicator-in 0.12s ease;
     transition:
-      left 0.14s ease,
-      top 0.14s ease,
+      transform 0.14s ease,
       width 0.14s ease,
       height 0.14s ease,
       opacity 0.12s ease;

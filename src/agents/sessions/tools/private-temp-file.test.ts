@@ -158,7 +158,7 @@ describe("session-owned spill reads", () => {
 
   it("admits a successfully created stream only to its owner", async () => {
     const owner = freshOwner();
-    const output = openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    const output = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
     cleanupPaths.push(output.path);
     output.write("streamed content\n");
     expect(await output.close()).toBe(true);
@@ -186,7 +186,7 @@ describe("session-owned spill reads", () => {
   it("still admits a spill after the process forgets everything in memory", async () => {
     const owner = freshOwner();
     const file = await spill(owner);
-    const output = openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    const output = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
     cleanupPaths.push(output.path);
     output.write("streamed\n");
     expect(await output.close()).toBe(true);

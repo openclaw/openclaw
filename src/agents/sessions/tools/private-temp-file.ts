@@ -4,8 +4,8 @@
  * Creates owner-only log files without reusing predictable names.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream, lstatSync, mkdirSync } from "node:fs";
-import { lstat, open, realpath, rm, unlink } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { lstat, mkdir, open, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
@@ -30,8 +30,8 @@ function resolveSpillDir(owner: SpillOwner, parent?: string): string {
 }
 
 /** Throws unless `path` itself is a directory only this user owns and can open. */
-function assertPrivateDir(path: string): void {
-  const stat = lstatSync(path);
+async function assertPrivateDir(path: string): Promise<void> {
+  const stat = await lstat(path);
   if (
     !stat.isDirectory() ||
     // Windows stat bits do not describe access; there the per-user temp dir is private.
@@ -43,21 +43,21 @@ function assertPrivateDir(path: string): void {
 }
 
 /** Creates the chat's directory, checking the per-user parent before creating inside it. */
-function ensurePrivateDir(dir: string): string {
+async function ensurePrivateDir(dir: string): Promise<string> {
   for (const path of [dirname(dir), dir]) {
-    mkdirSync(path, { recursive: true, mode: 0o700 });
-    assertPrivateDir(path);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    await assertPrivateDir(path);
   }
   return dir;
 }
 
 /** Durable logs keep the process registry's lifetime, not the OS temp directory's. */
-export function ensureDurableLogDir(owner?: SpillOwner): string {
+export async function ensureDurableLogDir(owner?: SpillOwner): Promise<string> {
   const root = durableLogRoot();
   if (owner) {
     return ensurePrivateDir(resolveSpillDir(owner, root));
   }
-  mkdirSync(root, { recursive: true, mode: 0o700 });
+  await mkdir(root, { recursive: true, mode: 0o700 });
   return root;
 }
 
@@ -65,7 +65,7 @@ export function ensureDurableLogDir(owner?: SpillOwner): string {
 export async function removeSpillFiles(owner: SpillOwner): Promise<void> {
   const dir = resolveSpillDir(owner);
   try {
-    assertPrivateDir(dirname(dir));
+    await assertPrivateDir(dirname(dir));
   } catch {
     return;
   }
@@ -86,8 +86,8 @@ export async function resolveOwnSpillFile(
       return undefined;
     }
     // Neither folder may be a link or another user's: realpath below must not redirect them.
-    assertPrivateDir(dirname(spillDir));
-    assertPrivateDir(spillDir);
+    await assertPrivateDir(dirname(spillDir));
+    await assertPrivateDir(spillDir);
     if (dir !== (await realpath(spillDir))) {
       return undefined;
     }
@@ -130,11 +130,11 @@ export async function writePrivateTempFile(
       assertCurrent: () => options.assertCurrent?.(),
     });
   }
-  const { capturePathRemovalGuard, removePathWithinRoot } =
+  const { capturePathRemovalGuardAsync, removePathWithinRoot } =
     await import("../../../infra/fs-safe-remove.js");
-  const dir = options?.owner ? ensurePrivateDir(resolveSpillDir(options.owner)) : tmpdir();
+  const dir = options?.owner ? await ensurePrivateDir(resolveSpillDir(options.owner)) : tmpdir();
   const filePath = createPrivateTempFilePath(dir, prefix);
-  const assertRoot = capturePathRemovalGuard(dir);
+  const assertRoot = await capturePathRemovalGuardAsync(dir);
   if (!assertRoot) {
     throw new Error("Private output directory is unavailable");
   }
@@ -155,7 +155,7 @@ export async function writePrivateTempFile(
     });
   };
   try {
-    assertFile = capturePathRemovalGuard(filePath);
+    assertFile = await capturePathRemovalGuardAsync(filePath);
     if (!assertFile) {
       throw new Error("Private output disappeared during creation");
     }
@@ -185,15 +185,15 @@ export type PrivateTempFileStream = {
 };
 
 /** Host-only: opens one owner-only temp file for ordered appends up to maxBytes. */
-export function openPrivateTempFileStream(
+export async function openPrivateTempFileStream(
   prefix: string,
   maxBytes: number,
   options?: { owner?: SpillOwner },
-): PrivateTempFileStream {
+): Promise<PrivateTempFileStream> {
   let dir = tmpdir();
   if (options?.owner) {
     try {
-      dir = ensurePrivateDir(resolveSpillDir(options.owner));
+      dir = await ensurePrivateDir(resolveSpillDir(options.owner));
     } catch {
       // A running command keeps its output file; only reading it back through `read` is lost.
     }

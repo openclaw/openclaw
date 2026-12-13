@@ -124,7 +124,9 @@ it("keeps numeric shortcuts functional without visible keycaps", async () => {
   await open();
   trigger.focus();
   expect(picker.querySelector("kbd")).toBeNull();
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe(
+    "2 Alt+ArrowUp Alt+ArrowDown",
+  );
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("example/beta", "main", undefined);
   expect(composer.value).toBe("Keep this draft");
@@ -357,7 +359,7 @@ it("leaves digit shortcuts to a nested native menu", async () => {
   menu.remove();
   trigger.focus();
   expect(document.activeElement).toBe(trigger);
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")?.split(" ")).toContain("2");
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledWith("example/beta", "main", undefined);
 });
@@ -614,6 +616,25 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
         ?.getAttribute("data-chat-model-option"),
     ).toBe("example/model-0"),
   );
+  search.value = "Mode";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  const viewport = container.querySelector<HTMLElement>("[data-chat-model-window]")!;
+  viewport.scrollTop = 800;
+  await vi.waitFor(() =>
+    expect(option("example/model-0").getBoundingClientRect().bottom).toBeLessThan(
+      viewport.getBoundingClientRect().top,
+    ),
+  );
+  search.value = "Model";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  await vi.waitFor(() => {
+    const bounds = option("example/model-0").getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(clip.top);
+    expect(bounds.bottom).toBeLessThanOrEqual(clip.bottom);
+  });
   search.value = "Model 0999";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   flush();

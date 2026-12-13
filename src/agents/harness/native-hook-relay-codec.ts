@@ -15,20 +15,6 @@ import {
   shellQuoteArgs,
 } from "./native-hook-relay-utils.js";
 
-const CODEX_NATIVE_HOOK_TOOL_NAME_ALIASES: Record<string, string> = {
-  exec_command: "exec",
-  write: "apply_patch",
-  edit: "apply_patch",
-  agent: "spawn_agent",
-};
-
-// Codex names a namespaced tool `<namespace><name>` in hook payloads, with no
-// delimiter. Only `spawn_agent` in the default and V1 namespaces arrives bare; the
-// V2 namespace is configurable (`[A-Za-z0-9_-]+`, never `mcp`), so the V2 spawn tool
-// arrives as `collaborationspawn_agent` by default. Other namespaced Codex tools
-// have no OpenClaw policy id and keep their flattened name, like any unknown tool.
-const CODEX_NAMESPACED_HOOK_TOOL_NAME = /^(?!mcp__)[a-z0-9_-]+(spawn_agent)$/;
-
 // Exact hook-facing names, not policy aliases: Codex reads only `command` here.
 const CODEX_COMMAND_INPUT_HOOK_TOOLS = new Set(["Bash", "apply_patch"]);
 
@@ -82,15 +68,14 @@ function normalizeCodexHookMetadata(rawPayload: JsonValue): NativeHookRelayInvoc
   return metadata;
 }
 
-export function readCodexToolInput(rawPayload: JsonValue): Record<string, JsonValue> {
+export function readCodexToolInput(
+  rawPayload: JsonValue,
+  toolName: string,
+): Record<string, JsonValue> {
   const payload = isJsonObject(rawPayload) ? rawPayload : {};
   const toolInput = payload.tool_input;
   if (isJsonObject(toolInput)) {
-    const toolName = readOptionalNonEmptyString(payload.tool_name);
-    return normalizeCodexToolInput(
-      normalizeNativeHookToolName(toolName),
-      toolInput as Record<string, JsonValue>,
-    );
+    return normalizeCodexToolInput(toolName, toolInput as Record<string, JsonValue>);
   }
   if (toolInput === undefined) {
     return {};
@@ -257,8 +242,13 @@ export function readNativeHookRelayApprovalMode(rawPayload: JsonValue): "report"
   return payload.openclaw_approval_mode === "report" ? "report" : undefined;
 }
 
-export function normalizeNativeHookToolName(toolName: string | undefined): string {
-  const normalized = normalizeToolPolicyName(toolName ?? "tool");
-  const bare = CODEX_NAMESPACED_HOOK_TOOL_NAME.exec(normalized)?.[1] ?? normalized;
-  return CODEX_NATIVE_HOOK_TOOL_NAME_ALIASES[bare] ?? bare;
+/** Maps a native hook tool name through the runtime owner's table; others keep their policy name. */
+export function resolveNativeHookToolName(
+  nativeToolNames: ReadonlyMap<string, string> | undefined,
+  toolName: string | undefined,
+): string {
+  return (
+    (toolName ? nativeToolNames?.get(toolName) : undefined) ??
+    normalizeToolPolicyName(toolName ?? "tool")
+  );
 }

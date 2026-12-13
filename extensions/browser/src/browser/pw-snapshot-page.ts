@@ -2,6 +2,7 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame, Page } from "playwright-core";
+import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-session.js";
 import type { SnapshotUrlEntry } from "./snapshot-urls.js";
 
@@ -46,6 +47,8 @@ export async function prepareSnapshotPageViaPlaywright(opts: {
   cdpPolicy: SsrFPolicy;
   targetId?: string;
   ssrfPolicy?: SsrFPolicy;
+  /** The capture returns every frame's content, not only the main document's. */
+  spansFrames?: boolean;
 }): Promise<Page> {
   const page = await getPageForTargetId(opts);
   if (opts.ssrfPolicy) {
@@ -56,6 +59,16 @@ export async function prepareSnapshotPageViaPlaywright(opts: {
       ssrfPolicy: opts.ssrfPolicy,
       targetId: opts.targetId,
     });
+    if (opts.spansFrames) {
+      // The tab URL does not authorize the frames under it; each one is read too.
+      await assertBrowserFramesAllowed({
+        urls: page
+          .frames()
+          .filter((frame) => frame !== page.mainFrame())
+          .map((frame) => frame.url()),
+        ssrfPolicy: opts.ssrfPolicy,
+      });
+    }
   }
   return page;
 }

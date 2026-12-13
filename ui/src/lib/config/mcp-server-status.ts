@@ -30,6 +30,21 @@ export function mcpDiscoveryNotice(
   return notice ? formatUiExternalText(notice.message) || undefined : undefined;
 }
 
+export function mcpServerDiagnostic(result: ToolsEffectiveResult | null, serverName: string) {
+  const diagnostic = result?.notices?.find(
+    (entry) => entry.id === `mcp-server-diagnostic:${serverName}`,
+  );
+  if (!diagnostic) {
+    return undefined;
+  }
+  const prefix = `MCP server "${serverName}": `;
+  return formatUiExternalText(
+    diagnostic.message.startsWith(prefix)
+      ? diagnostic.message.slice(prefix.length)
+      : diagnostic.message,
+  );
+}
+
 export type McpServerRuntime =
   /** Nothing to report: the read is pending, unavailable, or the session is unknown. */
   | { kind: "unknown"; tools: McpToolEntry[] }
@@ -52,15 +67,9 @@ function resolveMcpServerRuntime(
     return { kind: "unknown", tools: [] };
   }
   const tools = toolsForServer(result, serverName);
-  const diagnostic = result.notices?.find(
-    (entry) => entry.id === `mcp-server-diagnostic:${serverName}`,
-  );
-  if (diagnostic) {
-    const prefix = `MCP server "${serverName}": `;
-    const message = diagnostic.message.startsWith(prefix)
-      ? diagnostic.message.slice(prefix.length)
-      : diagnostic.message;
-    return { kind: "failing", tools, message: formatUiExternalText(message) };
+  const diagnostic = mcpServerDiagnostic(result, serverName);
+  if (diagnostic !== undefined) {
+    return { kind: "failing", tools, message: diagnostic };
   }
   if (tools.length > 0) {
     return { kind: "connected", tools };

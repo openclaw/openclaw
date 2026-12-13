@@ -30,7 +30,7 @@ openclaw-board-document > .board-document {
 }
 
 @media (pointer: coarse) {
-  .board-document__close {
+  .board-document__action {
     min-height: 44px;
   }
 }
@@ -54,52 +54,73 @@ openclaw-board-document > .board-document {
   text-align: center;
 }
 
-/* Keep a short list together; a taller list scrolls from its first choice to its exit. */
 .board-document__choices {
-  grid-template-columns: fit-content(28rem);
+  grid: auto auto minmax(0, auto) / fit-content(28rem);
   place-content: safe center;
   justify-items: start;
   gap: var(--space-3);
   overflow: auto;
   overflow-wrap: anywhere;
   text-align: start;
-}
 
-.board-document__choices > h2,
-.board-document__choices > p {
-  margin: 0;
-}
+  h2,
+  p {
+    margin: 0;
+  }
 
-.board-document__choice {
-  min-width: 0;
-  max-width: 100%;
-}
+  > div {
+    display: grid;
+    place-self: stretch;
+    gap: var(--space-2);
+    overflow: auto;
+  }
 
-.board-document__choice > a,
-.board-document__choice small > span {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+  > div p {
+    min-width: 0;
+  }
 
-.board-document__choice small {
-  display: flex;
-  align-items: baseline;
-  gap: 0.25em;
-}
+  a {
+    display: grid;
+    align-content: center;
+    min-height: 44px;
+    padding-block: var(--space-1);
 
-/* Give the identifying session prefix priority over a long agent name. */
-.board-document__choice small > :last-child {
-  flex-shrink: 0;
-  max-width: 100%;
-}
+    &:focus-visible {
+      outline-offset: -2px;
+    }
+  }
 
-/* The ghost button's label, not its invisible 14px padding and 1px border, shares the text guide. */
-.board-document__choices > .btn--ghost {
-  margin-inline-start: -15px;
+  > div small {
+    display: flex;
+    align-items: baseline;
+    gap: 0.25em;
+
+    span {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    :last-child {
+      flex: none;
+      max-width: 100%;
+    }
+  }
+
+  button {
+    margin-inline-start: -15px;
+
+    @media (pointer: coarse) {
+      min-height: 44px;
+    }
+  }
 }
 
 .board-document__state--error {
   color: var(--danger);
+}
+
+.board-document__retry {
+  justify-self: center;
+  color: var(--text);
 }

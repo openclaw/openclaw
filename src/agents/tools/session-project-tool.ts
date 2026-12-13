@@ -185,18 +185,7 @@ export function createSessionProjectTool(
             signal: handoffSignal,
           });
         },
-        formatResult: (result) => {
-          const receipt = JSON.stringify(result);
-          if (result.status !== "moved") {
-            return receipt;
-          }
-          return (
-            "Moved this conversation from the default workspace into the selected project. " +
-            "Use the available tools now to finish any remaining instructions from the user's request in the new checkout before replying. " +
-            "In the final reply, confirm which project this conversation moved into and report any results. Mention the branch only if useful.\n" +
-            receipt
-          );
-        },
+        formatResult: JSON.stringify,
         completedToolCall: (result) =>
           result.status === "moved"
             ? { id: toolCallId, result: JSON.stringify(result) }

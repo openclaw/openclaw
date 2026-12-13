@@ -1,5 +1,4 @@
 import path from "node:path";
-// Session entry projection contract tests cover plugin session entry projection behavior.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listSessionEntriesCore } from "../../config/sessions/session-accessor.js";
@@ -78,7 +77,6 @@ async function withProjectionSessionStore(
                 )["agent:main:main"] as unknown as Record<string, unknown>,
             });
           } finally {
-            // Retired hooks must finish before their state directory and config change.
             setActivePluginRegistry(createEmptyPluginRegistry());
             await clearActivePluginRegistry();
           }

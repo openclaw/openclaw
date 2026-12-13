@@ -25,10 +25,7 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  McpLoopbackToolCache,
-  resolveMcpLoopbackScopedTools,
-} from "../../gateway/mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -1904,6 +1901,35 @@ describe("CLI attempt execution", () => {
     },
   );
 
+  it.each(["embedded", "cli"] as const)(
+    "keeps the producing turn policy key on %s continuations into main",
+    async (backend) => {
+      const sessionKey = "agent:main:main";
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:2222";
+      for (const sourceTool of ["sessions_send", "subagent_announce"]) {
+        const opts = {
+          message: "continue",
+          runtimePolicySessionKey,
+          inputProvenance: { kind: "inter_session" as const, sourceTool },
+        };
+        if (backend === "embedded") {
+          const run = await runOpenClawEmbeddedAttemptForTest({ sessionKey, opts });
+          expect(run.sessionKey).toBe(sessionKey);
+          expect(run.sandboxSessionKey).toBe(runtimePolicySessionKey);
+        } else {
+          const { runCli } = await createCliSession(sessionKey);
+          runCliAgentMock.mockResolvedValueOnce(makeCliResult("continued"));
+          await runCli({ opts });
+          expectMockArgFields(
+            runCliAgentMock,
+            { sessionKey, runtimePolicySessionKey },
+            runCliAgentMock.mock.calls.length - 1,
+          );
+        }
+      }
+    },
+  );
+
   it("keeps a plugin-owned CLI request on the CLI path after usage records its runtime", async () => {
     const sessionEntry = makeSessionEntry("plugin-cli-session", {
       pluginOwnerId: "cli-owner",
@@ -2214,7 +2240,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it.each(["direct", "cached", "awaiting cache"])(
+  it.each(["direct", "awaiting"])(
     "preserves inherited denies and rechecks lineage for a %s lookup",
     async (mode) => {
       const { context, childSessionKey, childEntry } = await runTrustedClaudeCompletionForTest({
@@ -2225,19 +2251,15 @@ describe("CLI attempt execution", () => {
         runEmbeddedAgentMock,
       });
       const cfg = { session: { store: storePath } };
-      const cache = new McpLoopbackToolCache();
-      const resolve = () =>
-        mode === "direct"
-          ? resolveMcpLoopbackScopedTools({ cfg, context })
-          : cache.resolve({ cfg, context, grantToken: "completion-grant" });
+      const resolve = () => resolveMcpLoopbackScopedTools({ cfg, context });
       const first = await resolve();
       expect(first.tools.map((tool) => tool.name)).toEqual(["read"]);
       const replacement = {
         ...childEntry,
         spawnedBy: "agent:main:direct:another-requester",
       };
-      // The awaiting lookup must observe revocation after yielding, even on a cache hit.
-      const pending = mode === "awaiting cache" ? resolve() : undefined;
+      // The awaiting lookup must observe revocation after yielding.
+      const pending = mode === "awaiting" ? resolve() : undefined;
       if (pending) {
         replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);
       } else {

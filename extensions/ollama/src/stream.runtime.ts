@@ -59,8 +59,7 @@ import { openOllamaChatResponse } from "./stream-chat-http.js";
 import {
   type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
-  resolveOllamaConfiguredThink,
-  supportsNativeOllamaMax,
+  resolveOllamaThink,
 } from "./stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR, resolveOllamaStopReason } from "./stream-contract.js";
 import {
@@ -323,6 +322,7 @@ export function buildAssistantMessage(
       ? rawText
       : sanitizeOllamaFinalVisibleContent({
           modelId: modelInfo.id,
+          provider: modelInfo.provider,
           text: rawText,
         });
   if (text) {
@@ -425,6 +425,7 @@ function createRawOllamaStreamFn(
   providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
+  allowCloudProviderHint = true,
 ): StreamFn {
   const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
@@ -482,10 +483,12 @@ function createRawOllamaStreamFn(
                 baseUrl,
                 modelId: model.id,
               }) ?? model.params?.format);
-        // Direct completions skip the agent wrapper; configured thinking still wins over off.
-        const think =
-          resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??
-          (options?.reasoning === "off" ? false : undefined);
+        const think = resolveOllamaThink(
+          model,
+          baseUrl,
+          options?.reasoning,
+          allowCloudProviderHint ? model.provider : undefined,
+        );
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.
@@ -515,9 +518,13 @@ function createRawOllamaStreamFn(
               endpoint?.headers,
             ),
           ) ?? {};
+        const endpointHasAuthorization =
+          endpoint?.headers &&
+          Object.keys(endpoint.headers).some((name) => name.toLowerCase() === "authorization");
         if (
           providerOwnsEndpoint &&
           options?.apiKey &&
+          !endpointHasAuthorization &&
           (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
         ) {
           headers.Authorization = `Bearer ${options.apiKey}`;
@@ -550,6 +557,12 @@ function createRawOllamaStreamFn(
           request: {
             url: chatUrl,
             init: { method: "POST", headers },
+            capture: {
+              sensitiveRequestHeaderNames: Object.keys(headers).filter(
+                (name) =>
+                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+              ),
+            },
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
@@ -602,7 +615,10 @@ function createRawOllamaStreamFn(
             reasoning: model.reasoning,
           };
           const shouldEmitThinking = model.reasoning;
-          const visibleContentSanitizer = createOllamaVisibleContentSanitizer(model.id);
+          const visibleContentSanitizer = createOllamaVisibleContentSanitizer(
+            model.id,
+            model.provider,
+          );
           const cooperativeScheduler = createOllamaStreamCooperativeScheduler(options?.signal);
           let streamStarted = false;
           let thinkingStarted = false;
@@ -721,7 +737,7 @@ function createRawOllamaStreamFn(
               : accumulatedRawContent;
           };
 
-          for await (const chunk of parseNdjsonStream(reader)) {
+          for await (const chunk of parseNdjsonStream(reader, headers)) {
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
             notifyLlmRequestActivity(options?.signal);
@@ -923,6 +939,7 @@ export function createConfiguredOllamaStreamFn(params: {
   model: Pick<Partial<ProviderRuntimeModel>, "baseUrl" | "headers">;
   localService?: OllamaLocalService;
   providerBaseUrl?: string;
+  allowCloudProviderHint?: boolean;
 }): StreamFn {
   const modelBaseUrl = readStringValue(params.model.baseUrl)?.trim();
   const baseUrl = resolveOllamaBaseUrlForRun({
@@ -935,6 +952,7 @@ export function createConfiguredOllamaStreamFn(params: {
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,
+        params.allowCloudProviderHint,
       ),
     ),
   );

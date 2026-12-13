@@ -8,7 +8,6 @@ import {
   shouldAckReaction,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
   createChannelInboundDebouncer,
   resolveInboundDebounceMs,
   formatInboundEnvelope,
@@ -75,6 +74,7 @@ import { createSignalNativeReplyIdPlan } from "../native-reply.js";
 import { normalizeSignalMessagingTarget } from "../normalize.js";
 import { resolveSignalReactionLevel } from "../reaction-level.js";
 import { registerSignalReplyContext } from "../reply-authors.js";
+import { getSignalRuntime } from "../runtime.js";
 import { sendReactionSignal, type SignalReactionOpts } from "../send-reactions.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
@@ -178,9 +178,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       entry.isBatched === true,
     );
     const media = await toInboundMediaFactsWithMetadata(history?.media ?? entry.media);
-    const ctxPayload = (
-      deps.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext
-    )({
+    const ctxPayload = getSignalRuntime().channel.inbound.buildContext({
       channel: "signal",
       supplemental: {
         quote: entry.replyToBody

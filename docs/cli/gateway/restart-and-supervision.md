@@ -26,8 +26,10 @@ Manual restart signals now use `SIGUSR2`. `SIGUSR1` starts Node's inspector and 
 </Warning>
 
 If restart cannot verify a live serving owner, it leaves the process untouched.
-Run `openclaw gateway status --deep`, fix the reported startup failure (for example,
-a stopped Tailscale backend when Serve is configured), then run
+Run `openclaw gateway status --deep`. If the Gateway is reachable, for example after
+the host name changed, run `openclaw gateway restart --safe` to have the running
+Gateway restart itself after active work drains. Otherwise, fix the reported startup
+failure (for example, a stopped Tailscale backend when Serve is configured), then run
 `openclaw gateway start` to wait for readiness. A loaded service or a running PID
 alone does not prove that the Gateway is serving. Reinstallation is not a remedy
 for an unresolved startup dependency or unknown process ownership.
@@ -63,6 +65,13 @@ persistence failed, and Node exits naturally after owned handles close. A retain
 runtime is never reused for an in-process restart. If leaked handles keep Node
 alive past the shutdown deadline, the native watchdog kills the process. That
 signal exit is accepted; the service manager starts a fresh Gateway.
+
+When launchd directly manages the Node Gateway on macOS, a config restart starts
+a detached helper. Its 330-second countdown begins when Node closes the pipe to
+the helper, after synchronous exit handlers finish. If the outgoing process is
+still alive at the deadline, the helper logs the timeout in `gateway-restart.log`,
+terminates that process, and asks launchd to start the Gateway. A replacement
+already started by KeepAlive keeps running.
 
 Admission-close logs name the shutdown trigger, for example `stop (SIGTERM)` or
 `restart (SIGUSR2: config reload: gateway.bind)`. Process failures retain their

@@ -3,11 +3,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { assertServingUpdate } from "../../../../extensions/qa-lab/update-oracle.ts";
 import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
-import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
+import {
+  assertCompletedUpdate,
+  assertTerminalUpdateReceipt,
+} from "../../../lib/update-receipt.mjs";
 import {
   UPGRADE_SURVIVOR_ASSERTION_SCENARIOS,
   usesCronOwnerAtBaseline,
@@ -226,15 +230,20 @@ function seedLegacyMeetingTranscripts(stateDir) {
 
 async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
   const createdAtMs = Date.parse("2026-07-01T10:00:00.000Z");
+  // These jobs prove authority migration, not execution. Keep them from coming due
+  // while the Gateways serve: startup runs missed agent jobs two minutes later, and
+  // that turn rebuilds the main session's legacy skills snapshot before the
+  // automatic-migration assertion reads it.
+  const anchorMs = Date.now();
   const base = {
     enabled: true,
     createdAtMs,
     updatedAtMs: createdAtMs,
-    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: createdAtMs },
+    schedule: { kind: "every", everyMs: 86_400_000, anchorMs },
     sessionTarget: "isolated",
     wakeMode: "now",
     delivery: { mode: "none" },
-    state: { nextRunAtMs: createdAtMs + 3_600_000 },
+    state: { nextRunAtMs: anchorMs + 86_400_000 },
   };
   const jobs = [
     {
@@ -278,6 +287,16 @@ async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
         sessionKey: "agent:main:discord:work:direct:user-2",
       },
       payload: { kind: "agentTurn", message: "mismatch", toolsAllow: ["write"] },
+    },
+    {
+      ...base,
+      id: "cron-paused-one-shot",
+      name: "Paused one-shot reminder",
+      enabled: false,
+      deleteAfterRun: false,
+      schedule: { kind: "at", at: "2026-07-02T10:00:00.000Z" },
+      payload: { kind: "agentTurn", message: "paused reminder" },
+      state: {},
     },
   ];
   if (!usesCronOwnerAtBaseline(requireEnv("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION"))) {
@@ -381,6 +400,23 @@ async function seedState(packageRoot) {
     agentId: "main",
     title: "Existing user session",
   });
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    writeJson(path.join(workspace, "state/my-job/cursor.json"), { lastProcessed: 41 });
+    const id = "agent:main:acp:retained";
+    writeJson(path.join(workspace, "state/sessions", `${encodeURIComponent(id)}.json`), {
+      schema: "acpx.session.v1",
+      acpx_record_id: id,
+      acp_session_id: "retained",
+      name: id,
+      agent_command: "fixture",
+      cwd: workspace,
+      created_at: "2026-09-01T00:00:00Z",
+      last_used_at: "2026-09-01T00:00:00Z",
+      last_seq: 0,
+      messages: [],
+      updated_at: "2026-09-01T00:00:00Z",
+    });
+  }
   seedLegacySessionMetadata(stateDir);
   sessionSourceFixture.recordLegacySessionSources(stateDir);
   seedLegacyExecApprovalPolicy(stateDir);
@@ -530,6 +566,16 @@ function assertConfigSurvived() {
     );
   }
 
+  if (coverage && acceptsIntent(coverage, "retired-openai-image-models")) {
+    const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
+    assertStrict.deepEqual(config.agents?.defaults?.mediaModels?.image, {
+      primary: baseline ? "openai/gpt-image-1" : "openai/gpt-image-2",
+      fallbacks: [
+        "other/image",
+        baseline ? "openai/gpt-image-1-mini@openai:work" : "openai/gpt-image-2@openai:work",
+      ],
+    });
+  }
   if (coverage && acceptsIntent(coverage, "silent-reply-internal-retirement")) {
     const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
     assertStrict.deepEqual(
@@ -730,7 +776,7 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
@@ -757,7 +803,8 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     }
   });
   let row = liveRow;
-  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
+  const resident = restartRoute === "resident";
+  if (!resident && process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
     const witness = readJson(
       path.join(artifactRoot, "legacy-operator-pending-delivery-before-start.json"),
     );
@@ -768,17 +815,23 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
   assertStrict.equal(row.current_session_id, "legacy-pending-delivery");
   const entry = JSON.parse(row.entry_json);
   assertStrict.equal(entry.sessionId, "legacy-pending-delivery");
-  assertStrict.deepEqual(entry.pendingFinalDelivery, {
+  const expectedDelivery = {
     kind: "replayable",
     text: "Saved July reply",
     createdAt: 1710000000000,
     context: { channel: "telegram", to: "synthetic-recipient" },
     intentId: "legacy-pending-intent",
-  });
-  assertStrict.deepEqual(
-    Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
-    ["pendingFinalDelivery"],
-  );
+  };
+  // Resident activation replaces the child behind the launcher, not the service
+  // behind the shim. If startup already consumed the pending delivery, the
+  // durable recovery input below is the witness instead of the shim's receipt.
+  if (!resident || entry.pendingFinalDelivery !== undefined) {
+    assertStrict.deepEqual(entry.pendingFinalDelivery, expectedDelivery);
+    assertStrict.deepEqual(
+      Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
+      ["pendingFinalDelivery"],
+    );
+  }
   const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
   const archived = fs
     .readdirSync(runsDir)
@@ -808,7 +861,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     [],
   );
   if (liveEntry.pendingFinalDelivery?.intentId === "legacy-pending-intent") {
-    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, entry.pendingFinalDelivery);
+    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, expectedDelivery);
   } else {
     assert(
       recoveredInputs.some((message) => {
@@ -846,6 +899,11 @@ function assertStateSurvived() {
     return;
   }
   assert(fs.existsSync(path.join(workspace, "IDENTITY.md")), "workspace identity file missing");
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    assertStrict.deepEqual(readJson(path.join(workspace, "state/my-job/cursor.json")), {
+      lastProcessed: 41,
+    });
+  }
   if (scenario === "watchos-direct-node" || scenario === "mobile-pairing-reconnect") {
     return;
   }
@@ -976,7 +1034,7 @@ function assertCronScheduledAuthorityMigrated(stateDir, stage) {
     assert(fs.existsSync(databasePath), "legacy cron authority fixture missing before update");
     readDatabase(databasePath, (db) => {
       const rows = db.prepare("SELECT job_json FROM cron_jobs WHERE job_id LIKE 'cron-%'").all();
-      assert(rows.length === 5, "baseline cron authority fixture row count changed");
+      assert(rows.length === 6, "baseline cron authority fixture row count changed");
       assert(
         rows.every((row) => JSON.parse(row.job_json).scheduledToolPolicy === undefined),
         "baseline unexpectedly authored current scheduled authority provenance",
@@ -994,7 +1052,12 @@ function assertCronScheduledAuthorityMigrated(stateDir, stage) {
         return [row.job_id, JSON.parse(row.job_json)];
       }),
     );
-    assert(jobs.size === 5, `cron authority fixture row count changed: ${jobs.size}`);
+    assert(jobs.size === 6, `cron authority fixture row count changed: ${jobs.size}`);
+    const paused = jobs.get("cron-paused-one-shot");
+    assert(paused?.enabled === false, "paused one-shot was enabled during update");
+    assert(paused?.deleteAfterRun === false, "paused one-shot retention changed during update");
+    assertStrict.deepEqual(paused?.schedule, { kind: "at", at: "2026-07-02T10:00:00.000Z" });
+    assertStrict.deepEqual(paused?.payload, { kind: "agentTurn", message: "paused reminder" });
     const persistedOwner = usesCronOwnerAtBaseline(
       requireEnv("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION"),
     );
@@ -1021,6 +1084,7 @@ function assertCronScheduledAuthorityMigrated(stateDir, stage) {
       "cron-ownerless-cap",
       "cron-owner-session",
       "cron-agent-mismatch",
+      "cron-paused-one-shot",
     ]) {
       assert(
         jobs.get(id)?.scheduledToolPolicy === undefined,
@@ -1751,8 +1815,49 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file]) {
+function assertStatusJson([file, candidate, trialFile, updateFile]) {
   const status = readJson(file);
+  if (candidate) {
+    assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
+    const build = readJson(candidate);
+    let trial;
+    if (updateFile) {
+      const receipt = readUpdateJson(updateFile);
+      const run = receipt.run ?? receipt;
+      const hasTrial = fs.statSync(trialFile, { throwIfNoEntry: false }) !== undefined;
+      if (run.status === "skipped" && run.reason === "already-current") {
+        assertTerminalUpdateReceipt(run, "skipped");
+        assert(!hasTrial, "Already-current update started a release trial");
+      } else {
+        const prepared = run.phase === "activating" && run.status === "running";
+        if (!prepared) {
+          assertCompletedUpdate(receipt);
+          if (receipt.run && run.phase !== undefined) {
+            assertTerminalUpdateReceipt(run, "succeeded");
+          }
+        }
+        // Published npm drivers can swap the package in place, without a release launcher.
+        const inPlaceSwap =
+          receipt.run &&
+          receipt.mode === "npm" &&
+          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
+        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
+          assert(hasTrial, "Update reported activation without a launcher trial");
+          trial = readJson(trialFile);
+          assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
+        }
+      }
+    } else if (trialFile) {
+      trial = readJson(trialFile);
+    }
+    assertServingUpdate(build.buildId, status.rpc.server?.buildId, trial);
+    assertStrict.equal(
+      status.rpc.server?.version,
+      build.version,
+      "Gateway is not serving the candidate version",
+    );
+    return;
+  }
   assert(status && typeof status === "object", "gateway status JSON was not an object");
   const text = JSON.stringify(status);
   assert(/running|connected|ok|ready/u.test(text), "gateway status did not report a healthy state");

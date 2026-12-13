@@ -4,6 +4,7 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
 import { BROWSER_ACTION_NAVIGATION_GRACE_MS } from "./act-policy.js";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import {
   assertBrowserNavigationResultAllowed,
   type BrowserNavigationPolicyOptions,
@@ -22,7 +23,7 @@ import {
 } from "./pw-session.js";
 import { toAIFriendlyError } from "./pw-tools-core.shared.js";
 
-export type InteractionTargetOptions = {
+export type InteractionTargetOptions = CurrentDocumentPolicy & {
   cdpUrl: string;
   /** The profile's CDP policy; a reconnect of this connection runs under it. */
   cdpPolicy: SsrFPolicy;

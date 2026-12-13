@@ -19,7 +19,6 @@ export type SharedStateWalFixtureOperations = {
   "fixture.snapshot": { input: undefined; output: Snapshot };
 };
 
-/** Dispatch the canonical backend's real WAL tick without waiting for wall-clock time. */
 export function createSqliteWorkerBackend(
   input: undefined,
   context: { databasePath: string },

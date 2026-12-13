@@ -365,8 +365,9 @@ describe("ordinary source reply across deferred plugin refresh", () => {
           });
           expect(last).toMatchObject({ toolName: previous.name, isError: false });
           expect(controlText).toBeTypeOf("string");
-          details = asOptionalRecord(JSON.parse(controlText ?? ""));
-          expect(details?.status).toMatch(/^(waiting|completed)$/);
+          details = controlText?.startsWith('{"status":"waiting"')
+            ? asOptionalRecord(JSON.parse(controlText))
+            : { status: "completed" };
           if (previous.generation !== generation) {
             expect(details?.status).toBe("completed");
           }

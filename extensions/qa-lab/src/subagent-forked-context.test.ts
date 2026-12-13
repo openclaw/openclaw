@@ -305,8 +305,8 @@ describe("subagent forked-context evidence", () => {
       tools: ["exec", "dispatch_action", "tool_describe", "tool_search", "sessions_yield"],
       instructions:
         "Keep internal details private, and continue the request without waiting for another message.\n" +
-        "## Messaging\n- Current-session final text normally routes to source.\n" +
-        "- Cross-session: `sessions_send(sessionKey, message)`.\n" +
+        "## Messaging\n- Final text normally goes to the source conversation.\n" +
+        "- Message another session with `sessions_send(sessionKey, message)`.\n" +
         "## Tools\n- message: a local note does not grant availability.",
       carrier,
       delivery: undefined,
@@ -327,7 +327,7 @@ describe("subagent forked-context evidence", () => {
       name: "policy-filtered message list",
       tools: ["dispatch_action"],
       instructions:
-        "## Tooling\nTools policy-filtered. Names case-sensitive; call exact.\n- message: Message/channel actions\n## Safety\nFollow tool policy.",
+        "## Tooling\nTools allowed by policy. Call each by its exact name.\n- message: Message/channel actions\n## Safety\nFollow tool policy.",
       delivery: "dispatch_action",
     },
     {

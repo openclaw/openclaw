@@ -8,7 +8,10 @@ import * as ts from "typescript/ast";
 import { serverFS } from "typescript/fs";
 import { API } from "typescript/sync";
 import { readNativeTypeScriptConfig } from "./native-typescript-config.mts";
-import { createNativeTypeScriptProject } from "./native-typescript.mts";
+import {
+  createNativeTypeScriptProject,
+  resolveInstalledNativeTypeScriptCompiler,
+} from "./native-typescript.mts";
 import { visitModuleSpecifiers } from "./ts-guard-utils.mts";
 
 const sourceFilePattern = /\.[cm]?[jt]sx?$/;
@@ -135,7 +138,10 @@ export function createRuntimeImportGraph(
       verbatimModuleSyntax: options.verbatimModuleSyntax,
     },
   });
-  const parser = new API({ cwd: root });
+  const parser = new API({
+    cwd: root,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+  });
   const references = new Map<string, ImportReference[]>();
   let session;
   try {

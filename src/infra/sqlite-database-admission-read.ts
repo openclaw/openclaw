@@ -305,7 +305,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   }
 
   function hasSqliteDatabaseSchemaAdmissionForPath(location: string): boolean {
-    return hasSqliteDatabaseSchemaAdmission(pathAdmission(location));
+    return hasSqliteDatabaseSchemaAdmission(state.registry.forLocation(location));
   }
 
   /** Admission owns the descriptor's immutable identity; callers do not re-stat its pathname. */

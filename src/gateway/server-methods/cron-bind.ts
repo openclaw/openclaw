@@ -26,6 +26,7 @@ import {
   respondMissingCronJobId,
 } from "./cron-job-access.js";
 import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -68,8 +69,7 @@ function resolveBindTarget(
   if (!cronJobMatchesCallerScope({ job, callerScope, defaultAgentId })) {
     return { refusal: BIND_WRONG_CONVERSATION };
   }
-  // The caller scope matches on the stamped owner; occurrences run as the job's effective
-  // agent and look the parent up in that agent's sessions, so both must be this agent.
+  // Binding creates a new parent link; matching the original owner alone is not enough.
   if (tryResolveCronJobEffectiveAgentId(job, defaultAgentId) !== callerScope.agentId) {
     return { refusal: BIND_OTHER_AGENT };
   }
@@ -86,8 +86,10 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
   validateCronBindParams,
   async (options) => {
     const { params, respond, context, client, signal } = options;
-    const { sessionMutationCommitGuard, hasCurrentClientAuthority } = options;
-    sessionMutationCommitGuard?.();
+    const { hasCurrentClientAuthority } = options;
+    const { assertCurrent: sessionMutationCommitGuard } =
+      readGatewayRequestMutationAuthority(options);
+    sessionMutationCommitGuard();
     const jobId = resolveCronJobId(params);
     if (!jobId) {
       respondMissingCronJobId(respond, "cron.bind");
@@ -128,7 +130,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
         callerScope,
         { client, context, signal, hasCurrentClientAuthority },
         cfg,
-        true,
       );
     } catch (err) {
       respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));
@@ -165,12 +166,8 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       return;
     }
     const expectedConfigRevision = resolveCronJobConfigRevision(job);
-    const commitGuard = resolveCronMutationCommitGuard(client, context, undefined, {
-      sessionMutationCommitGuard: () => {
-        sessionMutationCommitGuard?.();
-        creator.assertCurrent();
-      },
-      hasCurrentClientAuthority,
+    const commitGuard = resolveCronMutationCommitGuard(options, undefined, {
+      assertCurrent: creator.assertCurrent,
     });
     let bound: Awaited<ReturnType<typeof context.cron.updateWithPrecondition>>;
     try {

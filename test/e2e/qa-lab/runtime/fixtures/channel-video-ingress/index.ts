@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
+import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import {
   getReplyFromConfig,
   dispatchInboundMessageWithBufferedDispatcher,
@@ -34,16 +34,27 @@ export default {
           const cfg = api.config;
           const channel = params.channel;
           assert(channel === "whatsapp" || channel === "imessage");
-          const caption =
-            channel === "whatsapp" ? "Can you review this clip?" : "What is in this video?";
+          const portrait = channel === "whatsapp" && params.kind === "image";
+          const caption = portrait
+            ? "Portrait photo"
+            : channel === "whatsapp"
+              ? "Can you review this clip?"
+              : "What is in this video?";
           if (channel === "whatsapp") {
             setWhatsAppRuntime(api.runtime);
-            const saved = await saveMediaBuffer(
-              await fs.readFile(clip),
-              "video/mp4",
+            const mediaPath = portrait
+              ? path.join(
+                  root,
+                  "extensions/whatsapp/src/auto-reply/monitor/fixtures/portrait-exif-6.jpg",
+                )
+              : clip;
+            const mime = portrait ? "image/jpeg" : "video/mp4";
+            const saved = await saveMediaStream(
+              createReadStream(mediaPath),
+              mime,
               "inbound",
               100_000,
-              "clip.mp4",
+              path.basename(mediaPath),
             );
             const tasks = new Set<Promise<unknown>>();
             const receive = createWebOnMessageHandler({
@@ -62,10 +73,10 @@ export default {
             });
             await receive(
               createTestWebInboundMessage({
-                event: { id: "wa-video-1" },
+                event: { id: portrait ? "wa-photo-1" : "wa-video-1" },
                 payload: {
                   body: caption,
-                  media: { path: saved.path, kind: "video", type: "video/mp4" },
+                  media: { path: saved.path, kind: portrait ? "image" : "video", type: mime },
                 },
                 platform: { senderName: "Sam", sender: { name: "Sam", e164: "+15551234567" } },
               }),

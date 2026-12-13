@@ -100,11 +100,25 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 describeNode: { try await MacNodeModeCoordinator.shared.openClawIDEnrollmentDescription() },
                 install: { device, session in
                     let store = MacOpenClawIDDeviceStore.shared
+                    let previous = store.load()
                     store.save(device)
                     store.saveSession(session)
                     MacOpenClawIDOperatorRoute.shared.stop()
-                    MacNodeModeCoordinator.shared.selectOpenClawIDTarget(store.nodeTarget(device))
+                    let invalidation = MacNodeModeCoordinator.shared.selectOpenClawIDTarget(store.nodeTarget(device))
                     MacNodeModeCoordinator.shared.start()
+                    if let previous, previous.hostname == device.hostname,
+                       previous.deviceEnrollmentID != device.deviceEnrollmentID
+                    {
+                        Task {
+                            await invalidation.value
+                            let current = store.load()
+                            guard current?.deviceEnrollmentID != previous.deviceEnrollmentID else { return }
+                            await MacOpenClawIDDeviceStore.forgetKeys(
+                                device: previous.deviceEnrollmentID,
+                                node: previous.nodeEnrollmentID == current?.nodeEnrollmentID ? nil : previous
+                                    .nodeEnrollmentID)
+                        }
+                    }
                 }))
     }
 

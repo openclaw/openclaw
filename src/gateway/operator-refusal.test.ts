@@ -23,6 +23,8 @@ const SENTENCES = {
     "I did not start this request. Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.",
   "sandbox-required":
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
+  "automation-host-sandbox-required":
+    "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":
@@ -31,6 +33,8 @@ const SENTENCES = {
     "I did not start this request. Your channel account is no longer listed as a Gateway owner. Ask the Gateway owner to add it back to commands.ownerAllowFrom, then send a new message.",
   "requester-access-ended":
     "I did not start this request. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.",
+  "requester-source-unavailable":
+    "I did not start this request. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
   "invitation-ended":
     "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
   "github-not-linked":
@@ -47,10 +51,14 @@ const SENTENCES = {
     "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-agent-admin-only":
     "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
-  "automation-account-unrecorded":
-    "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  "automation-create-agent-scope":
+    "I did not start this request. This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
+  "automation-account-missing":
+    "I did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-requester-source-required":
+    "I did not start this request. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
   "automation-edit-chat-unrecorded":
     "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":
@@ -59,6 +67,8 @@ const SENTENCES = {
     "I did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":
     "I did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
+  "creator-read-shared-audience":
+    "I did not start this request. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
 } satisfies Record<OperatorRefusalCause, string>;
 
 async function runRefusedTool(failure: () => unknown) {
@@ -79,6 +89,16 @@ async function runRefusedTool(failure: () => unknown) {
 }
 
 describe("operator refusals", () => {
+  it("names the automation and its authenticated recovery action", () => {
+    expect(
+      new OperatorRefusalError("automation-requester-source-required", {
+        action: "run this automation",
+      }).message,
+    ).toBe(
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
+    );
+  });
+
   it.each(Object.entries(SENTENCES) as [OperatorRefusalCause, string][])(
     "%s tells the person the next step and the model not to retry",
     async (cause, sentence) => {

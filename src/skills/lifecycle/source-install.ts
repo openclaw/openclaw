@@ -225,8 +225,11 @@ export function isSkillSourceInstallSpec(raw: string): boolean {
     trimmed === "." ||
     trimmed === ".." ||
     trimmed.startsWith("./") ||
+    trimmed.startsWith(".\\") ||
     trimmed.startsWith("../") ||
+    trimmed.startsWith("..\\") ||
     trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
     path.isAbsolute(trimmed)
   );
 }

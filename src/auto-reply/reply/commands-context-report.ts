@@ -77,27 +77,21 @@ const CONTEXT_BUDGET_LABELS: Record<ContextCategory["id"], { swatch: string; lab
   system: { swatch: "🟪", label: "System instructions" },
 };
 const CONTEXT_BUDGET_BAR_CELLS = 20;
-// Bounds the tail read; a run longer than this reports the rate of its latest calls.
 const LATEST_RUN_MAX_MESSAGES = 200;
 const LATEST_RUN_MAX_BYTES = 1024 * 1024;
 const formatBudgetTokens = (tokens: number) =>
   formatCompactTokenCount(tokens, { trimTrailingZero: true });
 
-/** Text form of the Control UI prompt-budget popover, shared by every chat channel. */
 function formatContextBudget(params: {
   report: SessionSystemPromptReport;
   used: number | null;
   limit: number | null;
   entry?: SessionEntry;
-  /** Recent transcript messages; the latest run's cache rate comes from its model calls. */
   recentMessages?: readonly unknown[];
-  /** Lifetime usage of this session instance; null when it has no recorded usage. */
   sessionUsage?: SessionCostSummary | null;
 }): string {
   const { report, limit } = params;
-  // A fresh session reports zero before its first run; that is no measurement.
   const used = params.used || null;
-  // Without a fresh usage total, "messages" is unknown rather than a negative remainder.
   const categories = buildContextBudgetCategories(report, used ?? -1);
   const known = categories.reduce((sum, category) => sum + (category.tokens ?? 0), 0);
   const header = [
@@ -108,9 +102,6 @@ function formatContextBudget(params: {
 
   const lines = [header];
   if (limit && known > 0) {
-    // Each visible category keeps at least one cell, like the UI's sliver, so a small
-    // share stays legible; the header and legend carry the exact numbers. The cells left
-    // after that minimum go by largest remainder, so the bar never overflows.
     const shown = categories.filter((category) => (category.tokens ?? 0) > 0);
     const filled = Math.min(
       CONTEXT_BUDGET_BAR_CELLS,
@@ -153,8 +144,6 @@ function formatContextBudget(params: {
     formatUsd(entry?.estimatedCostUsd),
   ].filter(Boolean);
   const total = params.sessionUsage;
-  // Same rules as the Control UI: an unfinished or partly unpriced total is a lower bound,
-  // and usage without any price is never shown as $0.
   const partial = total ? total.staleSince !== undefined || total.missingCostEntries > 0 : false;
   const totalRate = total && total.staleSince === undefined ? promptCacheHitRate(total) : null;
   const sessionTotal = total
@@ -232,7 +221,6 @@ async function* readContextTranscriptPages(
   }
 }
 
-/** Bounded tail read: the latest run's model calls sit after the last user message. */
 async function readLatestRunMessages(
   params: HandleCommandsParams,
   targetSessionEntry: SessionEntry | undefined,
@@ -443,9 +431,6 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       { name: "Tool results", value: totals.toolResults },
       { name: "Summaries", value: totals.summaries },
       { name: "Other", value: totals.other },
-      // Runtime context and hook prompt additions reach only the model, never
-      // the transcript; without these leaves the map undercounts model-visible
-      // context. The persisted turn prompt is already counted above.
       { name: "Runtime context", value: report.currentTurn?.runtimeContextChars ?? 0 },
       { name: "Model-only prompt", value: report.currentTurn?.modelOnlyPromptChars ?? 0 },
     ].filter((leaf) => leaf.value > 0);
@@ -473,7 +458,6 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       text: formatContextBudget({
         report,
         used: cachedContextUsageTokens ?? null,
-        // Same limit as the Control UI: the last run's validated prompt budget, else the window.
         limit:
           asPositiveFiniteNumber(
             resolveProjectedSessionContextBudgetStatus({
@@ -627,8 +611,6 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       .slice(0, 30)
       .map((t) => `- ${t.name}: ${t.propertiesCount} params`);
 
-    // `systemPrompt.chars` already includes injected files, skills, and tool-list text.
-    // Add only tool schemas here so the tracked estimate stays disjoint.
     const currentTurnChars = report.currentTurn
       ? report.currentTurn.promptChars + report.currentTurn.runtimeContextChars
       : 0;

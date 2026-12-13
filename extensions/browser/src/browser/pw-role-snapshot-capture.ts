@@ -47,6 +47,8 @@ export async function snapshotRoleViaPlaywright(opts: {
     cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
     ssrfPolicy: opts.ssrfPolicy,
+    // Only the page-wide aria capture reads frames beyond the main document.
+    spansFrames: opts.refsMode === "aria",
   });
 
   async function finalizeRoleSnapshotViaPlaywright(params: {

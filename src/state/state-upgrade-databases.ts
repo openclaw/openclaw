@@ -18,6 +18,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
+import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
@@ -27,6 +28,7 @@ import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
@@ -92,6 +94,7 @@ export type DatabaseTarget = {
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  registeredAgents: { agentId: string; path: string }[];
   legacySources?: boolean;
   stateAppVersion?: string;
 };
@@ -113,6 +116,11 @@ function readVersion(
   } catch {
     return { version: user };
   }
+}
+
+function hasRollbackJournal(pathname: string): boolean {
+  const physicalPath = fs.realpathSync.native(pathname);
+  return (fs.statSync(`${physicalPath}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
 }
 
 export async function discoverDatabases(
@@ -147,10 +155,10 @@ export async function discoverDatabases(
     }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
-      const version = readVersion(db, kind);
-      return {
+      // One read snapshot: a serving Gateway may commit between these statements.
+      return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
-        version: version.version,
+        ...readVersion(db, kind),
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -158,7 +166,6 @@ export async function discoverDatabases(
         state:
           kind === "state"
             ? {
-                appVersion: version.appVersion,
                 metadataRows: readPluginMetadataStateRowsInDatabase(db, [
                   "plugins.installedIndex",
                   "plugins.bundledDiscovery",
@@ -167,14 +174,11 @@ export async function discoverDatabases(
                 registered: readAgentDatabasePreflightTargets(db, pathname),
               }
             : undefined,
-      };
+      }));
     };
     let image;
     try {
-      if (
-        isArtifactPreservingStateRead() ||
-        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-      ) {
+      if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
@@ -199,7 +203,7 @@ export async function discoverDatabases(
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
-      stateAppVersion = image.state.appVersion;
+      stateAppVersion = image.appVersion;
       retainedAgentIds = image.state.retainedIds;
       registeredAgents = image.state.registered;
     }
@@ -244,19 +248,19 @@ export async function discoverDatabases(
       await add("agent", target.path, target.agentId);
     }
   }
+  const inventory = { targets, metadataRows, stateAppVersion, registeredAgents };
   if (!targets.some((target) => target.version === 0)) {
-    return { targets, metadataRows, stateAppVersion };
+    return inventory;
   }
 
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
   // legacy sources can make an import create them during this upgrade. Use
   // source owners here: the full detector needs already-migrated agent readers.
-  const legacySources = await hasLegacyStateSources(stateDir, config, env, targets);
+  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
   return {
+    ...inventory,
     targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
-    metadataRows,
     legacySources,
-    stateAppVersion,
   };
 }
 
@@ -265,7 +269,7 @@ export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  targets: readonly DatabaseTarget[],
+  { targets, registeredAgents }: StateUpgradeInventory,
 ): Promise<boolean> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
@@ -305,7 +309,13 @@ export async function hasLegacyStateSources(
           artifactPreservingReadOnly: true,
         })
       ).hasLegacy ||
-      (await detectLegacyWorkspaceState({ ...doctorSources, cfg: config })).hasLegacy ||
+      (
+        await detectLegacyWorkspaceState({
+          ...doctorSources,
+          cfg: config,
+          inspectSessions: (scope) => inspectWorkspaceMigrationSessions(scope, registeredAgents),
+        })
+      ).hasLegacy ||
       detectLegacyChannelPairingState({
         sourceDir: resolveOAuthDir(createConfigRuntimeEnv(config, env), stateDir),
         configuredChannelIds: Object.keys(config.channels ?? {}),
@@ -357,7 +367,7 @@ export async function hasLegacyStateSources(
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
+            artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
           });
           if (rows.store || rows.state) {
             hasLegacySource = true;
@@ -449,8 +459,8 @@ export async function preflightStateUpgrade(
 ): Promise<StateUpgradeInventory> {
   const stateDir = path.resolve(resolveStateDir(env));
   const inventory: StateUpgradeInventory = fs.existsSync(stateDir)
-    ? await withArtifactPreservingStateReads(() => discoverDatabases(stateDir, config, env))
-    : { targets: [], metadataRows: [] };
+    ? await discoverDatabases(stateDir, config, env)
+    : { targets: [], metadataRows: [], registeredAgents: [] };
   for (const target of inventory.targets) {
     const supported = expectedVersion(target);
     if (target.minReader > supported) {

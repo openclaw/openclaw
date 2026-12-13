@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   clearPluginInteractiveHandlers,
   registerPluginInteractiveHandler,
@@ -47,7 +48,11 @@ async function createCallback(text: string, error?: string) {
     // SAFETY: The registry erases channel context; only Telegram dispatches this fixture.
     handler: (context) => handler(context as TelegramInteractiveHandlerContext),
   });
-  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
   const context = createTelegramCallbackContext({
     id: "callback-fixture",
     data: "callback-fixture:choice",
@@ -92,7 +97,11 @@ it.each([
       capabilities: { inlineButtons: "off" },
     }),
   );
-  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
   const callbackHandler = getOnHandler("callback_query");
   const press = (senderId: number, callbackData: string) =>
     callbackHandler(

@@ -133,7 +133,6 @@ export async function maybeApplyTtsToReplyPayload(
     : copyReplyPayloadMetadata(params.payload, ttsPayload);
 }
 
-/** Applies dispatcher normalization before TTS or transcript-visible side effects. */
 export function prepareReplyPayloadForSideEffects(
   dispatcher: ReplyDispatcher,
   kind: ReplyDispatchKind,

@@ -90,6 +90,28 @@ it("uses the tool-call capability for fallback tool descriptions", () => {
   expect(mapProps(props)?.config.compat?.supportsTools).toBe(true);
 });
 
+it("uses only a template argument that switches a thinking marker, including for tools", () => {
+  const branch = "{%- if enable_thinking %}{{- '<think>' }}{%- endif %}";
+  const template =
+    "{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}" + branch;
+  expect(mapProps({ chat_template: template })?.config.reasoning).toBe(true);
+  for (const props of [
+    { chat_template: branch.replace("if enable_thinking", "if ns.enable_thinking") },
+    { chat_template: "{% set enable_thinking = true %}" + branch },
+    { chat_template: "{# " + branch + " #}{% raw %}" + branch + "{% endraw %}" },
+    { chat_template: branch.replace("<think>", "flags") },
+    { chat_template: template, chat_template_tool_use: "{{ messages }}" },
+  ]) {
+    expect(mapProps(props)?.config.reasoning).toBe(false);
+  }
+  const scalar = mapProps({
+    chat_template: template,
+    chat_template_caps: { supports_reasoning_effort: true },
+  });
+  expect(scalar?.config.reasoning).toBe(true);
+  expect(scalar?.config.compat?.defaultThinkingLevel).toBeUndefined();
+});
+
 it("rejects malformed and non-model rows", () => {
   expect(mapLlamaServerModel({ id: " " })).toBeNull();
   expect(mapLlamaServerModel({ id: "model", object: "collection" })).toBeNull();

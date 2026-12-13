@@ -307,7 +307,12 @@ suite.define(() => {
       await emit("unavailable", "merged");
       await expect
         .poll(() => warning.textContent())
-        .toContain("Couldn’t update PR info. It may be outdated.");
+        .toBe("Couldn’t refresh pull request status. Choose Open on GitHub for the latest.");
+      expect(
+        await menu
+          .getByRole("menuitem", { name: "Open on GitHub", exact: true })
+          .getAttribute("href"),
+      ).toBe(pullRequest(43, "feature/current-task", "Current task", "merged").url);
       expect(await warning.textContent()).not.toContain("rate limit");
       expect(await menu.textContent()).toContain("#43");
       expect(await row.locator("article").getAttribute("data-state")).toBe("merged");

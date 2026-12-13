@@ -47,21 +47,21 @@ describe("maybeConfigureDmPolicies", () => {
   });
 });
 
-const linkMessage =
-  "Also link account:discord:team-bot:123456789012345678 to your profile (Ada) so OpenClaw knows this chat account is you?";
-
 it.each([
   ["accepted", true],
   ["declined", false],
 ] as const)(
   "offers a signed-in administrator an explicit operator-account link (%s)",
   async (_name, acceptLink) => {
+    const owner = "account:discord:team-bot:123456789012345678";
+    const confirm = vi
+      .fn<WizardPrompter["confirm"]>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(acceptLink);
     const prompter = createWizardPrompter({
       select: vi.fn(async () => "setup") as WizardPrompter["select"],
       text: vi.fn(async () => "discord:123456789012345678"),
-      confirm: vi.fn(async ({ message }: { message: string }) =>
-        message === linkMessage ? acceptLink : true,
-      ),
+      confirm,
     });
     const onLink = vi.fn();
     const next = await maybeConfigureCommandOwner({
@@ -71,8 +71,11 @@ it.each([
       operatorProfile: { label: "Ada", onLink },
     });
 
-    expect(next.commands?.ownerAllowFrom).toEqual(["account:discord:team-bot:123456789012345678"]);
-    expect(prompter.confirm).toHaveBeenCalledWith({ message: linkMessage, initialValue: true });
+    expect(next.commands?.ownerAllowFrom).toEqual([owner]);
+    expect(confirm.mock.calls.map(([{ initialValue }]) => initialValue)).toEqual([false, true]);
+    const linkPrompt = confirm.mock.calls[1]?.[0].message;
+    expect(linkPrompt).toContain(owner);
+    expect(linkPrompt).toContain("Ada");
     expect(onLink.mock.calls).toEqual(
       acceptLink
         ? [[{ channelId: "discord", accountId: "team-bot", senderId: "123456789012345678" }]]

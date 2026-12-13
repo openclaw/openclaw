@@ -33,12 +33,16 @@ function completion(phase: NonNullable<Activity["completion"]>["phase"], runId: 
   return { phase, runId, sessionKey: "main", occurredAt: Date.now() };
 }
 
-function setup(mountPane = true) {
-  const gatewayClient = client(async (method) =>
-    method === "question.list" ? { questions: [] } : [],
-  );
+function setup(mountPane = true, scopes = ["operator.admin"]) {
+  const requests: string[] = [];
+  const gatewayClient = client(async (method) => {
+    requests.push(method);
+    return method === "question.list" ? { questions: [] } : [];
+  });
   const harness = createGatewayHarness(gatewayClient);
-  harness.update({ hello: gatewayHelloForMethods(["question.list", "exec.approval.list"]) });
+  harness.update({
+    hello: gatewayHelloForMethods(["question.list", "exec.approval.list"], scopes),
+  });
   const overlays = createApplicationOverlays(harness.gateway);
   const sessions = createSessionsHarness("main", ["agent:main:background"]);
   const context = {
@@ -67,6 +71,7 @@ function setup(mountPane = true) {
   return {
     context,
     harness,
+    requests,
     sessions,
     publish: (next: Partial<Activity>) => {
       activity = { ...activity, ...next };
@@ -192,4 +197,12 @@ it("restores the favicon and ignores later source events after teardown", async 
   visibility("hidden");
   await flushMicrotasks();
   expect(applyControlUiFaviconStatus).not.toHaveBeenCalled();
+});
+
+it("lists questions only for connections the Gateway lets read them", async () => {
+  const readOnly = setup(true, ["operator.read"]);
+  const sessionWriter = setup(true, ["operator.sessions.write"]);
+  await flushMicrotasks();
+  expect(readOnly.requests).not.toContain("question.list");
+  expect(sessionWriter.requests).toContain("question.list");
 });

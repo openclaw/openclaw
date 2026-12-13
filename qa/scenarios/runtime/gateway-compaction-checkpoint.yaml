@@ -1,0 +1,40 @@
+title: Gateway checkpoint compaction through a real QA Channel conversation
+
+scenario:
+  id: gateway-compaction-checkpoint
+  surface: runtime
+  coverage:
+    primary:
+      - session-memory.compaction
+    secondary:
+      - session-memory.compaction-retry-policy
+      - session-memory.compaction-empty-response-recovery
+  objective: Verify that request-boundary and overflow checkpoint compaction through the real Gateway commits the right SQLite entries, sends the provider the right summary requests, and answers each QA Channel message in its own turn.
+  successCriteria:
+    - Three threshold crossings in one session commit three compaction entries and count three; each later summary instruction carries the previous checkpoint verbatim for in-place update.
+    - Every entry has the nine checkpoint headings in order, the whole provider checkpoint with its end sentinel and no truncation marker, and the exact text of every user message its instruction indexed, including the session's first message.
+    - In a session alternating a 1M-window Anthropic Messages model and a 200k-window OpenAI Responses model, only a 200k-model turn compacts; its summary request goes to that model without server compaction, exactly one entry commits, and the next 1M-model turn succeeds carrying the checkpoint.
+    - A provider context overflow runs exactly one compaction and one retry, the retry carries the checkpoint, the user gets the real reply to the same message, and exactly one entry commits.
+    - An empty or length-ended warm summary is followed by one cold request with the unchanged instruction; one entry commits and the original message is answered in the same turn with no error and no extra prompt.
+    - When warm and cold summaries both fail, nothing commits and the reply still arrives because the request fits.
+  docsRefs:
+    - docs/concepts/compaction.md
+    - docs/concepts/qa-e2e-automation.md
+    - docs/channels/qa-channel.md
+  codeRefs:
+    - test/e2e/qa-lab/runtime/gateway-compaction-checkpoint.ts
+    - test/e2e/qa-lab/runtime/gateway-compaction-checkpoint-provider.fixture.ts
+    - test/e2e/qa-lab/runtime/gateway-compaction-state.fixture.ts
+    - src/agents/sessions/compaction/checkpoint.ts
+    - src/agents/embedded-agent-runner/run/request-boundary-compaction.ts
+    - src/agents/embedded-agent-runner/run/overflow-context-recovery.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/gateway-compaction-checkpoint.ts
+    timeoutMs: 1560000
+    summary: Run after OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build. The producer launches an environment-isolated child and drives a built dist Gateway with owned state and ports through QA Channel direct messages, against a loopback provider serving the mock-openai Responses and Anthropic Messages routes. Each case records provider requests, SQLite compaction snapshots, QA Channel replies, and a standard evidence verdict.
+    config:
+      requiredProviderMode: mock-openai
+    args:
+      - --artifact-base
+      - ${outputDir}

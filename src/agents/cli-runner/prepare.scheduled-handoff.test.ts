@@ -36,6 +36,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createClaudeMcpCliBackend,
   testing as cliBackendsTesting,
@@ -269,9 +270,11 @@ describe("CLI preparation for a scheduled account", () => {
         resolveExecutionArgs: ({ baseArgs }) => [...baseArgs],
         config: createJsonlStdinBackendConfig("selectable-cli"),
       });
+      // The loopback lists the session's tools; a grant-refused one is never CLI authority.
+      const refusedFetch = markAgentToolExecutionUnavailable({ name: "web_fetch" }, true);
       const projectTools = vi.fn((_scope: Parameters<typeof resolveMcpLoopbackPolicyTools>[0]) => ({
         agentId: "main",
-        tools: [{ name: "read" }],
+        tools: [{ name: "read" }, refusedFetch],
       }));
       setCliRunnerPrepareTestDeps({ resolveMcpLoopbackPolicyTools: projectTools });
       const scheduledToolPolicy = {

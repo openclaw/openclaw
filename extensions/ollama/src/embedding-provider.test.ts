@@ -23,7 +23,10 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime-internal", () => ({
 }));
 
 beforeEach(() => {
-  fetchConfiguredLocalOriginWithSsrFGuardMock.mockReset();
+  fetchConfiguredLocalOriginWithSsrFGuardMock.mockReset().mockResolvedValue({
+    response: new Response(null, { status: 404 }),
+    release: async () => {},
+  });
 });
 
 afterEach(() => vi.unstubAllEnvs());

@@ -210,6 +210,7 @@ export function resolveWorkingProgress(
   queue: ChatQueueItem[],
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
+  placementTurnId: string | null = null,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
@@ -251,6 +252,11 @@ export function resolveWorkingProgress(
     streamStartedAt,
     // Recovery rows cannot identify work, but matching durable timing survives reconnects.
     ...visibleSends
+      // The startup owner supplies attempt timing separately from the original prompt time.
+      .filter(
+        (item) =>
+          item.id !== placementTurnId || streamStartedAt === null || isQueuedSendInlineState(item),
+      )
       .filter((item) =>
         explicitRunId
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId

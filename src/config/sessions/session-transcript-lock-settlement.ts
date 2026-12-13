@@ -15,7 +15,6 @@ function transcriptAbortError(signal: AbortSignal): Error {
       });
 }
 
-/** Keep accepted work in the reservation after the callback closes its context. */
 export async function withTranscriptLockSettlement<T>(
   run: (queue: QueueTranscriptOperation) => Promise<T> | T,
 ): Promise<T> {
@@ -56,7 +55,6 @@ export async function withTranscriptLockSettlement<T>(
     return await result;
   } finally {
     accepting = false;
-    // Accepted persistence outlives scheduler cancellation and retains this reservation.
     await tail;
   }
 }

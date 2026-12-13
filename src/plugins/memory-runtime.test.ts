@@ -1,4 +1,3 @@
-/** Covers non-activating memory registry handles and requesting-agent workspace ownership. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { withCliCommandCleanup, withCliProcessScope } from "../cli/runtime-cleanup-scope.js";

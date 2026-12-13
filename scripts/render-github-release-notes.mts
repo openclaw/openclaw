@@ -417,8 +417,6 @@ export function loadReleaseNotesForTag({
   throw new Error(`changelog does not contain release notes for ${tag}`);
 }
 
-// Publication may repair the notes for immutable bytes from the pinned publisher
-// checkout. Require that the separate audited record names the exact candidate.
 export function loadPublicationReleaseNotes({
   rootDir,
   targetSha,
@@ -432,8 +430,11 @@ export function loadPublicationReleaseNotes({
   toolingRoot?: string;
   version?: string;
 }): ReturnType<typeof loadReleaseNotesForTag> & { contributionRecordCommit?: string } {
-  const release = parseReleaseVersion(tag.slice(1));
-  if (toolingRoot && release && classifyReleaseTrain(release) === "stable") {
+  if (
+    toolingRoot &&
+    tag === "v2026.12.2" &&
+    targetSha === "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7"
+  ) {
     const notes = findReleaseChangelog({
       rootDir: toolingRoot,
       ref: "HEAD",

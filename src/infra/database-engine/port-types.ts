@@ -42,6 +42,8 @@ export type PortDescriptor = PortSchema & {
     source: Extract<PortEndpoint, { engine: "postgres" }>,
   ) => Promise<((namespace: string) => string) | undefined>;
   postgresDerivedTables?: readonly string[];
+  /** Only these views may appear in the base catalog; reference DDL verifies their definitions. */
+  postgresDerivedViews?: readonly string[];
   /** Canonical logical values may have a different physical SQLite encoding. */
   decodeSqlite?: Readonly<Record<string, (row: PortRow) => PortRow>>;
   /** Optional triggers owned by omitted SQLite projections are not installed on the target. */

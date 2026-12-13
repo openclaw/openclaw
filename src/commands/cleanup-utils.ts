@@ -1,4 +1,3 @@
-// Shared destructive-cleanup planning and guarded removal helpers.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasNodeErrorCode, isPathInside } from "@openclaw/fs-safe/path";
@@ -29,6 +28,7 @@ import {
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
+import { retireFileLogForStateRemoval } from "../logging/logger.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
@@ -94,12 +94,10 @@ export async function moveToTrashResult(
   try {
     const targetPath = path.resolve(pathname);
     const sourcePath = await resolveMoveToTrashSourcePath(targetPath);
-    // fs-safe resolves valid symlinks before allow-root checks; a broken link is handled lexically.
     const allowedRoots = trashAllowedRoots(
       [sourcePath],
       isSymbolicLink ? await fs.realpath(sourcePath).catch(() => undefined) : undefined,
     );
-    // Preparation can outlive its owner; revalidate immediately before Trash dispatch.
     if (assertCurrentAsync) {
       await assertCurrentAsync();
     }
@@ -112,7 +110,6 @@ export async function moveToTrashResult(
   }
 }
 
-/** Moves a path to Trash when it exists, logging a manual-delete fallback on failure. */
 export async function moveToTrash(
   pathname: string,
   runtime: RuntimeEnv,
@@ -124,12 +121,6 @@ export async function moveToTrash(
   );
 }
 
-/**
- * Allowed Trash roots for OpenClaw-owned paths: each declared path's own parent, plus the
- * resolved parent when the moved path is a symlink (fs-safe checks the link target, and
- * moving a link never touches the directory behind it). fs-safe's default roots (home + tmp)
- * alone refuse every path of a state dir on a volume such as `/data`.
- */
 export function trashAllowedRoots(
   declaredPaths: readonly string[],
   resolvedLinkPath?: string,
@@ -145,7 +136,6 @@ async function resolveMoveToTrashSourcePath(targetPath: string): Promise<string>
   return path.join(await fs.realpath(path.dirname(targetPath)), path.basename(targetPath));
 }
 
-/** Determine which config, credential, and workspace paths cleanup should consider. */
 export function buildCleanupPlan(params: {
   cfg: OpenClawConfig | undefined;
   stateDir: string;
@@ -178,7 +168,6 @@ function isUnsafeRemovalTarget(target: string): boolean {
   );
 }
 
-/** Remove one path after rejecting empty/root/home targets and honoring dry-run mode. */
 export async function removePath(
   target: string,
   runtime: RuntimeEnv,
@@ -201,13 +190,11 @@ async function existingPaths(paths: readonly string[]): Promise<string[]> {
       if (!isMissingPathError(error)) {
         throw error;
       }
-      // Missing workspaces do not need preservation during destructive cleanup.
     }
   }
   return existing;
 }
 
-// Service-manager status is advisory; the state lock also covers externally supervised Gateways.
 async function acquireStateCleanupOwnership(cleanup: StateCleanupPaths) {
   const env = {
     ...process.env,
@@ -398,7 +385,6 @@ async function resolveLinkedCleanupPath(target: string, lockPaths: readonly stri
   if (!(await pathExists(target))) {
     return undefined;
   }
-  // Resolve parent aliases, but keep a final symlink lexical: removal only unlinks it.
   const entry = await resolveMoveToTrashSourcePath(path.resolve(target));
   if (lockPaths.some((lockPath) => isPathInside(entry, lockPath))) {
     throw new Error(
@@ -423,11 +409,6 @@ async function removeLinkedCleanupPaths(
   }
 }
 
-/**
- * Spells preserved paths as the entries a removal walk of the canonical state dir reaches:
- * canonical parent, final name kept (removal deletes a link entry, not its target). Comparing
- * any other spelling would silently drop a preserved workspace reached through an alias.
- */
 async function preservedRemovalEntries(
   targets: readonly string[],
   stateDir: string,
@@ -446,7 +427,6 @@ async function preservedRemovalEntries(
   return entries.filter((entry) => isPathInside(stateDir, entry));
 }
 
-/** Remove state plus config/OAuth paths, preserving selected paths nested inside state. */
 export async function removeStateAndLinkedPaths(
   cleanup: CleanupResolvedPaths,
   runtime: RuntimeEnv,
@@ -462,7 +442,6 @@ export async function removeStateAndLinkedPaths(
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
-        // Registrations may spell preserved paths either way; keep both.
         preservePaths: [...new Set([...preservePaths, ...requestedPreservePaths])],
         dryRun: true,
       })) {
@@ -524,8 +503,6 @@ export async function removeStateAndLinkedPaths(
         "Cannot remove OpenClaw state because its active database path is redirected. Select the actual state directory before retrying cleanup.",
       );
     }
-    // Deleting a lexical link would let startup select a different owner while
-    // the canonical lock files are still held. Admit the complete namespace first.
     const directories = await captureStateCleanupAncestors(
       [
         ...lockDirs,
@@ -564,6 +541,7 @@ export async function removeStateAndLinkedPaths(
         );
       }
     }
+    await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     admission.assertCurrent();
     const stateRemoval = await removePathPreserving(
       stateDir,
@@ -582,7 +560,6 @@ export async function removeStateAndLinkedPaths(
       await removeStateDirectoryAlias(requestedStateDir, stateDir, lock.assertCurrent);
     }
 
-    // A replacement empty directory belongs to the next operation.
     removalAdmission.assertCurrent();
     await releaseLock();
     await removeEmptyStateAncestors(directories);
@@ -615,7 +592,6 @@ type WorkspaceRemovalOptions = {
   retainedState?: Pick<CleanupResolvedPaths, "configPath" | "stateDir">;
 };
 
-/** Remove all workspace directories selected by the cleanup plan. */
 export async function removeWorkspaceDirs(
   workspaceDirs: readonly string[],
   runtime: RuntimeEnv,
@@ -624,7 +600,6 @@ export async function removeWorkspaceDirs(
   if (!opts?.retainedState || opts.dryRun) {
     return removeWorkspaceEntries(workspaceDirs, runtime, opts);
   }
-  // A missing service is not proof that the workspace's Gateway has stopped.
   const lock = await acquireStateCleanupOwnership(opts.retainedState);
   try {
     return await lock.run(() => removeWorkspaceEntries(workspaceDirs, runtime, opts));
@@ -689,7 +664,6 @@ async function removeWorkspaceEntries(
   return [...failures];
 }
 
-/** Reset canonical session history while preserving each database's unrelated state. */
 export async function removeAgentSessions(
   cleanup: AgentSessionCleanup,
   runtime: RuntimeEnv,
@@ -699,7 +673,6 @@ export async function removeAgentSessions(
   );
 }
 
-/** Hold state ownership across all three removals, continuing after individual cleanup failures. */
 export async function removeConfigCredentialsAndSessions(
   cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
   runtime: RuntimeEnv,
@@ -721,7 +694,6 @@ export async function removeConfigCredentialsAndSessions(
       let entry = target;
       if (lock) {
         try {
-          // Keep an explicitly configured path from deleting the lock itself.
           entry = (await resolveLinkedCleanupPath(target, lockPaths)) ?? target;
           if (
             skippedPaths.some((db) =>

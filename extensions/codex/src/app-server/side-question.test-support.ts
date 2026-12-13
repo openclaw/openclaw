@@ -95,7 +95,8 @@ vi.mock("./approval-bridge.js", () => ({
     handleCodexAppServerApprovalRequestMock(...args),
 }));
 
-vi.mock("./provider-capabilities.js", () => ({
+vi.mock("./provider-capabilities.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-capabilities.js")>()),
   resolveCodexProviderWebSearchSupportForClient: (...args: unknown[]) =>
     resolveCodexProviderWebSearchSupportForClientMock(...args),
 }));
@@ -461,6 +462,8 @@ function sideRequestResult(method: string) {
       return threadResult("side-thread");
     case "turn/start":
       return turnStartResult("turn-1");
+    case "config/read":
+      return { config: {}, layers: [] };
     case "thread/inject_items":
     case "thread/unsubscribe":
       return {};

@@ -10,6 +10,8 @@
  * --scenario surge --active 68 --clients 30 --duration-seconds 60 holds real provider
  * streams concurrently while publishing row changes. --reuse-state-fixture reuses
  * one owned synthetic fixture serially; never point it at operator state.
+ * Use --sse-padding-bytes 850 --chunk-ms 10 for ~1 KiB events and
+ * --outbound-metrics --surge-stall-controls for controlled stall attribution.
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -61,6 +63,9 @@ const { values } = parseArgs({
     clients: { type: "string", default: "30" },
     "duration-seconds": { type: "string", default: "60" },
     "chunk-ms": { type: "string", default: "100" },
+    "sse-padding-bytes": { type: "string", default: "0" },
+    "outbound-metrics": { type: "boolean", default: false },
+    "surge-stall-controls": { type: "boolean", default: false },
     "publication-ms": { type: "string", default: "1000" },
     profile: { type: "boolean", default: false },
     "cleanup-fail-every": { type: "string", default: "0" },
@@ -93,6 +98,9 @@ const activeCount = Number(values.active);
 const clientCount = Number(values.clients);
 const durationMs = Number(values["duration-seconds"]) * 1000;
 const chunkMs = Number(values["chunk-ms"]);
+const ssePaddingBytes = Number(values["sse-padding-bytes"]);
+assert(Number.isSafeInteger(ssePaddingBytes) && ssePaddingBytes >= 0);
+const ssePadding = ssePaddingBytes ? { fixture_padding: "x".repeat(ssePaddingBytes) } : {};
 const publicationMs = Number(values["publication-ms"]);
 for (const value of [activeCount, clientCount, durationMs, chunkMs, publicationMs]) {
   assert(Number.isSafeInteger(value) && value > 0);
@@ -192,6 +200,7 @@ const providerServer = createServer((request, response) => {
           output_index: 0,
           content_index: 0,
           delta,
+          ...ssePadding,
         });
         await delay(chunkMs);
       }
@@ -402,6 +411,14 @@ if (scenario !== "lifecycle" && scenario !== "surge") {
 config.skills = { load: { watch: false } };
 if (scenario === "surge") {
   config.diagnostics = { enabled: true };
+  if (values["outbound-metrics"]) {
+    config.plugins = {
+      enabled: true,
+      allow: ["diagnostics-prometheus"],
+      entries: { "diagnostics-prometheus": { enabled: true } },
+      slots: { memory: "none" },
+    };
+  }
   config.session = {
     ...config.session,
     maintenance: { ...config.session?.maintenance, maxEntries: 30_000 },
@@ -456,6 +473,7 @@ function startGateway() {
         OPENCLAW_LISTENER_FAIL_EVERY: values["cleanup-fail-every"],
         OPENCLAW_LISTENER_ALLOCATIONS: values.allocations ? "1" : "0",
         OPENCLAW_LISTENER_SURGE: scenario === "surge" ? "1" : "0",
+        OPENCLAW_LISTENER_SURGE_STALL_CONTROLS: values["surge-stall-controls"] ? "1" : "",
         OPENCLAW_LISTENER_PROFILE: values.profile ? path.join(output, "surge.cpuprofile") : "",
       },
       detached: process.platform !== "win32",
@@ -544,7 +562,7 @@ async function measureSurge(
   rpc: (method: string, params: unknown) => Promise<Record<string, unknown>>,
   terminal: (runId: unknown) => Promise<Record<string, unknown>>,
 ) {
-  const sample = (action: "sample" | "start" | "stop") =>
+  const sample = (action: "sample" | "start" | "stop" | "block" | "drain") =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       const id = randomUUID();
       const timeout = setTimeout(() => {
@@ -697,6 +715,7 @@ async function measureSurge(
   await delay(5000);
   const beforeChunks = providerChunks;
   const samples: unknown[] = [];
+  const controls: unknown[] = [];
   const started = performance.now();
   await sample("start");
   measuring = true;
@@ -717,11 +736,28 @@ async function measureSurge(
     await rpc("sessions.list", { limit: 100, activeOnly });
     listLatencies[activeOnly ? "active" : "all"].push(performance.now() - listStarted);
     samples.push(await sample("sample"));
+    if (values["surge-stall-controls"] && (rounds === 1 || rounds === 3)) {
+      controls.push(await sample(rounds === 1 ? "block" : "drain"));
+    }
     rounds++;
     await delay(Math.max(0, publicationMs - (performance.now() - roundStarted)));
   }
   const measured = await sample("stop");
   measuring = false;
+  if (values["outbound-metrics"]) {
+    const response = await fetch(`http://127.0.0.1:${port}/api/diagnostics/prometheus`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert(response.ok, `Metrics scrape failed: HTTP ${response.status}`);
+    const metrics = await response.text();
+    writeFileSync(
+      path.join(output, "outbound-http.prom"),
+      metrics
+        .split("\n")
+        .filter((line) => line.startsWith("openclaw_outbound_http_"))
+        .join("\n") + "\n",
+    );
+  }
   assert.equal(typeof measured.elapsedMs, "number");
   const seconds = Number(measured.elapsedMs) / 1000;
   const result = {
@@ -729,6 +765,8 @@ async function measureSurge(
     activeCount,
     clientCount,
     chunkMs,
+    ssePaddingBytes,
+    controls,
     publicationMs,
     rounds,
     publications: rounds * keys.length,

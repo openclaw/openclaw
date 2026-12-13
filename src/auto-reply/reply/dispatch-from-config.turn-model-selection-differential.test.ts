@@ -57,7 +57,6 @@ it.each([
       } as unknown as OpenClawConfig);
   await resolveVisibleRepliesPolicy({
     cfg,
-    // Stored group context controls channel matching; direct delivery queries harness defaults.
     chatType: "direct",
     ctx: buildTestCtx({ SessionKey: sessionKey, ...fixture?.ctx }),
     entry: fixture?.child ?? { sessionId: "worker-session", updatedAt: Date.now() },

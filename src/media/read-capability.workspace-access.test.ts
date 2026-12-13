@@ -164,7 +164,8 @@ describe("registered workspace outbound media", () => {
     const access = f.resolve({
       agentId: "other",
       workspaceDir: f.workspace,
-      mediaAccess: { localRoots: [f.root], readFile: fallback },
+      localRoots: [f.root],
+      mediaReadFile: fallback,
     });
     expect((await f.load(path.join(alias, "report.txt"), access)).buffer).toEqual(harnessBytes);
     expect(fallback).not.toHaveBeenCalled();
@@ -240,7 +241,7 @@ describe("registered workspace outbound media", () => {
       const release = f.bind();
       const access = f.resolve({
         cfg: { ...f.cfg, tools: { fs: { workspaceOnly } } },
-        mediaAccess: { localRoots: [f.root] },
+        localRoots: [f.root],
       });
       expect((await f.load(generated, access)).buffer.toString()).toBe("local generated output");
       expect((await f.load(f.file, access)).buffer.toString()).toBe("Harness output");

@@ -12,7 +12,7 @@ const suite = createControlUiE2eSuite({ name: "Session list row events" });
 suite.define(() => {
   it.each([
     ["chat", ".chat-thread"],
-    ["sessions", ".sessions-table"],
+    ["sessions", ".session-list"],
     ["dashboards", "[data-dashboard-session]"],
   ])(
     "updates held rows on %s without any mounted caller refetching a list",

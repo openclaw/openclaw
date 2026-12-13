@@ -7,6 +7,7 @@ registerEnglishCatalog(registerOpenClawIdEnglish);
 /** The action supplies context where one protocol code covers several causes. */
 export type OpenClawIdErrorContext =
   | "setup"
+  | "unlink"
   | "signIn"
   | "linkCode"
   | "devices"
@@ -94,6 +95,9 @@ export function openClawIdUiError(
 ): OpenClawIdUiError {
   const code = errorCode(error);
   let key = code && Object.hasOwn(CODE_KEYS, code) ? CODE_KEYS[code] : undefined;
+  if (code === "claw_changed" && context === "unlink") {
+    key = "errorUnlinkClawChanged";
+  }
   if (code === "not_local_operator") {
     key = context === "signIn" ? "signInLocalOnly" : "makeReachableLocalOnly";
   }
@@ -146,26 +150,9 @@ export function openClawIdUiError(
       "credential=[redacted]",
     )
     .slice(0, 2000);
-  key ??= context === "approvalRead" ? "errorIssuerUnavailable" : `error_${context}`;
+  key ??=
+    context === "approvalRead"
+      ? "errorIssuerUnavailable"
+      : `error_${context === "unlink" ? "setup" : context}`;
   return { message: t(`openclawId.${key}`), detail };
-}
-
-/** Build rich toast content with diagnostics collapsed until explicitly opened. */
-export function openClawIdErrorToast(error: unknown, context: OpenClawIdErrorContext): HTMLElement {
-  const value = openClawIdUiError(error, context);
-  const content = document.createElement("div");
-  const message = document.createElement("div");
-  message.textContent = value.message;
-  content.append(message);
-  if (value.detail) {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = t("openclawId.technicalDetails");
-    const diagnostic = document.createElement("div");
-    diagnostic.style.overflowWrap = "anywhere";
-    diagnostic.textContent = value.detail;
-    details.append(summary, diagnostic);
-    content.append(details);
-  }
-  return content;
 }

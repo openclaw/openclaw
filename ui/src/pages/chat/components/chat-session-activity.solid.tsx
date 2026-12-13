@@ -13,10 +13,12 @@ import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
 import "./chat-session-activity.css";
 import "./chat-inter-session.css";
 
+// Another session's message is incoming participant speech: it reuses the peer
+// bubble's width, shape and tint instead of a separate forwarded card.
 function ChatInterSessionMessages(props: SessionActivityProps) {
   return (
     <div
-      class="chat-group assistant chat-group--forwarded chat-group--sender-tint chat-group--inter-session"
+      class="chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session"
       style={
         props.group.senderSession?.sessionKey
           ? participantPalette

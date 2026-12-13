@@ -13,7 +13,6 @@ import {
   normalizeMimeType,
 } from "./mime.js";
 
-// file-type classifies this generic ISO-BMFF brand as video/mp4 without track metadata.
 const ISOM_BRAND_BUFFER = Buffer.from(
   "0000001c6674797069736f6d0000000069736f6d0000000000000000",
   "hex",
@@ -78,6 +77,7 @@ describe("mime detection", () => {
 
   it.each([
     { hints: { filePath: "file.xlsx" }, expected: XLSX_MIME },
+    { hints: { filePath: "document.hwpx" }, expected: "application/hwp+zip" },
     { hints: { filePath: "fake.png" }, expected: "application/zip" },
     { hints: { headerMime: "image/png" }, expected: "application/zip" },
     { hints: { headerMime: "application/epub+zip" }, expected: "application/epub+zip" },
@@ -251,6 +251,7 @@ describe("extensionForMime", () => {
     ["audio/mp4", ".m4a"],
     [" VIDEO/VND.AVI; codec=DIVX ", ".avi"],
     ["application/xml", ".xml"],
+    ["application/hwp+zip", ".hwpx"],
     ["video/unknown", undefined],
     [undefined, undefined],
   ])("maps %s to extension", (mime, expected) => {
@@ -291,7 +292,6 @@ describe("normalizeMimeType", () => {
 });
 
 describe("prototype-named mime keys", () => {
-  // Untrusted headers must not resolve inherited Object.prototype members.
   it.each(["__proto__", "constructor"])("normalizeMimeType(%s) stays a plain string", (input) => {
     expect(normalizeMimeType(input)).toBe(input);
   });
