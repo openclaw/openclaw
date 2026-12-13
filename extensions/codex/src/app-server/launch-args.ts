@@ -270,7 +270,11 @@ export function assertCodexAppServerArgsLaunchable(params: {
   command: string;
   args: readonly string[];
   configPath: string;
+  workerHostedCloud?: boolean;
 }): void {
+  if (params.workerHostedCloud === true) {
+    return;
+  }
   const executable = params.command.split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
   if (
     params.transport !== "stdio" ||

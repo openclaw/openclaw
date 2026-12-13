@@ -137,6 +137,7 @@ export function createCodexAppServerConfig({
       transport,
       command,
       args,
+      workerHostedCloud: config.workerHostedCloud === true,
       configPath:
         config.args === undefined
           ? "OPENCLAW_CODEX_APP_SERVER_ARGS"

@@ -163,6 +163,22 @@ describe("Codex app-server argument validation", () => {
     expect(runtime.start.args).toEqual(["-c", "model_catalog_json=/tmp/models.json"]);
   });
 
+  it("keeps args without app-server for a worker-hosted launch", () => {
+    const runtime = resolveCodexAppServerRuntimeOptions({
+      pluginConfig: {
+        appServer: {
+          mode: "yolo" as const,
+          args: ["-c", "model_catalog_json=/tmp/models.json"],
+          workerHostedCloud: true,
+        },
+      },
+      env: {},
+      requirementsToml: null,
+      codexConfigToml: null,
+    });
+    expect(runtime.start.args).toEqual(["-c", "model_catalog_json=/tmp/models.json"]);
+  });
+
   it("keeps configured overrides before the app-server positional", () => {
     const runtime = resolveCodexAppServerRuntimeOptions({
       pluginConfig: {
