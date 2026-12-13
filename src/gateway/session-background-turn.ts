@@ -43,9 +43,26 @@ export function findBackgroundableTurn(
   return skill ? { runId, skillName: skill.name, sessionKey } : undefined;
 }
 
-export function reportsToCopy(turn: BackgroundTurn, key: string) {
+function reportsToCopy(turn: BackgroundTurn, key: string) {
   const owner = getSubagentRunByRunId(turn.runId);
   return owner?.childSessionKey === turn.sessionKey && owner.requesterSessionKey === key;
+}
+
+function registrationMayHaveCommitted(error: unknown) {
+  return (
+    hasSqliteWorkerOutcomeUnknown(error) ||
+    (error instanceof SubagentRegistryWriteError && error.outcome === "committed")
+  );
+}
+
+export function backgroundTurnFailureMessage(turn: BackgroundTurn, key: string, error: unknown) {
+  if (reportsToCopy(turn, key)) {
+    return "The workflow will send its result to the copy, but setup was interrupted. Open the copy to check it.";
+  }
+  if (registrationMayHaveCommitted(error)) {
+    return "A copy was created. Check both chats to see where the workflow finished.";
+  }
+  return "A separate copy was created. The workflow stayed in the original chat.";
 }
 
 export async function registerBackgroundTurn(params: {
@@ -172,11 +189,7 @@ export async function registerBackgroundTurn(params: {
     }
     return turn.runId;
   } catch (error) {
-    if (
-      reportsToCopy(turn, copy.key) ||
-      hasSqliteWorkerOutcomeUnknown(error) ||
-      (error instanceof SubagentRegistryWriteError && error.outcome === "committed")
-    ) {
+    if (reportsToCopy(turn, copy.key) || registrationMayHaveCommitted(error)) {
       throw error;
     }
     await applySessionEntryReplacements({

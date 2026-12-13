@@ -32,9 +32,9 @@ import {
 } from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import {
+  backgroundTurnFailureMessage,
   findBackgroundableTurn,
   registerBackgroundTurn,
-  reportsToCopy,
   type BackgroundTurn,
 } from "../session-background-turn.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
@@ -740,8 +740,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (created.postCommit.status === "failed") {
       runError = errorShape(
         ErrorCodes.UNAVAILABLE,
-        backgroundTurn && reportsToCopy(backgroundTurn, created.key)
-          ? "The workflow will send its result to the copy, but setup was interrupted. Open the copy to check it."
+        backgroundTurn
+          ? backgroundTurnFailureMessage(backgroundTurn, created.key, created.postCommit.error)
           : formatErrorMessage(created.postCommit.error),
       );
     }

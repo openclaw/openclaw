@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { showToast } from "../lib/toast.ts";
 import { createHarness, sessionRow } from "./session-organizer-batch-mutations.test-support.ts";
 import { createNestedSession, isCreatingNestedSession } from "./session-organizer-menu.runtime.ts";
 import { createChildSession } from "./session-organizer-operations.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
+
+vi.mock("../lib/toast.ts", () => ({ showToast: vi.fn() }));
 
 describe("persistent child-session creation", () => {
   it("deduplicates within a Gateway but does not lock the same parent key on another Gateway", async () => {
@@ -123,12 +126,13 @@ describe("persistent child-session creation", () => {
         }),
       ).toBe("failed");
       expect(h.patch).toHaveBeenCalledTimes(step === "source" ? 2 : 1);
-      expect(h.publishSessionMutationError).toHaveBeenCalledWith(
-        h.scope,
-        expect.stringContaining("attached to the copy"),
-      );
       expect(update).not.toHaveBeenCalled();
       expect(h.selectSession).not.toHaveBeenCalled();
+      const notice = vi.mocked(showToast).mock.lastCall?.[0];
+      expect(notice?.message).toContain("attached to the copy");
+      expect(notice?.actionLabel).toBe("Open copy");
+      notice?.onAction?.();
+      expect(h.selectSession).toHaveBeenCalledExactlyOnceWith("agent:main:copy");
     },
   );
 
@@ -148,7 +152,11 @@ describe("persistent child-session creation", () => {
     ).toBe("failed");
     expect(h.patch).not.toHaveBeenCalled();
     expect(h.selectSession).not.toHaveBeenCalled();
-    expect(h.publishSessionMutationError).toHaveBeenCalledWith(h.scope, "Could not move the task");
+    const notice = vi.mocked(showToast).mock.lastCall?.[0];
+    expect(notice?.message).toBe("Could not move the task");
+    h.retireScope();
+    notice?.onAction?.();
+    expect(h.selectSession).not.toHaveBeenCalled();
   });
 
   it("publishes a create failure without navigating", async () => {

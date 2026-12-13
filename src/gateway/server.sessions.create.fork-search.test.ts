@@ -104,6 +104,18 @@ test("a stale move cannot take the next workflow in the same chat", async () => 
   expect(source?.spawnedBy).toBeUndefined();
 });
 
+test("explains a saved fork when a workflow cannot attach after creation", async () => {
+  const { copy, registration, storePath } = await moveWorkflow("agent:main:dashboard:stock", {
+    $backgroundTurn: { runId: "previous", endedAt: 1 },
+  });
+  expect(copy.payload).toMatchObject({
+    runError: { message: expect.stringContaining("separate copy") },
+  });
+  const sessionKey = requireNonEmptyString(copy.payload?.key, "copy key");
+  expect(loadSessionEntry({ sessionKey, storePath })?.forkSource?.sessionId).toBe("warehouse");
+  expect(registration).toBeUndefined();
+});
+
 test("sessions.create attaches the running workflow before replying to the fork", async () => {
   const forkSource = { sessionKey: "agent:main:dashboard:older", sessionId: "older" };
   const { copy, runId, storePath, registration, source } = await moveWorkflow(

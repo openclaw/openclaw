@@ -516,11 +516,26 @@ export async function createChildSession(
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return "stale";
     }
-    if (created?.initialRun?.status === "rejected") {
-      deps.sessionData.publishSessionMutationError(scope, created.initialRun.error);
-      return "failed";
-    }
     if (key && options.backgroundRunId) {
+      const offerCopy = (message: string) => {
+        showToast({
+          severity: "warning",
+          message,
+          dedupeKey: key,
+          durationMs: null,
+          signal: scope.signal,
+          actionLabel: t("sessionsView.openCopy"),
+          onAction: () => {
+            if (deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+              deps.selectSession(key);
+            }
+          },
+        });
+      };
+      if (created?.initialRun?.status === "rejected") {
+        offerCopy(created.initialRun.error);
+        return "failed";
+      }
       const copy = await scope.sessions
         .patch(
           key,
@@ -547,7 +562,7 @@ export async function createChildSession(
         return "stale";
       }
       if (placement !== "completed") {
-        deps.sessionData.publishSessionMutationError(scope, t("sessionsView.backgroundMoveFailed"));
+        offerCopy(t("sessionsView.backgroundMoveFailed"));
         return placement;
       }
       const navigation = scope.context.navigation;
