@@ -124,6 +124,15 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return;
     }
     ownerSettled = true;
+    if (operationsByUpstreamAbortSignal.get(operation.abortSignal) === operation) {
+      operationsByUpstreamAbortSignal.delete(operation.abortSignal);
+    }
+    if (
+      upstreamAbortSignal &&
+      operationsByUpstreamAbortSignal.get(upstreamAbortSignal) === operation
+    ) {
+      operationsByUpstreamAbortSignal.delete(upstreamAbortSignal);
+    }
     watchdog.close();
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
