@@ -62,10 +62,13 @@ import {
   startAgentOnboardingConversation,
   type PreparedAgentOnboarding,
 } from "./agents-onboarding.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
+import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -132,6 +135,16 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    if (params.accessPreset && isSyntheticGatewayCaller(client)) {
+      return respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Working access requires a direct operator.",
+      );
+    }
+    const presetAuthority = params.accessPreset
+      ? readGatewayRequestMutationAuthority(options)
+      : undefined;
     let assertOwnerCurrent: (() => void) | undefined;
     try {
       assertOwnerCurrent = params.expectedOwnerId
@@ -164,6 +177,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       const result = await createAgentConfigEntry(
         {
           name: params.name,
+          accessPreset: params.accessPreset ?? "restricted",
           ...(params.agentId ? { entry: { id: params.agentId, name: params.name } } : {}),
           workspace: params.workspace,
           model: params.model,
@@ -171,6 +185,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
+            presetAuthority?.assertCurrent();
             preparation?.assertAuthorityCurrent();
           },
           ...(preparation

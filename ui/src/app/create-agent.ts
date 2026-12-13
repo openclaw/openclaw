@@ -2,6 +2,7 @@ import { routeIdFromPath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
 import { AgentCreationUncertainError } from "../lib/agents/creation-recovery.runtime.ts";
+import type { AgentCreationIdentity } from "../lib/agents/creation-recovery.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
@@ -19,7 +20,7 @@ registerAgentCreationEnglish();
 /** Creation belongs to the application, so closing the selector cannot cancel it. */
 export async function createApplicationAgent(
   context: ApplicationContext,
-  identity?: { name: string; avatar: string | null },
+  identity?: AgentCreationIdentity,
 ): Promise<void> {
   const snapshot = context.gateway.snapshot;
   if (!canCallGatewayMethod(snapshot, "agents.create", "operator.admin")) {
@@ -80,7 +81,7 @@ export async function createApplicationAgent(
         context.navigate("chat", target.options);
         location = context.router.getState().location;
       },
-      identity?.avatar ? { avatar: identity.avatar } : undefined,
+      identity,
     );
     if (!result || context.gateway.snapshot.client !== client || !client) {
       if (context.gateway.snapshot.client === client) {

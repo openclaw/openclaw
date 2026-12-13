@@ -460,6 +460,9 @@ describe("agents add command", () => {
 
     await add();
 
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ accessPreset: "restricted" }),
+    );
     expect(loadPersistedAuthProfileStore(agentDir)?.profiles["openai:portable"]).toBeDefined();
   });
 
@@ -627,6 +630,17 @@ describe("agents add command", () => {
       }
     },
   );
+
+  it("leaves an existing agent's working access alone when main has a nonportable policy", async () => {
+    const access = { tools: { profile: "messaging" }, newSessionPermissionMode: "guarded" };
+    setConfigSnapshot({
+      agents: { entries: { main: { sandbox: { mode: "all" } }, work: access } },
+    });
+    useWizard(["/tmp/workspace-work"], [true, false]);
+    await add({ name: "work" });
+    expect(writeConfig.mock.lastCall?.[0]).toMatchObject({ agents: { entries: { work: access } } });
+    expect(createAgent).not.toHaveBeenCalled();
+  });
 
   it("does not commit an existing-agent update when workspace provisioning fails", async () => {
     existingAgentWizard();

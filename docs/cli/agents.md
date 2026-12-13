@@ -88,7 +88,9 @@ and unreadable local images also fall back to the workspace avatar.
 
 ### `agents add [name]`
 
-Options: `--role <role>`, `--workspace <dir>`, `--model <id>`, `--agent-dir <dir>`, `--bind <channel[:accountId]>` (repeatable), `--non-interactive`, `--json`.
+Options: `--access-preset <inherit-main|restricted>`, `--role <role>`, `--workspace <dir>`, `--model <id>`, `--agent-dir <dir>`, `--bind <channel[:accountId]>` (repeatable), `--non-interactive`, `--json`.
+
+New agents start restricted: minimal tools, denied exec, and a read-only default for attended sessions. To use the agent named `main` as the starting point instead, choose `inherit-main`. It copies supported saved tool and exec settings, including denials, and the attended-session default. It does not copy approval records, credentials, admin scopes, or the live session. Unsupported tool or sandbox settings are refused. The choice applies only to this new entry.
 
 Basic non-interactive creation uses the local Gateway while it is running. The
 command binds to that Gateway's state owner; an unsupported method, lost reply,

@@ -6,6 +6,9 @@ import { NonEmptyString } from "./primitives.js";
 /** Creates a configured agent; the server supplies an omitted workspace. */
 export const AgentsCreateParamsSchema = closedObject({
   name: NonEmptyString,
+  accessPreset: Type.Optional(
+    Type.Union([Type.Literal("inherit-main"), Type.Literal("restricted")]),
+  ),
   /** Stable internal identity, independent of the display name. Omission derives it from name. */
   agentId: Type.Optional(NonEmptyString),
   /** Begin the created agent's normal onboarding with an assistant-authored opening turn. */

@@ -52,6 +52,20 @@ export function registerAgentCreateTests({
     });
 
     const create = (params: Record<string, unknown>) => call("agents.create", params);
+    it("rejects a synthetic caller selecting main's access before writing", async () => {
+      const respond = vi.fn();
+      await agentsHandlers["agents.create"]!({
+        params: { name: "Scout", accessPreset: "inherit-main" },
+        client: { internal: { syntheticClient: true } } as never,
+        context: createContext() as never,
+        req: { type: "req", id: "preset", method: "agents.create" },
+        respond,
+        isWebchatConnect: () => false,
+      });
+      expectRespondErrorContaining(respond, "direct operator");
+      expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    });
     const previewRequest = { agentId: "bot-stable", name: "Preview Agent", onboarding: true };
     const completedOnboarding = { status: "completed", sessionKey: "agent:bot-stable:home" };
     const previewResult = {
@@ -236,6 +250,9 @@ export function registerAgentCreateTests({
     it("rejects invalid params (missing name)", async () => {
       const respond = await create({ workspace: "/tmp/ws" });
       expectRespondErrorContaining(respond, "invalid");
+      const unknown = await create({ name: "Scout", accessPreset: "unknown" });
+      expectRespondErrorContaining(unknown, "invalid");
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
     });
   });
 }

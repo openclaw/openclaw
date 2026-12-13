@@ -289,3 +289,21 @@ it("rejects pending specialist deletion before publishing config or workspace", 
   expect(await fs.readFile(configPath, "utf8")).toBe(original);
   await expect(fs.access(workspaceRoot)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+const fullTools = { profile: "full", deny: ["browser"], exec: { mode: "full" } };
+const limitedTools = { profile: "minimal", exec: { mode: "deny" } };
+it.each([
+  [undefined, limitedTools, "read-only"],
+  ["inherit-main", fullTools, "workspace"],
+  ["restricted", limitedTools, "read-only"],
+] as const)("sets new-agent access: %s", async (accessPreset, tools, mode) => {
+  const main = { workspace: root, tools: fullTools, newSessionPermissionMode: "workspace" };
+  const agents = { entries: { main } };
+  await fs.writeFile(configPath, JSON.stringify({ agents }));
+  await agentsAddCommand({ name: "writer", role: "writer", nonInteractive: true, accessPreset });
+  const entries = (await readConfig()).agents!.entries!;
+  expect(entries.main).toEqual(main);
+  expect(entries.writer!.tools).toEqual(tools);
+  expect(entries.writer!.newSessionPermissionMode).toBe(mode);
+  expect(entries.writer!.subagents).toEqual({ allowAgents: [] });
+});

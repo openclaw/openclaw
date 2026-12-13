@@ -75,7 +75,7 @@ function dialogContext(): ApplicationContext {
   return { gateway, agents: { state: { agentsList: null } } } as ApplicationContext;
 }
 
-it("requires a display name and submits the selected Blobster identity", () => {
+it.each([false, true])("submits Scout’s selected identity (inherit main: %s)", (inherit) => {
   const onCancel = vi.fn();
   const onCreate = vi.fn();
   const view = mountSolid(AgentCreateDialog, { context: dialogContext(), onCancel, onCreate });
@@ -99,9 +99,16 @@ it("requires a display name and submits the selected Blobster identity", () => {
   expect(
     view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
   ).not.toBeNull();
+  const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
+  expect(access.value).toBe("restricted");
+  if (inherit) {
+    access.value = "inherit-main";
+  }
   create.click();
 
-  expect(onCreate).toHaveBeenCalledExactlyOnceWith({ name: "Scout", avatar: selectedAvatar });
+  const identity = { name: "Scout", avatar: selectedAvatar };
+  const expected = inherit ? { ...identity, accessPreset: "inherit-main" } : identity;
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(expected);
   expect(onCancel).not.toHaveBeenCalled();
   view.dispose();
 });
