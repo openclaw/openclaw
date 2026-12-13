@@ -111,6 +111,40 @@ it.skipIf(process.platform === "win32").each(["api_key", "token"] as const)(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "drops persisted process-local credentials without dropping other managed environment file values",
+  async () => {
+    const home = await fs.realpath(tempDirs.make("systemd-stale-secret-sentinel-"));
+    const stateDir = path.join(home, "state");
+    const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+    const unitPath = resolveSystemdUnitPath(env);
+    const envFilePath = resolveSystemdEnvironmentFilePath({ stateDir });
+    const programArguments = ["/usr/bin/openclaw", "gateway", "--port", "18789"];
+    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o700 });
+    await fs.mkdir(stateDir, { mode: 0o700 });
+    await fs.writeFile(
+      unitPath,
+      buildSystemdUnit({ programArguments, environmentFiles: [envFilePath] }),
+      { mode: 0o600 },
+    );
+    await fs.writeFile(
+      envFilePath,
+      "OPENAI_API_KEY=oc-sent-v2.fixture.end\nOPERATOR_VALUE=keep\n",
+      { mode: 0o600 },
+    );
+    mockSystemdManagerSnapshot({
+      programArguments,
+      fragmentPath: unitPath,
+      environment: [],
+      environmentFiles: [[envFilePath, false]],
+    });
+
+    await stageSystemdService({ env, stdout: new PassThrough(), programArguments });
+
+    expect(await fs.readFile(envFilePath, "utf8")).toBe("OPERATOR_VALUE=keep\n");
+  },
+);
+
 function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
 ) {

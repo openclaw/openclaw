@@ -393,6 +393,18 @@ describe("resolveUsableCustomProviderApiKey", () => {
 });
 
 describe("resolveApiKeyForProviderCore", () => {
+  it("uses the configured provider SecretRef when the ambient API key is a stale sentinel", async () => {
+    const baseUrl = "https://api.openai.com/v1";
+    const source = providerConfig("openai", baseUrl, { apiKey: secretRef("file", "/key", "keys") });
+    const runtime = providerConfig("openai", baseUrl, { apiKey: "configured-provider-key" });
+    setRuntimeConfigSnapshot(runtime, source);
+
+    await withEnvAsync({ OPENAI_API_KEY: "oc-sent-v2.fixture.end" }, async () => {
+      const resolved = await storedAuth("openai", runtime, { secretSentinels: true });
+      expectSecret(resolved.apiKey, "configured-provider-key");
+    });
+  });
+
   it("keeps provider-entry auth cold when a non-api-key SecretRef fails", async () => {
     const sourceConfig = providerConfig("openai", "https://api.openai.com/v1", {
       apiKey: "openai:bound",

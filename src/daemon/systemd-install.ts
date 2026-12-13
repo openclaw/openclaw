@@ -7,6 +7,7 @@ import {
 } from "../config/state-dir-dotenv.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
@@ -384,6 +385,9 @@ async function writeSystemdUnit(
         const { existing, literalShellReferenceKeys } = existingEnvironment;
         const operatorOnly = Object.fromEntries(
           Object.entries(existing).filter(([key, value]) => {
+            if (looksLikeSecretSentinel(value.trim())) {
+              return false;
+            }
             const normalized = normalizeServiceEnvKey(key);
             if (normalized && managedKeysToDrop.has(normalized)) {
               return false;

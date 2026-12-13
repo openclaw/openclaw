@@ -7,6 +7,7 @@ import type {
   ProviderAuthEvidence,
   ProviderEnvVarLookupParams,
 } from "../secrets/provider-env-vars.js";
+import { looksLikeSecretSentinel, resolveSecretSentinel } from "../secrets/sentinel.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import { resolveProviderEnvAuthLookupMaps } from "./model-auth-env-vars.js";
 import { GCP_VERTEX_CREDENTIALS_MARKER } from "./model-auth-markers.js";
@@ -64,6 +65,14 @@ function prepareEnvAuthLookupMaps(
   };
 }
 
+function readProviderEnvCredential(value: string | undefined): string | undefined {
+  const credential = normalizeOptionalSecretInput(value);
+  if (credential && looksLikeSecretSentinel(credential) && !resolveSecretSentinel(credential)) {
+    return undefined;
+  }
+  return credential;
+}
+
 export function resolveProviderEnvAuthEvidence(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -74,7 +83,7 @@ export function resolveProviderEnvAuthEvidence(
   const normalized = aliasMap[providerId] ?? providerId;
 
   for (const envVar of candidateMap[normalized] ?? []) {
-    if (!normalizeOptionalSecretInput(env[envVar])) {
+    if (!readProviderEnvCredential(env[envVar])) {
       continue;
     }
     const mode =
@@ -138,7 +147,7 @@ export function resolveEnvApiKey(
   const candidates = Object.hasOwn(candidateMap, normalized) ? candidateMap[normalized] : undefined;
   if (candidates !== undefined) {
     for (const envVar of candidates) {
-      const apiKey = normalizeOptionalSecretInput(env[envVar]);
+      const apiKey = readProviderEnvCredential(env[envVar]);
       if (apiKey) {
         return {
           apiKey,

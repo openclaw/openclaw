@@ -44,6 +44,7 @@ import { collectPluginConfigAssignments } from "../secrets/runtime-config-collec
 import { evaluateGatewayAuthSurfaceStates } from "../secrets/runtime-gateway-auth-surfaces.js";
 import { hasSecretRefCandidate } from "../secrets/runtime-secret-scan.js";
 import { createResolverContext } from "../secrets/runtime-shared.js";
+import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import {
   resolveDaemonInstallPlanInputs,
@@ -461,6 +462,9 @@ async function buildGatewayInstallEnvironment(params: {
     },
   ): void {
     for (const [rawKey, rawValue] of Object.entries(entries)) {
+      if (typeof rawValue === "string" && looksLikeSecretSentinel(rawValue.trim())) {
+        continue;
+      }
       if (typeof rawValue !== "string" || !rawValue.trim()) {
         if (options.includeRawKeys) {
           environment[rawKey] = rawValue;
@@ -591,11 +595,15 @@ export async function buildGatewayInstallPlan(params: {
   >;
 }): Promise<GatewayInstallPlan> {
   const platform = params.platform ?? process.platform;
-  const env = omitSecretEgressProxyEnvironment(params.env, platform);
-  const existingEnvironment = omitSecretEgressProxyEnvironment(
-    params.existingEnvironment ?? {},
-    platform,
-  );
+  // A new service process cannot resolve sentinels inherited from the installer.
+  const durableInput = (input: NodeJS.ProcessEnv) =>
+    Object.fromEntries(
+      Object.entries(omitSecretEgressProxyEnvironment(input, platform)).filter(
+        ([, value]) => !looksLikeSecretSentinel(value?.trim() ?? ""),
+      ),
+    );
+  const env = durableInput(params.env);
+  const existingEnvironment = durableInput(params.existingEnvironment ?? {});
   env.NODE_EXTRA_CA_CERTS =
     resolveEnvironmentValue(env, "NODE_EXTRA_CA_CERTS", platform) ??
     resolveEnvironmentValue(existingEnvironment, "NODE_EXTRA_CA_CERTS", platform);
