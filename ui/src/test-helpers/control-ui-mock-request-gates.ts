@@ -1,6 +1,5 @@
 import type { NormalizedControlUiMockGatewayScenario } from "./control-ui-mock-scenario.ts";
 
-// Serialized into the page with the mock Gateway; keep dependencies inside the factory.
 export function createControlUiMockMethodDelays(initial: Record<string, number | "forever">) {
   const delays = { ...initial };
   const held = new Map<string, Array<() => void>>();

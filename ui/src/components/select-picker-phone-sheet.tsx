@@ -3,7 +3,6 @@ import { t } from "../lib/reactive/i18n.ts";
 import { IconButton } from "./solid/icon-button.tsx";
 import "./solid/phone-sheet-surface.css";
 
-/** Mount with the picker's own overlay so its sheet entrance settles before overlay-after-show. */
 export default function PickerPhoneSheetChrome(props: {
   surface: () => HTMLElement;
   dismiss: () => void;

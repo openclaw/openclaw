@@ -292,7 +292,6 @@ it("navigates an existing file tab to an explicit line without resetting its edi
   });
   await file.promise;
   await renderPanels();
-  // The panel commit does not include the editor's detached module load.
   await vi.dynamicImportSettled();
   const editorElement = await vi.waitFor(() => element(mount, ".cm-editor"));
   const editor = expectDefined(EditorView.findFromDOM(editorElement), "CodeMirror view");
@@ -499,7 +498,6 @@ it.each(["history", "stream"] as const)(
     const fetchMetadata = vi.fn(() =>
       Promise.resolve(Response.json({ available: true, sizeBytes: 574_000 })),
     );
-    // PDF previews fetch bytes separately; an unavailable preview must not refetch metadata.
     const contentRequested = createDeferred();
     const fetchContent = vi.fn<typeof fetch>(async () => {
       contentRequested.resolve();

@@ -76,7 +76,6 @@ function collectToolRefs(
   return truncated;
 }
 
-/** Private-QA projection of searchable discovery receipts; never enters chat history. */
 export class CodexToolSearchEvidenceProjection {
   private readonly calls = new Map<string, CodexToolSearchCallReceipt>();
   private readonly outputs = new Map<string, CodexToolSearchOutputReceipt>();
