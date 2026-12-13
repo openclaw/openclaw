@@ -483,8 +483,8 @@ describe("custodian page", () => {
     expect(page.querySelector(".custodian__history")?.textContent).not.toContain("Retired history");
   });
   it.each([
-    { hatch: true, search: `?draft=${encodeURIComponent("Wake up, my friend!")}` },
-    { hatch: false, search: "?__openclawComposerFocus=1" },
+    { hatch: true, search: "?wakeInvitation=1" },
+    { hatch: false, search: "?__openclawComposerFocus=1&wakeInvitation=1" },
   ])("hands off to agent chat (hatch draft: $hatch)", async ({ hatch, search }) => {
     const request = vi
       .fn()

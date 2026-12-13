@@ -1,7 +1,6 @@
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
-import { t } from "../../i18n/index.ts";
 import {
   resolveSessionNavigationAgentId,
   sessionNavigationTarget,
@@ -65,14 +64,10 @@ export async function performCustodianAgentHandoff(params: {
     }),
     focusComposer: !params.hatchDraft,
   });
-  context.navigate("chat", {
-    pathname: target.options.pathname,
-    ...(params.hatchDraft
-      ? { search: `?draft=${encodeURIComponent(t("custodian.hatchDraft"))}` }
-      : target.options.search
-        ? { search: target.options.search }
-        : {}),
-  });
+  // Opening a chat is not permission to run it. Only its human-owned composer sends.
+  const search = new URLSearchParams(target.options.search);
+  search.set("wakeInvitation", "1");
+  context.navigate("chat", { pathname: target.options.pathname, search: `?${search}` });
   window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: false } }));
   return "navigated";
 }

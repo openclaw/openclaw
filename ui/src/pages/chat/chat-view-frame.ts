@@ -17,6 +17,7 @@ import type {
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -65,6 +66,7 @@ export type ChatProps = Omit<
   | "onRetryQueuedMessage"
   | "onDismissPendingInput"
   | "onSteerNow"
+  | "onWakeAgent"
   | "onFocusComposer"
   | "commentAttachments"
   | "commentsDisabled"
@@ -93,6 +95,7 @@ export type ChatProps = Omit<
     onCompanionStageAttachment?: (attachment: ChatAttachment, sourceSessionKey: string) => boolean;
     /** Presentation custody, not send authority. */
     ownsComposer?: boolean;
+    wakeInvitation?: boolean;
     transcript: ChatTranscript;
     asyncQuestionStorage?:
       | import("../../lib/chat/composer-draft-store.runtime.ts").DurableComposerDraftScope
@@ -270,6 +273,33 @@ export function createChatViewFrame(
   );
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
+    onWakeAgent:
+      props.wakeInvitation &&
+      props.ownsComposer &&
+      props.connected &&
+      props.canSend &&
+      !props.loading &&
+      !props.submitPending &&
+      !props.submitDisabledReason &&
+      !props.modelRequiredReason &&
+      !props.suggestionComposer &&
+      !props.sending &&
+      !runWorking &&
+      !props.draft &&
+      !props.attachments?.length &&
+      !props.pendingAttachmentReads &&
+      !props.replyTarget &&
+      !props.goalDraftMode &&
+      !props.waitingApproval &&
+      !props.selectedSession?.hasMessages &&
+      !props.messages.length &&
+      !props.queue.length &&
+      !displayedPendingInputs?.length
+        ? () => {
+            props.onDraftChange(t("chat.thread.wakeMessage"));
+            props.onSend();
+          }
+        : undefined,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,

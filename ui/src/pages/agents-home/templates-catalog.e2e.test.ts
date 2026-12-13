@@ -659,7 +659,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await loading.locator(".skeleton").first().evaluate(hasDistinctSurfaceFill)).toBe(
         true,
       );
-      const add = shell.getByRole("button", { name: "Add", exact: true });
+      const add = shell.getByRole("button", { name: "Add and start setup", exact: true });
       expect(await add.isDisabled()).toBe(true);
       await gateway.resolveDeferred("templates.catalog.detail");
       const summary = shell.getByText(description, { exact: true });

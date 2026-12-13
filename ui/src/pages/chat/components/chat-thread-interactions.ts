@@ -182,6 +182,7 @@ export type ChatThreadProps = Omit<
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
     canResend?: boolean;
+    onWakeAgent?: () => void;
     chatBubbleMode?: boolean;
     showThinking: boolean;
     showToolCalls: boolean;

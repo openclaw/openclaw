@@ -238,9 +238,7 @@ export function AgentCreateDialog(props: {
               ? pickerBusy()
                 ? t("agents.identity.avatarGenerating")
                 : t("agents.identity.avatarGenerate")
-              : pickerFooter().mode === "generate"
-                ? t("common.save")
-                : t("common.create")}
+              : t("agentChip.createAndStart")}
           </button>
         </openclaw-modal-actions>
       </form>

@@ -362,6 +362,7 @@ export abstract class ChatPaneStateOwner {
   }
   draft?: string = undefined;
   focusComposer = false;
+  wakeInvitation = false;
   /** The active pane for the route's session adopts the document's boot composer. */
   ownsRouteComposer = false;
   dashboardExpanded = false;

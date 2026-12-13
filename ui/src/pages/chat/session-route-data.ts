@@ -19,6 +19,7 @@ export type ChatRouteData =
       agentId?: string;
       draft?: string;
       focusComposer?: boolean;
+      wakeInvitation?: boolean;
       messageId?: string;
       dashboardExpanded?: boolean;
       face: BoardFace;
