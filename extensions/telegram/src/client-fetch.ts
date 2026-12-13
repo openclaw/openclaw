@@ -58,9 +58,14 @@ export function createTelegramClientFetch(params: {
   fetchImpl: TelegramClientFetch;
   timeoutSeconds?: unknown;
   shutdownSignal?: unknown;
-  transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
+  transport?: Partial<
+    Pick<TelegramTransport, "dispatcherAttempts" | "forceFallback" | "sourceFetch">
+  >;
 }): TelegramCompatFetch {
   const callFetch = params.fetchImpl as unknown as TelegramCompatFetch;
+  const explicitlyProxied = params.transport?.dispatcherAttempts?.some(
+    (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
+  );
   const isRawSourceFetch =
     params.transport?.sourceFetch !== undefined &&
     params.fetchImpl === asTelegramClientFetch(params.transport.sourceFetch);
@@ -72,6 +77,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
+      explicitlyProxied,
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal

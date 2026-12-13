@@ -3,7 +3,9 @@ import { InputFile } from "grammy";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTelegramBot } from "./bot.js";
+import { createTelegramTransport } from "./fetch-transport.js";
 import { recordTelegramUploadBytes } from "./request-timeouts.js";
+import { resetTelegramAccountThrottlersForTest } from "./runtime.test-support.js";
 import { withTelegramApiContext } from "./send-context.js";
 import { resetTelegramClientOptionsCacheForTests, sendMessageTelegram } from "./send.js";
 
@@ -68,6 +70,7 @@ describe("Telegram media upload deadline", () => {
   });
 
   afterEach(() => {
+    resetTelegramAccountThrottlersForTest();
     resetTelegramClientOptionsCacheForTests();
     vi.useRealTimers();
   });
@@ -91,6 +94,38 @@ describe("Telegram media upload deadline", () => {
         method: "sendDocument",
         afterMs: 35_000,
         reason: "Telegram senddocument timed out after 35000ms",
+      },
+    ]);
+    await expect(outcome).resolves.toBeInstanceOf(Error);
+  });
+
+  it("does not abort a proxied MP3 at the generic 30s deadline", async () => {
+    const upload = vi.fn(pendingUploadFetch);
+    resolveTelegramTransport.mockImplementationOnce((proxyFetch: typeof fetch) => ({
+      ...createTelegramTransport(proxyFetch),
+      fetch: upload,
+      sourceFetch: upload,
+    }));
+    loadWebMedia.mockResolvedValue({
+      buffer: Buffer.alloc(10 * MIB),
+      contentType: "audio/mpeg",
+      fileName: "episode.mp3",
+    });
+    const outcome = sendMessageTelegram("123", "audio", {
+      cfg: {
+        channels: { telegram: { ...cfg.channels.telegram, proxy: "http://127.0.0.1:8080" } },
+      },
+      mediaUrl: "file:///tmp/episode.mp3",
+    }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(aborts).toEqual([]);
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(aborts).toEqual([
+      {
+        method: "sendAudio",
+        afterMs: 175_000,
+        reason: "Telegram sendaudio timed out after 175000ms",
       },
     ]);
     await expect(outcome).resolves.toBeInstanceOf(Error);
