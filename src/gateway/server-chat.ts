@@ -435,6 +435,7 @@ export function createAgentEventHandler({
           const terminalSequence = terminalDelivery.seq;
           const readBuffer = chatRunState.captureFinalBuffer(terminalRunId);
           const run = chatRunState.runs.get(terminalRunId);
+          const hasManagedMedia = Boolean(run?.managedMediaUrls?.size);
           const canvasBlocks = run?.canvasBlocks ?? [];
           const canvasOnly =
             terminalState === "done" &&
@@ -488,9 +489,7 @@ export function createAgentEventHandler({
                 ...terminalDelivery,
                 notificationRun: markMediaReply(
                   notificationRun,
-                  !payload.message &&
-                    terminalState === "done" &&
-                    Boolean(run?.managedMediaUrls?.size),
+                  !payload.message && terminalState === "done" && hasManagedMedia,
                 ),
               });
               return;
