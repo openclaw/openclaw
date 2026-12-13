@@ -22,15 +22,12 @@ import { bindGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { bindPluginWorkAccessPolicy } from "./work-access-policy-registration.js";
 import { createTestPluginWorkAccess } from "./work-access-policy.test-support.js";
+import { pluginRetentionEntrypoints } from "./retention-runtime.test-support.js";
 import type { PluginWorkAccessLifetime } from "./work-access-policy.types.js";
 
 it("bounds collected-lineage cleanup without losing live Stop owners", async ({ signal }) => {
   const result = await runRetentionNodeScript(
-    {
-      currentModuleUrl: import.meta.url,
-      sourceWorkerName: "work-access-policy-registration.retention.test-support",
-      distWorkerPath: "plugins/work-access-policy-registration.retention.test-support.js",
-    },
+    pluginRetentionEntrypoints.workAccessPolicy,
     { cwd: fileURLToPath(new URL("../../", import.meta.url)), signal },
   );
   expect(result.error, result.stderr).toBeUndefined();

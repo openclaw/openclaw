@@ -84,6 +84,7 @@ export type ExecRequestWorkerTarget = Readonly<{
 
 export type ExecRequestAccessLossRegistration = {
   readonly lineages: Set<WeakRef<ExecRequestAccessLossLineage>>;
+  registerLineage: (lineage: ExecRequestAccessLossLineage) => void;
 };
 
 export type ExecRequestAccessLossLineage = {
@@ -290,7 +291,7 @@ function forkExecRequestOwners(
     };
     const fork = createExecRequestOwner(owner.identity, lineage);
     for (const registration of lineage.facts.keys()) {
-      registration.lineages.add(new WeakRef(lineage));
+      registration.registerLineage(lineage);
     }
     if (owner.signal.aborted) {
       fork.controller.abort(owner.signal.reason);

@@ -1,4 +1,9 @@
 export const pluginRetentionEntrypoints = {
+  workAccessPolicy: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "work-access-policy-registration.retention.test-support",
+    distWorkerPath: "plugins/work-access-policy-registration.retention.test-support.js",
+  },
   services: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "services.retention.test-support",

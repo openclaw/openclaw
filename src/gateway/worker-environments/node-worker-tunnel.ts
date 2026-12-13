@@ -181,7 +181,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
               },
               current,
             );
-            if (!("processes" in result) || result.sessionId !== binding.sessionId) {
+            if (!("processes" in result) || !sessionView.matches(result)) {
               throw new Error("Worker did not return its retained processes");
             }
             requesterlessSettled =

@@ -37,7 +37,22 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
   }
   const lineages = new Set<WeakRef<ExecRequestAccessLossLineage>>();
   let sweep = lineages.values();
-  const registration = { lineages };
+  const registration = {
+    lineages,
+    registerLineage: (lineage: ExecRequestAccessLossLineage) => {
+      lineages.add(new WeakRef(lineage));
+      for (let checked = 0; checked < 32; checked++) {
+        const next = sweep.next();
+        if (next.done) {
+          sweep = lineages.values();
+          break;
+        }
+        if (!next.value.deref()) {
+          lineages.delete(next.value);
+        }
+      }
+    },
+  };
   const selectOwners = (losesAccess: (facts: Readonly<Facts>) => boolean) => {
     const selected = new Set<ExecRequestOwner>();
     let predicateFailed = false;
@@ -135,17 +150,7 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
             if (!values) {
               values = new Map();
               lineage.facts.set(registration, values);
-              lineages.add(new WeakRef(lineage));
-              for (let checked = 0; checked < 32; checked++) {
-                const next = sweep.next();
-                if (next.done) {
-                  sweep = lineages.values();
-                  break;
-                }
-                if (!next.value.deref()) {
-                  lineages.delete(next.value);
-                }
-              }
+              registration.registerLineage(lineage);
             }
             values.set(encoded, snapshot);
           }
