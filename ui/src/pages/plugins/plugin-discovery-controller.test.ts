@@ -143,7 +143,6 @@ it("cancels pending reads and the search debounce when its owner is disposed", a
   discovery.updateQuery("memory");
   const debounceRead = discovery.read().reads.browse;
   dispose();
-  // Readiness retires immediately, while run() retains the actual transport settlement.
   await expect(Promise.all([browseRead, debounceRead])).resolves.toEqual([null, null]);
   expect(signal?.aborted).toBe(true);
   pending.resolve({ items: [entry(2)] });
@@ -209,7 +208,6 @@ it("continues only sparse shelves without blocking the overview or replacing a f
   const healthy = Array.from({ length: 8 }, (_, index) =>
     entry(index + 1, { categories: ["tools"] }),
   );
-  // A visible installed category pin occupies a preview slot; no continuation is needed.
   healthy[0]!.catalog.categoryRanks = { tools: 0 };
   healthy[0]!.local = { ...disabled.local };
   const extra = entry(9, { categories: ["models"], featured: true });
@@ -233,7 +231,6 @@ it("continues only sparse shelves without blocking the overview or replacing a f
   await setImmediate();
   expect(read().result?.items).toEqual(healthy);
   await discovery.select({ intent: "all", category: null });
-  // Keep the fetched candidates: inventory arriving later may hide the first eight.
   expect(read().result?.items).toEqual(expect.arrayContaining([extra, ...reserve]));
   expect(read().featured).toEqual([]);
   expect(request).toHaveBeenCalledTimes(3);
@@ -284,8 +281,6 @@ it("uses fresh inventory to refill a shelf and ignores an old continuation after
   expect(signal?.aborted).toBe(true);
   stale.resolve({ items: [entry(99, { categories: ["memory"] })] });
   await setImmediate();
-  // Even an unlimited series of empty pages with advancing cursors stops, without upgrading
-  // a best-effort continuation into a foreground error or retrying on inventory publication.
   discovery.inventoryChanged();
   expect(request).toHaveBeenCalledTimes(6);
   expect(read().result?.items).toEqual(items);
