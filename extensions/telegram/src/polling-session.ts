@@ -290,7 +290,6 @@ export class TelegramPollingSession {
       abortMedia();
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
     }
-    // Cached grammY initialization can succeed after the account stopped.
     if (this.opts.abortSignal?.aborted) {
       return "exit";
     }

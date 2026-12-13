@@ -204,7 +204,6 @@ it("stops a pre-probed account during webhook cleanup without polling", async (c
           expect(started).toHaveLength(1);
           expect(started[0]?.id).toBeGreaterThan(0);
           expect(started[0]?.exited).toBe(false);
-          // End the observed late poll explicitly so stock can also exercise the restart.
           late.response.writeHead(409, { "content-type": "application/json" });
           late.response.end(
             JSON.stringify({ ok: false, error_code: 409, description: "fixture conflict" }),
