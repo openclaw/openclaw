@@ -10,6 +10,7 @@ import { GatewayRetainedWorkScope, trackAsyncWork } from "../../shared/async-wor
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import type { ForegroundSweep } from "./capacity-contract.js";
 import { createPreparedWorktreePathIndex } from "./gc-dependencies.js";
 import {
   worktreeTemplateMutationKey,
@@ -47,6 +48,7 @@ type MutationAuthority = { validating: boolean };
 const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
+  const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
   const recentTemplates = new Map<string, RecentWorktreeTemplate>();
   let warmPoolListener: ((request: WorktreeWarmPoolRequest) => void) | undefined;
   let retired = false;
@@ -81,6 +83,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     return [...selected];
   };
   const owner = {
+    foregroundSweep,
     recentTemplates() {
       const expiresBefore = Date.now() - 24 * 60 * 60_000;
       for (const [key, recipe] of recentTemplates) {
@@ -225,7 +228,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !acceptedParent) {
         return Promise.reject(new Error("Managed worktree run-end admission is closed"));
       }
-      // Accepted persistence owns this scope, independently of scheduler cancellation.
       return work.scope.track(run);
     },
   };
@@ -238,7 +240,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   return owner;
 }
 
-/** These generations describe owner mutations, never cached database rows. */
 export function captureWorktreeRegistryAuthority(
   context: OpenClawStateWorkerContext,
   changes: readonly WorktreeRegistryChange[],
@@ -262,7 +263,6 @@ export function captureWorktreeRegistryMutation(
   return lifetime(context).registryMutation(changes, options.settlement);
 }
 
-/** Failed exact-token cleanup retains the existing owner until its retry is acknowledged. */
 export function setWorktreeRunEndCleanupFailure(
   context: OpenClawStateWorkerContext,
   key: object,
@@ -311,7 +311,6 @@ export function captureWorktreeRunEndContext(env: NodeJS.ProcessEnv): OpenClawSt
   };
 }
 
-/** Per-request service instances notify the maintenance owner of the same state database. */
 export function onWorktreeWarmPoolNeeded(
   env: NodeJS.ProcessEnv,
   listener: (request: WorktreeWarmPoolRequest) => void,
@@ -321,6 +320,10 @@ export function onWorktreeWarmPoolNeeded(
 
 export function requestWorktreeWarmPool(env: NodeJS.ProcessEnv, request: WorktreeWarmPoolRequest) {
   lifetime(captureWorktreeRunEndContext(env)).requestWarmPool(request);
+}
+
+export function worktreeForegroundSweep(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).foregroundSweep;
 }
 
 export function recentWorktreeTemplates(env: NodeJS.ProcessEnv) {

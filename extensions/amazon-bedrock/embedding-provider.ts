@@ -54,7 +54,7 @@ function inferFamily(modelId: string): BedrockEmbeddingFamily {
   if (id.startsWith("twelvelabs.")) {
     return "marengo-3";
   }
-  return "titan-v1"; // safest default — simplest request format
+  return "titan-v1";
 }
 
 type AwsSdk = typeof import("@aws-sdk/client-bedrock-runtime");
@@ -228,10 +228,8 @@ function resolveBedrockEmbeddingClient(
               continue;
             }
           } catch {
-            // Unsupported hypothetical modes must not reject a valid custom endpoint.
             continue;
           }
-          // SDK-owned endpoints must retain their security modes and environment overrides.
           endpoint = undefined;
           useFipsEndpoint = fips || undefined;
           useDualstackEndpoint = dualstack || undefined;
@@ -248,7 +246,6 @@ function resolveBedrockEmbeddingClient(
 
   let dimensions: number | undefined;
   if (options.dimensions != null) {
-    // Direct endpoints historically accept two extra Cohere v4 widths.
     const validDims =
       spec?.family === "cohere-v4" && spec.validDims
         ? [...spec.validDims, 384, 768].toSorted((a, b) => a - b)

@@ -30,7 +30,6 @@ it.each(["admission", "cron discovery"] as const)(
       .mockImplementation((env) => {
         const source: NodeJS.ProcessEnv = { ...env, openclaw_state_dir: env.OPENCLAW_STATE_DIR };
         delete source.OPENCLAW_STATE_DIR;
-        // Use the actual Windows Proxy while keeping host paths and worker execution native.
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
         Object.defineProperty(process, "platform", { value: "win32" });
         try {
@@ -58,7 +57,6 @@ it.each(["admission", "cron discovery"] as const)(
           sessionKey,
           nowMs: 2,
         });
-        // A prepared check retains conversation activity even when read through Windows env semantics.
         expect(prepared.sessionEntry).toMatchObject(entry);
         expect(prepared.isNewSession).toBe(false);
       }

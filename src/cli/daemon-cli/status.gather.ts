@@ -126,8 +126,6 @@ function hasActiveGatewayExecProbeCredential(params: {
         explicitAuth: params.explicitAuth,
         modeOverride: "local",
         path,
-        // Remote probe config suppresses ambient credentials across auth types.
-        // Mirror that owner here so env auth cannot hide a winning exec ref.
         remoteTokenFallback: "remote-only",
         remotePasswordFallback: "remote-only",
       })
@@ -165,10 +163,6 @@ async function gatherDaemonStatusImpl(
   });
   const { command, env: serviceEnv, loadState, runtime } = serviceState;
   const loaded = loadState.status === "loaded";
-  // An explicit local port or separate process context does not select the
-  // native service. Keep that service visible without borrowing its target or auth.
-  // A unit that runs as another non-root account stays visible, but its port, environment,
-  // and credentials belong to that account, not to the inspecting caller.
   const useNativeServiceTargetContext =
     !serviceState.inspectionFailed &&
     command?.foreignServiceAccount === undefined &&
@@ -177,9 +171,6 @@ async function gatherDaemonStatusImpl(
     isDefaultInstallIdentity(process.env) &&
     !isGatewayExternallySupervised(process.env);
   const targetServiceCommand = useNativeServiceTargetContext ? command : null;
-  // The RPC handshake can fail while the service still runs another install, so
-  // resolve the locally readable service install facts here and hand them to the
-  // renderer instead of leaving it dependent on Gateway metadata.
   const serviceLayout = command
     ? await summarizeGatewayServiceLayout(command).catch(() => undefined)
     : undefined;
@@ -201,13 +192,11 @@ async function gatherDaemonStatusImpl(
       OpenClawDatabaseSchemaPreflightError,
       getOpenClawDatabaseReadinessFailure,
     } = await import("../../state/openclaw-database-preflight.js");
-    // Diagnose a refused database before config and lifecycle readers try to open it.
     const stateEnv = mergeGatewayServiceEnv(process.env, targetServiceCommand);
     const schemas = await preflightOpenClawDatabaseSchemas({ env: stateEnv, scope: "state" });
     if (schemas.incompatible.length > 0) {
       throw new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
     }
-    // Config readers would otherwise report this database failure as a config read failure.
     const unreadableStateDatabase = schemas.indeterminate.find(
       (database) => database.kind === "state",
     );
@@ -219,8 +208,6 @@ async function gatherDaemonStatusImpl(
       );
       throw new Error(`${problem}. ${recovery}`);
     }
-    // A stopped Gateway left on another package by a refused update restart has a verified
-    // recovery; name it instead of the generic reinstall advice.
     refusedRestartRecovery =
       installationDrift && runtime?.status === "stopped"
         ? await import("../update-cli/update-refused-restart-recovery.js")
@@ -232,12 +219,10 @@ async function gatherDaemonStatusImpl(
   }
   const restartHandoff = opts.deep ? readGatewayRestartHandoffSync(serviceEnv) : null;
   const configAudit: ServiceConfigAudit = await import("../../daemon/service-audit.js").then(
-    ({ auditGatewayServiceConfig }) =>
-      auditGatewayServiceConfig({
-        env: process.env,
-        command,
-        timeoutMs,
-      }),
+    async ({ auditGatewayServiceConfig, reportableDefinitionError }) => {
+      const audit = await auditGatewayServiceConfig({ env: process.env, command, timeoutMs });
+      return { ...audit, definitionDriftError: reportableDefinitionError(audit) };
+    },
   );
   const {
     mergedDaemonEnv,
@@ -253,7 +238,6 @@ async function gatherDaemonStatusImpl(
   const summary = await resolveGatewayStatusSummary({
     cliCfg,
     daemonCfg,
-    // A caller's port override is not evidence of where an installed unit listens.
     mergedDaemonEnv:
       dashboardTarget && targetServiceCommand
         ? {
@@ -277,8 +261,6 @@ async function gatherDaemonStatusImpl(
     dashboardTarget?.port === daemonPort &&
     selectedUrl.protocol === (summary.gateway.tlsEnabled ? "wss:" : "ws:") &&
     (selectedUrl.hostname === "127.0.0.1" || selectedUrl.hostname === summary.gateway.bindHost);
-  // Use the existing explicit-URL transport policy for alternate endpoints. Only
-  // the matching loopback probe may borrow native service credentials or TLS pins.
   const probeUrlOverride =
     summary.probeUrlOverride ??
     (dashboardTarget && !(dashboardMatchesNative && dashboardTarget.probeUrl === summary.probeUrl)
@@ -395,7 +377,6 @@ async function gatherDaemonStatusImpl(
     } else if (daemonCfg.gateway?.auth?.mode === "none") {
       daemonProbeAuth = {};
     } else if (canResolveProbeAuth) {
-      // Trusted-proxy probes still use the local-direct password owned by this resolver.
       const probeAuthResolution = await import("../../gateway/probe-auth.js").then(
         ({ resolveGatewayProbeAuthSafeWithSecretInputs }) =>
           resolveGatewayProbeAuthSafeWithSecretInputs({
@@ -424,8 +405,6 @@ async function gatherDaemonStatusImpl(
           localPortOverride,
           token: daemonProbeAuth?.token,
           password: daemonProbeAuth?.password,
-          // Freeze the resolved target and Gateway credentials while preserving
-          // endpoint-scoped transport policy for the existing client selectors.
           config: {
             ...daemonCfg,
             gateway: {
@@ -489,14 +468,6 @@ async function gatherDaemonStatusImpl(
     lastError = (await readLastGatewayErrorLine(mergedDaemonEnv)) ?? undefined;
   }
 
-  // Plugin version drift detection. Status compares with the running Gateway;
-  // Doctor can request the installed service version that a restart will load.
-  // Reading records with the merged daemon environment inspects the managed service's
-  // profile/state dir, so remote/explicit URL probes need remote-owned
-  // diagnostics instead.
-  // Status omits unreadable advisory data; Doctor reports restart readiness as unresolved.
-  // Registry repair lookups belong to deep-status and Doctor command owners;
-  // readiness, support, and triage must not wait for the public registry.
   let pluginVersionDrift: PluginVersionDriftReport | undefined;
   let pluginVersionRestartReadiness: PluginVersionRestartReadiness | undefined;
   if (shouldInspectLocalGateway) {
@@ -507,9 +478,7 @@ async function gatherDaemonStatusImpl(
     try {
       if (opts.pluginVersionTarget === "restart") {
         const runningGatewayVersion = gatewayVersion ?? undefined;
-        if (!useNativeServiceTargetContext || (!targetServiceCommand && !loaded)) {
-          // Only the authoritative loaded native service can define restart readiness.
-        } else {
+        if (useNativeServiceTargetContext && (targetServiceCommand || loaded)) {
           const installRecords = await loadInstallRecords();
           if (hasOfficialPluginVersionCandidates({ installRecords, config: daemonCfg })) {
             if (!targetServiceCommand) {

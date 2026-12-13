@@ -51,7 +51,6 @@ async function changeTheme(
   selection: { family: ThemeName; mode: ColorMode },
   resolved = resolveTheme(selection.family, selection.mode),
 ) {
-  // Refresh through the Gateway so a synced change must preserve the mounted draft.
   await gateway.setMethodResponse("config.get", themeConfig(selection.family, selection.mode));
   await gateway.emitGatewayEvent("config.changed", {});
   const root = page.locator("html");
@@ -189,7 +188,6 @@ suite.define(() => {
         await expectComposerSurface(composer);
         expect(artwork.maxColorSpread).toBeLessThanOrEqual(32);
         images.add(artwork.backgroundImage);
-        // Removing palette declarations must not remove static bundled artwork.
         const withoutPalette = await layer.evaluate((element) => {
           const palette = document.querySelector<HTMLStyleElement>("#openclaw-custom-theme");
           if (!palette?.sheet) {

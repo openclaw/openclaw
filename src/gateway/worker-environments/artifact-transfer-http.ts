@@ -218,7 +218,6 @@ export function createArtifactTransferHttpCallback(
             sendJson(res, 416, { error: "range_not_satisfiable" });
             return;
           }
-          // Observers see the client's delivered position, so a ranged serve starts at its offset.
           servedBytes = start;
           const checkAuthority = new Transform({
             transform(chunk: Buffer, _encoding, next) {
@@ -229,9 +228,7 @@ export function createArtifactTransferHttpCallback(
               servedBytes += chunk.length;
               try {
                 capability.onProgress?.(servedBytes, progress);
-              } catch {
-                // Progress observers cannot interrupt an authorized transfer.
-              }
+              } catch {}
               next(null, chunk);
             },
           });
@@ -244,8 +241,6 @@ export function createArtifactTransferHttpCallback(
               : { "content-range": `bytes ${start}-${file.bytes - 1}/${file.bytes}` }),
             "x-openclaw-content-sha256": file.sha256,
           });
-          // An extra EOF read can outlive the client's Content-Length-complete response
-          // and let owner revocation destroy its reused keep-alive socket.
           const stream = file.handle.createReadStream({
             start,
             end: file.bytes - 1,
@@ -280,9 +275,7 @@ export function createArtifactTransferHttpCallback(
                 interruptionReason ?? "stream error",
                 progress,
               );
-            } catch {
-              // Interruption observers cannot prevent capability/descriptor cleanup.
-            }
+            } catch {}
           }
           try {
             await fileHandle?.close();

@@ -10,7 +10,6 @@ import type { GitMergedPullHead as MergedPullHead } from "../infra/git-read-oper
 import { readGitHead, readGitRefs, resolveGitRefsBase } from "../infra/git-root.js";
 import { canReadGitFilesystemRefs } from "../infra/git-worker-context.js";
 
-/** Only ordinary file-backed refs bypass Git; unusual discovery/layouts retain its semantics. */
 export function readCheckoutHead(
   root: string,
   preparedHead?: ReturnType<typeof readGitHead>,
@@ -27,7 +26,6 @@ export function readCheckoutHead(
     ) {
       return null;
     }
-    // Git prints lowercase object IDs even when a ref file uses uppercase.
     const sha = head.value.toLowerCase();
     const refsBase = head.refsBase ?? resolveGitRefsBase(head.headPath);
     if (
@@ -37,7 +35,6 @@ export function readCheckoutHead(
       return null;
     }
     const branch = head.ref?.slice("refs/heads/".length) ?? null;
-    // Git resolves these names through packed, per-worktree, or virtual ref scopes.
     if (
       branch !== null &&
       /^(?:[A-Z_]+$|(?:refs|bisect|worktree|rewritten|main-worktree|worktrees)\/)/.test(branch)
@@ -67,7 +64,6 @@ export function readCheckoutHead(
     if (branch === null) {
       return { sha, branch, refsBase };
     }
-    // rev-parse uses a qualified name when another ref makes the short name ambiguous.
     const ambiguous =
       fs.existsSync(path.join(refsBase, branch)) ||
       branchAliases.some((ref) => aliases.get(ref) !== null);
@@ -77,7 +73,6 @@ export function readCheckoutHead(
   }
 }
 
-/** Background PR reads never hydrate objects; old Git also has no permitted transport. */
 export async function runPullRequestGit(
   cwd: string,
   args: string[],
@@ -132,12 +127,9 @@ export async function readRemoteRevisions(
           [...values].flatMap(([ref, value]) => (value ? [[ref, value.toLowerCase()]] : [])),
         );
       }
-    } catch {
-      // Symbolic, malformed, or unreadable refs retain Git's resolution semantics.
-    }
+    } catch {}
   }
   try {
-    // These fields read stored IDs without loading or lazily fetching partial-clone objects.
     const result = await runPullRequestGit(
       root,
       ["for-each-ref", "--format=%(refname)%00%(objectname)", "--", ...refs],
@@ -148,7 +140,6 @@ export async function readRemoteRevisions(
     for (const line of output.trim().split("\n")) {
       const separator = line.indexOf("\0");
       const ref = line.slice(0, separator);
-      // Ref patterns also match descendants; only exact requested refs identify these tips.
       if (separator > 0 && refs.includes(ref)) {
         revisions.set(ref, line.slice(separator + 1));
       }
@@ -158,7 +149,6 @@ export async function readRemoteRevisions(
     if (error instanceof GitCommandTimeoutError) {
       throw error;
     }
-    // A failed or oversized ref inventory must not hide independently readable tips.
     const revisions = new Map<string, string>();
     for (const ref of refs) {
       const revision = await gitOutput(root, ["rev-parse", "--verify", "--quiet", ref]);
@@ -188,7 +178,6 @@ export async function isAncestor(
   return result.code === 0;
 }
 
-/** Prefer a maximal published baseline containing the merge base, then input order. */
 async function maximalCommit(
   root: string,
   candidates: readonly string[],
@@ -203,7 +192,6 @@ async function maximalCommit(
   if (unique.length === 2 && second !== undefined) {
     return (await isAncestor(root, first, second, onUnavailable)) ? second : first;
   }
-  // A failed lookup retains the merge base, the first candidate.
   const out = await gitOutput(root, ["merge-base", "--independent", ...unique], onUnavailable);
   if (!out) {
     return first;
@@ -255,8 +243,6 @@ export async function resolveBranchLanding(
     (head) =>
       head.baseRef === params.defaultBranch || Boolean(params.defaultBranch && head.mergeCommitSha),
   );
-  // Indirect landings count only after their merge reaches this checkout's default
-  // branch. The shared snapshot cache cannot filter these: its key has no default branch.
   const landedHeads: MergedPullHead[] = [];
   for (const head of possibleLandings) {
     if (head.baseRef === params.defaultBranch) {
@@ -269,7 +255,6 @@ export async function resolveBranchLanding(
       landedHeads.push(head);
     }
   }
-  // PRs may share a head; their distinct landing receipts still need individual checks below.
   const landedShas = new Set(landedHeads.map((head) => head.sha));
   const mergeBase =
     defaultSha && headSha
@@ -277,8 +262,6 @@ export async function resolveBranchLanding(
         ? headSha
         : await gitOutput(root, ["merge-base", defaultSha, headSha], onUnavailable)
       : null;
-  // Squashed PR heads may not be ancestors of the default branch. A related
-  // published head avoids replaying landed work; unreadable ancestry keeps the merge base.
   const baselines: string[] = mergeBase ? [mergeBase] : [];
   if (headSha) {
     for (const merged of landedShas) {
@@ -290,8 +273,6 @@ export async function resolveBranchLanding(
     }
   }
   const statsBase = await maximalCommit(root, baselines, onUnavailable);
-  // Squashed branches stay ahead of the default branch. Offer Create PR again
-  // only when the merge base contains every known landing, by merge commit or head.
   let provenNewPushedWork = false;
   if (pushedSha && mergeBase && !landedShas.has(pushedSha.toLowerCase())) {
     provenNewPushedWork = landedHeads.length > 0;

@@ -1,4 +1,3 @@
-/** Offline btrfs rewrites retain original SQLite files and WAL-aware backups. */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -18,7 +17,6 @@ import { reconcileNoCowRecoveryIdentities } from "./doctor-sqlite-nocow-recovery
 
 const TOOL_TIMEOUT_MS = 2_000;
 const FUSER_MAX_PATHS = 2_000;
-// Leave room for the inherited environment and argv pointers under Linux ARG_MAX.
 const FUSER_MAX_PATH_BYTES = 64 * 1024;
 
 function hasNoCow(pathname: string): boolean {
@@ -62,7 +60,6 @@ export function inspectDoctorSqliteNoCow(paths: readonly string[]) {
   return result;
 }
 
-/** Every flagged path carries one note, so notes without paths are failed inspections. */
 export function checkDoctorSqliteNoCowPending(
   inspection: ReturnType<typeof inspectDoctorSqliteNoCow>,
 ): DoctorMaintenancePending {
@@ -95,7 +92,6 @@ async function copyRegularFile(sourcePath: string, targetPath: string, assertCur
 }
 
 function runAclTool(command: "getfacl" | "setfacl", args: string[], input?: string): string {
-  // POSIX mode suppresses default ACLs and disables the required setfacl options.
   const env = { ...process.env };
   delete env.POSIXLY_CORRECT;
   const result = spawnSync(command, args, {
@@ -125,7 +121,6 @@ function preserveMetadata(targets: string[], originals: fs.BigIntStats[], acls: 
     if (BigInt(current.uid) !== original.uid || BigInt(current.gid) !== original.gid) {
       fs.chownSync(target, Number(original.uid), Number(original.gid));
     }
-    // Keep inherited named grants masked until the complete source ACL is installed.
     fs.chmodSync(target, Number(original.mode) & 0o7700);
   }
   const restore = targets
@@ -197,7 +192,7 @@ function listRepairStaging(directory: string) {
         ? [{ staging, stat, marker }]
         : [];
     } catch {
-      return []; // Old or unknown backups are never ours to delete.
+      return [];
     }
   });
 }
@@ -214,7 +209,6 @@ function hasInterruptedRepair(directory: string) {
   });
 }
 
-/** Only our marked staging is disposable; exchanged originals remain recovery artifacts. */
 async function cleanInterruptedRepair(directory: string, assertCurrent: () => void) {
   for (const { staging, stat, marker } of listRepairStaging(directory)) {
     let retained = false;
@@ -227,8 +221,6 @@ async function cleanInterruptedRepair(directory: string, assertCurrent: () => vo
         retained = true;
         continue;
       }
-      // These are uninstalled copies in our owned directory, even if SQLite
-      // checkpointed and removed the corresponding live sidecars after restart.
       assertCurrent();
       fs.unlinkSync(target);
     }
@@ -310,7 +302,6 @@ function assertNoOpenFiles(paths: readonly string[]) {
   }
 }
 
-/** Only the live Doctor maintenance owner may call this after draining its database handles. */
 export async function repairDoctorSqliteNoCow(params: {
   paths: readonly string[];
   stateDir: string;
@@ -464,8 +455,6 @@ export async function repairDoctorSqliteNoCow(params: {
         await syncDirectory(path.dirname(directory)),
         "SQLite NOCOW backup parent",
       );
-      // Byte-identical files keep every partially exchanged family valid, including its WAL.
-      // Offline custody excludes writers; each original stays in the recovery directory.
       assertNoOpenFiles(files);
       for (const [index, pathname] of rewrites.entries()) {
         const target = targets[index]!;

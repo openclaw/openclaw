@@ -33,7 +33,6 @@ it("settles a contended reload lease after its holder releases with the fake clo
     await Promise.race([contention.promise, queued]);
     releaseHolder.resolve();
     await holder;
-    // Releasing the real holder cannot wake an already scheduled fake backoff.
     expect(entered).not.toHaveBeenCalled();
     await clock.waitFor(queued);
     await clock.waitForFirstLease();

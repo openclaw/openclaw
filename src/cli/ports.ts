@@ -28,8 +28,6 @@ const FUSER_SIGNALS: Record<"SIGTERM" | "SIGKILL", string> = {
   SIGTERM: "TERM",
   SIGKILL: "KILL",
 };
-// Node waits for synchronous children to exit after a timeout signal.
-// SIGKILL keeps a tool from ignoring the startup deadline.
 const PORT_TOOL_TIMEOUT_MS = 10_000;
 
 function readExecOutput(value: string | Buffer | undefined): string {
@@ -68,7 +66,6 @@ function getErrnoCode(err: unknown): string | undefined {
 }
 
 function isRecoverableLsofError(err: unknown): boolean {
-  // Permission, missing-binary, or malformed-output failures can fall back to fuser on Linux.
   const code = getErrnoCode(err);
   if (code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "EPROTO") {
     return true;
@@ -97,8 +94,6 @@ function killPortWithFuser(
 ): PortProcess[] {
   if (beforeSignal) {
     const listeners = runFuser(port);
-    // fuser's resource-targeted -k can select a different PID at exec time.
-    // A guard therefore freezes concrete victims before signaling directly.
     killPids(port, listeners, signal, beforeSignal);
     return listeners;
   }
@@ -119,8 +114,6 @@ function runFuser(port: number, signal?: "SIGTERM" | "SIGKILL"): PortProcess[] {
   } catch (err: unknown) {
     const execErr = err as ExecFileError;
     if (execErr.status === 1) {
-      // Only stdout is safe to use as direct signal targets. After fuser -k,
-      // stderr may also report PIDs already signaled by the subprocess.
       const output = [
         readExecOutput(execErr.stdout),
         ...(signal ? [readExecOutput(execErr.stderr)] : []),
@@ -148,11 +141,6 @@ function runFuser(port: number, signal?: "SIGTERM" | "SIGKILL"): PortProcess[] {
 }
 
 async function isPortBusy(port: number): Promise<boolean> {
-  // Route through probePortUsage which probes all four endpoints
-  // (127.0.0.1, 0.0.0.0, ::1, ::) instead of a single hostless bind
-  // that defaults to IPv6 wildcard and misses IPv4-only occupants.
-  // Treat "unknown" as busy — inconclusive probe failures must not cause
-  // forceFreePortAndWait to exit early before lsof/fuser can inspect.
   return (await probePortUsage(port)) !== "free";
 }
 
@@ -233,7 +221,7 @@ function listPortListeners(port: number): PortProcess[] {
         );
       }
       return [];
-    } // no listeners
+    }
     throw err instanceof Error ? err : new Error(String(err));
   }
 }
@@ -263,13 +251,9 @@ function killPids(
 export async function forceFreePortAndWait(
   port: number,
   opts: {
-    /** Total wait budget across signals. */
     timeoutMs?: number;
-    /** Poll interval for checking whether lsof reports listeners. */
     intervalMs?: number;
-    /** How long to wait after SIGTERM before escalating to SIGKILL. */
     sigtermTimeoutMs?: number;
-    /** Last-moment ownership guard invoked before each destructive signal. */
     beforeSignal?: BeforePortSignal;
   } = {},
 ) {
@@ -289,15 +273,12 @@ export async function forceFreePortAndWait(
     if (!isRecoverableLsofError(err)) {
       throw err;
     }
-    // Keep --force usable on minimal systems when the bind probe can confirm
-    // the port is free; otherwise use fuser to cover listeners lsof cannot inspect.
     if (!(await isPortBusy(port))) {
       return { killed, waitedMs: 0, escalatedToSigkill: false };
     }
     useFuserFallback = true;
     killed = killPortWithFuser(port, "SIGTERM", opts.beforeSignal);
   }
-  // Signal and ownership errors must propagate without switching cleanup tools.
   if (!useFuserFallback) {
     killPids(port, killed, "SIGTERM", opts.beforeSignal);
   }
@@ -355,8 +336,6 @@ export async function forceFreePortAndWait(
   );
 }
 
-// A bind catches kernel-level holds that lsof misses. Only EADDRINUSE is retryable;
-// invalid addresses, permissions, and other errors must surface immediately.
 function probePortFree(port: number, host = "0.0.0.0"): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const srv = createServer();
@@ -375,10 +354,6 @@ function probePortFree(port: number, host = "0.0.0.0"): Promise<boolean> {
   });
 }
 
-/**
- * Poll until a real test-bind succeeds, up to `timeoutMs`.
- * Returns the number of ms waited, or throws if the port never freed.
- */
 export async function waitForPortBindable(
   port: number,
   opts: { timeoutMs?: number; intervalMs?: number; host?: string } = {},

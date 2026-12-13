@@ -44,7 +44,6 @@ it.each(["retry", "close"])(
     let executionId = "123e4567-e89b-42d3-a456-426614174000";
     const act = (action: string) => command.handle(JSON.stringify({ executionId, action }));
     onTestFinished(async () => {
-      // The broken base cannot close; still release this fixture's native driver.
       await act("__close_execution").catch(() => {});
       await native.session.dispose();
     });

@@ -171,12 +171,9 @@ function onHttpClientRequestCreated(message: unknown) {
     recordOutcomeError(outcome, cause);
     const error = cause instanceof Error ? cause : new Error("IMDS response was cut short");
     if (!request.destroyed) {
-      // Destroying the request settles the pinned Smithy provider through its request error.
       request.destroy(error);
       return;
     }
-    // Node reports a body cut short on the response after the request closed, so the SDK
-    // request listener never fires; surface the same failure on the request ourselves.
     if (request.listenerCount("error") > 0) {
       request.emit("error", error);
     }
@@ -332,7 +329,6 @@ export type CredentialRetryPolicy = {
   signal?: AbortSignal;
   beginAttempt?: () => void;
   shouldRetryExhaustedChain?: () => boolean;
-  /** Confines transient-error retries to attempts that actually reached EC2 metadata. */
   shouldRetryTransient?: () => boolean;
 };
 
@@ -434,9 +430,6 @@ export function createSharedBedrockCredentialProvider(
       throw createAbortError(signal);
     }
     for (;;) {
-      // Keep SDK and wrapper lookup lifetimes aligned: the SDK's force-refresh lock only
-      // clears once the canceled lookup settles, so a new attempt waits for that settle
-      // instead of joining the doomed lookup and inheriting its failure.
       const pending = active;
       if (!pending?.canceled) {
         break;
@@ -537,13 +530,11 @@ export function createSharedBedrockCredentialProvider(
   };
 }
 
-/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
 export function bedrockCredentialDefaultProvider(init: DefaultProviderInit, signal?: AbortSignal) {
   const shared = createSharedBedrockCredentialProvider(init, signal);
   return (options?: Parameters<AwsCredentialProvider>[0]) => shared(options);
 }
 
-/** Preserve explicit proxy and bearer authentication ahead of the default AWS chain. */
 export function resolveBedrockRuntimeAuth(
   bearerToken?: string,
   signal?: AbortSignal,

@@ -407,7 +407,6 @@ describe("tool terminal outcome observer", () => {
           return responseStream(
             providerRequests.length === 1
               ? [
-                  // A blocked call does not start the plan, so an executed call precedes it.
                   ...(firstOutcome === "blocked" ? [makeToolCall("call-started")] : []),
                   makeToolCall("call-first"),
                   makeToolCall("call-second"),
@@ -544,7 +543,6 @@ describe("tool terminal outcome observer", () => {
     expect(payloads[0]).toMatchObject({ isError: true });
   });
 
-  // write: later work succeeded; exec: a Code Mode cell that caught a failed nested call completed.
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
     const observe = createToolTerminalObserver(`run-recovered-${next}`);
     observe(failed("read", "File not found"));
@@ -644,7 +642,6 @@ describe("tool terminal outcome observer", () => {
       label: "Investigate",
       cwd: "/outside/workspace",
     };
-    // The retry the model actually issues: drops the rejected cwd and rewords the task.
     const retryArgs = { task: "Investigate the flaky gateway test in repo scope" };
 
     observe(

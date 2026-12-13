@@ -15,7 +15,6 @@ export function oauthProfile(
     provider: "openai",
     access: `${prefix}-access`,
     refresh: `${prefix}-refresh`,
-    // Fresh fixtures must outlive the proactive OAuth refresh window.
     expires: Date.now() + 24 * 60 * 60_000,
     ...overrides,
   };

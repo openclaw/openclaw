@@ -425,9 +425,7 @@ async function shellPayloadNeedsStableBinding(
   cwd: string | undefined,
   shellExecutable: string,
 ): Promise<boolean> {
-  // Only reconsider payloads the raw separator check previously rejected.
   const needsLiteralCheck = /[;&|<>]/u.test(shellCommand);
-  // Node exec uses sh; other shell grammars retain their existing separator refusal.
   if (needsLiteralCheck && shellExecutable !== "sh") {
     return true;
   }
@@ -453,7 +451,6 @@ async function shellPayloadNeedsStableBinding(
       resolveKnownPackageManagerExecInvocation(plan.argv).kind !== "not-package-manager" ||
       globIndexes.some((index) => index <= executableIndex) ||
       isEnvAssignmentToken(firstToken) ||
-      // Pathname expansion can synthesize builtin options such as -v.
       (firstToken === "printf" &&
         (plan.argv[1]?.startsWith("-v") || globIndexes.includes(executableIndex + 1))) ||
       (["test", "["].includes(firstToken) &&

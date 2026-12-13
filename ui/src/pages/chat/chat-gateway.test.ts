@@ -574,8 +574,6 @@ function createActiveStreamingState() {
 
 describe("handleChatGatewayEvent", () => {
   it("drops sessionless run-idless terminal events instead of materializing them", () => {
-    // Companion/internal runs can surface unkeyed terminal events; with no
-    // active run, undefined === undefined must not pass the run-id fallback.
     const state = createState();
     const before = state.chatMessages.length;
     handleChatGatewayEvent(state, {
@@ -1512,8 +1510,6 @@ describe("loadChatHistory retry handling", () => {
   });
 
   it("places materialized streamed text after a persisted user prompt with a later clock", async () => {
-    // Prompt and stream timestamps come from different clocks, so the prompt can be the later one.
-    // The user turn owns placement; retiming the saved stream would reorder live tools.
     const userTimestamp = 200;
     const streamTimestamp = 100;
     const persistedUser = userText("first", { seq: 1 }, userTimestamp);

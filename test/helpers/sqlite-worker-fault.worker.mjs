@@ -37,7 +37,6 @@ function install(statement) {
     }
     return true;
   });
-  // TEMP triggers affect the actual write without invalidating the admitted main schema.
   for (const fault of selected) {
     prepared.database.exec(fault.sql);
   }
@@ -66,7 +65,6 @@ StatementSync.prototype.iterate = function* (...args) {
     try {
       yield* iterator;
     } finally {
-      // yield* does not close its delegate when next() throws; reset the native statement.
       iterator.return?.();
     }
   } finally {

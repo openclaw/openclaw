@@ -210,8 +210,6 @@ export function createMatrixVerificationEventRouter(params: {
   }
 
   async function isVerificationNoticeAuthorized(senderId: string): Promise<boolean> {
-    // Verification notices are DM-only. If DM ingress is disabled, there is no
-    // policy-compatible path for posting these notices back into the room.
     if (!params.dmEnabled || params.dmPolicy === "disabled") {
       params.logVerboseMessage(
         `matrix: blocked verification sender ${senderId} (dmPolicy=${params.dmPolicy}, dmEnabled=${String(params.dmEnabled)})`,
@@ -226,8 +224,6 @@ export function createMatrixVerificationEventRouter(params: {
       allowFrom: params.allowFrom,
       storeAllowFrom,
       dmPolicy: params.dmPolicy,
-      // Verification flows only exist in strict DMs, so room/group allowlists do
-      // not participate in the authorization decision here.
       groupPolicy: "open",
       groupAllowFrom: [],
       roomUsers: [],
@@ -409,9 +405,6 @@ export function createMatrixVerificationEventRouter(params: {
           return byTransactionId;
         }
 
-        // Only fall back by user inside the active DM with that user. Otherwise a
-        // spoofed verification event in an unrelated room can leak the current SAS
-        // prompt into that room.
         const { inspectMatrixDirectRooms, isStrictDirectRoom } = await loadMatrixDirectRoomDeps();
         const inspection = await inspectMatrixDirectRooms({
           client,
@@ -429,14 +422,9 @@ export function createMatrixVerificationEventRouter(params: {
             remoteUserId: senderId,
           }))
         ) {
-          // If we cannot determine a canonical active DM, preserve the older
-          // strict-room fallback so transient m.direct or joined-room read failures
-          // do not suppress SAS notices for the current DM.
           return null;
         }
 
-        // Fallback for DM flows where transaction IDs do not match room event IDs consistently.
-        // The verification manager already orders summaries newest-first.
         const activeByUser = list.filter(
           (entry) => entry.otherUserId === senderId && isActiveVerificationSummary(entry),
         );

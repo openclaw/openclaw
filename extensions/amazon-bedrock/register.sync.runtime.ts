@@ -71,7 +71,6 @@ const bedrockStreamFn: StreamFn = (model, context, options) => {
   if (model.api !== "bedrock-converse-stream") {
     throw new Error(`Amazon Bedrock stream received unsupported API: ${model.api}`);
   }
-  // The API check narrows the generic host model to the transport contract.
   return streamSimpleBedrock(model as Parameters<typeof streamSimpleBedrock>[0], context, options);
 };
 
@@ -84,12 +83,6 @@ function createBedrockNoCacheWrapper(baseStreamFn: StreamFn | undefined): Stream
     });
 }
 
-/**
- * Detect Bedrock application inference profile ARNs — these are the only IDs
- * where model-name-based checks fail because the ARN is opaque.
- * System-defined profiles (us., eu., global.) and base model IDs always
- * contain the model name and are handled by the shared model runtime natively.
- */
 const BEDROCK_APP_INFERENCE_PROFILE_RE =
   /^arn:aws(-cn|-us-gov)?:bedrock:.*:application-inference-profile\//i;
 
@@ -97,15 +90,6 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
   return BEDROCK_APP_INFERENCE_PROFILE_RE.test(modelId);
 }
 
-/**
- * Resolve the underlying foundation model for an application inference profile
- * via GetInferenceProfile. Results are cached so we only call the API once per
- * profile ARN. Returns traits needed for request shaping when the model id is
- * otherwise opaque.
- *
- * Region is extracted from the profile ARN itself to avoid mismatches when
- * the OpenClaw config region differs from the profile's home region.
- */
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
@@ -162,10 +146,7 @@ async function resolveAppProfileTraits(
     appProfileTraitsCache.set(modelId, traits);
     return traits;
   } catch {
-    // Caller cancellation is terminal; only provider/control-plane failures use heuristics.
     signal?.throwIfAborted();
-    // Transient failures (throttling, network, IAM) should not be cached —
-    // return the heuristic fallback but allow retry on the next request.
     const nameRef = { id: profileName ?? "" };
     return {
       cachePolicy: isAnthropicBedrockModel(modelId) ? "claude-short" : undefined,
@@ -186,10 +167,6 @@ function hasCachePoint(blocks: BedrockContentBlock[] | undefined): boolean {
   return blocks?.some((b) => b.cachePoint != null) === true;
 }
 
-/**
- * Inject Bedrock Converse cache points into the payload when the shared runtime skipped them
- * because it didn't recognize the model ID (application inference profiles).
- */
 function injectBedrockCachePoints(
   payload: Record<string, unknown>,
   cachePoint: CachePointBlock | undefined,
@@ -208,13 +185,10 @@ function injectBedrockCachePoints(
     }
   }
 
-  // Unresolved profiles use transient carriers. Conversion has removed their
-  // flags, so fallback injection cannot safely select a conversation anchor.
   if (context.messages.some(hasRuntimeContextMarker)) {
     return;
   }
 
-  // Bedrock Converse uses lowercase roles ("user" / "assistant").
   const messages = payload.messages as BedrockMessage[] | undefined;
   if (Array.isArray(messages)) {
     let remaining = 2;
@@ -233,11 +207,7 @@ function injectBedrockCachePoints(
 }
 
 export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
-  // Keep registration-local constants inside the function so partial module
-  // initialization during test bootstrap cannot trip TDZ reads.
   const providerId = "amazon-bedrock";
-  // Match region from bedrock-runtime (Converse API) URLs.
-  // e.g. https://bedrock-runtime.us-east-1.amazonaws.com
   const bedrockRegionRe = /bedrock-runtime\.([a-z0-9-]+)\.amazonaws\./;
   const bedrockContextOverflowPatterns = [
     /ValidationException.*(?:input is too long|max input token|input token.*exceed)/i,
@@ -288,7 +258,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
     if (exactRegion) {
       return exactRegion;
     }
-    // Exact provider configuration takes precedence over aliases such as "bedrock".
     for (const [key, value] of Object.entries(providers)) {
       if (
         key === selectedProvider ||
@@ -369,7 +338,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       const canonicalModelId = resolveClaudeModelIdentity(modelRef);
       const supportsNativeMax = supportsBedrockNativeMaxEffort(modelId, model?.params);
       const heuristicMatch = isAnthropicBedrockModel(modelId);
-      // Opaque application profiles may resolve to Claude through GetInferenceProfile.
       let wrapped =
         resolveBedrockPromptCachePolicy(modelRef) === "nova" ||
         heuristicMatch ||
@@ -462,7 +430,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
             if (traits) {
               injectBedrockCachePoints(
                 payloadRecord,
-                // Unresolved profiles retain the shared runtime's short-cache default.
                 resolveBedrockCachePoint(traits.cachePolicy, merged.cacheRetention ?? "short"),
                 context,
               );
@@ -481,7 +448,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           return originalOnPayload?.(payload, payloadModel);
         };
         if (needsProfileIdentity) {
-          // Opaque application profiles take their Claude contract from the backing model.
           return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
             (traits) => {
               if (mayNeedCacheInjection || traits.omitTemperature) {

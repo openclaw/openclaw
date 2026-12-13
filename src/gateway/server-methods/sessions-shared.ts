@@ -24,7 +24,6 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 export { sessionLog } from "../session-log.js";
 
-/** Prepare placement and inherited model facts; commit validation consumes their current owners. */
 export async function prepareSessionWorkerPlacementPatchValidation(
   params: Parameters<typeof resolveSessionWorkerPlacementPatchError>[0],
 ) {

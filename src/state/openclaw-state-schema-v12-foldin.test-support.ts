@@ -1,4 +1,3 @@
-// Independent v11 DDL for the documented 12→11 downgrade and pinned-reader proofs.
 const tables = {
   skill_curator_state: `id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1), last_attempt_at_ms INTEGER NOT NULL, last_success_at_ms INTEGER, last_error TEXT, last_result_json TEXT NOT NULL`,
   onboarding_recommendations: `config_key TEXT NOT NULL PRIMARY KEY, inventory_hash TEXT NOT NULL, matches_json TEXT NOT NULL, offered_at_ms INTEGER NOT NULL, accepted_at_ms INTEGER, updated_at_ms INTEGER NOT NULL`,
