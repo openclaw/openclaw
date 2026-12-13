@@ -67,7 +67,6 @@ export type WebProviderRuntimeResolution<TEntry> = {
   ) => TEntry[] | null;
 };
 
-/** Resolves plugin web providers from setup artifacts, the turn's generation, or a scoped load. */
 export function resolvePluginWebProviders<TEntry>(
   params: ResolvePluginWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
@@ -84,7 +83,6 @@ export async function resolvePluginWebProvidersAsync<TEntry>(
   params: ResolveRuntimeWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
 ): Promise<TEntry[]> {
-  // Only auto-enable consults setup hooks. Keep runtime registration outside setup source custody.
   let resolution = deps;
   if (params.config && hasSetupAutoEnableRelevantConfig(params.config)) {
     const activation = await withPreparedPluginSetupRead(() =>
@@ -190,9 +188,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     params.sandboxed === true
       ? candidatePluginIds
       : undefined;
-  // Gateway turns and requests use the registry planned from the committed config: a turn's
-  // generation, else the Gateway request scope (HTTP tool invoke, MCP, plugin runtime clients)
-  // when it holds every declared candidate. Secrets preparation can see a newer config first.
   const generationRegistry = getPluginRuntimeGenerationRegistry();
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
@@ -205,7 +200,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         return deps.mapRegistryProviders({ registry: requestRegistry, onlyPluginIds });
       }
     } else if (params.config && manifestRecords) {
-      // An undeclared provider may belong to any enabled plugin in this inventory.
       const snapshot = getPluginRuntimeLoadContext(requestRegistry)?.metadataSnapshot;
       if (
         snapshot &&
@@ -234,7 +228,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       }
     }
   }
-  // Hosts without a Gateway owner (CLI, Doctor, secrets preparation) load the candidates.
   const loadOptions = buildPluginRuntimeLoadOptions(
     {
       config,
@@ -257,7 +250,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         : {}),
     },
   );
-  // Doctor inspects a partial tool generation; providers it did not select load beside it.
   const inspectedManifests = manifestRecords ?? current?.loadContext.manifestRegistry?.plugins;
   if (current && inspectedManifests) {
     const candidates = candidatePluginIds && new Set(candidatePluginIds);
@@ -270,7 +262,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         )
         .map((manifest) => manifest.id),
     );
-    // Undefined candidates retain discovery of undeclared external providers.
     const missingPluginIds = (
       candidatePluginIds ?? inspectedManifests.map((manifest) => manifest.id)
     ).filter((id) => !retainedPluginIds.has(id));
@@ -287,7 +278,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     };
     const selectInspected = (supplemental?: PluginRegistry) => {
       current.inspection.assertCurrent();
-      // Registration order, not inspection selection order, decides duplicate provider ids.
       const registry: PluginRegistry = {
         ...current.registry,
         plugins: [
