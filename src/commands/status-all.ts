@@ -741,5 +741,7 @@ export async function statusAllCommand(
     progress.setLabel("Rendering…");
     runtime.log(lines.join("\n"));
     progress.tick();
-  }).catch((error: unknown) => reportStatusScanFailureUnlessInterrupted(error, runtime, opts));
+  }).catch((error: unknown) =>
+    reportStatusScanFailureUnlessInterrupted(error, runtime, opts.timeoutMs),
+  );
 }

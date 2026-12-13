@@ -18,17 +18,12 @@ import { readGatewayServiceState, resolveGatewayService } from "../daemon/servic
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
-import { withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { HealthSummary } from "./health.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { formatDaemonRuntimeShort } from "./status.format.js";
-import {
-  resolveStatusGatewayProbeTimeoutMs,
-  type StatusGatewayProbeBudget,
-} from "./status.gateway-probe-budget.js";
+import { resolveStatusGatewayProbeTimeoutMs } from "./status.gateway-probe-budget.js";
 
 /** Runs the lightweight security audit used by status JSON/all output. */
 export async function resolveStatusSecurityAudit(params: {
@@ -179,18 +174,7 @@ type ServiceStatusSummary = {
   installationDrift?: string;
 };
 
-async function buildDaemonStatusSummary(
-  serviceLabel: "gateway" | "node",
-  timeoutMs: number,
-  deadlineAt = Infinity,
-) {
-  const checkDeadline = () => {
-    const left = deadlineAt - performance.now();
-    if (left <= 0) {
-      throw new Error("Status diagnostic deadline expired.");
-    }
-    return Math.min(timeoutMs, left);
-  };
+async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeoutMs?: number) {
   const service = serviceLabel === "gateway" ? resolveGatewayService() : resolveNodeService();
   const fallbackLabel = serviceLabel === "gateway" ? "Daemon" : "Node";
   const activePackageRoot =
@@ -199,15 +183,10 @@ async function buildDaemonStatusSummary(
       : null;
   let summary: ServiceStatusSummary;
   try {
-    const state = await readGatewayServiceState(service, {
-      env: process.env,
-      timeoutMs: checkDeadline(),
-    });
-    checkDeadline();
+    const state = await readGatewayServiceState(service, { env: process.env, timeoutMs });
     // Layout is optional enrichment; a broken manifest or inaccessible path
     // must not erase service-manager evidence that the gateway is running.
     const layout = await summarizeGatewayServiceLayout(state.command).catch(() => undefined);
-    checkDeadline();
     const installationDrift = activePackageRoot
       ? await inspectGatewayServiceInstallationDrift(layout, activePackageRoot).catch(
           () => undefined,
@@ -272,26 +251,28 @@ async function buildDaemonStatusSummary(
 export async function reportStatusScanFailureUnlessInterrupted(
   error: unknown,
   runtime: RuntimeEnv,
-  budget: StatusGatewayProbeBudget,
+  timeoutMs?: number,
 ): Promise<undefined> {
   const signal = getAsyncWorkSignal();
   if (signal?.aborted && error === signal.reason) {
     return undefined;
   }
-  const deadlineAt = budget.gatewayProbeDeadlineMs;
-  const timeoutMs = budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS;
+  return await reportStatusScanFailure(error, runtime, timeoutMs);
+}
+
+/** Preserve independent service diagnostics when local status collection refuses state. */
+async function reportStatusScanFailure(
+  error: unknown,
+  runtime: RuntimeEnv,
+  timeoutMs?: number,
+): Promise<never> {
   try {
-    const summary = await withCommandProcessScope(
-      () =>
-        awaitWithinDeadline(
-          () => buildDaemonStatusSummary("gateway", timeoutMs, deadlineAt),
-          deadlineAt,
-          () => performance.now(),
-        ),
-      signal,
+    const { installationDrift } = await buildDaemonStatusSummary(
+      "gateway",
+      timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
     );
-    if (summary !== ABSOLUTE_DEADLINE_EXPIRED && summary.installationDrift) {
-      runtime.error(sanitizeTerminalText(summary.installationDrift));
+    if (installationDrift) {
+      runtime.error(sanitizeTerminalText(installationDrift));
     }
   } catch {
     // Optional diagnostics must not replace the original collection or schema refusal.
