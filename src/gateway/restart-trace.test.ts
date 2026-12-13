@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { controllerTarget } from "../sessions/controller-core.test-support.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
@@ -15,6 +16,7 @@ import {
   recordGatewayRestartTraceSpan,
   startGatewayRestartTrace,
 } from "./restart-trace.js";
+import { createGatewayCloseEntrypoints } from "./server-lifecycle-close.js";
 import { prepareGatewayRunShutdown } from "./server-run-shutdown.js";
 
 const logInfo = vi.hoisted(() => vi.fn());
@@ -234,6 +236,41 @@ describe("gateway shutdown diagnostics", () => {
       await (
         await prepared
       ).released;
+    }
+  });
+
+  it("keeps the ten-second report on schedule across successive Gateway close phases", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runClose } = createGatewayCloseEntrypoints(
+      new LegacyPluginSdkResourceHost(),
+      async () => async () => {},
+      async () => {},
+    );
+    const markers = createDeferredCore();
+    const admissions = createDeferredCore();
+    const joining = createDeferredCore();
+    const closing = runClose(async () => {
+      await measureGatewayCloseStep("restart.close.session-abort", () => markers.promise);
+      joining.resolve();
+      await measureGatewayCloseStep(
+        "restart.close.session-admissions",
+        () => admissions.promise,
+        undefined,
+        () => ({ effects: [] }),
+      );
+    });
+    try {
+      await advance();
+      markers.resolve();
+      await joining.promise;
+      await advance();
+      expect(logInfo).toHaveBeenCalledWith(
+        'shutdown pending details: restart.close.session-admissions {"effects":[]}',
+      );
+    } finally {
+      markers.resolve();
+      admissions.resolve();
+      await closing;
     }
   });
 
