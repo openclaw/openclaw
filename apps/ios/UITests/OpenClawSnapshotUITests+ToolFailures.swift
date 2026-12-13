@@ -2,6 +2,43 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testToolSheetShowsOutcomesAndReturnsToTheSelectedCommand() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
+            "--openclaw-tool-sheet-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let command = app.buttons["chat-tool-activity-tests"]
+        guard command.waitForExistence(timeout: 8) else { return XCTFail("Missing last command") }
+        command.tap()
+        XCTAssertTrue(app.staticTexts["All chat tests passed."].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["BackButton"].tap()
+        let failure = app.buttons["chat-tool-step-lint"]
+        guard failure.waitForExistence(timeout: 5) else { return XCTFail("Missing failed step") }
+        self.attachScreenshot(named: "tool-list")
+        let status = failure.label
+        let success = app.buttons["chat-tool-step-install"].label
+        failure.tap()
+        XCTAssertTrue(app.buttons["Copy command"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Copy output"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Identifier Name Violation"))
+            .firstMatch.exists)
+        self.attachScreenshot(named: "tool-failure")
+        for label in ["Copy command", "Copy output"] {
+            UIPasteboard.general.items = []
+            app.buttons[label].tap()
+            XCTAssertTrue(UIPasteboard.general.hasStrings)
+        }
+        app.navigationBars.buttons["BackButton"].tap()
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        XCTAssertTrue(failure.isHittable)
+        XCTAssertTrue(status.contains("Exit 1 · 4s"), status)
+        XCTAssertTrue(success.contains("Done · 21s"), success)
+        let untimed = app.buttons["chat-tool-step-tests"].label
+        XCTAssertTrue(untimed.hasSuffix("Done"), untimed)
+        app.buttons["chat-tool-step-prices"].tap()
+        XCTAssertTrue(app.staticTexts["The nonstop fare is $340."].waitForExistence(timeout: 8))
+    }
+
     func testHistoryReloadDoesNotDuplicateTheWorkingTools() throws {
         try self.assertImportedTools()
     }
