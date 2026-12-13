@@ -480,7 +480,8 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
 function recoverableWorkspaceFileSummary(error: unknown): string | undefined {
   if (
     typeof error === "string" &&
-    error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) &&
+    (error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) ||
+      error.startsWith(`Error: ${OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX}`)) &&
     error.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
   ) {
     return (

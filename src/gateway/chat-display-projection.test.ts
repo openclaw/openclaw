@@ -7,7 +7,10 @@ import {
   projectLiveSessionMessage,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { getMediaDir } from "../media/store.js";
-import { truncateSessionRunError } from "../sessions/session-run-error-format.js";
+import {
+  sanitizeSessionRunError,
+  truncateSessionRunError,
+} from "../sessions/session-run-error-format.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -718,12 +721,15 @@ describe("recoverable oversized workspace receipts", () => {
     suffix,
   ].join(" ");
   const clipped = truncateSessionRunError(full, 512);
+  const serialized = sanitizeSessionRunError(String(new Error(full)));
   const project = (error: string, content = fallback, details: Record<string, unknown> = {}) =>
     projectStable([{ ...terminal(), content, details: { runId: "run-a", error, ...details } }])[0];
 
   it.each([
     ["unclipped", full],
     ["clipped", clipped],
+    ["serialized", serialized],
+    ["clipped serialized", truncateSessionRunError(serialized, 512)],
   ])("shows only the safe size and recovery steps for the %s receipt", (_label, error) => {
     const row = project(error);
     const notice = readRunFailureNotice(row, { audience: "desktop" });
@@ -742,6 +748,7 @@ describe("recoverable oversized workspace receipts", () => {
     expect(clipped).not.toContain("openclaw sandbox recover");
     const read = (row: unknown) => readRunFailureNotice(row, { audience: "desktop" })?.summary;
     expect(read(project(prefix + archivePath))).toBe(fallback);
+    expect(read(project(`Other: ${full}`))).toBe(fallback);
     expect(read(project("Cloud workspace staged result exceeds its byte limit: " + suffix))).toBe(
       fallback,
     );
