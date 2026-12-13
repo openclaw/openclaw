@@ -24,7 +24,10 @@ import {
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
-import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
+import {
+  listContinuationRecords,
+  quarantineContinuationRecord,
+} from "../auto-reply/continuation/custody/custody-store.js";
 import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { getRuntimeConfigSnapshot } from "../config/config.js";
@@ -40,6 +43,7 @@ import {
 } from "../config/sessions/transcript-lease.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { prepareSessionDeliveryEnqueue } from "../infra/session-delivery-queue-storage.js";
 import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
@@ -227,9 +231,13 @@ export function selectPendingRequesterCompletionRuns(
   );
 }
 
+const CONTINUATION_CUSTODY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const scannedPersistedLateBracketRequesters = new Set<string>();
+
 export async function scanCompletedRunsForPersistedLateBrackets(
   sessionKey: string,
   agentId: string,
+  now = Date.now(),
 ): Promise<SubagentRunRecord[]> {
   const reopened: SubagentRunRecord[] = [];
   const snapshot = [...getSubagentRunsForRequesterSession(sessionKey)];
@@ -248,23 +256,78 @@ export async function scanCompletedRunsForPersistedLateBrackets(
     const existingRecords = await listContinuationRecords({
       ownerSessionKey: child.childSessionKey,
     });
-    if (existingRecords.some((record) => record.recordId === bracketRecordId)) {
+    const existingBracket = existingRecords.find((record) => record.recordId === bracketRecordId);
+    if (existingBracket) {
+      // Backfill prune-surviving tombstone ONLY from retained authoritative resolution evidence.
+      const resolvedAt = existingBracket.endedAt ?? existingBracket.updatedAt ?? now;
+      const backfilled = await mutateSubagentRuns([child.runId], (rows) => {
+        const current = rows.get(child.runId);
+        if (!current || current.continuationBracketResolvedAt !== undefined) {
+          return { value: undefined };
+        }
+        const next: SubagentRunRecord = {
+          ...current,
+          continuationBracketResolvedAt: resolvedAt,
+        };
+        return { value: next, postimages: new Map([[next.runId, next]]) };
+      });
+      if (backfilled) {
+        subagentRuns.set(backfilled.runId, backfilled);
+      }
       continue;
     }
     let shouldReopen: boolean;
+    let detectedTask: string | undefined;
     try {
       const raw = await readSubagentRunAnnounceResult(child, () => child);
       if (raw.authoritativeSourceUnavailable) {
         shouldReopen = true;
       } else {
-        shouldReopen = (raw.continuationParts ?? []).some(
-          (part) => stripContinuationSignal(part).signal?.kind === "delegate",
-        );
+        const match = (raw.continuationParts ?? [])
+          .map((part) => stripContinuationSignal(part).signal)
+          .findLast((signal) => signal?.kind === "delegate");
+        shouldReopen = Boolean(match);
+        detectedTask = match?.kind === "delegate" ? match.task : undefined;
       }
     } catch {
       shouldReopen = true;
     }
     if (!shouldReopen) {
+      continue;
+    }
+    // Legacy ambiguous history: cleanupCompletedAt predates the 7-day custody retention window
+    // and no tombstone or custody row remains, so prior resolution is unknowable. Never re-elect
+    // and never invent a resolution — preserve custody in HOLD.
+    if (
+      detectedTask !== undefined &&
+      child.cleanupCompletedAt < now - CONTINUATION_CUSTODY_RETENTION_MS
+    ) {
+      const requesterAgentId = child.requesterAgentId ?? agentId;
+      const { bound } = prepareSessionDeliveryEnqueue({
+        kind: "systemEvent",
+        sessionKey: child.requesterSessionKey,
+        agentId: requesterAgentId,
+        text: `[continuation:bracket-election-quarantined] Held legacy bracket election ${bracketRecordId} (task: ${detectedTask}) because cleanup predates 7-day custody retention without a resolution tombstone.`,
+        idempotencyKey: `continuation-bracket-quarantined:record:${bracketRecordId}`,
+        awaitPromptAdoption: true,
+      });
+      await quarantineContinuationRecord({
+        record: {
+          recordId: bracketRecordId,
+          kind: "delegate",
+          ownerSessionKey: child.childSessionKey,
+          createdAt: now,
+          stateJson: JSON.stringify({
+            task: detectedTask,
+            originRunId: child.runId,
+            quarantined: true,
+          }),
+          phase: "Bracket election held: legacy completed run past custody retention",
+          failureReason:
+            "Legacy completed run predates custody retention without a resolution tombstone; held without re-election.",
+        },
+        receipt: bound,
+      });
       continue;
     }
     const updated = await mutateSubagentRuns([child.runId], (rows) => {
@@ -310,6 +373,11 @@ async function recoverRequesterCompletionCustody(params: {
   }
   const continuationEnabled =
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
+  const requesterBootKey = `${agentId}\0${sessionKey}`;
+  if (!scannedPersistedLateBracketRequesters.has(requesterBootKey)) {
+    scannedPersistedLateBracketRequesters.add(requesterBootKey);
+    await scanCompletedRunsForPersistedLateBrackets(sessionKey, agentId);
+  }
   const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
   if (!pending.length) {
     return { recovered: [], settledWithoutNotice: 0 };

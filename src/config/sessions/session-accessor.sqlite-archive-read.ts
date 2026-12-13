@@ -15,6 +15,7 @@ import {
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import {
   isAssistantResultEventForRun,
+  isDeliveryMirrorAssistantMessage,
   isVisibleAssistantResultEventForRun,
 } from "../../sessions/transcript-visible-record.js";
 import {
@@ -154,6 +155,13 @@ export async function readTranscriptArchiveFinalInWorker(
         archive.sessionId,
         (event) => {
           if (!isAssistantResultEventForRun(event, plan.runId)) {
+            return;
+          }
+          if (
+            plan.excludeMirrors &&
+            isRecord(event) &&
+            isDeliveryMirrorAssistantMessage(event.message)
+          ) {
             return;
           }
           hasTerminalResult = true;

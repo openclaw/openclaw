@@ -19,6 +19,7 @@ import { tableExists } from "../../../state/openclaw-state-db-schema-helpers.js"
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../../state/openclaw-state-feature-schema.js";
 import type { WorkerOperationContext } from "../../../state/worker-operation-registry.js";
+import { continuationBracketDelegateRecordId } from "../delegate-store.js";
 import { CONTINUATION_SPAWN_FAILURE_PHASES } from "./custody-record-codec.js";
 import {
   CONTINUATION_RECORDS_TABLE,
@@ -384,6 +385,62 @@ export function pruneContinuationRecordsInDatabase(
 ): ContinuationPruneResult {
   if (!tableExists(db, CONTINUATION_RECORDS_TABLE)) {
     return { deletedRecordIds: [] };
+  }
+  const toDelete = executeSqliteQuerySync(
+    db,
+    custodyDb(db)
+      .selectFrom(CONTINUATION_RECORDS_TABLE)
+      .select(["record_id", "owner_session_key", "ended_at", "state_json"])
+      .where("status", "in", ["succeeded", "failed", "cancelled"])
+      .where("ended_at", "<", input.endedBefore)
+      .where("terminal_notice_pending", "is", null),
+  ).rows;
+  // Backfill prune-surviving continuationBracketResolvedAt on subagent_runs ONLY from
+  // retained authoritative bracket custody rows in the same state.db transaction before delete.
+  if (toDelete.length > 0 && tableExists(db, "subagent_runs")) {
+    for (const row of toDelete) {
+      let originRunId: string | undefined;
+      try {
+        const state = JSON.parse(row.state_json) as { originRunId?: unknown };
+        originRunId =
+          typeof state.originRunId === "string" && state.originRunId.trim()
+            ? state.originRunId.trim()
+            : undefined;
+      } catch {
+        originRunId = undefined;
+      }
+      if (
+        !originRunId ||
+        row.record_id !== continuationBracketDelegateRecordId(row.owner_session_key, originRunId)
+      ) {
+        continue;
+      }
+      const subagentRow = db
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(originRunId) as { payload_json?: unknown } | undefined;
+      if (!subagentRow || typeof subagentRow.payload_json !== "string") {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(subagentRow.payload_json) as Record<string, unknown>;
+        const resolvedAt = typeof row.ended_at === "number" ? row.ended_at : Date.now();
+        const target =
+          parsed.parentCompletion &&
+          typeof parsed.parentCompletion === "object" &&
+          (parsed.parentCompletion as { completionTarget?: unknown }).completionTarget === "parent"
+            ? (parsed.parentCompletion as Record<string, unknown>)
+            : parsed;
+        if (typeof target.continuationBracketResolvedAt !== "number") {
+          target.continuationBracketResolvedAt = resolvedAt;
+          db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?").run(
+            JSON.stringify(parsed),
+            originRunId,
+          );
+        }
+      } catch {
+        // Leave malformed payload untouched.
+      }
+    }
   }
   const deleted = executeSqliteQuerySync(
     db,
