@@ -178,7 +178,7 @@ export type SystemdGatewayInstallation =
 
 export type GatewayServiceReadOptions = {
   inspectStateIdentity?: boolean;
-  checkDeadline?: () => void;
+  checkDeadline?: () => number;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;

@@ -66,6 +66,7 @@ it("stops unit discovery after an expired user probe", async () => {
     if (vi.mocked(fs.access).mock.calls.length) {
       throw new Error("expired");
     }
+    return 100;
   };
   await expect(
     findInstalledSystemdGatewayScope({ HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" }, { checkDeadline }),

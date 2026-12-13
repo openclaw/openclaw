@@ -249,6 +249,7 @@ async function readSystemdManagerCommand(
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
+    opts?.checkDeadline?.();
     const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], [], details[0]] : details;
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
@@ -359,6 +360,7 @@ async function readSystemdManagerCommand(
             managedUnsetEnvironment,
             env,
             fileSpecs,
+            opts?.checkDeadline,
           ).catch(() => UNKNOWN_SYSTEMD_OVERRIDES)
         : UNKNOWN_SYSTEMD_OVERRIDES;
     const snapshot = await buildSystemdCommandSnapshot({
