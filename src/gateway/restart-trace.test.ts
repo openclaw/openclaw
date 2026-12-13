@@ -153,6 +153,9 @@ describe("gateway shutdown diagnostics", () => {
     for (let index = 0; index < 8; index++) {
       wait(`runtime-${index}`, undefined, true);
     }
+    wait("restart.close.session-markers");
+    await advance();
+    expect(logInfo.mock.calls.some(([line]) => line.includes("pending details"))).toBe(false);
     function maintenanceChild(name: string) {
       const deferred = createDeferredCore();
       const settled = measureGatewayPeriodicMaintenanceChild(name, () => deferred.promise);
@@ -163,7 +166,7 @@ describe("gateway shutdown diagnostics", () => {
     const coldStorage = maintenanceChild("session-cold-storage");
     maintenanceChild("scheduler");
     const worktree = maintenanceChild("worktree");
-    wait("restart.close.session-markers");
+    maintenanceChild("media-cleanup");
     const pending = createDeferredCore();
     const effects = [
       { producer: "reply-turn", operation: "reply-database-release", activeCallbacks: 1 },
@@ -176,21 +179,18 @@ describe("gateway shutdown diagnostics", () => {
     );
     waits.push({ ...pending, settled });
     await advance();
-    expect(logInfo.mock.calls.some(([line]) => line.includes("pending details"))).toBe(false);
-    worktree.resolve();
-    await worktree.settled;
-    await advance();
     expect(logInfo).toHaveBeenCalledWith(
-      `shutdown pending details: ${prefix} {"children":["session-cold-storage","scheduler"]}`,
+      `shutdown pending details: ${prefix} {"children":["session-cold-storage","scheduler","worktree","media-cleanup"]}`,
     );
     expect(logInfo).toHaveBeenCalledWith(
       `shutdown pending details: restart.close.session-admissions ${JSON.stringify({ effects })}`,
     );
     coldStorage.resolve();
-    await coldStorage.settled;
+    worktree.resolve();
+    await Promise.all([coldStorage.settled, worktree.settled]);
     await advance();
     expect(logInfo).toHaveBeenCalledWith(
-      `shutdown pending details: ${prefix} {"children":["scheduler"]}`,
+      `shutdown pending details: ${prefix} {"children":["scheduler","media-cleanup"]}`,
     );
   });
 

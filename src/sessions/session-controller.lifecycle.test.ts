@@ -243,9 +243,13 @@ it("groups live restart effects by producer, awaited operation, and active callb
   const first = await makeEffect("private-first");
   const second = await makeEffect("private-second");
   const active = await makeEffect("private-active");
+  const activeWithoutRelease = await makeEffect("private-active-without-release");
   const callback = pause();
   const pending = track(active.run(callback.run));
+  const otherCallback = pause();
+  const otherPending = track(activeWithoutRelease.run(otherCallback.run));
   await callback.started;
+  await otherCallback.started;
   active.release();
   const interrupted = captureGatewaySessionWorkAdmissionInterruption(resolver).interrupt(
     new Error("Gateway restarting"),
@@ -253,16 +257,18 @@ it("groups live restart effects by producer, awaited operation, and active callb
   const expected = {
     producer: "reply-turn",
     operation: "reply-database-release",
-    settling: true,
   };
   expect(interrupted.describePending()).toEqual([
-    { ...expected, effects: 2, activeCallbacks: 0, releaseRequested: false },
-    { ...expected, effects: 1, activeCallbacks: 1, releaseRequested: true },
+    { ...expected, effects: 2, activeCallbacks: 0, settling: 2, releaseRequested: 0 },
+    { ...expected, effects: 2, activeCallbacks: 1, settling: 2, releaseRequested: 1 },
   ]);
   first.release();
   second.release();
+  activeWithoutRelease.release();
   callback.finish();
+  otherCallback.finish();
   await pending;
+  await otherPending;
   await interrupted.released;
   expect(interrupted.describePending()).toEqual([]);
 });

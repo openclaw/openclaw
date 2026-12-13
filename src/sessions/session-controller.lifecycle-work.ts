@@ -150,8 +150,8 @@ export function captureGatewaySessionWorkAdmissionInterruption(
               operation: string;
               activeCallbacks: number;
               effects: number;
-              settling: boolean;
-              releaseRequested: boolean;
+              settling: number;
+              releaseRequested: number;
             }
           >();
           for (const effect of effects) {
@@ -172,16 +172,18 @@ export function captureGatewaySessionWorkAdmissionInterruption(
                   : activeCallbacks > 0
                     ? `callback:${effect.diagnostic?.phase ?? effect.phase}`
                     : "owner-release");
-            const key = `${producer}/${operation}/${activeCallbacks}/${settling}/${releaseRequested}`;
+            const key = `${producer}/${operation}/${activeCallbacks}`;
             const group = groups.get(key) ?? {
               producer,
               operation,
               activeCallbacks,
               effects: 0,
-              settling,
-              releaseRequested,
+              settling: 0,
+              releaseRequested: 0,
             };
             group.effects++;
+            group.settling += Number(settling);
+            group.releaseRequested += Number(releaseRequested);
             groups.set(key, group);
           }
           return [...groups.values()];

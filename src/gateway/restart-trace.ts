@@ -223,21 +223,25 @@ async function measureGatewayTraceSpan<T>(
   if (closeStep) {
     pendingCloseCount += 1;
     if (!pendingCloseTimer) {
+      const detailsAt = before + CLOSE_PENDING_DETAILS_MS;
       pendingCloseTimer = setInterval(() => {
         restartTraceLog.info(
           `shutdown pending: count=${pendingCloseSteps.size} ${formatGatewayPendingCloseSteps()}`,
         );
-        const now = nowMs();
+        if (nowMs() < detailsAt) {
+          return;
+        }
         const prefix = `${PERIODIC_MAINTENANCE_STEP}.`;
-        const maintenance = [...pendingCloseSteps].filter((step) => step.name.startsWith(prefix));
-        if (maintenance.some((step) => now - step.startedAt >= CLOSE_PENDING_DETAILS_MS)) {
-          const children = maintenance.map((step) => step.name.slice(prefix.length));
+        const children = [...pendingCloseSteps]
+          .filter((step) => step.name.startsWith(prefix))
+          .map((step) => step.name.slice(prefix.length));
+        if (children.length > 0) {
           restartTraceLog.info(
             `shutdown pending details: ${PERIODIC_MAINTENANCE_STEP} ${JSON.stringify({ children })}`,
           );
         }
         for (const step of pendingCloseSteps) {
-          if (!step.details || now - step.startedAt < CLOSE_PENDING_DETAILS_MS) {
+          if (!step.details) {
             continue;
           }
           try {
