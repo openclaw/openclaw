@@ -50,6 +50,7 @@ export function createChatCompletionReadRef(
   const presented = () =>
     rowPresented() &&
     panePresented() &&
+    (options().completionReadAllowed?.() ?? true) &&
     options().presented === true &&
     visible() &&
     document.visibilityState === "visible";

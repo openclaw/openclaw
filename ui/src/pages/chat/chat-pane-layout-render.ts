@@ -278,6 +278,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
+      completionReadAllowed: () => !this.viewport?.navDrawerOpen,
     } satisfies Partial<ChatProps>);
     const { headerDetails, subagentHeader } = this.renderHeaderDetails({
       elements: this.detailsElements,

@@ -6,7 +6,7 @@ import { createChatFlowE2eSuite, waitForChatScrollIdle } from "./chat-flow.test-
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("dismisses only the matching alert when a mounted clipped reply becomes visible", async () => {
+  it.each(["scroll", "drawer"])("dismisses after %s reveals its reply", async (scenario) => {
     const completion = {
       agentId: "main",
       sessionKey: "agent:main:main",
@@ -33,7 +33,7 @@ suite.define(() => {
       {
         serviceWorkers: "allow",
         permissions: ["notifications"],
-        viewport: { width: 1280, height: 900 },
+        viewport: { width: scenario === "drawer" ? 390 : 1280, height: 900 },
       },
     );
     await page.goto(`${suite.server.baseUrl}chat`);
@@ -70,6 +70,10 @@ suite.define(() => {
         }),
     );
     expect(clipped).toEqual({ intersecting: true, area: 0 });
+    if (scenario === "drawer") {
+      await page.locator(".mobile-nav-toggle:visible").first().click();
+      await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(1);
+    }
     await page.evaluate(
       async (identity) => {
         await navigator.serviceWorker.register("/sw.js");
@@ -113,6 +117,17 @@ suite.define(() => {
     });
     await waitForChatScrollIdle(page);
     expect(await target.evaluate((element) => element.isConnected)).toBe(true);
+    if (scenario === "drawer") {
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+      expect(await notificationTags()).toEqual(["matching", "unread"]);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(0);
+    }
     await expect.poll(notificationTags).toEqual(["unread"]);
     await page.evaluate(async () => {
       const registration = await navigator.serviceWorker.ready;

@@ -47,6 +47,7 @@ export type MessageRenderOptions = {
   sessionKey?: string;
   presented?: boolean;
   transcriptVisible?: PresentationValue;
+  completionReadAllowed?: () => boolean;
   boardProvider?: BoardProvider;
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
   displayFacts?: import("../../../lib/chat/row-display-facts.ts").ChatDisplayFacts;

@@ -91,6 +91,12 @@ it("admits only a visible final reply from a presented transcript row", () => {
       expect.any(Function),
     );
     const stillPresented = viewed.mock.calls[0][1];
+    expect(stillPresented()).toBe(true);
+    setOptions({ completionReadAllowed: () => false });
+    flush();
+    expect(stillPresented()).toBe(false);
+    setOptions({});
+    flush();
     callbacks.at(-1)!(false);
     expect(stillPresented()).toBe(false);
     viewed.mockClear();
@@ -99,6 +105,7 @@ it("admits only a visible final reply from a presented transcript row", () => {
       { isForwarded: true },
       { searchResult: true },
       { transcriptVisible: false },
+      { completionReadAllowed: () => false },
     ]) {
       setOptions(restrictions);
       flush();

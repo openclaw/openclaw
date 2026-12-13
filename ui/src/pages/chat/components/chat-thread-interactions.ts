@@ -152,6 +152,7 @@ export type ChatThreadProps = Omit<
     presented?: PresentationValue;
     /** Mounted transcript visibility, independent of which split pane owns input. */
     transcriptVisible?: PresentationValue;
+    completionReadAllowed?: () => boolean;
     gatewayClient?: GatewayBrowserClient | null;
     selectedSession: GatewaySessionRow | undefined;
     modelCatalog?: ModelCatalogEntry[];
