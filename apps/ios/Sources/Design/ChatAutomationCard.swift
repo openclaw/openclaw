@@ -126,42 +126,41 @@ struct TranscriptAutomationCard: View {
     let open: (String) -> Void
     @Environment(NodeAppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
-    @State private var loaded: [String: ChatInfoAutomation] = [:]
+    @State private var loaded: (scope: Scope, jobs: [String: ChatInfoAutomation])?
 
-    private struct Read: Equatable {
+    private struct Scope: Equatable {
         let jobs: [OpenClawCreatedAutomation]
         let gatewayID: String?
         let authority: UInt64
-        let visible: Bool
     }
 
     var body: some View {
-        let read = Read(
-            jobs: self.jobs,
-            gatewayID: self.gatewayID,
-            authority: self.app.operatorAuthorityGeneration,
-            visible: !self.presentingDetail && self.scenePhase == .active)
+        let scope = Scope(jobs: self.jobs, gatewayID: self.gatewayID, authority: self.app.operatorAuthorityGeneration)
+        let visible = !self.presentingDetail && self.scenePhase == .active
+        let current = self.loaded?.scope == scope ? self.loaded?.jobs : nil
         ChatAutomationCard(rows: self.jobs.map { item in
-            let job = self.loaded[item.id]
-            return .init(
-                id: item.id,
-                name: job?.displayName ?? job?.name ?? item.name,
-                timing: job
-                    .flatMap { $0.enabled ? $0.timing(ChatInfoAutomationSchedule()) : String(localized: "Paused")
-                    })
+            let job = current?[item.id]
+            let timing = job.flatMap { job in
+                job.enabled ? job.timing(ChatInfoAutomationSchedule()) : String(localized: "Paused")
+            }
+            return .init(id: item.id, name: job?.displayName ?? job?.name ?? item.name, timing: timing)
         }, open: self.open)
-            .task(id: read) {
-                guard read.visible else { return }
-                self.loaded = [:]
-                guard let gatewayID = read.gatewayID, let client = await AutomationGateway.connected(
-                    self.app,
-                    gatewayID: gatewayID) else { return }
-                for item in read.jobs {
+            .task(id: visible ? scope : nil) {
+                guard visible else { return }
+                guard let gatewayID = scope.gatewayID,
+                      let client = await AutomationGateway.connected(self.app, gatewayID: gatewayID)
+                else {
+                    if !Task.isCancelled { self.loaded = nil }
+                    return
+                }
+                var refreshed: [String: ChatInfoAutomation] = [:]
+                for item in scope.jobs {
                     guard !Task.isCancelled else { return }
                     let job = try? await client.read(ChatInfoAutomation.self, "cron.get", ["id": .init(item.id)])
-                    guard !Task.isCancelled else { return }
-                    if let job, job.id == item.id { self.loaded[item.id] = job }
+                    if let job, job.id == item.id { refreshed[item.id] = job }
                 }
+                guard !Task.isCancelled else { return }
+                self.loaded = (scope, refreshed)
             }
     }
 }
