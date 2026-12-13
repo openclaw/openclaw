@@ -4426,4 +4426,134 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(sameReq)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(sameReq)?.continuationChainFoldReceipts ?? []).toEqual([]);
   });
+
+  it("persists a durable amountUnknown hold when usage is genuinely absent on an unchanged incarnation", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { subagentTerminalTransition } =
+      await import("../../agents/subagents/completion/subagent-terminal-transition.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const childKey = "agent:main:subagent:r14-absent-usage-child";
+    const reqKey = "agent:main:subagent:r14-absent-usage-req";
+    const runId = "run-r14-absent-usage";
+    const childCohortId = continuationFoldEventCohortId(childKey, runId);
+    const reqCohortId = continuationFoldRequesterCohortId(childKey, runId);
+
+    // Matching incarnation with genuinely ABSENT inputTokens / outputTokens (neither 0 nor positive).
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: childKey, storePath },
+      {
+        sessionId: "sess-r14-absent",
+        lifecycleRevision: "rev-r14-absent-1",
+        continuationChainId: "chain-r14-absent",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(reqKey);
+
+    const rec = createSubagentRegistrationRecord(
+      {
+        runId,
+        childSessionKey: childKey,
+        childAgentId: "main",
+        sessionEntry: {
+          sessionId: "sess-r14-absent",
+          lifecycleRevision: "rev-r14-absent-1",
+          continuationChainId: "chain-r14-absent",
+        },
+        requesterSessionKey: reqKey,
+        requesterDisplayKey: reqKey,
+        task: "[continuation:chain-hop:2] work",
+        cleanup: "keep",
+      },
+      {
+        now: Date.now() - 1_000,
+        generation: 1,
+        lifecycleGeneration: "gen-r14",
+        childAgentId: "main",
+      },
+    );
+    const now = Date.now();
+    const planned = subagentTerminalTransition.complete(
+      {
+        options: {
+          getRuntimeConfig: () => ({}),
+          suppressAnnounceForSteerRestart: () => false,
+        },
+        newerGenerationOwnsSession: () => false,
+      } as never,
+      {
+        runId,
+        endedAt: now,
+        outcome: { status: "ok" },
+        reason: "subagent-complete",
+        triggerCleanup: true,
+        completionSnapshot: { resultText: "done", capturedAt: now },
+      },
+      rec,
+      { now, suppressSessionEffects: false, structuredOutput: undefined, capture: undefined },
+    );
+    // Real ordinary writer leaves usage absent when counters are absent.
+    expect(planned?.entry.completion?.usage).toBeUndefined();
+
+    const recordedUsage = planned?.entry.completion?.usage;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: childKey,
+      childRunId: runId,
+      childSessionIdentity: planned?.entry.childSessionIdentity,
+      ...(recordedUsage
+        ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
+        : {}),
+      requesterSessionKey: reqKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+
+    // Reopen + recovery + replay + 2nd recovery: durable amountUnknown hold MUST survive without charging.
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: childKey,
+      childRunId: runId,
+      childSessionIdentity: planned?.entry.childSessionIdentity,
+      requesterSessionKey: reqKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await restart();
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+    expect(byId.get(childCohortId)).toMatchObject({
+      state: "held",
+      amountUnknown: true,
+      targetSessionId: "sess-r14-absent",
+      targetChainId: "chain-r14-absent",
+      targetLifecycleRevision: "rev-r14-absent-1",
+    });
+    expect(byId.get(reqCohortId)).toMatchObject({
+      state: "held",
+      amountUnknown: true,
+    });
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(childKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(reqKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+  });
 });
