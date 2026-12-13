@@ -352,7 +352,20 @@ export function createSessionRowSelection(
         return lo;
       };
       if (oldWinner && matchesSessionArchiveFilter(oldWinner.row.entry, archived)) {
-        entries.splice(locate(oldWinner.pair), 1);
+        const index = locate(oldWinner.pair);
+        if (winner && matchesSessionArchiveFilter(winner.row.entry, archived)) {
+          const before = entries[index - 1];
+          const after = entries[index + 1];
+          if (
+            (!before ||
+              compareSessionEntryPairs(before, winner.pair, sortBy, ignoreSharedPins) < 0) &&
+            (!after || compareSessionEntryPairs(winner.pair, after, sortBy, ignoreSharedPins) < 0)
+          ) {
+            entries[index] = winner.pair;
+            continue;
+          }
+        }
+        entries.splice(index, 1);
       }
       if (winner && matchesSessionArchiveFilter(winner.row.entry, archived)) {
         entries.splice(locate(winner.pair), 0, winner.pair);

@@ -605,3 +605,23 @@ it.for([0x12e7, 0x4b91])("matches fresh selection after seeded write sequences (
     check();
   }
 });
+
+it("updates an unchanged sorted position without shifting the cached session list", () => {
+  const state = fixture();
+  const put = (id: string, t: number) =>
+    state.put("agent:main:" + id, { sessionId: id, updatedAt: now + t });
+  put("one", 1);
+  put("two", 2);
+  put("three", 3);
+  const entries = state.selection.read("updatedAt").entries(false);
+  using splice = vi.spyOn(entries, "splice");
+  put("three", 4);
+  expect(splice).not.toHaveBeenCalled();
+  expect(entries[0]?.[1].updatedAt).toBe(now + 4);
+  put("one", 5);
+  expect(entries.map(([key]) => key)).toEqual([
+    "agent:main:one",
+    "agent:main:three",
+    "agent:main:two",
+  ]);
+});
