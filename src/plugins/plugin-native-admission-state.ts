@@ -130,17 +130,13 @@ export function acquirePluginNativeAdmissionConsumer(
   };
   state.consumers.add(record);
   let released = false;
-  const detachRecord = () => {
-    if (released) {
-      return undefined;
-    }
+  const detachAndPrune = () => {
     released = true;
     state.consumers.delete(record);
-    return {
-      namespaces: record.namespaces,
-      paths: record.paths,
-      roots: record.roots,
-    };
+    return [
+      ...pruneObsoleteAdmissionState(state, record, true),
+      ...evictIdleUnindexedReceipts(state),
+    ];
   };
   return {
     trackReceipt(key: string) {
@@ -165,26 +161,24 @@ export function acquirePluginNativeAdmissionConsumer(
       }
     },
     release() {
-      const candidates = detachRecord();
-      if (!candidates) {
+      if (released) {
         return;
       }
-      disposeRoots([
-        ...pruneObsoleteAdmissionState(state, candidates, true),
-        ...evictIdleUnindexedReceipts(state),
-      ]);
-      void retireInvalidatedScopesIfIdle(state);
+      try {
+        disposeRoots(detachAndPrune());
+      } finally {
+        void retireInvalidatedScopesIfIdle(state);
+      }
     },
     async releaseAsync() {
-      const candidates = detachRecord();
-      if (!candidates) {
+      if (released) {
         return;
       }
-      await disposeRootsAsync([
-        ...pruneObsoleteAdmissionState(state, candidates, true),
-        ...evictIdleUnindexedReceipts(state),
-      ]);
-      await retireInvalidatedScopesIfIdle(state);
+      try {
+        await disposeRootsAsync(detachAndPrune());
+      } finally {
+        await retireInvalidatedScopesIfIdle(state);
+      }
     },
   };
 }

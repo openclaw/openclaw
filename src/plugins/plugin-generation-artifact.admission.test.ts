@@ -915,3 +915,34 @@ it("releases a borrowed view even when an earlier inspection fails to retire", a
   await settlePluginNativeAdmissions(inventory);
   expect(shared.borrowers.size).toBe(0);
 });
+
+it.each(["dispose", "disposeAsync"] as const)(
+  "retires the invalidated view when eviction fails during %s",
+  async (release) => {
+    await withOpenClawTestState({ label: "native-admission-eviction" }, async (state) => {
+      await using resources = captureResources();
+      const cache = resources.cache();
+      const capture = (name: string) =>
+        resources.capture(cache, createFixture(state.path(name), false).root);
+      await capture("old").disposeAsync();
+      const view = nativeAdmissionStateFor(cache);
+      const root = [...view.roots][0]!;
+      const current = capture("current");
+      invalidatePluginCacheMetadata(cache);
+
+      const failure = new Error("eviction failed");
+      const dispose = root.dispose.bind(root);
+      root.dispose = () => {
+        dispose();
+        throw failure;
+      };
+      root.disposeAsync = async () => root.dispose();
+
+      await expect(async () => current[release]()).rejects.toBe(failure);
+      await settlePluginNativeAdmissions(cache);
+      expect(view.borrowers.size).toBe(0);
+      expect(view.roots.size).toBe(0);
+      expect(view.pins.size).toBe(0);
+    });
+  },
+);
