@@ -423,6 +423,7 @@ it.each([
     sessionKey: params.sessionKey!,
     storePath,
   };
+  params.taskSuggestionDeliveryMode = "gateway";
   const preSteerVisible = createDeferred<void>();
   const onPartialReply = vi.fn<NonNullable<typeof params.onPartialReply>>((reply) => {
     if (reply.text === "PRE-STEER-INCOMPLETE") {
@@ -496,6 +497,7 @@ it.each([
       isInboundUserMessage: true,
       media,
       toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+      taskSuggestionDeliveryMode: "gateway",
       waitForTranscriptCommit: true,
       onQueueAccepted,
       userTurnTranscriptRecorder,

@@ -131,7 +131,7 @@ it("rejects mixed viewport dimensions and nonchronological captures rather than 
   ).rejects.toThrow("capture order");
 });
 
-it("groups attributed shimmer phase while retaining simultaneous content, identity and geometry changes", async () => {
+it("groups shimmer while retaining content, identity, geometry and independent regions", async () => {
   const directory = temporary.make("reload-animation-");
   const changes: Array<Array<[number, number]>> = [
     [],
@@ -140,36 +140,40 @@ it("groups attributed shimmer phase while retaining simultaneous content, identi
       [1, 200],
       [128, 200],
       [129, 200],
+      [50, 8],
+      [51, 8],
+      [178, 8],
+      [179, 8],
     ],
     [
       [0, 100],
       [1, 100],
       [128, 100],
       [129, 100],
-      [50, 200],
-      [51, 200],
-      [178, 200],
-      [179, 200],
+      [50, 16],
+      [51, 16],
+      [178, 16],
+      [179, 16],
     ],
     [
       [0, 240],
       [1, 240],
       [128, 240],
       [129, 240],
-      [50, 200],
-      [51, 200],
-      [178, 200],
-      [179, 200],
+      [50, 24],
+      [51, 24],
+      [178, 24],
+      [179, 24],
     ],
     [
       [0, 20],
       [1, 20],
       [128, 20],
       [129, 20],
-      [50, 200],
-      [51, 200],
-      [178, 200],
-      [179, 200],
+      [50, 32],
+      [51, 32],
+      [178, 32],
+      [179, 32],
     ],
   ];
   const frames = await Promise.all(
@@ -217,7 +221,7 @@ it("groups attributed shimmer phase while retaining simultaneous content, identi
     lastVisualChangeMs: 40,
     regions: {
       sidebar: { transitionCount: 2 },
-      transcript: { transitionCount: 1 },
+      transcript: { transitionCount: 2 },
     },
   });
   expect(
@@ -226,7 +230,7 @@ it("groups attributed shimmer phase while retaining simultaneous content, identi
     { atMs: 0, regions: ["sidebar", "transcript"] },
     { atMs: 20, regions: ["transcript"] },
     { atMs: 30, regions: ["sidebar"] },
-    { atMs: 40, regions: ["sidebar"] },
+    { atMs: 40, regions: ["sidebar", "transcript"] },
   ]);
   expect(report.visibleChangeCensus.suppressedAnimationPairs.map(({ atMs }) => atMs)).toEqual([
     10, 20,

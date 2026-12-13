@@ -69,8 +69,13 @@ it("emits stable JSON through the CLI and filters consumer records", async () =>
     ["aliasedThing", "singleOwnerHelper"],
   );
 
-  expect(filterRecordsForReport(publicSurfaceEnvelope.records, "consumer-topology")).toHaveLength(
-    4,
+  expect(
+    render({
+      report: "consumer-topology",
+      records: filterRecordsForReport(publicSurfaceEnvelope.records, "consumer-topology"),
+    }),
+  ).toContain(
+    "Records with consumers: 4\n\nTop 2 consumer-topology records:\n- fixture-sdk:sharedThing prod=3 test=0 internal=0\n- fixture-sdk:aliasedThing prod=1 test=0 internal=0",
   );
 });
 

@@ -4075,6 +4075,30 @@ describe("runCodexAppServerAttempt", () => {
       "💨Fast: auto-on",
     ]);
   });
+
+  it("announces Codex app-server fast auto progress for raw function call outputs", async () => {
+    const { harness, now, onAgentEvent, onToolResult, run } = await startFastAutoProgressTest();
+    await nextImmediate();
+    now.mockReturnValue(35_500);
+    await harness.notify(
+      rawItemCompleted({
+        type: "function_call_output",
+        id: "call-raw-output",
+        call_id: "call-raw-output",
+        output: "tool output",
+      }),
+    );
+    await finishRun(run, harness);
+    const texts = onToolResult.mock.calls.map(([payload]) => payload.text ?? "");
+    expect(texts.filter((text) => text.startsWith("💨Fast: auto-off"))).toEqual([
+      "💨Fast: auto-off(34s>=30s)",
+    ]);
+    expect(texts.filter((text) => text === "💨Fast: auto-on")).toHaveLength(1);
+    expect(fastProgressEventSummaries(onAgentEvent)).toEqual([
+      "💨Fast: auto-off(34s>=30s)",
+      "💨Fast: auto-on",
+    ]);
+  });
 });
 
 describe("saved assistant occurrence settlement", () => {

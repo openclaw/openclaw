@@ -157,6 +157,66 @@ it("measures a Gateway response from browser-local delivery through its last DOM
   }
 });
 
+it("attributes mutations to each native click without counting pointerup as input", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(10);
+  const listeners = vi.spyOn(document, "addEventListener");
+  const node = document.createElement("div");
+  document.body.append(node);
+  const timing = createEngineActionTiming(false);
+  timing.start();
+  try {
+    for (const [type, at] of [
+      ["pointerdown", 20],
+      ["mutation", 25],
+      ["pointerup", 30],
+      ["click", 35],
+      ["mutation", 40],
+      ["pointerdown", 50],
+      ["pointerup", 55],
+      ["click", 60],
+      ["mutation", 65],
+    ] as const) {
+      clock.mockReturnValue(at);
+      if (type === "mutation") {
+        node.setAttribute("title", String(at));
+        await Promise.resolve();
+        continue;
+      }
+      const listener = listeners.mock.calls.find(([name]) => name === type)?.[1];
+      if (typeof listener !== "function") {
+        throw new Error(`Missing native input listener: ${type}`);
+      }
+      listener.call(
+        document,
+        new Proxy(new Event(type), {
+          get: (event, key) => (key === "isTrusted" ? true : Reflect.get(event, key, event)),
+        }),
+      );
+    }
+    clock.mockReturnValue(70);
+    timing.endScenario();
+    const result = timing.finish();
+    expect(result).toMatchObject({ inputCount: 2, firstCommitMs: 25, lastCommitMs: 65 });
+    expect(
+      result.activations.map((entry) => [
+        entry.pointerdownMs,
+        entry.pointerupMs,
+        entry.clickMs,
+        entry.firstMutationMs,
+        entry.firstMutationAfterClickMs,
+        entry.lastMutationMs,
+        entry.clickToFirstMutationMs,
+        entry.mutationCount,
+      ]),
+    ).toEqual([
+      [20, 30, 35, 25, 40, 40, 5, 2],
+      [50, 55, 60, 65, 65, 65, 5, 1],
+    ]);
+  } finally {
+    timing.endScenario();
+  }
+});
+
 it("bounds native activation detail while preserving the full action's counters", () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const listeners = vi.spyOn(document, "addEventListener");
