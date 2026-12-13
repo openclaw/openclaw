@@ -87,10 +87,29 @@ suite.define(() => {
             },
           ],
         });
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const loadCard = Promise.withResolvers<void>();
+        await page.route(
+          ({ pathname }) =>
+            pathname.startsWith("/assets/chat-failed-reply-") && pathname.endsWith(".js"),
+          async (route) => {
+            await loadCard.promise;
+            await route.continue();
+          },
+        );
+        try {
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
+            waitUntil: "domcontentloaded",
+          });
+          await page.locator(".chat-run-failure-row").getByRole("status").waitFor();
+        } finally {
+          loadCard.resolve();
+        }
         const card = page.locator("[data-run-failure]");
         await card.waitFor();
         const openModels = card.getByRole("link", { name: "Open Models", exact: true });
+        if (canRead) {
+          await openModels.waitFor({ timeout: 3_000 });
+        }
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.screenshot({
             path: path.join(
@@ -101,7 +120,7 @@ suite.define(() => {
           });
         }
         if (canRead) {
-          await openModels.click({ timeout: 3_000 });
+          await openModels.click();
           await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
           expect(new URL(page.url()).search).toBe("?provider=openai");
           const rows = page.locator(".provider-row[data-provider-id]");
