@@ -314,9 +314,11 @@ extension GatewayProcessManager {
     }
 
     func startAppHostedGateway(startGeneration: UInt64, runtime selectedRuntime: BundledRuntime? = nil) async {
-        guard self.isCurrentGatewayStart(startGeneration) else { return }
-        guard self.installation == .managed else {
-            let reason = self.installation == .unreadable
+        let port = GatewayEnvironment.gatewayPort()
+        guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+        let installation = self.installation(for: port, whenMissing: .managed)
+        guard installation == .managed else {
+            let reason = installation == .unreadable
                 ? Installation.ownershipFailure
                 : "This Gateway is externally managed. Start it with its installation owner."
             self.fail(reason)
@@ -325,6 +327,7 @@ extension GatewayProcessManager {
         do {
             let pin = try await GatewayLaunchAgentManager.runtimePinRecord(
                 stateDirectory: AppProfile.current.stateDirectoryURL(), profile: .current)
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             let runtime: BundledRuntime = if let selectedRuntime {
                 selectedRuntime
             } else if pin?.status == .migrationPending {
@@ -332,29 +335,34 @@ extension GatewayProcessManager {
             } else {
                 try await BundledRuntime.seed()
             }
-            guard self.isCurrentGatewayStart(startGeneration) else { return }
-            let port = GatewayEnvironment.gatewayPort()
-            if await PortGuardian.shared.describe(port: port) != nil {
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+            let listener = await PortGuardian.shared.describe(port: port)
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+            if listener != nil {
                 _ = await self.attachExistingGatewayIfAvailable(port: port, startGeneration: startGeneration)
                 return
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let environment = try self.appHostedEnvironment(runtime: runtime)
             try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
-            let pid = try await self.childSupervisor.start(configuration: .init(
-                bun: runtime.bun,
-                packageRoot: runtime.packageRoot,
-                environment: environment,
-                logPath: GatewayLaunchAgentManager.launchdGatewayLogPath(),
-                port: port,
-                allowUnconfigured: self.hostsLocalGatewayWithRemotePrimary))
+            let pid = try await self.childSupervisor.start(
+                configuration: .init(
+                    bun: runtime.bun,
+                    packageRoot: runtime.packageRoot,
+                    environment: environment,
+                    logPath: GatewayLaunchAgentManager.launchdGatewayLogPath(),
+                    port: port,
+                    allowUnconfigured: self.hostsLocalGatewayWithRemotePrimary),
+                mayLaunch: { self.permitsAppHostedChildStart(generation: startGeneration, port: port) })
             { [weak self] event in
                 self?.handleChildEvent(event, port: port)
             }
-            guard self.isCurrentGatewayStart(startGeneration) else { return }
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             await self.observeChildReadiness(pid: pid, port: port, generation: startGeneration)
+        } catch is CancellationError {
+            return
         } catch {
-            guard self.isCurrentGatewayStart(startGeneration) else { return }
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             self.fail(error.localizedDescription)
             self.appendLog("[gateway] \(error.localizedDescription)\n")
             self.logger.error("gateway child launch failed: \(error.localizedDescription, privacy: .public)")
