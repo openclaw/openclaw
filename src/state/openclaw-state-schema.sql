@@ -1797,6 +1797,36 @@ CREATE INDEX IF NOT EXISTS idx_continuation_records_owner
 CREATE INDEX IF NOT EXISTS idx_continuation_records_due
   ON continuation_records(status, kind, due_at);
 
+CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (
+  cohort_id TEXT NOT NULL PRIMARY KEY CHECK (length(cohort_id) > 0),
+  owner_session_key TEXT NOT NULL CHECK (length(owner_session_key) > 0),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  origin TEXT NOT NULL CHECK (origin IN ('event', 'unidentified')),
+  state TEXT NOT NULL CHECK (state IN ('unpaid', 'paying', 'held', 'paid')),
+  payer TEXT,
+  target_session_id TEXT,
+  target_chain_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK ((state = 'unpaid') = (payer IS NULL))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS continuation_fold_cohort_members (
+  record_id TEXT NOT NULL REFERENCES continuation_records(record_id) ON DELETE CASCADE,
+  cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+  record_revision INTEGER NOT NULL CHECK (record_revision >= 0),
+  PRIMARY KEY (record_id, cohort_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_continuation_fold_cohort_members_cohort
+  ON continuation_fold_cohort_members(cohort_id, record_id);
+
+CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (
+  cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+  target_lifecycle_revision TEXT,
+  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))
+) STRICT, WITHOUT ROWID;
+
 -- Durable meeting-capture sessions are gateway-global rather than agent-session
 -- transcripts. JSON/JSONL files are doctor import inputs or explicit CLI exports.
 CREATE TABLE IF NOT EXISTS meeting_transcript_sessions (

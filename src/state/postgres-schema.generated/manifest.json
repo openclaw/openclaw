@@ -375,6 +375,43 @@
       "file": "fragment-continuation_records.postgres.sql"
     },
     {
+      "id": "continuation_fold_cohorts",
+      "tables": [
+        "continuation_fold_cohorts"
+      ],
+      "indexes": [],
+      "dependencies": [],
+      "activation": "first-use",
+      "file": "fragment-continuation_fold_cohorts.postgres.sql"
+    },
+    {
+      "id": "continuation_fold_cohort_members",
+      "tables": [
+        "continuation_fold_cohort_members"
+      ],
+      "indexes": [
+        "idx_continuation_fold_cohort_members_cohort"
+      ],
+      "dependencies": [
+        "continuation_records",
+        "continuation_fold_cohorts"
+      ],
+      "activation": "first-use",
+      "file": "fragment-continuation_fold_cohort_members.postgres.sql"
+    },
+    {
+      "id": "continuation_fold_cohort_targets",
+      "tables": [
+        "continuation_fold_cohort_targets"
+      ],
+      "indexes": [],
+      "dependencies": [
+        "continuation_fold_cohorts"
+      ],
+      "activation": "first-use",
+      "file": "fragment-continuation_fold_cohort_targets.postgres.sql"
+    },
+    {
       "id": "agent_provenance",
       "tables": [
         "agent_provenance"

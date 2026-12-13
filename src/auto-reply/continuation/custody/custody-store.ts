@@ -33,6 +33,13 @@ import type {
   ContinuationDeleteResult,
   ContinuationElection,
   ContinuationElectionResult,
+  ContinuationFoldAnnotationInput,
+  ContinuationFoldAnnotationResult,
+  ContinuationFoldCohort,
+  ContinuationFoldCohortState,
+  ContinuationFoldPaymentClaim,
+  ContinuationFoldPaymentClaimInput,
+  ContinuationFoldPaymentSettlement,
   ContinuationNoticeSettlementInput,
   ContinuationNoticeSettlementResult,
   ContinuationPayloadConflict,
@@ -502,6 +509,82 @@ export function releaseContinuationPostCompaction(
   return execute(capture(options), "continuationCustody.releasePostCompaction", input, [
     input.ownerSessionKey,
   ]);
+}
+
+/** Mint one accounting event's fold cohort and bind it to the queued rows the caller saw. */
+export function annotateContinuationFoldCohort(
+  input: ContinuationFoldAnnotationInput,
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationFoldAnnotationResult> {
+  return execute(capture(options), "continuationCustody.annotateFold", input, [
+    input.ownerSessionKey,
+  ]);
+}
+
+/** Record a payer's intent on the unpaid cohorts its claimed rows carry. */
+export function claimContinuationFoldPayment(
+  input: ContinuationFoldPaymentClaimInput,
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationFoldPaymentClaim> {
+  return execute(capture(options), "continuationCustody.claimFoldPayment", input, []);
+}
+
+/** Drop cohorts whose receipts the owner's session entry carries, with every bound copy. */
+export function settleContinuationFoldPayment(
+  input: { cohortIds: readonly string[]; payer?: string; now: number },
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationFoldPaymentSettlement> {
+  return execute(
+    capture(options),
+    "continuationCustody.settleFoldPayment",
+    { ...input, cohortIds: [...input.cohortIds] },
+    [],
+  );
+}
+
+export function releaseContinuationFoldPayment(
+  input: {
+    cohortIds: readonly string[];
+    payer?: string;
+    from?: "unpaid" | "paying";
+    to: "unpaid" | "held";
+    now: number;
+  },
+  options?: ContinuationCustodyStoreOptions,
+): Promise<{ releasedCohortIds: readonly string[] }> {
+  return execute(
+    capture(options),
+    "continuationCustody.releaseFoldPayment",
+    { ...input, cohortIds: [...input.cohortIds] },
+    [],
+  );
+}
+
+export function listContinuationFoldCohorts(
+  query: {
+    states: readonly ContinuationFoldCohortState[];
+    reconcilableUnpaidOnly?: boolean;
+    staleUnpaidOnly?: boolean;
+  },
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationFoldCohort[]> {
+  return execute(
+    capture(options),
+    "continuationCustody.listFoldCohorts",
+    {
+      states: [...query.states],
+      ...(query.reconcilableUnpaidOnly ? { reconcilableUnpaidOnly: true } : {}),
+      ...(query.staleUnpaidOnly ? { staleUnpaidOnly: true } : {}),
+    },
+    [],
+  );
+}
+
+export function pruneOrphanContinuationFoldCohorts(
+  input: { unpaidCreatedBefore: number; heldUpdatedBefore: number },
+  options?: ContinuationCustodyStoreOptions,
+): Promise<{ dropped: readonly ContinuationFoldCohort[] }> {
+  return execute(capture(options), "continuationCustody.pruneOrphanFoldCohorts", input, []);
 }
 
 /** List-by-owner and recovery scans, ordered FIFO by creation (RFC §5.4.6). */

@@ -5,7 +5,6 @@ import type {
   DelegateDispatchParams,
   DelegateDispatchResult,
 } from "./delegate-dispatch-contract.js";
-import { clearRecoverableDelegatesChainTokensFold } from "./delegate-store.js";
 // Continuation (karmaterminal): detached re-entries re-admit on the current plugin generation.
 import { runOnCurrentPluginGeneration } from "./detached-generation.js";
 import {
@@ -27,6 +26,8 @@ type DelegateDispatchHedgeParams = Pick<
   | "config"
   | "loadFreshChainState"
   | "applyDelegateChainTokensFold"
+  | "chainTokensFoldScope"
+  | "chainTokensFoldCountedCohortIds"
   | "persistChainState"
   | "persistBeforeTerminalCommit"
   | "recoverRunningDelegates"
@@ -113,6 +114,16 @@ function mergeHedgeParams(
       : {}),
     ...(existing.persistBeforeTerminalCommit || incoming.persistBeforeTerminalCommit
       ? { persistBeforeTerminalCommit: true }
+      : {}),
+    ...(existing.chainTokensFoldCountedCohortIds || incoming.chainTokensFoldCountedCohortIds
+      ? {
+          chainTokensFoldCountedCohortIds: [
+            ...new Set([
+              ...(existing.chainTokensFoldCountedCohortIds ?? []),
+              ...(incoming.chainTokensFoldCountedCohortIds ?? []),
+            ]),
+          ],
+        }
       : {}),
     ...(existing.recoverRunningDelegates || incoming.recoverRunningDelegates
       ? { recoverRunningDelegates: true }
@@ -202,6 +213,12 @@ export function armDelegateDispatchHedge(
           ...(activeParams.applyDelegateChainTokensFold
             ? { applyDelegateChainTokensFold: true }
             : {}),
+          ...(activeParams.chainTokensFoldScope
+            ? { chainTokensFoldScope: activeParams.chainTokensFoldScope }
+            : {}),
+          ...(activeParams.chainTokensFoldCountedCohortIds
+            ? { chainTokensFoldCountedCohortIds: activeParams.chainTokensFoldCountedCohortIds }
+            : {}),
           persistChainState: activeParams.persistChainState,
           ...(activeParams.persistBeforeTerminalCommit || activeParams.persistChainState
             ? { persistBeforeTerminalCommit: true }
@@ -217,16 +234,12 @@ export function armDelegateDispatchHedge(
             ? { includeRunningUpdatedAtOrBefore: activeParams.includeRunningUpdatedAtOrBefore }
             : {}),
         });
-        if (activeParams.persistChainState && (result.dispatched > 0 || result.rejected > 0)) {
-          if (!result.chainStatePersistedBeforeTerminalCommit) {
-            await activeParams.persistChainState(result.chainState);
-          }
-          if (result.appliedChainTokensFold && result.appliedChainTokensFold > 0) {
-            await clearRecoverableDelegatesChainTokensFold(sessionKey, {
-              queuedCreatedAtOrBefore: activeParams.queuedCreatedAtOrBefore,
-              queuedOriginRunIds: activeParams.queuedOriginRunIds,
-            });
-          }
+        if (
+          activeParams.persistChainState &&
+          (result.dispatched > 0 || result.rejected > 0) &&
+          !result.chainStatePersistedBeforeTerminalCommit
+        ) {
+          await activeParams.persistChainState(result.chainState);
         }
       }),
     ).catch((err: unknown) => {

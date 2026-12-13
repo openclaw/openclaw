@@ -8,8 +8,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { deliveryQueueEntriesQuery } from "../../../infra/delivery-queue-sqlite-bound.js";
 import { executeSqliteQuerySync } from "../../../infra/kysely-sync.js";
 import { SESSION_DELIVERY_QUEUE_NAME } from "../../../infra/session-delivery-queue.records.js";
-import type { EngineConnection } from "../../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../../../infra/sqlite-schema-ensure.js";
+import { getAdmittedSqliteSchemaFacts } from "../../../infra/sqlite-schema-facts.js";
 import { requestSqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import {
   formatContinuationChildRunId,
@@ -21,8 +22,20 @@ import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-
 import { getOpenClawStateFeatureSchemaSql } from "../../../state/openclaw-state-feature-schema.js";
 import type { WorkerOperationContext } from "../../../state/worker-operation-registry.js";
 import { continuationBracketDelegateRecordId } from "../delegate-store.js";
+import {
+  annotateFoldCohortInDatabase,
+  claimFoldPaymentInDatabase,
+  listFoldCohortsInDatabase,
+  pruneOrphanFoldCohortsInDatabase,
+  readBoundUnpaidCohorts,
+  releaseFoldPaymentInDatabase,
+  settleFoldPaymentInDatabase,
+} from "./custody-fold-cohorts.kernel.js";
 import { CONTINUATION_SPAWN_FAILURE_PHASES } from "./custody-record-codec.js";
 import {
+  CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,
+  CONTINUATION_FOLD_COHORT_TARGETS_TABLE,
+  CONTINUATION_FOLD_COHORTS_TABLE,
   CONTINUATION_RECORDS_TABLE,
   casCheck,
   commitFacts,
@@ -59,18 +72,59 @@ import {
   releaseContinuationPostCompactionInDatabase,
   settleContinuationNoticeInDatabase,
 } from "./custody-store.worker-handoffs.js";
-/**
- * Creates the canonical first-use table and indexes once per database handle,
- * before the first custody write transaction. Reads never create it.
- */
-export const ensureContinuationCustodySchema = createSqliteSchemaEnsurer(
+const CONTINUATION_FOLD_MEMBERS_INDEX = "idx_continuation_fold_cohort_members_cohort";
+
+const installContinuationCustodySchema = createSqliteSchemaEnsurer(
   () =>
     getOpenClawStateFeatureSchemaSql(CONTINUATION_RECORDS_TABLE, {
-      endMarker: "  ON continuation_records(status, kind, due_at);\n",
+      endMarker:
+        "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))\n) STRICT, WITHOUT ROWID;\n",
       errorMessage: "Canonical state schema markers are missing for continuation_records",
     }),
-  { tables: [CONTINUATION_RECORDS_TABLE] },
+  {
+    tables: [
+      CONTINUATION_RECORDS_TABLE,
+      CONTINUATION_FOLD_COHORTS_TABLE,
+      CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,
+      CONTINUATION_FOLD_COHORT_TARGETS_TABLE,
+    ],
+    indexes: [CONTINUATION_FOLD_MEMBERS_INDEX],
+  },
 );
+
+/**
+ * Creates the canonical first-use table and indexes once per database handle,
+ * before the first custody write transaction. Reads never create it. Refuses a
+ * partial fold-cohort side table instead of silently repairing it.
+ */
+export function ensureContinuationCustodySchema(
+  database: EngineConnection,
+  runWrite?: (install: (database: EngineConnection) => void) => void,
+): void {
+  if (!isPostgresSqlConnection(database)) {
+    const hasCohorts = tableExists(database, CONTINUATION_FOLD_COHORTS_TABLE);
+    const hasMembers = tableExists(database, CONTINUATION_FOLD_COHORT_MEMBERS_TABLE);
+    if (hasCohorts !== hasMembers) {
+      throw new Error(
+        `Unsupported continuation fold-cohort schema: partial side table (${CONTINUATION_FOLD_COHORTS_TABLE}=${hasCohorts}, ${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}=${hasMembers})`,
+      );
+    }
+    if (hasCohorts && hasMembers) {
+      const facts = getAdmittedSqliteSchemaFacts(database);
+      if (facts && !facts.indexes.has(CONTINUATION_FOLD_MEMBERS_INDEX)) {
+        throw new Error(
+          `Unsupported continuation fold-cohort schema: missing index ${CONTINUATION_FOLD_MEMBERS_INDEX}`,
+        );
+      }
+    }
+  }
+  installContinuationCustodySchema(database, runWrite);
+}
+
+function withFoldCohorts(db: EngineConnection, record: ContinuationRecord): ContinuationRecord {
+  const foldCohorts = readBoundUnpaidCohorts(db, record);
+  return foldCohorts !== undefined ? { ...record, foldCohorts } : record;
+}
 
 /**
  * FIFO list in `(created_at, record_id)` order. The first-use table may be
@@ -80,7 +134,9 @@ export function listContinuationRecordsInDatabase(
   db: EngineConnection,
   query: ContinuationRecordQuery,
 ): ContinuationRecord[] {
-  return tableExists(db, CONTINUATION_RECORDS_TABLE) ? selectRecords(db, query) : [];
+  return tableExists(db, CONTINUATION_RECORDS_TABLE)
+    ? selectRecords(db, query).map((record) => withFoldCohorts(db, record))
+    : [];
 }
 
 /**
@@ -294,7 +350,7 @@ export function claimContinuationSpawnAttemptInDatabase(
   }
   const record = { ...plan.next, spawnAttempts: [...current.spawnAttempts, attempt] };
   const facts = writePlanned(db, [{ ...plan, next: record }]);
-  return { outcome: "claimed", record, attempt, ...facts };
+  return { outcome: "claimed", record: withFoldCohorts(db, record), attempt, ...facts };
 }
 
 /** Record the phase in which the latest spawn attempt failed, with an optional CAS patch. */
@@ -464,7 +520,13 @@ export function pruneContinuationRecordsInDatabase(
 /** Commands that read or delete only, so they never create the first-use table. */
 const SCHEMALESS_COMMANDS: ReadonlySet<keyof ContinuationCustodyWorkerOperations> = new Set<
   keyof ContinuationCustodyWorkerOperations
->(["continuationCustody.list", "continuationCustody.prune", "continuationCustody.readBootFacts"]);
+>([
+  "continuationCustody.list",
+  "continuationCustody.prune",
+  "continuationCustody.readBootFacts",
+  "continuationCustody.listFoldCohorts",
+  "continuationCustody.pruneOrphanFoldCohorts",
+]);
 
 type ContinuationCustodyOperationHandlers = {
   [Type in keyof ContinuationCustodyWorkerOperations]: (
@@ -538,6 +600,30 @@ export const continuationCustodyOperations: ContinuationCustodyOperationHandlers
   "continuationCustody.releasePostCompaction": (input, context) =>
     runCustodyCommand("continuationCustody.releasePostCompaction", context, (database) =>
       releaseContinuationPostCompactionInDatabase(database, input),
+    ),
+  "continuationCustody.annotateFold": (input, context) =>
+    runCustodyCommand("continuationCustody.annotateFold", context, ({ db }) =>
+      annotateFoldCohortInDatabase(db, input),
+    ),
+  "continuationCustody.claimFoldPayment": (input, context) =>
+    runCustodyCommand("continuationCustody.claimFoldPayment", context, ({ db }) =>
+      claimFoldPaymentInDatabase(db, input),
+    ),
+  "continuationCustody.settleFoldPayment": (input, context) =>
+    runCustodyCommand("continuationCustody.settleFoldPayment", context, ({ db }) =>
+      settleFoldPaymentInDatabase(db, input),
+    ),
+  "continuationCustody.releaseFoldPayment": (input, context) =>
+    runCustodyCommand("continuationCustody.releaseFoldPayment", context, ({ db }) =>
+      releaseFoldPaymentInDatabase(db, input),
+    ),
+  "continuationCustody.listFoldCohorts": (input, context) =>
+    runCustodyCommand("continuationCustody.listFoldCohorts", context, ({ db }) =>
+      listFoldCohortsInDatabase(db, input),
+    ),
+  "continuationCustody.pruneOrphanFoldCohorts": (input, context) =>
+    runCustodyCommand("continuationCustody.pruneOrphanFoldCohorts", context, ({ db }) =>
+      pruneOrphanFoldCohortsInDatabase(db, input),
     ),
   // Recovery and projection hydration read inside the write FIFO so they
   // observe every earlier committed custody write.

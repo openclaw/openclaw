@@ -1,6 +1,8 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { prepareSubagentContinuationAccounting } from "../agents/subagent-announce.continuation.accounting.js";
+import { loadSessionEntryByKey } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
 import { readSubagentRunAnnounceResult } from "../agents/subagents/announce/subagent-announce-output.js";
 import {
   childStatusTarget,
@@ -29,7 +31,7 @@ import { isHeldContinuationQuarantine } from "../auto-reply/continuation/custody
 import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
 import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
-import { getRuntimeConfigSnapshot } from "../config/config.js";
+import { getRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
@@ -668,6 +670,7 @@ async function recoverRequesterCompletionCustody(params: {
         refused: group.rows,
         notice: group.notice,
         assertCurrent,
+        log,
       });
     } catch (error) {
       // Recovered siblings keep their custody; the refused rows stay pending for the next restart.
@@ -706,10 +709,51 @@ async function settleRefusedRestartCompletions(params: {
   refused: readonly SubagentRunRecord[];
   notice: string;
   assertCurrent: () => void;
+  log: RestartResumeParams["log"];
 }): Promise<number> {
-  const { chat, refused, notice, assertCurrent } = params;
+  const { chat, refused, notice, assertCurrent, log } = params;
+  // Decouple continuation fold accounting from delivery refusal per member:
+  // one failing fold stays pending alone without blocking debt-free siblings.
+  const cfg = loadConfig();
+  const settleable: SubagentRunRecord[] = [];
+  for (const child of refused) {
+    assertCurrent();
+    try {
+      const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
+      await prepareSubagentContinuationAccounting({
+        enabled: true,
+        childSessionKey: child.childSessionKey,
+        childRunId: child.runId,
+        ...(child.childSessionIdentity ? { childSessionIdentity: child.childSessionIdentity } : {}),
+        ...(child.completion?.usageAbsentAtTerminal
+          ? { childUsageAbsentAtTerminal: true }
+          : recordedUsage
+            ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
+            : {}),
+        requesterSessionKey: child.requesterSessionKey,
+        task: child.task,
+        queueCutoff: {},
+        cfg,
+        loadEntry: (key) =>
+          loadSessionEntryByKey(
+            key,
+            key === child.childSessionKey ? child.childAgentId : child.requesterAgentId,
+          ),
+        invalidateSessionEntry: () => {},
+      });
+      settleable.push(child);
+    } catch (error) {
+      assertCurrent();
+      log.warn(
+        `Restart completion continuation accounting failed for ${child.runId} in ${chat.sessionKey}; keeping run pending: ${String(error)}`,
+      );
+    }
+  }
+  if (!settleable.length) {
+    return 0;
+  }
   const now = Date.now();
-  const recent = refused.filter(
+  const recent = settleable.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
   if (recent.length) {
@@ -746,10 +790,10 @@ async function settleRefusedRestartCompletions(params: {
     }
   }
   await mutateSubagentRuns(
-    refused.map((child) => child.runId),
+    settleable.map((child) => child.runId),
     (rows) => {
       const postimages = new Map<string, SubagentRunRecord>();
-      for (const child of refused) {
+      for (const child of settleable) {
         const current = rows.get(child.runId);
         if (!current || !isSameSubagentRunOwner(current, child)) {
           continue;
@@ -773,5 +817,5 @@ async function settleRefusedRestartCompletions(params: {
     },
     { assertCurrent },
   );
-  return refused.length - recent.length;
+  return settleable.length - recent.length;
 }

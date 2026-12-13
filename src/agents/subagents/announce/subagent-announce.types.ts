@@ -11,7 +11,15 @@ export type SubagentAnnounceFlowParams = Omit<
   "requesterDisplayKey"
 > & {
   childAgentId?: string;
-  childSessionIdentity?: { sessionId: string; lifecycleRevision?: string };
+  childSessionIdentity?: {
+    sessionId: string;
+    lifecycleRevision?: string;
+    continuationChainId?: string;
+  };
+  /** Durable original child run usage (input + output tokens) from the completion record, never derived from a rewound occupant. */
+  childUsageTokens?: number;
+  /** Durable marker that usage counters were absent at terminal completion; never fill from later live counters. */
+  childUsageAbsentAtTerminal?: boolean;
   runTimeoutSeconds?: number;
   requesterAgentId?: string;
   timeoutMs: number;

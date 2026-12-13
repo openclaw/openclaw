@@ -17,6 +17,7 @@ const admittedChildRuns = new Map<
 // delegate-dispatch.test.ts).
 const loadOwnerSession = (sessionKey: string) => ({
   sessionId: `session-${sessionKey}`,
+  continuationChainId: `chain-${sessionKey}`,
   lifecycleRevision: "revision-1",
 });
 
@@ -69,9 +70,22 @@ vi.mock("../../infra/system-events.js", () => ({
   enqueueSystemEventRaw: (text: string, options: unknown) => enqueueSystemEventMock(text, options),
 }));
 
+// Fold charges land on these entries; an owner without one reads as its lifecycle identity.
+const chargedEntries = new Map<string, Record<string, unknown>>();
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
-  loadSessionEntry: ({ sessionKey }: { sessionKey: string }) => loadOwnerSession(sessionKey),
+  loadSessionEntry: ({ sessionKey }: { sessionKey: string }) =>
+    chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey),
+  updateSessionEntry: async (
+    { sessionKey }: { sessionKey: string },
+    update: (entry: Record<string, unknown>) => Promise<object | null> | object | null,
+  ) => {
+    const entry = { ...(chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey)) };
+    const patch = await update(entry);
+    const next = patch ? { ...entry, ...patch } : entry;
+    chargedEntries.set(sessionKey, next);
+    return next;
+  },
 }));
 
 // The delegate store's queued-record read: a failure here is the hedge
@@ -158,6 +172,7 @@ beforeEach(() => {
   spawnSubagentDirectMock.mockReset().mockResolvedValue({ status: "accepted" });
   listQueuedPendingFlowsShouldThrow = false;
   admittedChildRuns.clear();
+  chargedEntries.clear();
   resetGatewayWorkAdmission();
   // Custody commands run on the shared-state worker; fake only the clocks and
   // timers the dispatch owns so worker round trips still settle.
@@ -476,6 +491,7 @@ describe("hedge timer ref/handle cleanup", () => {
       maxChainLength: 10,
       config: continuationConfig(),
       applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: { sessionKey, storePath: "fold-store" },
       persistChainState,
       loadFreshChainState: () => ({ ...persisted }),
       queuedCreatedAtOrBefore: runAEndedAt,
@@ -487,6 +503,7 @@ describe("hedge timer ref/handle cleanup", () => {
 
     expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(1);
     expect(persisted.accumulatedChainTokens).toBe(1_500);
+    expect(chargedEntries.get(sessionKey)).toMatchObject({ continuationChainTokens: 500 });
     expect(await readCustodyRecordForTest(own.recordId)).toMatchObject({ status: "succeeded" });
     const followUpRecord = expectDefined(
       await readCustodyRecordForTest(followUp.recordId),
@@ -653,6 +670,7 @@ describe("hedge timer ref/handle cleanup", () => {
       recoverRunningDelegates: true,
       includeRunningUpdatedAtOrBefore: Date.now(),
       applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: { sessionKey, storePath: "fold-store" },
       persistChainState,
       loadFreshChainState: () => ({
         currentChainCount: 0,
@@ -697,6 +715,7 @@ describe("hedge timer ref/handle cleanup", () => {
       recoverRunningDelegates: true,
       includeRunningUpdatedAtOrBefore: Date.now(),
       applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: { sessionKey, storePath: "fold-store" },
     });
 
     // Consumed + dispatched now (100_000 + 250_000 fold = 350_000 < cap), NOT

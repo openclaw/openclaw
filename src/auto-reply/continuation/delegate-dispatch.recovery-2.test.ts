@@ -169,7 +169,10 @@ import { CONTINUATION_SPAWN_INTERRUPTED_NOTICE_TAG } from "./custody/spawn-inter
 import { armDelegateDispatchHedge } from "./delegate-dispatch-hedge.js";
 import { recoverPendingContinuationDelegates } from "./delegate-dispatch-recovery.js";
 import { dispatchToolDelegates, resetDelegateDispatchHedgesForTests } from "./delegate-dispatch.js";
-import { enqueuePendingDelegate } from "./delegate-store.js";
+import {
+  annotateQueuedDelegatesChainTokensFold,
+  enqueuePendingDelegate,
+} from "./delegate-store.js";
 import { resetContinuationStateForTests } from "./state.js";
 import type { ContinuationRuntimeConfig } from "./types.js";
 
@@ -302,6 +305,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 300_000,
@@ -355,24 +359,24 @@ describe("recoverPendingContinuationDelegates", () => {
       },
     });
     const sessionKey = "agent:main:subagent:hedge-fold-clear";
-    await enqueuePendingDelegate(sessionKey, {
-      task: "delayed hop one",
-      delayMs: 30_000,
-      chainTokensFold: 50_000,
-    });
-    await enqueuePendingDelegate(sessionKey, {
-      task: "delayed hop two",
-      delayMs: 60_000,
-      chainTokensFold: 50_000,
-    });
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 0,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 100_000,
       },
     });
+    await enqueuePendingDelegate(sessionKey, { task: "delayed hop one", delayMs: 30_000 });
+    await enqueuePendingDelegate(sessionKey, { task: "delayed hop two", delayMs: 60_000 });
+    // One completion's cost, copied onto both delayed rows.
+    await annotateQueuedDelegatesChainTokensFold(
+      sessionKey,
+      50_000,
+      {},
+      "continuation-fold-shared",
+    );
 
     await recoverPendingContinuationDelegates({});
 
@@ -418,6 +422,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 0,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 0,

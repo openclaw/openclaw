@@ -210,6 +210,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "continuationChainStartedAt",
   "continuationChainTokens",
   "continuationChainId",
+  "continuationChainFoldReceipts",
   "pendingPostCompactionDelegates",
   "quotaSuspension",
   "pendingTranscriptRepair",

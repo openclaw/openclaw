@@ -1,3 +1,5 @@
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 // Gateway boot for continuation custody (RFC docs/design/continue-work-signal-v2.md
 // §5.4.4 crash-boundary table, §5.4.6). The order is fixed: custody readiness
 // (phase A: the projection from one read), then subagent registry activation,
@@ -7,8 +9,14 @@
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { reapOrphanedContinuationCustody } from "./custody-orphan-reaper.js";
-import { pruneContinuationRecords, whenContinuationCustodyReady } from "./custody/custody-store.js";
+import {
+  pruneContinuationRecords,
+  pruneOrphanContinuationFoldCohorts,
+  whenContinuationCustodyReady,
+} from "./custody/custody-store.js";
+import { reconcileContinuationFoldPayments } from "./delegate-fold-payment.js";
 
 const log = createSubsystemLogger("continuation/custody-boot");
 
@@ -51,6 +59,27 @@ export async function maintainContinuationCustody(params: {
   const now = params.now ?? Date.now();
   const pruned = await pruneExpiredContinuationCustody(now);
   const { reaped } = await reapOrphanedContinuationCustody({ aliveSince: params.aliveSince, now });
+  const store = getRuntimeConfig().session?.store;
+  await reconcileContinuationFoldPayments({
+    resolveScope: (sessionKey) => ({
+      sessionKey,
+      storePath: resolveSessionStorePathCore(store, {
+        agentId: parseAgentSessionKey(sessionKey)?.agentId,
+      }),
+    }),
+    unpaidCreatedAtOrBefore: params.aliveSince,
+  });
+  const { dropped } = await pruneOrphanContinuationFoldCohorts({
+    unpaidCreatedBefore: params.aliveSince,
+    heldUpdatedBefore: now - CONTINUATION_CUSTODY_RETENTION_MS,
+  });
+  for (const cohort of dropped) {
+    if (cohort.state !== "paid") {
+      log.warn(
+        `[continuation:fold-cohort-dropped] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount} state=${cohort.state}: no live delegate carries this chain cost any longer, so nothing can charge it`,
+      );
+    }
+  }
   return { pruned, orphansReaped: reaped };
 }
 

@@ -198,6 +198,17 @@ const ALLOWLIST = [
     restartContract:
       "Lost on process restart; typing indicators stop with the process and are re-established by the next run.",
   },
+  {
+    file: "src/auto-reply/continuation/delegate-fold-payment.ts",
+    symbol: "payersInFlight",
+    owner: "continuation fold-cohort payment",
+    purpose:
+      "Names the fold-cohort payers this process is running, so reconciliation leaves their recorded intents alone.",
+    safeVolatileClassification:
+      "It describes this process's live payments only; a payer's intent itself is durable in continuation custody and its charge in the session entry.",
+    restartContract:
+      "Empty on process restart, which is exactly when every recorded intent belongs to a dead payer; startup reconciliation decides each by its receipt.",
+  },
 ] as const satisfies readonly AllowlistEntry[];
 
 const MUTATING_COLLECTION_METHODS = new Set(["add", "clear", "delete", "set"]);

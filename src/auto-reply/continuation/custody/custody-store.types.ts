@@ -47,6 +47,8 @@ export type ContinuationRecord = {
   rollbackOf?: string;
   attachmentId?: string;
   terminalNoticePending?: ContinuationTerminalNotice;
+  /** Runtime-only bound unpaid cohorts at this record's revision; never persisted in stateJson. */
+  foldCohorts?: readonly { cohortId: string; amount: number }[];
 };
 
 export type NewContinuationRecord = {
@@ -308,3 +310,80 @@ export type ContinuationRecordQuery = {
   statuses?: readonly ContinuationRecordStatus[];
   recordIds?: readonly string[];
 };
+
+type ContinuationFoldCohortOrigin = "event" | "unidentified";
+
+export type ContinuationFoldCohortState = "unpaid" | "paying" | "held" | "paid";
+
+/** One chain-cost deficit and the payment intent recorded against it. */
+export type ContinuationFoldCohort = {
+  cohortId: string;
+  ownerSessionKey: string;
+  amount: number;
+  amountUnknown?: boolean;
+  origin: ContinuationFoldCohortOrigin;
+  state: ContinuationFoldCohortState;
+  payer?: string;
+  targetSessionId?: string;
+  targetChainId?: string;
+  targetLifecycleRevision?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ContinuationFoldAnnotationInput = {
+  ownerSessionKey: string;
+  cohortId: string;
+  amount: number;
+  amountUnknown?: boolean;
+  records: readonly { recordId: string; expectedRevision: number }[];
+  targetSessionId?: string;
+  targetChainId?: string;
+  targetLifecycleRevision?: string;
+  /** Atomic initial state; `"held"` commits a durable hold in one INSERT/UPDATE with no `unpaid` window. */
+  initialState?: "unpaid" | "held";
+  initialPayer?: string;
+  /**
+   * Optional paired requester settlement cohort committed atomically in the same SQLite transaction
+   * as the child cohort so a crash between child settlement and requester write is recovered once.
+   */
+  requesterCohort?: {
+    cohortId: string;
+    ownerSessionKey: string;
+    targetSessionId?: string;
+    targetChainId?: string;
+    targetLifecycleRevision?: string;
+  };
+  now: number;
+};
+
+export type ContinuationFoldAnnotationResult =
+  | ({ outcome: "minted"; annotatedRecordIds: readonly string[] } & ContinuationCommitFacts)
+  | {
+      outcome: "exists";
+      cohortId: string;
+      existingState?: ContinuationFoldCohortState;
+      existingCohort?: ContinuationFoldCohort;
+    };
+
+export type ContinuationFoldPaymentClaimInput = {
+  ownerSessionKey: string;
+  recordIds: readonly string[];
+  cohortIds: readonly string[];
+  excludeCohortIds: readonly string[];
+  payer: string;
+  targetSessionId?: string;
+  targetChainId?: string;
+  targetLifecycleRevision?: string;
+  now: number;
+};
+
+export type ContinuationFoldPaymentClaim = {
+  /** `olderBuildCopies` counts copies a writer that never saw the binding rewrote. */
+  claimed: readonly (ContinuationFoldCohort & { olderBuildCopies: number })[];
+  skipped: readonly ContinuationFoldCohort[];
+};
+
+export type ContinuationFoldPaymentSettlement = {
+  settledCohortIds: readonly string[];
+} & ContinuationCommitFacts;

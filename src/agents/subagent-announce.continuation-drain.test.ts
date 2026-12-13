@@ -60,6 +60,7 @@ const dispatchToolDelegatesMock = vi.fn(
       currentChainCount: number;
       chainStartedAt: number;
       accumulatedChainTokens: number;
+      chainId?: string;
     };
   }> => ({
     dispatched: 0,
@@ -923,6 +924,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-drain-child",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -940,6 +942,7 @@ describe("subagent-announce continuation drain (F7)", () => {
         currentChainCount: 3,
         chainStartedAt: 1_700_000_000_000,
         accumulatedChainTokens: 12_500,
+        chainId: "chain-drain-child",
       },
     });
 
@@ -958,10 +961,11 @@ describe("subagent-announce continuation drain (F7)", () => {
 
     // In-memory child entry must reflect the advanced chain state so any
     // post-drain readers (e.g. a second drain on the same entry) see fresh
-    // counters rather than the pre-dispatch snapshot.
+    // counters rather than the pre-dispatch snapshot. The committed chain cost
+    // stands: only accounting and receipted fold charges move it.
     expect(childEntry.continuationChainCount).toBe(3);
     expect(childEntry.continuationChainStartedAt).toBe(1_700_000_000_000);
-    expect(childEntry.continuationChainTokens).toBe(12_500);
+    expect(childEntry.continuationChainTokens).toBe(5_000);
   });
 
   it("skips persist when no delegates dispatched", async () => {

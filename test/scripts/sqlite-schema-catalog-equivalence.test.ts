@@ -90,6 +90,14 @@ describe("generated SQLite schema catalogs", () => {
     }
   });
 
+  // Continuation (karmaterminal): the full v42 layout of the fork builds before the fold-cohort
+  // tables (059b2f7b and earlier), which an installed updater from those builds still hashes.
+  it("serves the pre-fold-cohort full catalog after a build swap", () => {
+    const hash = "266234081c8fa458c13e15287df86c2b09aa1c2bf14a9ca4dc8f33c68eedfc92";
+    expect(readSqliteStateFingerprint(hash)).toBeDefined();
+    expect(readSqliteStateCatalog(hash)).toBeDefined();
+  });
+
   // Continuation (karmaterminal): these layouts also carry the continuation custody block; without
   // it each is upstream's pinned layout byte for byte (full df594c58…).
   it.each([
@@ -282,6 +290,38 @@ describe("generated SQLite schema catalogs", () => {
         readGeneratedSqliteFingerprint(OPENCLAW_AGENT_SCHEMA_SQL)?.fingerprint,
       );
       expect(collectSqliteSchemaIssues(database, OPENCLAW_AGENT_SCHEMA_SQL)).toContainEqual(
+        expect.objectContaining({ code, objectName }),
+      );
+    },
+  );
+
+  it.each`
+    name                       | from                                                                                            | to                                                                            | code                          | objectName
+    ${"fold membership FK"}    | ${"cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,"} | ${"cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id),"} | ${"column-definition-drift"}  | ${"continuation_fold_cohort_members.cohort_id"}
+    ${"fold composite PK"}     | ${"PRIMARY KEY (record_id, cohort_id)"}                                                         | ${"PRIMARY KEY (record_id)"}                                                  | ${"table-constraint-drift"}   | ${"continuation_fold_cohort_members"}
+    ${"fold target_chain_id"}  | ${"target_chain_id TEXT,"}                                                                      | ${""}                                                                         | ${"missing-column"}           | ${"continuation_fold_cohorts.target_chain_id"}
+    ${"fold membership index"} | ${"ON continuation_fold_cohort_members(cohort_id, record_id);"}                                 | ${"ON continuation_fold_cohort_members(record_id, cohort_id);"}               | ${"missing-or-drifted-index"} | ${"idx_continuation_fold_cohort_members_cohort"}
+  `(
+    "rejects $name drift on the shared-state fold-cohort tables",
+    ({
+      from,
+      to,
+      code,
+      objectName,
+    }: {
+      from: string;
+      to: string;
+      code: string;
+      objectName: string;
+    }) => {
+      const database = createDatabase();
+      const driftedSql = OPENCLAW_STATE_SCHEMA_SQL.replace(from, to);
+      expect(driftedSql).not.toBe(OPENCLAW_STATE_SCHEMA_SQL);
+      database.exec(driftedSql);
+      expect(fingerprintSqliteSchemaCatalog(readNativeCatalog(database))).not.toBe(
+        readGeneratedSqliteFingerprint(OPENCLAW_STATE_SCHEMA_SQL)?.fingerprint,
+      );
+      expect(collectSqliteSchemaIssues(database, OPENCLAW_STATE_SCHEMA_SQL)).toContainEqual(
         expect.objectContaining({ code, objectName }),
       );
     },

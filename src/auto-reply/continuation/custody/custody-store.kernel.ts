@@ -8,7 +8,8 @@ import {
 // docs/design/continue-work-signal-v2.md §5.4.2): row reads, the in-memory
 // patch planner, and exact-revision writes. Every caller runs inside one
 // custody write transaction in the shared state worker; nothing here opens a
-// transaction or touches another table.
+// transaction or touches another table except the fold memberships bound to a
+// record's revision.
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
 import {
@@ -30,8 +31,17 @@ import type {
 } from "./custody-store.types.js";
 
 export const CONTINUATION_RECORDS_TABLE = "continuation_records" as const;
+export const CONTINUATION_FOLD_COHORTS_TABLE = "continuation_fold_cohorts" as const;
+export const CONTINUATION_FOLD_COHORT_MEMBERS_TABLE = "continuation_fold_cohort_members" as const;
+export const CONTINUATION_FOLD_COHORT_TARGETS_TABLE = "continuation_fold_cohort_targets" as const;
 
-type CustodyDatabase = Pick<OpenClawStateKyselyDatabase, typeof CONTINUATION_RECORDS_TABLE>;
+type CustodyDatabase = Pick<
+  OpenClawStateKyselyDatabase,
+  | typeof CONTINUATION_RECORDS_TABLE
+  | typeof CONTINUATION_FOLD_COHORTS_TABLE
+  | typeof CONTINUATION_FOLD_COHORT_MEMBERS_TABLE
+  | typeof CONTINUATION_FOLD_COHORT_TARGETS_TABLE
+>;
 
 export const LIVE_STATUSES = [
   "queued",
@@ -148,6 +158,17 @@ export function writeRecord(
   if (Number(result.numAffectedRows ?? 0n) !== 1) {
     throw new Error(`continuation record ${record.recordId} changed inside its write transaction`);
   }
+  // A membership bound to the revision this write replaces moves with it; stale
+  // memberships stay on record so upkeep distinguishes older-build rewrites from
+  // unbound event cohorts, and cascade away when the cohort or record is removed.
+  executeSqliteQuerySync(
+    db,
+    custodyDb(db)
+      .updateTable(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
+      .set({ record_revision: record.revision })
+      .where("record_id", "=", record.recordId)
+      .where("record_revision", "=", expectedRevision),
+  );
 }
 
 export function newRecord(input: NewContinuationRecord): ContinuationRecord {

@@ -288,6 +288,8 @@ vi.mock("../config/sessions/targets.js", () => ({
 
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  loadSessionEntry: (scope: { sessionKey: string; storePath?: string }) =>
+    (loadSessionStoreMock(scope.storePath ?? "") as Record<string, unknown>)[scope.sessionKey],
   listSessionEntriesCore: (scope: { agentId?: string; storePath?: string }) =>
     listSessionEntriesMock(scope),
   updateSessionEntry: (
@@ -298,6 +300,10 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
 }));
 
 import { useContinuationCustodyTestState } from "../auto-reply/continuation/custody/custody.test-support.js";
+import {
+  continuationFoldEventCohortId,
+  continuationFoldReceiptId,
+} from "../auto-reply/continuation/delegate-fold-payment.js";
 import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
 
 const splitLintUse = [expectDefined];
@@ -694,6 +700,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-cost-child",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -710,6 +717,11 @@ describe("subagent-announce continuation drain (F7)", () => {
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost",
       childRunId: "run-cost",
+      childSessionIdentity: {
+        sessionId: childEntry.sessionId,
+        continuationChainId: childEntry.continuationChainId,
+      },
+      childUsageTokens: childEntry.inputTokens + childEntry.outputTokens,
       requesterSessionKey: "agent:main:main",
       task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
       timeoutMs: 100,
@@ -750,6 +762,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-cost-fail",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -767,6 +780,11 @@ describe("subagent-announce continuation drain (F7)", () => {
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost-fail",
       childRunId: "run-cost-fail",
+      childSessionIdentity: {
+        sessionId: childEntry.sessionId,
+        continuationChainId: childEntry.continuationChainId,
+      },
+      childUsageTokens: childEntry.inputTokens + childEntry.outputTokens,
       requesterSessionKey: "agent:main:main",
       task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
       timeoutMs: 100,
@@ -799,10 +817,11 @@ describe("subagent-announce continuation drain (F7)", () => {
     expect(call?.dispatchQueuedRegardlessOfDelay).toBe(true);
   });
 
-  it("treats a no-op child token persist as failed and folds the run cost", async () => {
+  it("treats a no-op child token persist as failed, folds the run cost and charges it once at the drain", async () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-cost-child-noop",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -814,13 +833,18 @@ describe("subagent-announce continuation drain (F7)", () => {
       "agent:main:main": { sessionId: "session-main", updatedAt: Date.now() },
     };
     loadSessionStoreMock.mockImplementation(() => store as unknown as Record<string, unknown>);
-    updateSessionEntryMock
-      .mockImplementationOnce(updateSessionEntryInStore)
-      .mockResolvedValueOnce(null);
+    updateSessionEntryMock.mockRejectedValueOnce(
+      new Error("transient child token persist failure"),
+    );
 
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost-child-noop",
       childRunId: "run-cost-child-noop",
+      childSessionIdentity: {
+        sessionId: childEntry.sessionId,
+        continuationChainId: childEntry.continuationChainId,
+      },
+      childUsageTokens: childEntry.inputTokens + childEntry.outputTokens,
       requesterSessionKey: "agent:main:main",
       task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
       timeoutMs: 100,
@@ -831,7 +855,21 @@ describe("subagent-announce continuation drain (F7)", () => {
       roundOneReply: "done",
     });
 
-    expect(childEntry.continuationChainTokens).toBe(5_000);
+    // The completion's own write was a no-op; its drain charges the cost once, with its receipt.
+    expect(childEntry).toMatchObject({
+      continuationChainTokens: 555_000,
+      continuationChainFoldReceipts: [
+        continuationFoldReceiptId({
+          cohortId: continuationFoldEventCohortId(
+            "agent:main:subagent:cost-child-noop",
+            "run-cost-child-noop",
+          ),
+          sessionId: childEntry.sessionId,
+          chainId: childEntry.continuationChainId,
+          amount: 550_000,
+        }),
+      ],
+    });
     expect(updateSessionEntryMock.mock.calls[1]?.[2]).toMatchObject({
       requireWriteSuccess: true,
     });

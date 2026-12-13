@@ -38,7 +38,10 @@ const callGatewayMock = vi.hoisted(() =>
   }),
 );
 
-const chainCost = vi.hoisted(() => ({ writeFailsFor: undefined as string | undefined }));
+const chainCost = vi.hoisted(() => ({
+  writeFailsFor: undefined as string | undefined,
+  beforeCostWrite: undefined as (() => Promise<void>) | undefined,
+}));
 
 // mock-isolation: Continuation wakes are recorded without running the session-event handoff.
 vi.mock("../auto-reply/continuation/continuation-wake.js", () => ({
@@ -57,19 +60,34 @@ vi.mock("../gateway/server-plugin-in-process-dispatch.js", async (importOriginal
     }),
   ),
 }));
-// The child's chain-cost write can fail; completion then folds that cost into queued rows.
+// The child's first chain-cost write can fail; completion then folds that cost into queued
+// rows. The next write that carries the child's chain cost can run a hook first.
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../config/sessions/session-accessor.js")>();
   return {
     ...actual,
     updateSessionEntry: async (...args: Parameters<typeof actual.updateSessionEntry>) => {
       const [scope, update] = args;
+      const probeCurrent = () =>
+        actual.loadSessionEntry({
+          hydrateSkillPromptRefs: false,
+          readConsistency: "latest",
+          sessionKey: scope.sessionKey,
+          storePath: scope.storePath,
+        }) ?? ({} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {});
       if (scope.sessionKey === chainCost.writeFailsFor) {
-        const patch = await update(
-          {} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {},
-        );
+        const patch = await update(probeCurrent());
         if (patch && "continuationChainTokens" in patch && !("continuationChainCount" in patch)) {
+          chainCost.writeFailsFor = undefined;
           throw new Error("child chain cost write failed");
+        }
+      }
+      const beforeCostWrite = chainCost.beforeCostWrite;
+      if (beforeCostWrite && scope.sessionKey.includes(":subagent:")) {
+        const patch = await update(probeCurrent());
+        if (patch && "continuationChainTokens" in patch) {
+          chainCost.beforeCostWrite = undefined;
+          await beforeCostWrite();
         }
       }
       return await actual.updateSessionEntry(...args);
@@ -94,6 +112,7 @@ import {
 import { recoverPendingContinuationDelegates } from "../auto-reply/continuation/delegate-dispatch-recovery.js";
 import { resetDelegateDispatchHedgesForTests } from "../auto-reply/continuation/delegate-dispatch.js";
 import {
+  annotateQueuedDelegatesChainTokensFold,
   continuationBracketDelegateRecordId,
   enqueuePendingDelegate,
   resetDelegateStoreForTests,
@@ -272,13 +291,24 @@ async function endRun(params: {
 
 /** Run A's election again, as an announce retry or a restarted Gateway's recovery does. */
 async function replayElection(run: Awaited<ReturnType<typeof spawnRunA>>, findings: string) {
-  const endedAt = getSubagentRunByRunId(run.runA)?.execution.endedAt;
+  const runRecord = getSubagentRunByRunId(run.runA);
+  const endedAt = runRecord?.execution.endedAt;
   expect(endedAt).toBeTypeOf("number");
   return await coordinateSubagentContinuation({
     cfg: makeConfig(),
     childSessionKey: run.childSessionKey,
     childAgentId: "main",
     childRunId: run.runA,
+    ...(runRecord?.childSessionIdentity
+      ? { childSessionIdentity: runRecord.childSessionIdentity }
+      : {}),
+    ...(runRecord?.completion?.usage
+      ? {
+          childUsageTokens:
+            runRecord.completion.usage.inputTokens + runRecord.completion.usage.outputTokens,
+        }
+      : {}),
+    ...(runRecord?.completion?.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
     childRunEndedAt: endedAt,
     targetRequesterSessionKey: rootSessionKey,
     targetRequesterOrigin: { channel: "discord", to: "chan-root" },
@@ -295,6 +325,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     gatewayState.runCounter = 0;
     gatewayState.waitResults.clear();
     chainCost.writeFailsFor = undefined;
+    chainCost.beforeCostWrite = undefined;
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-tool-and-bracket-"));
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -674,5 +705,55 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       tokensBefore,
     );
     expect(dispatchesOf("TB-REFUSED")).toBe(0);
+  });
+
+  it("keeps a fold another completion wrote on a row before this completion's cost is cleared", async () => {
+    const run = await spawnRunA(true);
+    await upsertSessionEntryCore(
+      {
+        sessionKey: run.childSessionKey,
+        agentId: "main",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      { inputTokens: 1_000 },
+    );
+    chainCost.writeFailsFor = run.childSessionKey;
+    await enqueuePendingDelegate(run.childSessionKey, {
+      task: "TB-ANNOTATED",
+      delayMs: 4_000,
+      originRunId: run.runA,
+    });
+    // Once this completion's cost is durable but before its copies are cleared, another
+    // completion whose chain-cost write also failed folds its own cost into the same row.
+    const seen: { annotated?: unknown; foldedRows?: readonly string[] } = {};
+    chainCost.beforeCostWrite = async () => {
+      const [annotated] = await delegateRows(run.childSessionKey, "TB-ANNOTATED");
+      seen.annotated = annotated?.state.chainTokensFold;
+      seen.foldedRows = await annotateQueuedDelegatesChainTokensFold(
+        run.childSessionKey,
+        123,
+        {},
+        "continuation-fold-another-completion",
+      );
+    };
+    endRun({
+      runId: run.runA,
+      sessionKey: run.childSessionKey,
+      startedAt: run.startedAt,
+      endedAt: Date.now(),
+      text: "A done [[CONTINUE_DELEGATE: TB-REFUSED | target=agent:main:elsewhere]]",
+    });
+    await waitFor(
+      async () =>
+        ((await loadSessionEntryByKey(run.childSessionKey))?.continuationChainTokens ?? 0) >= 1_000,
+      15_000,
+    );
+    await settle(200);
+
+    const [row] = await delegateRows(run.childSessionKey, "TB-ANNOTATED");
+    expect(seen).toEqual({ annotated: 1_000, foldedRows: [row?.record.recordId] });
+    expect(row?.record.status).toBe("queued");
+    expect(row?.state.chainTokensFold).toBe(123);
+    expect((await loadSessionEntryByKey(run.childSessionKey))?.continuationChainTokens).toBe(1_000);
   });
 });

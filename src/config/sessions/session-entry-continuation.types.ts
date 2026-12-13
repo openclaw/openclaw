@@ -49,6 +49,11 @@ export type SessionEntryContinuationFields = {
   continuationChainTokens?: number;
   /** Stable identifier for the current continuation chain, persisted across compaction. */
   continuationChainId?: string;
+  /**
+   * Fold cohorts whose deficit `continuationChainTokens` already carries, written in the same
+   * commit as the tokens. A payment or replay that finds its cohort here charges nothing.
+   */
+  continuationChainFoldReceipts?: string[];
   /** Post-compaction delegates staged for execution after context compaction. */
   pendingPostCompactionDelegates?: SessionPostCompactionDelegate[];
 };

@@ -43,6 +43,7 @@ import {
   buildDelegateSpawnRequest,
   delegateBudgetChainState,
 } from "./delegate-dispatch-request.js";
+import { payContinuationFoldCohorts, sumFoldCohorts } from "./delegate-fold-payment.js";
 import { commitPendingDelegateSpawnAcceptance } from "./delegate-spawn-acceptance.js";
 import {
   createContinuationOwnerSessionLoader,
@@ -51,7 +52,6 @@ import {
 import { terminalizeInterruptedDelegateClaim } from "./delegate-spawn-interrupted.js";
 import {
   annotateQueuedDelegatesInheritedPolicy,
-  clearRecoverableDelegatesChainTokensFold,
   consumePendingDelegates,
   listUnresolvedDelegateClaims,
   markPendingDelegateFailed,
@@ -78,6 +78,10 @@ function hedgeParamsFor(params: DelegateDispatchParams) {
     ...(params.config ? { config: params.config } : {}),
     loadFreshChainState: params.loadFreshChainState,
     ...(params.applyDelegateChainTokensFold ? { applyDelegateChainTokensFold: true } : {}),
+    ...(params.chainTokensFoldScope ? { chainTokensFoldScope: params.chainTokensFoldScope } : {}),
+    ...(params.chainTokensFoldCountedCohortIds?.length
+      ? { chainTokensFoldCountedCohortIds: params.chainTokensFoldCountedCohortIds }
+      : {}),
     persistChainState: params.persistChainState,
     ...(params.persistBeforeTerminalCommit ? { persistBeforeTerminalCommit: true } : {}),
   };
@@ -193,10 +197,57 @@ export async function dispatchToolDelegates(
       interruptedDelegates.map(({ delegate }) => delegate),
       pendingDelegates,
     );
-  const appliedChainTokensFold = params.applyDelegateChainTokensFold
-    ? Math.max(0, ...foldBearingDelegates.map((delegate) => delegate.chainTokensFold ?? 0))
-    : 0;
-  let currentAccumulatedTokens = chainState.accumulatedChainTokens + appliedChainTokensFold;
+  // Each distinct cohort the claimed rows carry is charged once, with its receipt, into the
+  // session entry; one still owed (failed charge, paying by another claimant, or held) is
+  // counted once in this dispatch's budget basis.
+  let appliedChainTokensFold = 0;
+  let addedChainTokensFold = 0;
+  let owedChainTokensFold = 0;
+  let committedEntryTokens: number | undefined;
+  if (params.applyDelegateChainTokensFold && params.chainTokensFoldScope) {
+    try {
+      const payment = await payContinuationFoldCohorts({
+        scope: params.chainTokensFoldScope,
+        recordIds: foldBearingDelegates.flatMap((delegate) =>
+          delegate.flowId ? [delegate.flowId] : [],
+        ),
+        excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
+      });
+      addedChainTokensFold = payment.addedTokens;
+      appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);
+      owedChainTokensFold = sumFoldCohorts(payment.uncharged) + sumFoldCohorts(payment.skippedOwed);
+      committedEntryTokens = payment.committedEntryTokens;
+    } catch (error) {
+      const excluded = new Set(params.chainTokensFoldCountedCohortIds ?? []);
+      const distinctCohorts = new Map<string, number>();
+      let unidentifiedFallback = 0;
+      for (const delegate of foldBearingDelegates) {
+        if (delegate.foldCohorts !== undefined) {
+          for (const cohort of delegate.foldCohorts) {
+            if (!excluded.has(cohort.cohortId)) {
+              distinctCohorts.set(cohort.cohortId, cohort.amount);
+            }
+          }
+        } else if ((delegate.chainTokensFold ?? 0) > 0) {
+          unidentifiedFallback += delegate.chainTokensFold ?? 0;
+        }
+      }
+      appliedChainTokensFold =
+        [...distinctCohorts.values()].reduce((sum, amount) => sum + amount, 0) +
+        unidentifiedFallback;
+      owedChainTokensFold = appliedChainTokensFold;
+      log.warn(
+        `[continuation:fold-payment-failed] session=${sessionKey} counting ${appliedChainTokensFold} claimed fold tokens in memory only: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
+  // `committedEntryTokens` already reflects post-charge / post-reread committed tokens, so
+  // `addedChainTokensFold` is compared against it via `max` rather than added on top of it.
+  const baseAccumulatedTokens =
+    committedEntryTokens !== undefined
+      ? Math.max(chainState.accumulatedChainTokens + addedChainTokensFold, committedEntryTokens)
+      : chainState.accumulatedChainTokens + addedChainTokensFold;
+  let currentAccumulatedTokens = baseAccumulatedTokens + owedChainTokensFold;
   let currentChainId = chainState.chainId;
   let chainStatePersistedBeforeTerminalCommit = false;
   const terminalChainStateForDelegate = (delegate: PendingContinuationDelegate): ChainState =>
@@ -211,30 +262,16 @@ export async function dispatchToolDelegates(
     nextState: ChainState,
     options: { markPlannedChainState?: boolean; markerKind?: "advanced" | "terminal" } = {},
   ): Promise<PendingContinuationDelegate> => {
-    try {
-      const updatedDelegate = await persistChainStateBeforeTerminalCommit(
-        params,
-        delegate,
-        nextState,
-        options,
-      );
-      if (params.persistBeforeTerminalCommit && params.persistChainState) {
-        chainStatePersistedBeforeTerminalCommit = true;
-      }
-      return updatedDelegate;
-    } catch (error) {
-      const persistedFoldNeedsCleanup =
-        error instanceof DelegateTerminalChainStatePersistError &&
-        chainStatePersistedBeforeTerminalCommit &&
-        appliedChainTokensFold > 0;
-      if (persistedFoldNeedsCleanup) {
-        await clearRecoverableDelegatesChainTokensFold(sessionKey, {
-          queuedCreatedAtOrBefore: params.queuedCreatedAtOrBefore,
-          queuedOriginRunIds: params.queuedOriginRunIds,
-        });
-      }
-      throw error;
+    const updatedDelegate = await persistChainStateBeforeTerminalCommit(
+      params,
+      delegate,
+      nextState,
+      options,
+    );
+    if (params.persistBeforeTerminalCommit && params.persistChainState) {
+      chainStatePersistedBeforeTerminalCommit = true;
     }
+    return updatedDelegate;
   };
   const persistTerminalFailure = (delegate: PendingContinuationDelegate) =>
     persistTerminalChainState(delegate, terminalChainStateForDelegate(delegate), {

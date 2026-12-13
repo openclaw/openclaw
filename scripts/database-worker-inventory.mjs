@@ -3766,6 +3766,7 @@ const workerModules = new Set([
   // reached only through custody-store.worker.ts <- openclaw-state-worker-runtime.ts. The one
   // host reader is the CLI one-shot listing reviewed in reviewedOperations.
   "src/auto-reply/continuation/custody/custody-store.kernel.ts",
+  "src/auto-reply/continuation/custody/custody-fold-cohorts.kernel.ts", // Only custody-store.worker.ts commands run fold-cohort SQL.
 
   "src/channels/message/ingress-queue-health.kernel.ts",
   "src/channels/message/ingress-queue-prune.kernel.ts", // Only channelIngress.prune in ingress-queue.worker.ts executes runtime retention writes.

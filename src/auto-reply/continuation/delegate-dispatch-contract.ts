@@ -1,4 +1,5 @@
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
+import type { ContinuationChainChargeScope } from "./delegate-fold-payment.js";
 import type { ChainState } from "./scheduler.js";
 import type { ContinuationRuntimeConfig } from "./types.js";
 
@@ -35,6 +36,10 @@ export type DelegateDispatchParams = {
   includeRunningUpdatedAtOrBefore?: number;
   dispatchQueuedRegardlessOfDelay?: boolean;
   applyDelegateChainTokensFold?: boolean;
+  /** The session entry that claimed fold cohorts are charged into, with their receipts. */
+  chainTokensFoldScope?: ContinuationChainChargeScope;
+  /** Cohorts the chain basis already counts in memory; this dispatch never claims them. */
+  chainTokensFoldCountedCohortIds?: readonly string[];
   persistChainState?: (chainState: ChainState) => void | Promise<void>;
   persistBeforeTerminalCommit?: boolean;
   inheritedSilent?: boolean;

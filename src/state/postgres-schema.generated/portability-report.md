@@ -13,11 +13,11 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   140 |        140 |        0 |
-| state    | column        |  1469 |       1467 |        2 |
-| state    | index         |   300 |        300 |        0 |
-| state    | foreignKey    |    33 |         33 |        0 |
-| state    | check         |   311 |        311 |        0 |
+| state    | table         |   143 |        143 |        0 |
+| state    | column        |  1485 |       1483 |        2 |
+| state    | index         |   304 |        304 |        0 |
+| state    | foreignKey    |    36 |         36 |        0 |
+| state    | check         |   319 |        319 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
@@ -36,6 +36,7 @@
 - audit_identity_keys.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - capture_events.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - config_revision_keys.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- continuation_fold_cohort_targets.amount_unknown: 0/1 boolean candidate retained as bigint.
 - cron_job_runtime_authorities.recovery_required: 0/1 boolean candidate retained as bigint.
 - macos_port_guardian_records.pid: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - managed_outgoing_image_records.cleanup_pending: 0/1 boolean candidate retained as bigint.

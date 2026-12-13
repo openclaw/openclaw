@@ -13,6 +13,7 @@ import { DelegateTerminalChainStatePersistError } from "./delegate-dispatch-chai
 import type { DelegateDispatchContext } from "./delegate-dispatch-contract.js";
 import { armDelegateDispatchHedge } from "./delegate-dispatch-hedge.js";
 import { dispatchToolDelegates } from "./delegate-dispatch.js";
+import { reconcileContinuationFoldPayments } from "./delegate-fold-payment.js";
 import {
   deliverOwedDelegateNotice,
   listOwedDelegateNotices,
@@ -25,7 +26,6 @@ import {
 } from "./delegate-store-post-compaction.js";
 import {
   classifyRecoverablePendingDelegates,
-  clearRecoverableDelegatesChainTokensFold,
   listPendingDelegateSessionKeysForRecovery,
   listUnresolvedDelegateClaims,
   peekEarliestQueuedDelegateDueAt,
@@ -38,7 +38,11 @@ import {
   formatPostCompactionStaleRejection,
 } from "./post-compaction-staleness.js";
 import type { ChainState } from "./scheduler.js";
-import { loadContinuationChainState, persistContinuationChainState } from "./state.js";
+import {
+  committedContinuationChainTokens,
+  loadContinuationChainState,
+  persistContinuationChainState,
+} from "./state.js";
 import { withContinuationOwner } from "./system-event-ownership.js";
 import type { PendingContinuationDelegate } from "./types.js";
 
@@ -56,21 +60,41 @@ function formatErrorMessage(err: unknown): string {
  * delayed delegates see the advancing basis instead of the stale pre-dispatch entry.
  */
 function sessionRowChainState(sessionKey: string, storePath: string, entry: SessionEntry) {
+  const expectedSessionId = entry.sessionId;
+  const expectedChainId = entry.continuationChainId;
   const persistChainState = async (nextState: ChainState): Promise<void> => {
+    let targetMismatch = false;
     const updated = await updateSessionEntry(
       { sessionKey, storePath },
       (sessionEntry) => {
+        // Fail closed when sessionId or chainId is missing on either side, mismatches current,
+        // or when the proposed chainId is missing or differs from the checked identity.
+        if (
+          !expectedSessionId ||
+          sessionEntry.sessionId !== expectedSessionId ||
+          !expectedChainId ||
+          !sessionEntry.continuationChainId ||
+          sessionEntry.continuationChainId !== expectedChainId ||
+          !nextState.chainId ||
+          nextState.chainId !== expectedChainId
+        ) {
+          targetMismatch = true;
+          return null;
+        }
         persistContinuationChainState({
           sessionEntry,
           count: nextState.currentChainCount,
           startedAt: nextState.chainStartedAt,
-          tokens: nextState.accumulatedChainTokens,
+          tokens: committedContinuationChainTokens(sessionEntry, nextState),
           ...(nextState.chainId ? { chainId: nextState.chainId } : {}),
         });
         return sessionEntry;
       },
       { requireWriteSuccess: true },
     );
+    if (targetMismatch) {
+      throw new Error(`session or chain identity changed during recovery: ${sessionKey}`);
+    }
     if (!updated) {
       throw new Error(`session entry disappeared during recovery: ${sessionKey}`);
     }
@@ -78,7 +102,7 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
       sessionEntry: entry,
       count: nextState.currentChainCount,
       startedAt: nextState.chainStartedAt,
-      tokens: nextState.accumulatedChainTokens,
+      tokens: updated.continuationChainTokens ?? 0,
       ...(nextState.chainId ? { chainId: nextState.chainId } : {}),
     });
   };
@@ -86,6 +110,7 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
     persistChainState,
     persistBeforeTerminalCommit: true,
     loadFreshChainState: () => loadContinuationChainState(entry),
+    chainTokensFoldScope: { sessionKey, storePath },
   };
 }
 
@@ -181,19 +206,33 @@ export async function recoverPendingContinuationDelegates(
   if (!runtimeConfig.enabled) {
     return { sessions: 0, dispatched: 0, rejected: 0 };
   }
+  const runtimeConfigSnapshot = getRuntimeConfig();
+  const resolveStorePath = (sessionKey: string) =>
+    params.storePath ??
+    resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, {
+      agentId: parseAgentSessionKey(sessionKey)?.agentId,
+    });
+  // A payer that died between its intent and settling it, or an unpaid event cohort left
+  // unbound before restart, is decided before any claim.
+  try {
+    await reconcileContinuationFoldPayments({
+      resolveScope: (sessionKey) => ({ sessionKey, storePath: resolveStorePath(sessionKey) }),
+      ...(params.queuedCreatedAtOrBefore !== undefined
+        ? { unpaidCreatedAtOrBefore: params.queuedCreatedAtOrBefore }
+        : {}),
+    });
+  } catch (err) {
+    log.warn(`[continuation:fold-reconcile-failed] error=${formatErrorMessage(err)}`);
+  }
   const sessionKeys = await listPendingDelegateSessionKeysForRecovery({
     queuedCreatedAtOrBefore: params.queuedCreatedAtOrBefore,
     includeRunningUpdatedAtOrBefore,
   });
-  const runtimeConfigSnapshot = getRuntimeConfig();
   let dispatched = 0;
   let rejected = 0;
   let recoveredSessions = 0;
   for (const sessionKey of sessionKeys) {
-    const agentId = parseAgentSessionKey(sessionKey)?.agentId;
-    const storePath =
-      params.storePath ??
-      resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, { agentId });
+    const storePath = resolveStorePath(sessionKey);
     let recoveredEntry: ReturnType<typeof loadSessionEntry>;
     try {
       recoveredEntry = loadSessionEntry({
@@ -242,6 +281,7 @@ export async function recoverPendingContinuationDelegates(
         // stale when the settle-time chain-cost persist failed; apply the
         // delegate's durable fold so the cost cap holds across the restart.
         applyDelegateChainTokensFold: true,
+        chainTokensFoldScope: { sessionKey, storePath },
         // A recovered delayed delegate only arms a hedge here; pass the persist +
         // fresh-load callbacks so the eventual hedge fire durably advances the
         // folded chain state instead of losing it (cost-cap bypass).
@@ -258,15 +298,12 @@ export async function recoverPendingContinuationDelegates(
     }
     dispatched += result.dispatched;
     rejected += result.rejected;
-    if (persistRecoveredChainState && (result.dispatched > 0 || result.rejected > 0)) {
-      if (!result.chainStatePersistedBeforeTerminalCommit) {
-        await persistRecoveredChainState(result.chainState);
-      }
-      if (result.appliedChainTokensFold && result.appliedChainTokensFold > 0) {
-        await clearRecoverableDelegatesChainTokensFold(sessionKey, {
-          queuedCreatedAtOrBefore: params.queuedCreatedAtOrBefore,
-        });
-      }
+    if (
+      persistRecoveredChainState &&
+      (result.dispatched > 0 || result.rejected > 0) &&
+      !result.chainStatePersistedBeforeTerminalCommit
+    ) {
+      await persistRecoveredChainState(result.chainState);
     }
   }
   return { sessions: recoveredSessions, dispatched, rejected };

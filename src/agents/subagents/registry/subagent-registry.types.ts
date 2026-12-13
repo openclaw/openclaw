@@ -90,6 +90,10 @@ export type SubagentCompletionState = {
   fallbackResultText?: string | null;
   fallbackCapturedAt?: number;
   terminalReply?: AgentRunTerminalReplySnapshot;
+  /** Durable original child run usage frozen at terminal completion before any rewind can clear it. */
+  usage?: { inputTokens: number; outputTokens: number };
+  /** Durable marker that usage counters were absent at terminal completion; replay must hold unknown rather than reading later live counters. */
+  usageAbsentAtTerminal?: true;
 };
 
 type SwarmCollectorCompletion = NonNullable<SubagentRunReadRecord["collectorCompletion"]> & {
@@ -200,7 +204,10 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
     instructionsSha256: string;
   };
   /** Child identity stays fixed when a live turn redirects transcript writes. */
-  childSessionIdentity?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+  childSessionIdentity?: Pick<
+    SessionEntry,
+    "sessionId" | "lifecycleRevision" | "continuationChainId"
+  >;
   taskCreatedAt?: number;
   /** Exact requester attempt for cancellation, independent of completion messaging. */
   requesterTurnRunId?: string;

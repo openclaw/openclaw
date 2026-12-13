@@ -57,6 +57,9 @@ export const FIRST_USE_STATE_TABLES = [
   "outbound_message_execution_bindings",
   "outbound_message_progress",
   "continuation_records",
+  "continuation_fold_cohorts",
+  "continuation_fold_cohort_members",
+  "continuation_fold_cohort_targets",
 ] as const;
 export const FIRST_USE_STATE_INDEXES = [
   "idx_sandbox_persistent_execs_container",
@@ -84,6 +87,7 @@ export const FIRST_USE_STATE_INDEXES = [
   "outbound_message_progress_run_occurred_idx",
   "idx_continuation_records_owner",
   "idx_continuation_records_due",
+  "idx_continuation_fold_cohort_members_cohort",
 ] as const;
 // These additive tables stay optional until their feature-local lazy ensures
 // run; fold them into the next natural schema-version bump.

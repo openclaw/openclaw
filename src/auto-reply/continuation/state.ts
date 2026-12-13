@@ -163,6 +163,22 @@ export function loadContinuationChainState(
 }
 
 /**
+ * The tokens a delegate dispatch writes back with its advanced chain state. Within the
+ * same chain the committed value stands: chain cost reaches it only through accounting
+ * and receipted fold charges, which an absolute write from an older basis must not undo.
+ */
+export function committedContinuationChainTokens(
+  committed: ContinuationChainSource | undefined,
+  next: Pick<ChainState, "accumulatedChainTokens" | "chainId">,
+): number {
+  const sameChain =
+    committed?.continuationChainId === undefined ||
+    next.chainId === undefined ||
+    committed.continuationChainId === next.chainId;
+  return sameChain ? (committed?.continuationChainTokens ?? 0) : next.accumulatedChainTokens;
+}
+
+/**
  * Persist continuation chain metadata to the session entry.
  * Called after scheduling to keep chain depth, start time, token cost, and the
  * stable chain id in sync with the session store.
