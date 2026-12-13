@@ -229,7 +229,6 @@ export type ChannelTtsVoiceDeliveryCapabilities = {
 
 export type ChannelCapabilities = {
   chatTypes: Array<ChatType | "thread">;
-  /** Exact group delivery addresses can be used for an explicitly enabled local room handoff. */
   roomHandoff?: boolean;
   polls?: boolean;
   reactions?: boolean;

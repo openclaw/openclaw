@@ -171,6 +171,9 @@ it.each([
         post: "not_attempted",
         turn: "not_started",
       });
+      if (scenario.reason !== "room_binding_ambiguous") {
+        expect(result.details).toMatchObject({ nextStep: expect.stringContaining("permissions") });
+      }
       expect(JSON.stringify(result)).not.toMatch(/private-(?:binding|incarnation)-/);
     } finally {
       revokeMessageActionTurnCapability(capability);

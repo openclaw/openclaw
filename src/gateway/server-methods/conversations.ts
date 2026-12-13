@@ -28,6 +28,7 @@ import {
   type GatewayInflightResult,
 } from "./inflight.js";
 import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -38,7 +39,10 @@ async function handleConversationWrite(
     respond,
   }: Pick<GatewayRequestHandlerOptions, "context" | "client" | "respond">,
   request: ConversationSendParams &
-    ({ method: "send"; fence?: RoomPostFence } | { method: "turn"; timeoutMs: number }),
+    (
+      | { method: "send"; fence?: RoomPostFence & { assertBeforeClaim: () => void } }
+      | { method: "turn"; timeoutMs: number }
+    ),
 ): Promise<void> {
   if (
     request.method === "send" &&
@@ -131,6 +135,7 @@ async function handleConversationWrite(
             ...command,
             operationId: request.operationId,
             fence: request.fence,
+            signal: request.fence?.signal,
           })
         : runGatewayConversationTurn({
             ...command,
@@ -202,12 +207,17 @@ export const conversationHandlers: GatewayRequestHandlers = {
   "conversations.send": defineValidatedGatewayMethod(
     "conversations.send",
     validateConversationSendParams,
-    (options) =>
-      handleConversationWrite(options, {
+    (options) => {
+      const fence = getRoomPostFence(options.params);
+      return handleConversationWrite(options, {
         ...options.params,
         method: "send",
-        fence: getRoomPostFence(options.params),
-      }),
+        fence: fence && {
+          ...fence,
+          assertBeforeClaim: readGatewayRequestMutationAuthority(options).assertCurrent,
+        },
+      });
+    },
   ),
   "conversations.turn.cancel": defineValidatedGatewayMethod(
     "conversations.turn.cancel",

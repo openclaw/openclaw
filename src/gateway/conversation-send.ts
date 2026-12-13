@@ -37,7 +37,7 @@ export async function runGatewayConversationSend(params: {
   conversationRef: string;
   message: string;
   signal?: AbortSignal;
-  fence?: RoomPostFence;
+  fence?: RoomPostFence & { assertBeforeClaim: () => void };
 }): Promise<ConversationSendResult> {
   const scope = await prepareConversationRegistryScope(params);
   params.signal?.throwIfAborted();
@@ -80,7 +80,6 @@ export async function runGatewayConversationSend(params: {
     routeAuthority.assertRequestEligible();
     if (params.fence) {
       const fence = params.fence;
-      fence.assertCurrent();
       routeAuthority.assertCurrent(conversation, authority);
       const claim = await beginConversationDeliveryOperation(
         scope,
@@ -92,7 +91,7 @@ export async function runGatewayConversationSend(params: {
           message: params.message,
           authority,
         },
-        fence.assertCurrent,
+        fence.assertBeforeClaim,
       );
       if (!claim.created) {
         throw new ConversationOperationConflictError("This room post already has an owner.");
@@ -120,7 +119,6 @@ export async function runGatewayConversationSend(params: {
         authority,
         assertCurrent: () => {
           params.signal?.throwIfAborted();
-          params.fence?.assertCurrent();
           routeAuthority!.assertCurrent(conversation);
         },
         withDirectAdapterHandoff: (initiate) =>
@@ -135,7 +133,6 @@ export async function runGatewayConversationSend(params: {
             },
             () => {
               params.signal?.throwIfAborted();
-              params.fence?.assertCurrent();
               return initiate();
             },
           ),

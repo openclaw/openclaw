@@ -41,14 +41,12 @@ import { prepareSessionsSendCommunication } from "./sessions-send-communication.
 type Turn = ReturnType<ReturnType<typeof createMessageToolTurnAuthority>["beginInvocation"]>;
 const fields = new Set(["action", "channel", "accountId", "target", "message", "requestId"]);
 
-/** No plugin echo, synthetic inbound user, independent public send, or fallback session. */
 export async function executeRoomHandoff(params: {
   options?: MessageToolOptions;
   args: Record<string, unknown>;
   signal?: AbortSignal;
   toolCallId: string;
   getTurn: () => Turn;
-  assertCurrent: () => void;
 }): Promise<RoomHandoffReceipt> {
   const { options, args, signal } = params;
   const receipt: RoomHandoffReceipt = {
@@ -56,11 +54,19 @@ export async function executeRoomHandoff(params: {
     turn: "not_started",
     final: "not_started",
   };
-  const reject = (reason: string): RoomHandoffReceipt => ({ ...receipt, reason });
+  const reject = (reason: string): RoomHandoffReceipt => ({
+    ...receipt,
+    reason,
+    ...(reason === "post_permission_denied" || reason === "turn_permission_denied"
+      ? {
+          nextStep:
+            "Ask the operator to check the sending agent's message and session permissions.",
+        }
+      : {}),
+  });
   let phase = "post_permission_denied";
   let communication: Awaited<ReturnType<typeof prepareSessionsSendCommunication>> | undefined;
   let released = false;
-  let inputPermitted = false;
   const inSender = AsyncLocalStorage.snapshot();
   try {
     const { config, authorization, hasChannelTurnContext } = params.getTurn();
@@ -137,7 +143,6 @@ export async function executeRoomHandoff(params: {
     const message = args.message;
     phase = "post_permission_denied";
     const assertSourceCurrent = () => {
-      params.assertCurrent();
       signal?.throwIfAborted();
       if (released || getLoadedChannelPlugin(channel) !== plugin) {
         throw new Error("Room handoff source is no longer current.");
@@ -207,7 +212,7 @@ export async function executeRoomHandoff(params: {
       readSessionCommunicationEndpoint({
         config,
         endpoint: { agentId, sessionKey, storePath: scope.storePath },
-        assertCurrent: params.assertCurrent,
+        assertCurrent: assertSourceCurrent,
       });
     const [source, destination] = await Promise.all([read(sourceKey), read(binding.sessionKey)]);
     if (
@@ -264,12 +269,11 @@ export async function executeRoomHandoff(params: {
         ) {
           throw new Error("Room handoff route changed.");
         }
+        const prepared = communication;
         const assertCurrent = () => {
-          assertSourceCurrent();
-          communication!.assertCurrent();
+          prepared.assertCurrent();
           admission.assertCurrent();
         };
-        assertCurrent();
         const current = await resolveCurrentConversationByDelivery(scope, {
           channel,
           accountId,
@@ -283,8 +287,6 @@ export async function executeRoomHandoff(params: {
         ) {
           throw new Error("Room no longer has one exact owner.");
         }
-        // Dispatch the ordinary post as the original sender. Calling the outbound implementation
-        // directly would skip the Gateway's own conversations.send scope and profile checks.
         phase = "post_permission_denied";
         const post = bindAgentToolGatewayRequest({ hostedOnly: true, forwardAbortSignal: false });
         let claimed = false;
@@ -303,7 +305,7 @@ export async function executeRoomHandoff(params: {
             },
             {
               authority,
-              assertCurrent,
+              signal,
               onClaimed: () => {
                 claimed = true;
                 phase = "post_unconfirmed";
@@ -328,9 +330,7 @@ export async function executeRoomHandoff(params: {
           phase = receipt.post === "rejected" ? "post_rejected" : "post_unconfirmed";
           throw new Error("No confirmed room post.");
         }
-        phase = "admission_after_post_failed";
-        assertCurrent();
-        inputPermitted = true;
+        phase = "admission_unconfirmed";
       });
     communication = await prepareSessionsSendCommunication({
       config,
@@ -390,7 +390,6 @@ export async function executeRoomHandoff(params: {
         sourceReplyDeliveryMode: "automatic",
       },
       timeoutMs: 30_000,
-      sessionMutationCommitGuard: assertSourceCurrent,
     });
     if (
       receipt.post === "confirmed" &&
@@ -400,7 +399,6 @@ export async function executeRoomHandoff(params: {
     ) {
       return { ...receipt, turn: "accepted", final: "pending" };
     }
-    // A concurrent caller can receive the other invocation's admission frame. Observe, never repeat it.
     const existing = await getConversationDeliveryOperation(scope, operationId, intent);
     if (existing) {
       return await observeRoomHandoff({
@@ -416,9 +414,7 @@ export async function executeRoomHandoff(params: {
     if (error instanceof ConversationDeliveryInputError) {
       return reject("request_id_conflict");
     }
-    // The provider or Gateway may throw text containing inaccessible session ids.
-    // A lost RPC reply after a confirmed write cannot prove the input was refused.
-    if (receipt.post === "confirmed" && inputPermitted) {
+    if (receipt.post === "confirmed") {
       receipt.turn = "unknown";
       receipt.final = "unknown";
     }

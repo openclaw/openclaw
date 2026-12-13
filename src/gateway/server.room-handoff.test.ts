@@ -54,7 +54,7 @@ installGatewayTestHooks({
   cleanup: async () => harness?.close(),
 });
 
-it("posts once, admits one distinct target input and automatically delivers its deterministic final to that room", async () => {
+it("completes an admitted handoff when its message capability expires at the post and observes replay once", async () => {
   const agentId = "main",
     channel = "nextcloud-talk",
     accountId = "default";
@@ -83,6 +83,9 @@ it("posts once, admits one distinct target input and automatically delivers its 
       deliveryMode: "direct" as const,
       sendText: async ({ to, text }: { to: string; text: string }) => {
         writes.push({ to, text });
+        if (text === question) {
+          expect(revokeMessageActionTurnCapability(token)).toBe(true);
+        }
         return { channel, messageId: String(writes.length) };
       },
     },
@@ -146,14 +149,16 @@ it("posts once, admits one distinct target input and automatically delivers its 
     currentChannelId: origin,
     currentChatType: "group" as const,
   };
-  const token = mintMessageActionTurnCapability({
-    agentId,
-    sessionKey: sourceKey,
-    sessionId: sourceId,
-    runId: run.runId,
-    requesterAccountId: accountId,
-    toolContext: source,
-  });
+  const mint = () =>
+    mintMessageActionTurnCapability({
+      agentId,
+      sessionKey: sourceKey,
+      sessionId: sourceId,
+      runId: run.runId,
+      requesterAccountId: accountId,
+      toolContext: source,
+    });
+  let token = mint();
   const invoke = () =>
     withGatewayToolCallerIdentity(
       {
@@ -212,6 +217,8 @@ it("posts once, admits one distinct target input and automatically delivers its 
         target,
       },
     });
+    expect(await invoke()).toMatchObject({ post: "not_attempted", turn: "not_started" });
+    token = mint();
     expect(await invoke()).toEqual({
       requestId: "agenda-1",
       post: "confirmed",

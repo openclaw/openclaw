@@ -606,7 +606,6 @@ export async function prepareAgentRunDispatch(
         deliver: params.delivery.deliver,
         assertCurrent,
       });
-      assertCurrent();
     }
     userTurn = await prepareAgentRunUserTurn({
       ...params,

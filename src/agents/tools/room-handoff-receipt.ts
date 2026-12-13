@@ -17,6 +17,7 @@ export type RoomHandoffReceipt = {
     | "partial"
     | "unknown";
   reason?: string;
+  nextStep?: string;
 };
 
 function recordedPost(record: ConversationDeliveryRecord): RoomHandoffReceipt["post"] {
@@ -34,7 +35,6 @@ function recordedPost(record: ConversationDeliveryRecord): RoomHandoffReceipt["p
   }
 }
 
-/** Execution completion alone is not a channel receipt. Never return the final text to the sender. */
 function finalDeliveryFact(payload: unknown): RoomHandoffReceipt["final"] {
   const result = asOptionalRecord(asOptionalRecord(payload)?.result);
   const delivery = asOptionalRecord(result?.deliveryStatus);

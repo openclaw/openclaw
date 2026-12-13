@@ -1,10 +1,9 @@
 import type { ConversationAuthority } from "../config/sessions/conversation-authority.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-/** Restricts an already-authorized conversations.send; the normal method scope is still required. */
 export type RoomPostFence = {
   authority: ConversationAuthority;
-  assertCurrent: () => void;
+  signal?: AbortSignal;
   onClaimed: () => void;
 };
 const fences = resolveGlobalSingleton(

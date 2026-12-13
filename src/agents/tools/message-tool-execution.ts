@@ -259,10 +259,6 @@ function* createMessageToolSteps(
             signal,
             toolCallId,
             getTurn: () => turnAuthority.beginInvocation(requestedAction),
-            assertCurrent: () => {
-              assertCaller();
-              turnAuthority.assertCurrent();
-            },
           }),
         );
       }

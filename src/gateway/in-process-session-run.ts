@@ -9,7 +9,6 @@ export type FreshChildSession = Readonly<{
   entry: SessionEntry;
 }>;
 
-/** A host-bound prerequisite for a room turn. JSON callers cannot manufacture it. */
 export type RoomPostBeforeInput = (admission: {
   agentId: string;
   sessionKey?: string;
