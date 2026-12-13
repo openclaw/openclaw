@@ -104,6 +104,9 @@ it.for(["allowed", "revoked"] as const)(
       kernelGatewayTestStateOptions("plugin-reload-send-revocation"),
     );
     onTestFinished(() => state.cleanup());
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
     const inheritedHandoff = process.env.OPENCLAW_TEST_PRIVATE_HANDOFF_PATH;
     assert(inheritedHandoff, "Product entry must bind the handoff store before imports");
     const handoffBinding = createManagedHandoffTestBinding(path.dirname(inheritedHandoff));
@@ -133,6 +136,12 @@ it.for(["allowed", "revoked"] as const)(
     let held: PluginInstanceHandle | undefined;
     let reload: Promise<unknown> | undefined;
     let unwatch = () => {};
+    onTestFinished(async () => {
+      unwatch();
+      if (reload) {
+        await Promise.allSettled([reload]);
+      }
+    });
     let probes = 0;
     let steered = false;
     let sent = false;
@@ -140,7 +149,6 @@ it.for(["allowed", "revoked"] as const)(
     let effects = 0;
     let messageRequests = 0;
     let auxiliaryRootRequests = 0;
-    let bobProfileId: string | undefined;
     const wakes: string[] = [];
     const notices: string[] = [];
     const seenRootUserItems = new Set<string>();
@@ -151,11 +159,6 @@ it.for(["allowed", "revoked"] as const)(
     let rootEnded = false;
     let settledOutcome: unknown;
     let revocation: { method: string; bobRefused: boolean } | undefined;
-    let admin: Client | undefined;
-    let alice: Client | undefined;
-    let bob: Client | undefined;
-    let bobDeviceId: string | undefined;
-    let revokeMethod: "device.token.revoke" | "device.pair.remove" | undefined;
     const stopEvents = onAgentEvent((event) => {
       if (
         event.runId === parentRunId &&
@@ -193,6 +196,7 @@ it.for(["allowed", "revoked"] as const)(
       }
       sendResult.resolve(details);
     });
+    onTestFinished(stopEvents);
     const stopTranscript = onSessionTranscriptUpdate((update) => {
       if (update.sessionKey !== rootKey) {
         return;
@@ -203,6 +207,7 @@ it.for(["allowed", "revoked"] as const)(
         notice.resolve(text);
       }
     });
+    onTestFinished(stopTranscript);
     const callThrough = delivery.callSessionsSendGateway;
     const dispatches: Array<{ method: string; idempotencyKey: unknown }> = [];
     const gatewayCalls = vi
@@ -219,7 +224,6 @@ it.for(["allowed", "revoked"] as const)(
           // Record, never decide: the real Gateway route below owns admission.
           barrier.push({ rootEnded, replacementPending: held?.replacementPending });
           if (revoked) {
-            assert(admin && bob && bobDeviceId && revokeMethod);
             await admin.request(
               revokeMethod,
               revokeMethod === "device.token.revoke"
@@ -235,29 +239,8 @@ it.for(["allowed", "revoked"] as const)(
         }
         return await callThrough<T>(request);
       });
-    let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-    let model: Awaited<ReturnType<typeof startOpenAiResponsesModelServer>> | undefined;
-    onTestFinished(async () => {
-      unwatch();
-      stopEvents();
-      stopTranscript();
-      await model?.close();
-      for (const client of [alice, bob]) {
-        if (client) {
-          await disconnectGatewayClient(client).catch(() => {});
-        }
-      }
-      if (gateway) {
-        await disconnectGatewayClient(gateway.client);
-        await gateway.server.close({ reason: "reload revocation proof complete" });
-      }
-      if (reload) {
-        await Promise.allSettled([reload]);
-      }
-      vi.restoreAllMocks();
-    });
     await writePlugin(pluginRoot, hooksFile, state.path("generation"));
-    model = await startOpenAiResponsesModelServer({
+    const model = await startOpenAiResponsesModelServer({
       modelId: "reload-revocation-proof",
       bindError: "Expected private revocation model server",
       onRequest: async (request, response) => {
@@ -289,7 +272,6 @@ it.for(["allowed", "revoked"] as const)(
             if (!steered) {
               expect(output(body, TOOL)).toMatchObject({ plugin: PLUGIN, generation: 1 });
               steered = true;
-              assert(bob);
               // Bob joins Alice's running shared turn through the real steering path.
               const steer = await bob.request<{ status: string }>("chat.send", {
                 sessionKey: rootKey,
@@ -317,7 +299,6 @@ it.for(["allowed", "revoked"] as const)(
               expect(held.retentionSnapshot().total).toBeGreaterThan(0);
               const replacement = createDeferred();
               unwatch = watchPluginReplacement(held, () => replacement.resolve());
-              assert(admin && bobProfileId);
               reload = admin.request("plugins.reload", { plugins: [{ pluginId: PLUGIN }] });
               await withinTest(
                 awaitGateBeforeSettlement(
@@ -383,6 +364,7 @@ it.for(["allowed", "revoked"] as const)(
         }
       },
     });
+    onTestFinished(() => model.close());
     const base = createSubagentModelConfig(state.workspaceDir, {
       baseUrl: model.baseUrl + "/v1",
       modelId: "reload-revocation-proof",
@@ -463,7 +445,7 @@ it.for(["allowed", "revoked"] as const)(
       "x-forwarded-proto": "https",
       "x-forwarded-user": user,
     });
-    gateway = await startGatewayWithClient({
+    const gateway = await startGatewayWithClient({
       ...connection(adminScopes),
       cfg,
       configPath: state.configPath,
@@ -472,7 +454,9 @@ it.for(["allowed", "revoked"] as const)(
       edgeAuthHeaders: edge(ADMIN, "203.0.113.70"),
       secure: true,
     });
-    admin = gateway.client;
+    onTestFinished(() => gateway.server.close({ reason: "reload revocation proof complete" }));
+    const admin = gateway.client;
+    onTestFinished(() => disconnectGatewayClient(admin));
     await withinTest(gateway.server.startupSettled, signal);
     const connectAs = (user: string, name: string, forwardedFor: string) => {
       const deviceIdentity = loadOrCreateDeviceIdentity({
@@ -482,20 +466,22 @@ it.for(["allowed", "revoked"] as const)(
         deviceId: deviceIdentity.deviceId,
         client: connectGatewayClient({
           ...connection(memberScopes),
-          url: `wss://127.0.0.1:${gateway!.port}`,
+          url: `wss://127.0.0.1:${gateway.port}`,
           edgeAuthHeaders: edge(user, forwardedFor),
           deviceIdentity,
         }),
       };
     };
-    alice = await connectAs(ALICE, "alice", "203.0.113.71").client;
+    const alice = await connectAs(ALICE, "alice", "203.0.113.71").client;
+    onTestFinished(() => disconnectGatewayClient(alice).catch(() => {}));
     const bobConnection = connectAs(BOB, "bob", "203.0.113.72");
-    bobDeviceId = bobConnection.deviceId;
-    bob = await bobConnection.client;
+    const bobDeviceId = bobConnection.deviceId;
+    const bob = await bobConnection.client;
+    onTestFinished(() => disconnectGatewayClient(bob).catch(() => {}));
     const self = async (client: Client) =>
       (await client.request<{ profile: { id: string } }>("users.self", {})).profile.id;
     const aliceProfileId = await self(alice);
-    bobProfileId = await self(bob);
+    const bobProfileId = await self(bob);
     expect(aliceProfileId).not.toBe(bobProfileId);
     // Choose the real revocation route from the observed pairing, before any attempt.
     const pairing = await admin.request<{
@@ -503,7 +489,7 @@ it.for(["allowed", "revoked"] as const)(
     }>("device.pair.list", {});
     const bobDevice = pairing.paired.find((device) => device.deviceId === bobDeviceId);
     assert(bobDevice, "Bob's device must be paired through auto-approval");
-    revokeMethod = bobDevice.tokens?.some((token) => token.role === "operator")
+    const revokeMethod = bobDevice.tokens?.some((token) => token.role === "operator")
       ? "device.token.revoke"
       : "device.pair.remove";
     for (const key of [rootKey, targetKey]) {
