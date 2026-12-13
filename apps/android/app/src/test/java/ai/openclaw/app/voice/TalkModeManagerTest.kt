@@ -613,10 +613,19 @@ class TalkModeManagerTest {
       }
     }
 
+  private fun TalkModeManager.bindResolvedChat(
+    selected: String,
+    resolved: String,
+  ) {
+    setMutableStateFlow(this, "_isEnabled", true)
+    setPrivateField(this, "enabledSessionKey", selected)
+    setPrivateField(this, "resolvedCallKey", resolved)
+  }
+
   @Test
   fun nativeReplyMatchesCanonicalKeyForPendingRunOnly() {
     val manager = createManager()
-    manager.setMainSessionKey("agent:scout:Custom")
+    manager.bindResolvedChat("agent:scout:Custom", "agent:scout:custom")
     val final = CompletableDeferred<Boolean>()
     setPrivateField(manager, "pendingRunId", "mine")
     setPrivateField(manager, "pendingFinal", final)
@@ -629,7 +638,7 @@ class TalkModeManagerTest {
   @Test
   fun typedReplyUsesCanonicalAddressWhenAllResponseSpeechIsEnabled() {
     val manager = createManager()
-    manager.setMainSessionKey("agent:scout:Custom")
+    manager.bindResolvedChat("agent:scout:Custom", "agent:scout:custom")
     manager.ttsOnAllResponses = true
     val event = chatFinalPayload("typed", "reply").replace("\"main\"", "\"agent:scout:custom\"")
     manager.handleGatewayEvent("chat", event)
@@ -639,7 +648,7 @@ class TalkModeManagerTest {
   @Test
   fun nativeReplyMatchesStructuredKeyForPendingRunOnly() {
     val manager = createManager()
-    manager.setMainSessionKey("agent:scout:Custom:topic")
+    manager.bindResolvedChat("agent:scout:Custom:topic", "agent:scout:custom:topic")
     val final = CompletableDeferred<Boolean>()
     setPrivateField(manager, "pendingRunId", "mine")
     setPrivateField(manager, "pendingFinal", final)
@@ -650,29 +659,30 @@ class TalkModeManagerTest {
   }
 
   @Test
-  fun nativeReplyFoldsMatrixDirectButPreservesRoomsAndThreadEvents() {
+  fun nativeReplyUsesExactGatewayMatrixRoomAndThreadIdentity() {
     fun matches(
       selected: String,
+      confirmed: String,
       received: String,
     ): Boolean {
       val manager = createManager()
-      manager.setMainSessionKey("agent:scout:matrix:$selected")
+      manager.bindResolvedChat("agent:scout:matrix:$selected", "agent:scout:matrix:$confirmed")
       val final = CompletableDeferred<Boolean>()
       setPrivateField(manager, "pendingRunId", "mine")
       setPrivateField(manager, "pendingFinal", final)
       manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:matrix:$received","runId":"mine","state":"final"}""")
       return final.isCompleted
     }
-    assertTrue(matches("direct:@Alice:example.org", "direct:@alice:example.org"))
-    assertFalse(matches("channel:!AbC:example.org", "channel:!abc:example.org"))
-    assertTrue(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev"))
-    assertFalse(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$ev"))
+    assertTrue(matches("direct:@Alice:example.org", "direct:@alice:example.org", "direct:@alice:example.org"))
+    assertFalse(matches("channel:!AbC:example.org", "channel:!AbC:example.org", "channel:!abc:example.org"))
+    assertTrue(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev"))
+    assertFalse(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$ev"))
   }
 
   @Test
   fun nativeReplyPreservesOpaquePeerId() {
     val manager = createManager()
-    manager.setMainSessionKey("agent:scout:signal:group:AbC")
+    manager.bindResolvedChat("agent:scout:signal:group:AbC", "agent:scout:signal:group:AbC")
     val final = CompletableDeferred<Boolean>()
     setPrivateField(manager, "pendingRunId", "mine")
     setPrivateField(manager, "pendingFinal", final)
@@ -687,7 +697,7 @@ class TalkModeManagerTest {
     val manager = createManager()
     val session = readPrivateField(manager, "session") as GatewaySession
     setPrivateField(session, "sessionRouting", GatewaySessionRouting("agent:main:workbench", "workbench"))
-    manager.setMainSessionKey("agent:scout:main")
+    manager.bindResolvedChat("agent:scout:main", "agent:scout:workbench")
     val final = CompletableDeferred<Boolean>()
     setPrivateField(manager, "pendingRunId", "mine")
     setPrivateField(manager, "pendingFinal", final)
@@ -711,7 +721,7 @@ class TalkModeManagerTest {
     val manager = createManager()
     val session = readPrivateField(manager, "session") as GatewaySession
     setPrivateField(session, "sessionRouting", GatewaySessionRouting("global", "workbench"))
-    manager.setMainSessionKey("agent:scout:$alias")
+    manager.bindResolvedChat("agent:scout:$alias", "global")
     val final = CompletableDeferred<Boolean>()
     setPrivateField(manager, "pendingRunId", "mine")
     setPrivateField(manager, "pendingFinal", final)
@@ -732,7 +742,7 @@ class TalkModeManagerTest {
     deliver("mine", null)
     assertTrue(final.isCompleted)
     deliver("other", "scout")
-    assertEquals(0L, playbackGeneration(manager).get())
+    assertEquals(1L, playbackGeneration(manager).get())
   }
 
   @Test
@@ -2004,7 +2014,12 @@ class TalkModeManagerTest {
             runtime.setTalkModeEnabled(true)
             runtime.switchChatSession("other", "writer")
           },
-          interceptRequest = { request, _ ->
+          interceptRequest = { request, socket ->
+            if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+              val id = request.getValue("id").jsonPrimitive.content
+              socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"MixedCase-legacy-key","agentId":"ops"}}""")
+              return@withNativeTalk true
+            }
             if (request.getValue("method").jsonPrimitive.content == "chat.history") history.add(request.getValue("params").jsonObject)
             false
           },
@@ -2044,6 +2059,93 @@ class TalkModeManagerTest {
         assertEquals(0L, playbackGeneration(proof.manager).get())
         proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"Legacy\""))
         assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun olderGatewayConfirmsQualifiedChatBeforeFirstVoiceTurn() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:Custom") },
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content != "sessions.resolve") return@withNativeTalk false
+          val id = request.getValue("id").jsonPrimitive.content
+          if ("allowMissing" in request.getValue("params").jsonObject) {
+            socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"unexpected property 'allowMissing'"}}""")
+          } else {
+            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"key":"agent:ops:custom"}}""")
+          }
+          true
+        },
+      ) { proof, _ ->
+        proof.manager.ttsOnAllResponses = true
+        val event = chatFinalPayload("typed", "reply").replace("\"main\"", "\"agent:ops:custom\"")
+        proof.manager.handleGatewayEvent("chat", event)
+        assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun olderGatewayMissingChatUsesQualifiedAddressWithoutAgentOverride() =
+    runBlocking {
+      val history = ConcurrentLinkedQueue<JsonObject>()
+      val lookups = ConcurrentLinkedQueue<Boolean>()
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:main:Legacy", selectedKey = "Legacy") },
+        interceptRequest = { request, socket ->
+          val method = request.getValue("method").jsonPrimitive.content
+          if (method == "chat.history") history.add(request.getValue("params").jsonObject)
+          if (method == "sessions.resolve") {
+            val id = request.getValue("id").jsonPrimitive.content
+            val modern = "allowMissing" in request.getValue("params").jsonObject
+            lookups.add(modern)
+            val reason = if (modern) "invalid sessions.resolve params: at root: unexpected property 'allowMissing'" else "No session found: Legacy"
+            socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"$reason"}}""")
+            true
+          } else {
+            false
+          }
+        },
+      ) { proof, sends ->
+        currentRecognizer().triggerOnResults(recognitionResults("continue"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { sends.isNotEmpty() && history.isNotEmpty() }
+        assertEquals(listOf(true, false), lookups.toList())
+        for (params in listOf(sends.single(), history.first())) {
+          assertEquals(JsonPrimitive("agent:main:Legacy"), params["sessionKey"])
+          assertFalse("agentId" in params)
+        }
+      }
+    }
+
+  @Test
+  fun firstNativeTurnPinsOnlyTheGatewayFinalForItsRun() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:New", selectedKey = "New") },
+        chatAck = """{"runId":"native-talk-turn","status":"started"}""",
+      ) { proof, _ ->
+        currentRecognizer().triggerOnResults(recognitionResults("continue"))
+        advanceTalkSilence(proof)
+        val manager = proof.manager
+        awaitTalkWork(proof) { readPrivateField(manager, "pendingRunId") == "native-talk-turn" }
+        manager.ttsOnAllResponses = true
+
+        fun deliver(
+          run: String,
+          address: String,
+        ) {
+          val event = chatFinalPayload(run, "reply").replace("\"main\"", "\"$address\"")
+          manager.handleGatewayEvent("chat", event)
+        }
+        deliver("other", "agent:ops:new")
+        deliver("native-talk-turn", "agent:writer:new")
+        assertNull(readPrivateField(manager, "resolvedCallKey"))
+        assertEquals("native-talk-turn", readPrivateField(manager, "pendingRunId"))
+        deliver("native-talk-turn", "agent:ops:server-assigned")
+        assertNull(readPrivateField(manager, "pendingRunId"))
+        assertEquals("agent:ops:server-assigned", readPrivateField(manager, "resolvedCallKey"))
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
       }
     }
 

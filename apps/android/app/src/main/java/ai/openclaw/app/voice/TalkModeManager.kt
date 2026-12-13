@@ -996,32 +996,6 @@ class TalkModeManager internal constructor(
     )
   }
 
-  // Mirror session-key-normalization.ts: fold routing labels, never opaque provider IDs.
-  private fun normalizedTalkKey(key: String): String {
-    val room = Regex("^(?:agent:[^:]*:)*:*matrix:(?:channel|group):", RegexOption.IGNORE_CASE).find(key)
-    if (room != null) {
-      val tail = key.drop(room.value.length)
-      val marker = ":thread:"
-      val index = tail.lastIndexOf(marker, ignoreCase = true)
-      return room.value.lowercase() + if (index < 0) tail else tail.replaceRange(index, index + marker.length, marker)
-    }
-    val thread = Regex("^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:([\$].+)$", RegexOption.IGNORE_CASE)
-    val match = thread.matchEntire(key)
-    val event = match?.groupValues?.get(1) ?: ""
-    val route = key.dropLast(event.length)
-    return buildString {
-      var start = 0
-      for (group in Regex("(?:^|:)signal:group:([^:]+)", RegexOption.IGNORE_CASE).findAll(route)) {
-        val id = requireNotNull(group.groups[1])
-        append(route.substring(start, id.range.first).lowercase())
-        append(id.value.trim())
-        start = id.range.last + 1
-      }
-      append(route.substring(start).lowercase())
-      append(event)
-    }
-  }
-
   private fun handleNonRealtimeAgentChatEvent(
     sessionKey: String?,
     agentId: String? = null,
@@ -1029,32 +1003,21 @@ class TalkModeManager internal constructor(
     state: String,
     message: JsonElement?,
   ) {
-    val activeSession = nativeSessionKey
-    val resolved = resolvedCallKey?.takeIf { _isEnabled.value && finishingPttCaptureId == null }
-    if (resolved != null) {
-      if (sessionKey != resolved) return
-      val owner = activeSession.substringAfter("agent:").substringBefore(':')
-      if (agentId != null && agentId != owner) return
-      if (runId != pendingRunId && resolved == "global" && agentId == null) return
-    } else if (sessionKey != null && sessionKey != activeSession) {
-      val parts = activeSession.split(":", limit = 3)
-      if (parts.size != 3 || parts[0] != "agent") return
-      if (agentId != null && agentId != parts[1]) return
-      val routing = session.sessionRouting
-      val suffix = parts[2]
-      val mainAlias = suffix.equals("main", true) || suffix.equals(routing?.mainKey, true)
-      when {
-        mainAlias && routing?.mainSessionKey == "global" -> {
-          if (sessionKey != "global" || runId != pendingRunId) return
-        }
-
-        mainAlias && routing?.mainKey != null -> {
-          if (sessionKey != "agent:${parts[1]}:${routing.mainKey}") return
-        }
-
-        (runId != pendingRunId && !ttsOnAllResponses) || sessionKey != normalizedTalkKey(activeSession) -> {
-          return
-        }
+    synchronized(realtimeCapturePauseLock) {
+      val active = nativeSessionKey
+      val selected = _isEnabled.value && enabledSessionKey != null && finishingPttCaptureId == null
+      val resolved = resolvedCallKey.takeIf { selected }
+      val owner = active.takeIf { it.startsWith("agent:") }?.substringAfter(':')?.substringBefore(':')
+      if (owner != null && agentId != null && owner != agentId) return
+      if (resolved != null) {
+        if (sessionKey != resolved || (resolved == "global" && runId != pendingRunId && agentId == null)) return
+      } else if (selected && owner != null) {
+        // A new row has no lookup result. Only this call's own final can establish its address.
+        if (runId != pendingRunId || sessionKey.isNullOrBlank()) return
+        if (sessionKey.startsWith("agent:") && !sessionKey.startsWith("agent:$owner:")) return
+        if (state == "final") resolvedCallKey = sessionKey
+      } else if (sessionKey != null && sessionKey != active) {
+        return
       }
     }
 
@@ -2825,7 +2788,10 @@ class TalkModeManager internal constructor(
       true
     }
 
-  private fun nativeChatKey(key: String): String = if (finishingPttCaptureId == null && _isEnabled.value) selectedChatKey ?: key else key
+  private fun nativeChatKey(key: String): String {
+    if (finishingPttCaptureId != null || !_isEnabled.value) return key
+    return selectedChatKey?.takeIf { it == resolvedCallKey } ?: key
+  }
 
   private fun kotlinx.serialization.json.JsonObjectBuilder.putChatAddress(key: String) {
     val raw = nativeChatKey(key)
@@ -2851,15 +2817,23 @@ class TalkModeManager internal constructor(
       try {
         lease.request("sessions.resolve", params.toString())
       } catch (err: GatewayRequestRejected) {
-        if (err.gatewayError.code != "INVALID_REQUEST" || !err.gatewayError.message.contains("allowMissing")) throw err
-        if (key == raw) return null
+        if (err.gatewayError.code != "INVALID_REQUEST") throw err
+        if (err.gatewayError.message.contains("unexpected property 'agentId'")) return null
+        if (!err.gatewayError.message.contains("allowMissing")) throw err
         val legacy = JsonObject(params - "allowMissing")
-        lease.request("sessions.resolve", legacy.toString())
+        try {
+          lease.request("sessions.resolve", legacy.toString())
+        } catch (legacyError: GatewayRequestRejected) {
+          val error = legacyError.gatewayError
+          if (error.code == "INVALID_REQUEST" && error.message.startsWith("No session found:")) return null
+          throw legacyError
+        }
       }
     val result = json.parseToJsonElement(response).asObjectOrNull() ?: return null
     val resolved = result["key"].asJsonStringOrNull() ?: return null
     val resolvedOwner = result["agentId"].asJsonStringOrNull()
     if (resolvedOwner == null) {
+      if (resolved.startsWith("agent:$owner:")) return resolved
       check(resolved != raw || raw == key) { "Cannot confirm the owner of this saved conversation" }
       return null
     }
