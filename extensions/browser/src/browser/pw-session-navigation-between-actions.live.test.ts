@@ -13,8 +13,6 @@ import { readTargetId } from "./pw-chromium.test-support.js";
 import { closePlaywrightBrowserConnection } from "./pw-session.js";
 import { pressKeyViaPlaywright } from "./pw-tools-core.interactions.actions.js";
 
-// The source is an allowed IP literal; `localhost` reaches the same loopback
-// fixture but is denied by this policy, so a request there proves a bypass.
 const strictSsrfPolicy: SsrFPolicy = {
   dangerouslyAllowPrivateNetwork: false,
   allowedHostnames: ["127.0.0.1"],
@@ -32,7 +30,6 @@ describe.skipIf(!isLiveTestEnabled())(
     let deniedOrigin: string;
     let deniedUrl: string;
     let deniedRequests = 0;
-    // Both fixtures serve the same page: a key press makes it navigate to `next` later.
     const serve = (req: IncomingMessage, res: ServerResponse) => {
       const next = new URL(req.url ?? "/", sourceUrl).searchParams.get("next") ?? "";
       res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" }).end(
@@ -82,7 +79,6 @@ describe.skipIf(!isLiveTestEnabled())(
       return { page, targetId: await readTargetId(page) };
     }
     const openSource = (next: string) => open(sourceUrl, next);
-    // The loopback exception: private hosts allowed for this invocation only.
     const grantedPolicy = {
       ssrfPolicy: { ...strictSsrfPolicy, allowedHostnames: ["127.0.0.1", "localhost"] },
       standingSsrfPolicy: strictSsrfPolicy,
@@ -122,7 +118,6 @@ describe.skipIf(!isLiveTestEnabled())(
     }, 20_000);
 
     it("lets a page keep loading documents from the origin its tab is already on", async () => {
-      // A dev page opened under the exception reloads and follows its own links later.
       const { page, targetId } = await open(deniedOrigin, "/?arrived=1");
       try {
         await pressKeyViaPlaywright({
@@ -150,16 +145,13 @@ describe.skipIf(!isLiveTestEnabled())(
           key: "Shift",
           ...strictPolicy,
         });
-        // Browser-initiated, as the address bar is: no page request and no referrer.
         await session.send("Page.navigate", { url: deniedUrl });
         await expect
           .poll(() => page.url(), { timeout: 5_000 })
           .toBe("chrome-error://chromewebdata/");
-        // Reloading the blocked page asks for the denied address again.
         await session.send("Page.reload");
         await sleep(delayMs);
         expect(deniedRequests).toBe(0);
-        // The blocked page is not a denied document: the tab stays usable.
         await pressKeyViaPlaywright({
           cdpPolicy: {},
           cdpUrl,
