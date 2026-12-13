@@ -4,7 +4,10 @@ import {
   asNonNegativeFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { stripUserEnvelopeForDisplay } from "../../../../src/auto-reply/reply/user-envelope-display.js";
@@ -113,7 +116,6 @@ function normalizeImageContentBlock(
 }
 
 type CanvasPreview = Extract<MessageContentItem, { type: "canvas" }>["preview"];
-type MessageDelivery = { audioAsVoice?: true; replyToCurrent?: true; replyToId?: string };
 
 export function canvasPreviewsMatch(
   first: Pick<CanvasPreview, "viewId" | "url">,
@@ -124,7 +126,7 @@ export function canvasPreviewsMatch(
   );
 }
 
-function readMessageDelivery(value: unknown): MessageDelivery | undefined {
+function readMessageDelivery(value: unknown) {
   const delivery = asOptionalRecord(value);
   if (
     !delivery ||
@@ -133,11 +135,7 @@ function readMessageDelivery(value: unknown): MessageDelivery | undefined {
   ) {
     return undefined;
   }
-  return {
-    audioAsVoice: delivery.audioAsVoice,
-    replyToCurrent: delivery.replyToCurrent,
-    replyToId: readStringField(delivery, "replyToId"),
-  };
+  return delivery;
 }
 
 // Session creation records its agent-written opening as inter-session
@@ -406,17 +404,6 @@ function stripMessageDisplayMetadata(
     .filter((item) => item.type !== "text" || Boolean(item.text?.trim()));
 }
 
-function resolveDeliveryReplyTarget(
-  delivery: MessageDelivery | undefined,
-): NormalizedMessage["replyTarget"] {
-  const replyToId = delivery?.replyToId?.trim();
-  return replyToId
-    ? { kind: "id", id: replyToId }
-    : delivery?.replyToCurrent === true
-      ? { kind: "current" }
-      : null;
-}
-
 export function normalizeMessage(message: unknown): NormalizedMessage {
   const original = asOptionalRecord(message);
   const cached = original && readMessageDerivations(original)?.normalized;
@@ -427,6 +414,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     asOptionalRecord(projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message))) ??
     {};
   const role = resolveMessageRole(m);
+  const openClawMeta = asOptionalRecord(m["__openclaw"]);
   const contentRaw =
     typeof m.content === "string" || Array.isArray(m.content)
       ? m.content
@@ -445,9 +433,10 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
 
   let content: MessageContentItem[] = [];
   let audioAsVoice = false;
-  let replyTarget = resolveDeliveryReplyTarget(delivery);
+  const deliveryId = normalizeOptionalString(delivery?.replyToId);
+  const replyToCurrent = delivery?.replyToCurrent === true;
   const normalizeText = (text: string, block = false): MessageContentItem[] => {
-    if (!isAssistantMessage || asOptionalRecord(m["__openclaw"])?.catalogSource === true) {
+    if (!isAssistantMessage || openClawMeta?.catalogSource === true) {
       return [{ type: "text", text, ...(block ? { name: undefined, args: undefined } : {}) }];
     }
     audioAsVoice = delivery?.audioAsVoice === true;
@@ -503,7 +492,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
 
     return expandedContent.length > 0
       ? expandedContent
-      : replyTarget === null && !audioAsVoice && parsed.text.trim().length > 0
+      : !deliveryId && !replyToCurrent && !audioAsVoice && parsed.text.trim().length > 0
         ? [{ type: "text", text: parsed.text }]
         : [];
   };
@@ -609,18 +598,14 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
 
   const timestamp = asFiniteNumber(m.timestamp) ?? Date.now();
   const id = readStringField(m, "id");
-  const openClawMeta = asOptionalRecord(m["__openclaw"]);
-  const structuredReplyToId = readStringField(openClawMeta, "replyToId")?.trim() ?? "";
-  const transport = asOptionalRecord(openClawMeta?.transport);
-  const isTelegramReplyId = role === "user" && transport?.channel === "telegram";
-  if (structuredReplyToId && !isTelegramReplyId) {
-    replyTarget = { kind: "id", id: structuredReplyToId };
-  }
-  const replyPreviewRecord = asOptionalRecord(openClawMeta?.replyToPreview);
-  const previewText = readStringField(replyPreviewRecord, "text") ?? "";
-  const isQuote = replyPreviewRecord?.isQuote === true;
-  const replyPreviewText = isQuote && previewText.trim() ? previewText : previewText.trim();
-  const replyPreviewSender = readStringField(replyPreviewRecord, "senderLabel")?.trim() ?? "";
+  const replyId =
+    (role === "user" && asOptionalRecord(openClawMeta?.transport)?.channel === "telegram"
+      ? undefined
+      : normalizeOptionalString(openClawMeta?.replyToId)) ?? deliveryId;
+  const preview = asOptionalRecord(openClawMeta?.replyToPreview);
+  const isQuote = preview?.isQuote === true;
+  const text = (isQuote ? readNonBlankString : normalizeOptionalString)(preview?.text);
+  const author = normalizeOptionalString(preview?.senderLabel);
   const metaSender = resolveAgentOpeningSender(m) ?? resolveMessageSender(openClawMeta);
   const senderLabel = resolveMessageSenderLabel(m, metaSender);
   const sender = metaSender ?? (senderLabel ? { name: senderLabel } : null);
@@ -642,17 +627,22 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     ...(suggestedBy ? { suggestedBy } : {}),
     ...(sourceClients.length ? { sourceClients } : {}),
     ...(audioAsVoice ? { audioAsVoice: true } : {}),
-    ...(replyPreviewText || replyPreviewSender
-      ? {
-          replyPreview: {
-            text: replyPreviewText,
-            ...(isQuote ? { isQuote: true } : {}),
-            ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
-          },
-        }
-      : {}),
-    ...(replyTarget ? { replyTarget } : {}),
   };
+  if (text || author) {
+    const reply: NonNullable<NormalizedMessage["replyPreview"]> = { text: text ?? "" };
+    if (isQuote) {
+      reply.isQuote = true;
+    }
+    if (author) {
+      reply.senderLabel = author;
+    }
+    normalized.replyPreview = reply;
+  }
+  if (replyId) {
+    normalized.replyTarget = { kind: "id", id: replyId };
+  } else if (replyToCurrent) {
+    normalized.replyTarget = { kind: "current" };
+  }
   // Retained and live messages are immutable snapshots. Missing timestamps
   // still resolve against the current clock on each call.
   if (original && asFiniteNumber(m.timestamp) !== undefined) {
