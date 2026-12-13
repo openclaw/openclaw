@@ -60,7 +60,6 @@ export function parseCronThinkingOption(value: unknown): string | undefined {
   if (thinking && !normalizeThinkLevel(thinking)) {
     throw new CronCliError(`Invalid --thinking. Use one of: ${THINKING_LEVELS_HELP}.`);
   }
-  // Preserve accepted spellings; the runtime owns model-specific thinking selection.
   return thinking;
 }
 
@@ -91,7 +90,6 @@ export function assertCronTimeoutSupported(
 }
 
 export function parseCronNoOutputTimeoutOption(opts: Record<string, unknown>): number | undefined {
-  // Commander strips the leading no- from this option's attribute name.
   const raw =
     opts.noOutputTimeoutSeconds ??
     (typeof opts.outputTimeoutSeconds === "string" || typeof opts.outputTimeoutSeconds === "number"
@@ -121,8 +119,6 @@ export function parseCronCommandEnv(values: unknown): Record<string, string> | u
 }
 
 export const getCronChannelOptions = () => {
-  // Keep help truthful even before the plugin registry is bootstrapped. The fallback names the
-  // channel plugin id the runtime resolves, not a per-conversation platform channel identifier.
   const pluginIds = listChannelPlugins()
     .map((plugin) => plugin.id)
     .filter(Boolean);
@@ -135,12 +131,6 @@ function toLocalIsoTime(value: unknown): string | undefined {
     : undefined;
 }
 
-/**
- * CLI-only display enrichment for `cron runs` history entries: adds a short
- * `cause` alias for `errorReason` plus readable local-offset ISO mirrors of the
- * numeric timestamps (matching the diagnostic log `time` format). Stored data
- * and the gateway protocol stay unchanged; raw numeric fields are preserved.
- */
 function enrichCronRunEntriesForDisplay(value: unknown): unknown {
   if (!value || typeof value !== "object") {
     return value;
@@ -182,11 +172,6 @@ export function printCronJson(value: unknown) {
   defaultRuntime.writeJson(enrichCronRunEntriesForDisplay(value));
 }
 
-/**
- * Enrich a CronJob (or list response) with a computed `status` field
- * derived from enabled + state.runningAtMs + state.lastRunStatus.
- * This mirrors the human-readable status shown by `cron list` / `cron show`.
- */
 export function enrichCronJsonWithStatus(value: unknown): unknown {
   if (!value || typeof value !== "object") {
     return value;
@@ -222,15 +207,11 @@ function computeStatus(job: { enabled?: unknown; state?: unknown }): string {
       : "idle";
 }
 
-// Human-facing decoration only: enrichCronJsonWithStatus() emits computeStatus()
-// verbatim as the --json `status` field, so failure and disable detail stays out of it.
 function decorateStatusWithFailures(status: string, consecutiveErrors: number | undefined): string {
   const failures = consecutiveErrors ?? 0;
   if (status !== "error" || failures <= 1) {
     return status;
   }
-  // Capped so the Status column never overflows (a minute cron failing for a day
-  // reaches 4 digits); past 99 the exact figure adds nothing over "chronic".
   return failures > 99 ? `${status} (99+x)` : `${status} (${failures}x)`;
 }
 
@@ -252,7 +233,6 @@ function describeCronRuntime(job: CronJob) {
   const deliveryUnknown = status === "ok" && state.lastDeliveryStatus === "unknown";
   const suppressed =
     undelivered && !streamDisabled && state.deliverySuppressionReason !== undefined;
-  // The recorded non-outcome, not completion success, distinguishes silence from failed best-effort delivery.
   const color =
     status === "error"
       ? theme.error
@@ -280,11 +260,9 @@ function describeCronRuntime(job: CronJob) {
 }
 
 export function handleCronCliError(err: unknown) {
-  // Completed outcomes must reach CLI cleanup, not become new cron errors.
   if (err instanceof ExitError) {
     throw err;
   }
-  // Cancelled reads belong to root cleanup; uncancelled mutation failures remain visible.
   if (getAsyncWorkSignal()?.aborted && isAbortError(err)) {
     return;
   }
@@ -299,8 +277,6 @@ export function handleCronCliError(err: unknown) {
     if (!(err instanceof CronCliError) && !(err instanceof GatewayClientRequestError)) {
       throw err;
     }
-    // Both machine-mode streams share the canonical debug gate. Unexpected
-    // exceptions keep their identity and reach the root crash renderer.
     const message = formatCliOperatorError(diagnostic);
     throw new ExpectedCliError({
       message,
@@ -321,7 +297,6 @@ export function createCronAmbiguousNameError(jobs: readonly CronJob[]): CronCliE
       matches: jobs.map((job) => ({
         id: job.id,
         name: job.name,
-        // Event command text is unnecessary for choosing a job and can contain credentials.
         schedule:
           job.schedule?.kind === "on-exit" || job.schedule?.kind === "stream"
             ? job.schedule.kind
@@ -353,7 +328,6 @@ export function exitForCronLookupMiss(jobId: string): never {
     ),
   );
   if (isJsonOutputModeActive(process.argv)) {
-    // Preserve the existing stdout message for machine consumers.
     const message = `Automation not found: ${id}. Run \`${formatCliCommand("openclaw cron list")}\` to see recent automation ids.`;
     throw new ExpectedCliError({ message, humanOutput, machineOutput: message });
   }
@@ -361,8 +335,6 @@ export function exitForCronLookupMiss(jobId: string): never {
   exitCliAfterOutput(defaultRuntime, 1);
 }
 
-// A blank id usually comes from an empty shell variable; reject it here instead of
-// letting the Gateway answer with a raw params-schema error.
 export function requireCronJobId(id: unknown, accepted = "Pass it positionally."): string {
   const jobId = normalizeOptionalString(id);
   if (!jobId) {
@@ -372,7 +344,6 @@ export function requireCronJobId(id: unknown, accepted = "Pass it positionally."
 }
 
 export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
-  // Old/offline gateways should not make successful cron mutations fail after the fact.
   try {
     const res = (await callGatewayFromCli("cron.status", opts, {})) as {
       enabled?: boolean;
@@ -398,12 +369,9 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
         .filter(Boolean)
         .join("\n"),
     );
-  } catch {
-    // Ignore status failures (older gateway, offline, etc.)
-  }
+  } catch {}
 }
 
-/** Build `--command` argv for the shell of the Gateway host that will run the job. */
 export async function buildCronCommandShellArgvForGateway(
   command: string,
   opts: GatewayRpcOpts,
@@ -493,7 +461,6 @@ const formatSchedule = (
   const suffix = hasTrigger ? "+trigger" : "";
   if (schedule?.kind === "at") {
     const iso = timestampMsToIsoString(parseAbsoluteTimeMs(schedule.at));
-    // Date.toISOString() has a fixed :ss.sssZ suffix but variable-width years.
     const timestamp = iso && mode === "summary" ? `${iso.slice(0, -8)}Z` : iso;
     return `at ${timestamp?.replace("T", " ") ?? "-"}${suffix}`;
   }
@@ -661,8 +628,6 @@ export function printCronShow(
   if (status.waitingDetail) {
     runtime.log(status.waitingDetail);
   }
-  // lastError is the run/schedule failure message; the diagnostic line below is
-  // the run-diagnostics summary and can be empty when only lastError is set.
   runtime.log(`last error: ${showValue(state.lastError)}`);
   runtime.log(`last delivery: ${showValue(state.lastDeliveryStatus)}`);
   runtime.log(`last delivery suppression: ${showValue(state.deliverySuppressionReason)}`);

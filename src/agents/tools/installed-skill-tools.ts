@@ -1,5 +1,8 @@
+import { randomBytes } from "node:crypto";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
   bindAgentToolAvailability,
   getAgentToolAvailabilityBinding,
@@ -37,11 +40,6 @@ const SkillsReadSchema = Type.Object({
   relativePath: Type.Optional(Type.String({ minLength: 1 })),
 });
 
-/**
- * Fit SKILL.md text to the model output budget. An oversized document returns its
- * first lines and names the `read` call that continues it, instead of letting a
- * generic output cap remove the middle without a way to recover it.
- */
 export function formatSkillInstructionsForModel(
   instructions: SkillInstructionResult,
   budget: ToolResultBudget | undefined,
@@ -59,8 +57,6 @@ export function formatSkillInstructionsForModel(
       : `[Skill instructions incomplete: showing lines 1-${shown} of ${lines.length}. Before acting, read the rest of ${instructions.location} from line ${shown + 1} with an available file tool. If none can read it, tell the user that this skill is too large to load and should move detail into references/ files.]`;
     return `${header}${lines.slice(0, shown).join("\n")}\n\n${notice}`;
   };
-  // Accepted edge case: a single line larger than the budget shows no lines; read
-  // continues long lines with its own cursor.
   let low = 0;
   let high = lines.length - 1;
   while (low < high) {
@@ -74,18 +70,49 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+export function createScribeReads(assertCurrent?: () => void) {
+  const files = new LruCache<{ filename: string; content: string }>(16);
+  return {
+    remember(relativePath: string, content: string) {
+      assertCurrent?.();
+      const ref = randomBytes(12).toString("hex");
+      files.set(ref, { filename: path.basename(relativePath), content });
+      return ref;
+    },
+    resolve(ref: string) {
+      assertCurrent?.();
+      return files.get(ref);
+    },
+    clear() {
+      files.clear();
+    },
+  };
+}
+
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number; scribeReaders?: unknown },
+  options?: {
+    modelContextWindowTokens?: number;
+    scribeReaders?: unknown;
+    reads?: ReturnType<typeof createScribeReads>;
+  },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
   let readCallable = false;
+  let reads: ReturnType<typeof createScribeReads> | undefined;
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
       readCallable = callableTools.has("read");
+      reads =
+        callableTools.has("skills_read") && callableTools.has("knowledge_attach")
+          ? options?.reads
+          : undefined;
+      if (!reads) {
+        options?.reads?.clear();
+      }
     },
   };
   let readAuthority: object | undefined;
@@ -118,7 +145,6 @@ export function createInstalledSkillTools(
           if (reader && getAgentToolAvailabilityBinding(reader) === readerBinding) {
             readAuthority ??= {};
           } else {
-            // A regrant gets a new identity; work started under a revoked grant stays revoked.
             readAuthority = undefined;
           }
         },
@@ -164,17 +190,22 @@ export function createInstalledSkillTools(
               throw new Error("This skill is no longer provided by the approved plugin.");
             }
           }
+          const activeReads = reads;
           const instructions = await readInstalledSkill(skills, name, signal, relativePath);
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
             budget,
             readCallable,
           );
-          // Details keep the complete document for Code Mode values; only model text pages.
           const result = {
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
+          if (relativePath && activeReads && activeReads === reads) {
+            signal?.throwIfAborted();
+            const readRef = activeReads.remember(relativePath, instructions.content);
+            result.content.push({ type: "text", text: JSON.stringify({ readRef }) });
+          }
           if (
             relativePath === undefined &&
             whole &&

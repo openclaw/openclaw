@@ -29,7 +29,6 @@ type ToolData = { name: string; toolCallId: string } & (
   | { phase: "result"; result: { text: string; isError: boolean } }
 );
 
-// session.tool carries the agent envelope plus the Gateway's session routing metadata.
 type ToolEvent = AgentEvent & {
   stream: "tool";
   sessionKey: string;
@@ -54,7 +53,6 @@ async function prepareInitialBurst(
       }
     }
   }
-  // Stage automation's multi-megabyte argument decoding outside the product interval.
   initialBursts.set(page, await page.evaluateHandle((payloads) => payloads, events));
 }
 
@@ -105,7 +103,6 @@ const unicodeLine = "解析完了 | café e\u0301 | Ελληνικά | مرحب�
 function unicodePreview(index: number): string {
   const malformedDiagnostic = index % 20 === 0 ? "Raw code units: \ud800 / \udc00\n" : "";
   const prefix = `${toolId(index)} ${index % 10 === 0 ? "activity-live-needle" : "routine"}\n${unicodeLine.repeat(12)}${malformedDiagnostic}`;
-  // The following astral character straddles the cap only for the 1,999-unit prefix.
   return prefix.padEnd(index % 2 === 0 ? 1_999 : 2_000, "進行中 ");
 }
 
@@ -142,7 +139,6 @@ function toolEvents(
 }
 
 async function emitBurst(page: Page, events: ToolEvent[] | JSHandle<ToolEvent[]>) {
-  // One browser task models queued delivery, without one automation round trip per event.
   await page.evaluate((payloads) => {
     // SAFETY: installMockGateway owns this documented browser test surface.
     const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway;
@@ -237,7 +233,6 @@ async function pacedRounds(page: Page, firstIndex: number, rounds: number) {
     const first = firstIndex + round * activeSessions;
     const indexes = Array.from({ length: activeSessions }, (_, offset) => first + offset);
     for (let phase = 0; phase < 4; phase++) {
-      // This delay models delivery cadence; late phases never catch up in one browser task.
       await delay(pacedPhaseDelayMs);
       const events = indexes
         .filter((index) => phase !== 3 || index % 5 !== 0)
@@ -321,7 +316,6 @@ async function pacedRounds(page: Page, firstIndex: number, rounds: number) {
 
 async function preparePacedActivity(page: Page, gateway: MockGatewayControls) {
   await atCapacity(page, gateway);
-  // Saturate the 100-row live window with the same 64 KiB payload shape before baseline GC.
   await pacedRounds(page, population, pacedWarmupRounds);
 }
 

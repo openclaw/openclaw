@@ -1,4 +1,3 @@
-/** English Knowledge copy for scribes and their start dialog; merged by `en.ts`. */
 export default {
   scribes: {
     status: {
@@ -137,8 +136,12 @@ export default {
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
     suggested: {
-      reviewAgain:
-        "This scribe’s approved readers could not be verified. Check the source and review setup again.",
+      permissions: "Review permissions",
+      edit: "Edit instructions",
+      starts: "Runs now, then daily at {time}.",
+      destination: "Reads new material from {source} and saves facts and decisions to {store}.",
+      skills: "Can read these skills and their files: {skills}",
+      reviewAgain: "This scribe’s access has changed. Review its setup again.",
       blurb: "Reads what’s new in {source} and saves what’s worth remembering.",
       reading: "Reading {source}…",
       nothing: "Nothing to learn from {source}. {reason}",

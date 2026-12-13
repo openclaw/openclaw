@@ -55,7 +55,13 @@ describe("progress_card tool", () => {
 
     const note = await tool.execute("call-2", { markdown: "A note" });
     expect(note.details).toEqual({ revision: 4, steps: null });
-    expect(note.content[0]).toEqual({ type: "text", text: "Progress card updated (rev 4)" });
+    expect(note.content).toHaveLength(1);
+    const receipt = note.content[0];
+    expect(receipt?.type === "text" && JSON.parse(receipt.text)).toMatchObject({
+      revision: 4,
+      steps: null,
+      next: expect.stringMatching(/\S/),
+    });
 
     const cleared = await tool.execute("call-3", {});
     expect(callGateway).toHaveBeenNthCalledWith(3, "progressCard.put", {

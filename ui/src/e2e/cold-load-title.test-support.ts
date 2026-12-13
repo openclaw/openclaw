@@ -33,7 +33,6 @@ declare global {
   }
 }
 
-/** Serialized before app modules; observes the existing native owner registration. */
 export function installColdLoadTitleTrace(input: { sessionKey: string; expectedTitle: string }) {
   const events: Array<Record<string, unknown>> = [];
   const restores: Array<() => void> = [];
@@ -180,7 +179,6 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
         "applySessionsState" in value &&
         typeof value.applySessionsState === "function"
       ) {
-        // The registered chat owner supplies these existing runtime methods.
         capture(value as TitleOwner);
       }
       return this;
@@ -247,7 +245,6 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
       factory.open = (name, version) => {
         const request = open(name, version);
         if (name === "openclaw-chat-snapshots") {
-          // Gate storage before boot prewarm or the pane can consume its snapshot.
           request.addEventListener(
             "success",
             (event) => {

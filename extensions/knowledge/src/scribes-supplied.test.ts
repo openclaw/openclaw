@@ -387,49 +387,77 @@ it("keeps the approved skill on the detail and when rescheduling a pending repla
   expect(patch).toMatchObject({ description: job.description });
 });
 
-const FILE_OR_ANY = new Set(["*", "read", "exec", "write", "knowledge_attach_file"]);
+const FILE_OR_ANY = new Set([
+  "*",
+  "read",
+  "exec",
+  "write",
+  "knowledge_attach_file",
+  "knowledge_merge",
+  "knowledge_withdraw",
+]);
 const usable = { eligible: true, disabled: false, blockedByAllowlist: false };
 const clawhub = { status: "linked", valid: true, slug: "notes", registry: "https://clawhub.ai" };
+
+const crm = { id: "crm", name: "CRM", origin: "global", enabled: true };
+const crmSearch = {
+  id: "crm__search",
+  pluginId: "crm",
+  mcpServer: "crm",
+  source: "mcp",
+  mcpReadOnly: true,
+  description: "Find deals.",
+};
+const field = { id: "field.notes", name: "Field Notes", enabled: true, origin: "global" };
+const workspaceNotes = {
+  name: "notes",
+  filePath: "/workspace/skills/notes/SKILL.md",
+  source: "openclaw-workspace",
+  clawhub,
+  ...usable,
+};
+
+function failRequest(w: ReturnType<typeof fixture>, failed: string) {
+  const request = w.request.getMockImplementation()!;
+  w.request.mockImplementation(async (method, params) => {
+    if (method === failed) {
+      throw new Error("Disconnected");
+    }
+    return request(method, params);
+  });
+}
+
+async function openDraft(w: ReturnType<typeof fixture>, title: string) {
+  buttonNamed(rows(await w.render(), `Learn from ${title}`)[0]!, "Set up…").click();
+  await flush();
+  return w.page.querySelector("dialog")!;
+}
+
+async function approve(dialog: HTMLDialogElement) {
+  buttonNamed(dialog, "Start").click();
+  await flush();
+}
 
 it("suggests installed sources this agent can read; Set up asks whether each is worth learning from", async () => {
   const { render, page, calls, ui } = fixture({
     supplied: recipes("Notes A", scribe()),
     plugins: [
       { id: "notes-a", name: "Notes A", enabled: true, origin: "global" },
-      { id: "field.notes", name: "Field Notes", enabled: true, origin: "global" },
+      field,
       { id: "field-notes", name: "Field notes", enabled: true, origin: "global" },
       { id: "brain", name: "Brain", enabled: true, origin: "global" },
       { id: "hidden", name: "Hidden", enabled: true, origin: "global" },
-      { id: "crm", name: "CRM", enabled: true, origin: "global" },
+      crm,
     ],
-    components: {
-      "field.notes": { skills: ["Local planning"] },
-      "field-notes": { skills: ["dash-notes"] },
-      brain: { skills: [], mcpServers: ["brain"] },
-      hidden: { skills: ["hidden-notes"] },
-      crm: { mcpServers: ["crm"] },
-    },
     effective: [
+      crmSearch,
+      { ...crmSearch, id: "crm__delete", mcpReadOnly: undefined, description: "Delete a deal." },
       {
-        id: "crm__search",
-        source: "mcp",
-        pluginId: "crm",
-        mcpServer: "crm",
-        mcpReadOnly: true,
-        description: "Find deals.",
-      },
-      {
-        id: "crm__delete",
-        source: "mcp",
-        pluginId: "crm",
-        mcpServer: "crm",
-        description: "Delete a deal.",
-      },
-      {
+        ...crmSearch,
         id: "brain__write",
-        source: "mcp",
         pluginId: "brain",
         mcpServer: "brain",
+        mcpReadOnly: undefined,
         description: "Write a note.",
       },
     ],
@@ -478,10 +506,15 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     await flush();
     const dialog = [...page.querySelectorAll("dialog")].at(-1)!;
     expect(dialog.textContent).toContain(`Holds ${title}.`);
+    expect(dialog.textContent).not.toContain("knowledge:p-");
+    expect([...dialog.querySelectorAll("details")].map((item) => item.open)).toEqual([
+      false,
+      false,
+    ]);
+    expect(dialog.querySelector("summary")!.textContent).toBe("Review permissions");
     expect(dialog.querySelector("textarea")!.value).toContain(`Read ${read}.`);
     expect(writes(calls).filter(([method]) => method === "cron.add")).toHaveLength(started);
-    buttonNamed(dialog, "Start").click();
-    await flush();
+    await approve(dialog);
   }
   ui.s.scribe = "";
   const dialogs = page.querySelectorAll("dialog").length;
@@ -525,7 +558,6 @@ it("fits a large source into the assessment contract and grants only the reviewe
   const { page, render, calls, preflight } = fixture({
     skillContent: '🌊"\n'.repeat(20000),
     plugins: [{ id: "notes", name: "Notes", enabled: true, origin: "global" }],
-    components: { notes: { skills: names, mcpServers: ["notes"] } },
     skills: names.map((name) => ({
       name,
       filePath: `/${name}/SKILL.md`,
@@ -567,7 +599,13 @@ it("fits a large source into the assessment contract and grants only the reviewe
     scribeReaders: { pluginId: "notes", skills: names.slice(0, 8) },
     toolsAllow: [
       "skills_read",
-      ...DRAFTED_TOOLS,
+      "knowledge_attach",
+      "knowledge_create_claim",
+      "knowledge_grep",
+      "knowledge_ontology",
+      "knowledge_scribe_checkpoint",
+      "knowledge_status",
+      "knowledge_verify",
       ...Array.from({ length: 64 }, (_, index) => `notes__read_${index}`),
     ],
   });
@@ -595,9 +633,7 @@ it("keeps progress for the same ClawHub source and starts fresh for a replacemen
       skills: [{ ...usable, name: "notes", filePath: "/skills/notes/SKILL.md", clawhub: link }],
       assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
     });
-    buttonNamed(rows(await w.render(), "Learn from notes")[0]!, "Set up…").click();
-    await flush();
-    const prompt = w.page.querySelector("textarea")!.value;
+    const prompt = (await openDraft(w, "notes")).querySelector("textarea")!.value;
     w.page.remove();
     return /prefix "([^"]+)"/.exec(prompt)![1]!;
   };
@@ -613,30 +649,30 @@ it("checks draft readers before creating the automation", async () => {
     missingTools: ["skills_read"],
     assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
   });
-  buttonNamed(rows(await w.render(), "Learn from notes")[0]!, "Set up…").click();
-  await flush();
-  const dialog = w.page.querySelector("dialog")!;
-  buttonNamed(dialog, "Start").click();
-  await flush();
+  const dialog = await openDraft(w, "notes");
+  await approve(dialog);
   expect(w.create).not.toHaveBeenCalled();
   expect(writes(w.calls)).toEqual([]);
   expect(dialog.open).toBe(true);
   expect(dialog.textContent).toContain("skills_read");
 });
 
-it("checks a new connection draft against its conversation before saving", async () => {
+async function openConnection(missingTools: string[] = []) {
+  const tool = { ...crmSearch };
   const w = fixture({
-    plugins: [{ id: "crm", name: "CRM", origin: "global", enabled: true }],
-    effective: [{ id: "crm__search", pluginId: "crm", source: "mcp", mcpReadOnly: true }],
+    plugins: [crm],
+    effective: [tool],
+    missingTools,
     assess: () => ({ worth: true, reason: "Deals", recipe: "Read deals." }),
-    missingTools: ["knowledge_grep"],
   });
-  buttonNamed(rows(await w.render(), "Learn from CRM")[0]!, "Set up…").click();
-  await flush();
-  const dialog = w.page.querySelector("dialog")!;
+  const dialog = await openDraft(w, "CRM");
+  return { w, dialog, tool };
+}
+
+it("checks a new connection draft against its conversation before saving", async () => {
+  const { w, dialog } = await openConnection(["knowledge_grep"]);
   w.preflight.mockResolvedValueOnce({ missing: [] });
-  buttonNamed(dialog, "Start").click();
-  await flush();
+  await approve(dialog);
   expect(w.preflight).toHaveBeenCalledWith(
     "scribe_preflight",
     { agent: "main", scribe: { readsSkills: false, mcpTools: ["crm__search"] } },
@@ -649,21 +685,7 @@ it("checks a new connection draft against its conversation before saving", async
 it.each(["changed", "reassigned", "cold", "cold-changed"] as const)(
   "confirms the approved connection when its catalog is %s",
   async (state) => {
-    const tool = {
-      id: "crm__search",
-      pluginId: "crm",
-      mcpServer: "crm",
-      source: "mcp",
-      mcpReadOnly: true,
-    };
-    const w = fixture({
-      plugins: [{ id: "crm", name: "CRM", origin: "global", enabled: true }],
-      effective: [tool],
-      assess: () => ({ worth: true, reason: "Deals", recipe: "Read deals." }),
-    });
-    buttonNamed(rows(await w.render(), "Learn from CRM")[0]!, "Set up…").click();
-    await flush();
-    const dialog = w.page.querySelector("dialog")!;
+    const { w, dialog, tool } = await openConnection();
     const request = w.request.getMockImplementation()!;
     w.request.mockImplementation(async (method, params) => {
       if (method === "tools.effective" && params?.sessionKey === "agent:main:dock:new") {
@@ -678,8 +700,7 @@ it.each(["changed", "reassigned", "cold", "cold-changed"] as const)(
     if (state === "cold-changed") {
       tool.mcpReadOnly = false;
     }
-    buttonNamed(dialog, "Start").click();
-    await flush();
+    await approve(dialog);
     expect(w.request).toHaveBeenCalledWith("tools.effective", {
       agentId: "main",
       sessionKey: "agent:main:dock:new",
@@ -711,13 +732,13 @@ it.each([false, true])(
   async (blocked) => {
     const payload = {
       ...fieldNotesJob.payload,
-      toolsAllow: ["skills_read", ...DRAFTED_TOOLS],
+      toolsAllow: ["skills_read", ...DRAFTED_TOOLS, "knowledge_merge"],
       toolsAllowExact: true,
       scribeReaders: { pluginId: "field.notes", skills: ["notes"] },
     };
     const w = fixture({
       jobs: [{ ...fieldNotesJob, payload }],
-      plugins: [{ id: "field.notes", name: "Field Notes", origin: "global", enabled: true }],
+      plugins: [field],
       skills: Array.from({ length: 9 }, (_, i) => {
         const name = i === 8 ? "notes" : `new-${i}`;
         return { ...usable, name, pluginId: "field.notes", filePath: `/${name}/SKILL.md` };
@@ -729,6 +750,10 @@ it.each([false, true])(
     });
     w.ui.s.scribe = "knowledge:p-field-dnotes";
     const detail = await w.render();
+    expect(detail.textContent).not.toContain("knowledge:p-");
+    const permissions = detail.querySelector("details")!;
+    expect(permissions.open).toBe(false);
+    expect(permissions.textContent).toContain("knowledge_merge");
     w.preflight.mockResolvedValueOnce({ missing: [] });
     buttonNamed(detail, "Repair").click();
     await flush();
@@ -771,16 +796,10 @@ it.each(["plugins.list", "tools.effective", "skills.status"])(
   async (failed) => {
     const id = failed === "skills.status" ? "s-notes" : "p-field-dnotes";
     const world = fixture({
-      plugins: [{ id: "field.notes", name: "Field Notes", enabled: true, origin: "global" }],
+      plugins: [field],
       jobs: [{ ...fieldNotesJob, declarationKey: `knowledge:scribe:knowledge:${id}` }],
     });
-    const request = world.request.getMockImplementation()!;
-    world.request.mockImplementation(async (method, params) => {
-      if (method === failed) {
-        throw new Error("Disconnected");
-      }
-      return request(method, params);
-    });
+    failRequest(world, failed);
     world.ui.s.scribe = `knowledge:${id}`;
     const detail = await world.render();
     expect(writes(world.calls)).toEqual([]);
@@ -792,15 +811,10 @@ it.each([false, true])(
   "reports a changed source that remains enabled (admin: %s)",
   async (canAdmin) => {
     const w = fixture({ jobs: [fieldNotesJob], canAdmin });
-    const request = w.request.getMockImplementation()!;
-    w.request.mockImplementation(async (method, params) => {
-      if (method === "cron.update") {
-        throw new Error("Save failed");
-      }
-      return request(method, params);
-    });
+    failRequest(w, "cron.update");
     const list = await w.render();
     expect(list.textContent).toContain("An administrator can pause it");
+    expect(list.textContent).not.toContain("Repair");
     w.ui.s.scribe = "knowledge:p-field-dnotes";
     const detail = await w.render();
     expect(detail.textContent).toContain("An administrator can pause it");
@@ -828,22 +842,12 @@ it("pauses a drafted scribe whose source is gone, keeping its history", async ()
 
 it("keeps a connection's drafted scribe running while its tools are not listed yet", async () => {
   const job = {
-    id: "job-c",
+    ...fieldNotesJob,
     name: "Knowledge scribe · Learn from CRM",
-    description: "Follows the knowledge-source-ingest skill from Knowledge.",
     declarationKey: "knowledge:scribe:knowledge:p-crm",
-    enabled: true,
-    sessionKey: "s-c",
-    sessionTarget: "current",
-    schedule: { kind: "cron", expr: "0 7 * * *" },
-    payload: { kind: "agentTurn", message: "x", toolsAllow: [...DRAFTED_TOOLS, "crm__search"] },
-    state: {},
+    payload: { ...fieldNotesJob.payload, toolsAllow: [...DRAFTED_TOOLS, "crm__search"] },
   };
-  const cold = fixture({
-    jobs: [job],
-    plugins: [{ id: "crm", name: "CRM", enabled: true, origin: "global" }],
-    components: { crm: { mcpServers: ["crm"] } },
-  });
+  const cold = fixture({ jobs: [job], plugins: [crm] });
   cold.ui.s.scribe = "knowledge:p-crm";
   const detail = await cold.render();
   expect(writes(cold.calls)).toEqual([]);
@@ -853,16 +857,7 @@ it("keeps a connection's drafted scribe running while its tools are not listed y
 it("skips shadowed readers instead of assigning them to a plugin by name", async () => {
   const w = fixture({
     plugins: [{ id: "field", name: "Field", origin: "global", enabled: true }],
-    components: { field: { skills: ["notes"], mcpServers: ["shared"] } },
-    skills: [
-      {
-        name: "notes",
-        filePath: "/workspace/skills/notes/SKILL.md",
-        source: "openclaw-workspace",
-        clawhub,
-        ...usable,
-      },
-    ],
+    skills: [workspaceNotes],
     effective: [
       {
         id: "shared__list",
@@ -881,15 +876,7 @@ it("skips shadowed readers instead of assigning them to a plugin by name", async
 it("discards a source assessment if the agent changed before approval", async () => {
   const answer = Promise.withResolvers<unknown>();
   const w = fixture({
-    skills: [
-      {
-        name: "notes",
-        filePath: "/workspace/skills/notes/SKILL.md",
-        source: "openclaw-workspace",
-        clawhub,
-        ...usable,
-      },
-    ],
+    skills: [workspaceNotes],
     assess: () => answer.promise,
   });
   buttonNamed(rows(await w.render(), "Learn from notes")[0]!, "Set up…").click();
@@ -907,23 +894,8 @@ it("discards a source assessment if the agent changed before approval", async ()
 
 it.each(["p-field-dnotes", "s-notes"])("pauses a replaced reader for %s", async (id) => {
   const w = fixture({
-    plugins: [
-      {
-        id: "field.notes",
-        name: "Field Notes",
-        installed: false,
-        enabled: false,
-        origin: "official",
-      },
-    ],
-    skills: [
-      {
-        name: "notes",
-        filePath: "/workspace/skills/notes/SKILL.md",
-        source: "openclaw-workspace",
-        ...usable,
-      },
-    ],
+    plugins: [{ ...field, installed: false, enabled: false, origin: "official" }],
+    skills: [{ ...workspaceNotes, clawhub: undefined }],
     jobs: [{ ...fieldNotesJob, declarationKey: `knowledge:scribe:knowledge:${id}` }],
   });
   await w.render();
@@ -946,15 +918,7 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
     };
     const w = fixture({
       jobs: [job],
-      skills: [
-        {
-          name: "notes",
-          source: "openclaw-workspace",
-          filePath: "/workspace/skills/notes/SKILL.md",
-          clawhub: { ...clawhub, ...change },
-          ...usable,
-        },
-      ],
+      skills: [{ ...workspaceNotes, clawhub: { ...clawhub, ...change } }],
     });
     await w.render();
     expect(writes(w.calls)).toEqual([["cron.update", { id: job.id, patch: { enabled: false } }]]);

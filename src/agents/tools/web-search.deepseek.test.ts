@@ -185,7 +185,6 @@ it("prepares a plugin SecretRef through the real web-tools secret owner before e
   );
 });
 
-// A chat proxy's key is configured as the model-provider key; it must not become a search key.
 const CHAT_PROXY = "https://chat-proxy.example/v1";
 function modelKeyConfig(baseUrl: string, explicit: boolean): OpenClawConfig {
   const config = searchConfig({ explicit, apiKey: "" });
@@ -201,7 +200,6 @@ it("does not auto-detect DeepSeek from a chat proxy's model key", async () => {
 });
 
 it("prepares the model key as a search key only while chat uses DeepSeek's API", async () => {
-  // The same model key, with DeepSeek's API and then with a chat proxy.
   for (const [baseUrl, searchKey] of [
     ["https://api.deepseek.com", API_KEY],
     [CHAT_PROXY, ""],

@@ -123,7 +123,6 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
     }
     for (const [index, entry] of allow.entries()) {
       const wildcard = typeof entry === "string" ? parseModelPolicyWildcardRef(entry) : null;
-      // Only whole-provider wildcards name a legacy Codex provider.
       if (!wildcard || wildcard.key !== `${wildcard.provider}/*`) {
         continue;
       }
@@ -186,7 +185,6 @@ export type BlockedLegacyOpenAICodexProviderPlan = {
   warning?: string;
 };
 
-/** Compute the provider-merge blockers once so every doctor state repair shares the decision. */
 export function collectBlockedLegacyOpenAICodexProviderPlan(
   raw: unknown,
 ): BlockedLegacyOpenAICodexProviderPlan {
@@ -285,8 +283,6 @@ function resolveMovedCodexModelRuntime(params: {
   }
   const providerRuntime = getRecord(params.legacyProvider.agentRuntime);
   const providerRuntimeId = normalizeOptionalAgentRuntimeId(providerRuntime?.id);
-  // Converting provider-level auto must keep its sibling policy fields
-  // (e.g. fallback: "none"), matching the model-level branch above.
   return providerRuntimeId && providerRuntimeId !== "auto"
     ? (providerRuntime ?? undefined)
     : { ...providerRuntime, id: "codex" };
@@ -464,10 +460,6 @@ export function migrateLegacyOpenAICodexProvider(
         `Moved models.providers.${providerId} → models.providers.${OPENAI_PROVIDER_ID}.`,
       );
     } else {
-      // Canonical openai provider already exists. Merge non-conflicting model
-      // entries from the legacy provider so disjoint models (e.g. a chat model
-      // on the Codex OAuth path alongside an embeddings-only openai provider)
-      // are preserved instead of silently dropped.
       const canonicalEntry = getCanonicalOpenAIProviderEntry(providers);
       const canonicalKey = canonicalEntry?.key ?? OPENAI_PROVIDER_ID;
       const canonical = canonicalEntry?.value ?? {};
@@ -482,9 +474,6 @@ export function migrateLegacyOpenAICodexProvider(
       if (modelCollisions.length > 0 || mergeBlockers.length > 0) {
         continue;
       }
-      // Stamp model-scoped legacy provider defaults onto each merged model so it
-      // keeps the Codex endpoint and runtime metadata instead of inheriting the
-      // canonical provider's OpenAI platform defaults.
       const stamped = modelsToMerge.map((m) =>
         buildMergedLegacyOpenAIModel(m, provider, providerId),
       );

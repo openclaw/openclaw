@@ -1,4 +1,3 @@
-// Coordinates the process-local idle/countdown window before an automatic update.
 import { randomUUID } from "node:crypto";
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -48,7 +47,6 @@ function sameTarget(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
   );
 }
 
-/** Owns the single in-memory automatic-update campaign for this process. */
 export class UpdateCampaignController {
   private campaign: UpdateCampaignState | undefined;
   private target: UpdateCampaignTarget | undefined;
@@ -73,7 +71,6 @@ export class UpdateCampaignController {
     return true;
   }
 
-  /** Rearm an existing Git announcement using its owner-held apply policy. */
   refreshGitTarget(target: Extract<UpdateCampaignTarget, { kind: "git" }>): boolean {
     if (this.campaign?.state === "applying") {
       return false;
@@ -142,8 +139,6 @@ export class UpdateCampaignController {
   }
 
   reconcileRun(run: UpdateRunRecord | undefined): void {
-    // A managed handoff may finish without restarting this process. Only its
-    // durable terminal result can release the originating applying campaign.
     if (
       this.campaign?.state === "applying" &&
       run?.origin?.campaignId === this.campaign.id &&
@@ -220,9 +215,7 @@ export class UpdateCampaignController {
         idle = createGatewayActiveWorkSnapshot(announcement.inspect, {
           ignoreTerminalSessions: true,
         }).idle;
-      } catch {
-        // Inspection failure must not erase the hard deadline or force an unsafe early apply.
-      }
+      } catch {}
       if (!idle) {
         this.scheduleNext();
         return;
@@ -278,7 +271,6 @@ export class UpdateCampaignController {
       updatedAtMs: now,
     });
     if (runApply) {
-      // An apply can settle after clear/new announce; only its originating campaign may be cleared.
       const clearIfCurrent = () => {
         if (this.campaign?.id === campaign.id) {
           this.clear();

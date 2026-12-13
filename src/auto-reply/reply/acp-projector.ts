@@ -67,7 +67,6 @@ export function createAcpReplyProjector(params: {
   let hasAcceptedSourceBlock = false;
   const blockReplyPipeline = createBlockReplyPipeline({
     onBlockReply: async (payload) => {
-      // The chunker emits disjoint pieces, not replacement snapshots.
       setReplyPayloadMetadata(payload, {
         streamedSourceBoundary:
           hasAcceptedSourceBlock && payload.text?.startsWith("\n") ? true : undefined,
@@ -268,7 +267,6 @@ export function createAcpReplyProjector(params: {
     await emitSystemStatus("output truncated", { dedupe: false });
   };
 
-  // One projector serves one dispatch; terminal settlement belongs to tryDispatchAcpReply.
   const onEvent = async (event: AcpRuntimeEvent): Promise<void> => {
     params.onProgress?.();
     if (event.type === "text_delta") {
@@ -319,8 +317,6 @@ export function createAcpReplyProjector(params: {
         }
       }
       if (accepted.length < text.length) {
-        // A split code point can leave the accepted prefix shorter than the remaining budget.
-        // Exhaust it after any drop so later deltas cannot skip past omitted text.
         emittedOutputChars = ACP_MAX_OUTPUT_CHARS;
         await emitTruncationNotice();
       }

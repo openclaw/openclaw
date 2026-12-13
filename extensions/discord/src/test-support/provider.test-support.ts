@@ -1,4 +1,3 @@
-// Discord provider module implements model/runtime integration.
 import { EventEmitter } from "node:events";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";

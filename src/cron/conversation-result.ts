@@ -11,17 +11,14 @@ export type CronConversationResultParams = {
   agentId: string;
   jobId: string;
   runStartedAt: number;
-  /** Defaults to the run's completion key; other notices about the same run need their own. */
   idempotencyKey?: string;
   conversation: { sessionKey: string };
-  /** The cron turn ran in this conversation; see `commitBackgroundResultToSession`. */
   displayOnly?: true;
   payloads: ReplyPayload[];
   signal?: AbortSignal;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
 };
 
-/** Commits an internal-channel result; external deliveries are recorded by outbound delivery. */
 export async function commitCronConversationResult(
   params: CronConversationResultParams,
 ): Promise<

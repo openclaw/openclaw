@@ -65,7 +65,6 @@ function stylePromptParams<Params extends { message: string }>(params: Params): 
 }
 
 export const text: typeof clackText = (params) => clackText(stylePromptParams(params));
-/** Styled password prompt wrapper. Echoes bullets so secrets never appear in cleartext. */
 export const password: typeof clackPassword = (params) => clackPassword(stylePromptParams(params));
 export const confirm: typeof clackConfirm = (params) => clackConfirm(stylePromptParams(params));
 export const select = <T>(

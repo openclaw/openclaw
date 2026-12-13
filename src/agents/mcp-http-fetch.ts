@@ -1,8 +1,3 @@
-/**
- * MCP HTTP fetch wrappers.
- * Adds SSRF protection, scoped TLS/client-cert dispatchers, response cleanup,
- * and same-origin header handling around the MCP SDK fetch contract.
- */
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
@@ -116,7 +111,6 @@ function buildMcpHttpFetchWithRedirectPolicy(
       auditContext: "mcp-http",
       useEnvProxyForEligibleUrls: true,
       beforeRequest: params.beforeRequest,
-      // Keep Undici's existing stream default unless the MCP request needs longer.
       streamTimeoutMs:
         params.requestTimeoutMs === undefined
           ? undefined
@@ -130,8 +124,6 @@ function buildMcpHttpFetchWithRedirectPolicy(
     if (!response.body) {
       void release();
     }
-    // A body-less foreign Response exposes no bounded reader. Never materialize it
-    // with text() or arrayBuffer() before the transport's response cap can apply.
     return new Response(
       response.body
         ? wrapGuardedBodyStream({ body: response.body, cleanup: release, refreshTimeout })
@@ -145,12 +137,10 @@ function buildMcpHttpFetchWithRedirectPolicy(
   };
 }
 
-/** Builds an MCP resource fetch with optional TLS/client-cert dispatcher support. */
 export function buildMcpHttpFetch(params: McpHttpFetchParams): FetchLike {
   return buildMcpHttpFetchWithRedirectPolicy(params, "replay");
 }
 
-/** Builds an OAuth fetch with scoped resource headers and fail-closed redirect replay. */
 export function buildMcpOAuthHttpFetch(params: McpOAuthHttpFetchParams): FetchLike {
   const { headers, ...fetchParams } = params;
   return withSameOriginMcpHttpHeaders({
@@ -160,7 +150,6 @@ export function buildMcpOAuthHttpFetch(params: McpOAuthHttpFetchParams): FetchLi
   });
 }
 
-/** Removes Authorization from MCP headers before forwarding to non-authorized paths. */
 export function withoutMcpAuthorizationHeader(
   headers: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
@@ -171,7 +160,6 @@ export function withoutMcpAuthorizationHeader(
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-/** Wraps MCP fetch so configured headers are applied only to the resource origin. */
 export function withSameOriginMcpHttpHeaders(params: {
   fetchFn: FetchLike;
   headers: Record<string, string> | undefined;
@@ -193,7 +181,6 @@ export function withSameOriginMcpHttpHeaders(params: {
   };
 }
 
-/** OAuth discovery and token responses are short-lived, so the deadline covers their bodies. */
 export function buildMcpOAuthAuthorizationFetch(
   config: ResolvedHttpMcpTransportConfig,
   beforeRequest?: () => void,

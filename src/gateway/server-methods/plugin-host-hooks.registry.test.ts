@@ -51,7 +51,6 @@ describe("plugin host hook registry ownership", () => {
             api.session.controls.registerSessionAction({
               id: "describe",
               requiredScopes: [requiredScope],
-              // The roster changes while the action awaits; the started action stays admitted.
               handler: async ({ client }) => {
                 const target = getPluginRuntimeGatewayRequestScope()?.sessionActionModelTarget;
                 expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
@@ -94,7 +93,6 @@ describe("plugin host hook registry ownership", () => {
         createCoreGatewayMethodDescriptors(pluginHostHookHandlers),
         local,
       );
-      // Session actions receive live owner-policy checks, not dispatch-time snapshots.
       vi.spyOn(profiles, "hasMultipleResidentSessionSharingIdentities").mockImplementation(
         () => shared,
       );

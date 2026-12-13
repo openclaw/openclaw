@@ -524,74 +524,40 @@ read from what you installed: enabled plugins that don't ship with OpenClaw and
 bring skills this agent can use, and skills installed from ClawHub, in the
 workspace or the shared skills folder. Skills you wrote yourself in the shared
 folder, and skills that are off, blocked, or hidden for this agent, get no
-suggestion. Each suggestion starts from **Set up…**, which shows its schedule
-and the prompt its runs get before anything is saved or run.
+suggestion. A plugin that [offers its own scribe](#scribes-from-other-plugins)
+uses its own recipe. Built-in scribes keep their existing settings.
 
-- A plugin that [offers its own scribe](#scribes-from-other-plugins) is
-  suggested with that scribe.
-- Any other plugin or skill gets a scribe Knowledge drafts for it, named
-  **Learn from** and the plugin's or skill's name. Its **Set up…** first reads
-  that source's skills and asks the agent's model, in a fresh turn with no
-  tools, whether they hold anything worth learning. If not, the row says
-  **Nothing to learn from** the source and why, and nothing is created. If so,
-  the model writes what each run reads and what it saves, and the start dialog
-  shows that before you start it. Its runs open that source's
-  skills and read the files in their skill folders. Each run checks the
-  source against the versions it has already processed. It saves new facts
-  with their evidence and records progress for an item only after verifying
-  the result. Incomplete items stay pending for the next run.
-  A ClawHub skill keeps its progress across updates. If you replace it with a
-  skill from a different registry or with a different slug, the new scribe
-  starts fresh even when the two skills have the same name.
-  Its automation allows only
-  `skills_read` for the approved skills and files in their folders, the source's
-  MCP tools marked read-only by the server, and Knowledge's tools other than
-  `knowledge_attach_file`. OpenClaw checks the server's declaration. The server
-  controls what each tool actually does. Review the listed tools before starting.
-  It runs daily at 7:00 AM.
-  Its detail shows it follows `knowledge-source-ingest` from Knowledge.
-- Knowledge uses the installed reader's owner to match skills and connections.
-  A same-named workspace skill or a server you configured separately cannot
-  stand in for a plugin's reader. Connections without a verified plugin owner
-  do not appear as suggestions. A connection-only draft gets no skill access.
-  Switching agents during setup discards the assessment.
-- A plugin's MCP server tools count when the server marks them read-only
-  (MCP `readOnlyHint`). The drafted scribe's automation allows those tools and
-  none of the server's other tools, so a plugin that offers only MCP servers
-  gets a drafted scribe when at least one of its tools is marked read-only, and
-  none otherwise. Knowledge reads this from the tools the agent's main session
-  has, which list a server's tools only after that session has connected to it.
-- For a large source, **Set up…** considers the first eight eligible skills and
-  64 read-only tools in discovery order. It uses up to 65,536 characters per
-  skill file and 4,000 per tool description. If the combined assessment
-  would exceed 256 KiB after JSON encoding, Knowledge shortens the excerpts
-  and descriptions together. It keeps all selected names and tool IDs.
-  Skill names must fit 64 characters
-  and tool IDs must fit 128. The setup dialog lists the tools that the draft
-  will request. Extra tools stay outside its grant.
-- Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no
-  extra suggestion.
-- Each source gets its own automation, also when two names differ only in
-  punctuation. A plugin or skill whose name is longer than a drafted scribe's id
-  allows gets no suggestion.
-- Setup skips skills stored on remote workspaces that it cannot read. Before
-  saving, it checks that the agent can use the required Knowledge tools and,
-  for a skill source, the skill reader. Skill drafts need access to files inside
-  their approved skill folders. A sandboxed scribe cannot open those files,
-  so setup stops before saving the schedule. Connection-only drafts do not
-  require skill files. Setup checks the approved connection tools and the
-  required Knowledge tools against the scribe's own conversation before
-  saving. It checks the connection's current owner and read-only declaration
-  again. If the new conversation has not connected to its server yet, setup
-  checks the agent's main catalog again for that configured server. The
-  scribe's own tool restrictions still apply. If a check fails, you can
-  retry setup in the same conversation after the tools become available. **Repair** and
-  **Enable** check the saved readers in the destination conversation. If a
-  required tool is unavailable, the existing schedule stays unchanged.
-- When removal or replacement is confirmed, or the plugin starts supplying its
-  own scribe, the next administrator to open Scribes pauses the draft. An
-  incomplete skill inventory leaves the automation unchanged. If a pause
-  fails, the page says the scribe is still on. Past runs stay available.
+Choose **Set up…** to ask the selected agent's model about a source. It gets
+a sample in a separate turn without tools. If it finds nothing to learn, the
+page explains why and saves nothing. Switching agents discards the assessment.
+Otherwise, check the destination and schedule. **Review permissions** shows the
+skills and exact tools. **Edit instructions** opens the proposal for changes.
+Starting runs it now and schedules it daily at 7:00 AM.
+
+- A new draft can check Knowledge, read and record progress, search for facts,
+  inspect the ontology, attach evidence, create claims and verify records.
+  It cannot merge or withdraw existing knowledge. Existing schedules keep
+  their approved tools. Repair and Enable check the saved readers again. If a required tool is missing, the schedule stays unchanged.
+- A draft gets `skills_read` only for approved skills and files inside their
+  folders. Setup skips remote files and blocks a skill draft when its sandbox
+  prevents those reads. A connection-only draft needs no file access.
+- Only connections with a verified plugin owner and a server-declared
+  read-only tool qualify. The server controls what its tools do. A replacement
+  connector or a local skill with the same name cannot take over. Before saving,
+  Knowledge checks the tools in the scheduled conversation. If its server
+  has not connected yet, Knowledge checks the same configured server in the
+  agent's main conversation. The runner checks ownership again before reading.
+- Setup samples the first eight eligible skills and 64 read-only tools in
+  discovery order. Skill names must fit 64 characters and tool IDs 128. Samples
+  allow 65,536 characters per skill and 4,000 per tool description. If the
+  encoded request exceeds 256 KiB, excerpts and descriptions shrink together.
+  The approved names stay unchanged.
+- Each run checks item versions and records progress after verifying saved
+  facts. Incomplete items stay pending. A different ClawHub registry or slug
+  starts fresh. Opening Scribes as an administrator pauses a removed or
+  replaced source, or one that now supplies its own scribe. An incomplete inventory alone cannot cause a pause.
+  If a pause fails, the page says the scribe is still on. Past runs remain
+  available.
 
 ## Scribes from other plugins
 

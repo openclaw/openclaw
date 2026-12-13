@@ -1,9 +1,3 @@
-// Frame normalization: --mode frames --nodes 4096 --iterations 5 (Node 26.12+).
-// Each iteration sanitizes 20 batches; compare interleaved base/candidate runs.
-// CPU and total allocated bytes are untraced; this is owner cost, not Gateway load.
-// Heap export: --mode heap-export --nodes 9000 --samples 18000 --iterations 5.
-// Replays a synthetic inspector result through the capture owner (no sampling load).
-// Measures summary-only versus full artifact export; temporary artifacts are removed.
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -137,7 +131,6 @@ async function measure<T>(name: string, run: () => Promise<T> | T) {
   const observer = new PerformanceObserver((list) => recordGc(list.getEntries()));
   const lag = monitorEventLoopDelay({ resolution: 1 });
   lag.enable();
-  // The first histogram tick establishes its clock; prime it before synchronous work.
   await delay(10);
   observer.observe({ entryTypes: ["gc"] });
   const before = process.memoryUsage();
@@ -147,7 +140,6 @@ async function measure<T>(name: string, run: () => Promise<T> | T) {
   await immediate();
   const result = await run();
   const operationMs = performance.now() - wallStart;
-  // Let the event-loop histogram and GC observer see the final synchronous callback.
   await delay(10);
   hook.disable();
   lag.disable();
@@ -170,7 +162,6 @@ async function measure<T>(name: string, run: () => Promise<T> | T) {
       majorGcCount,
       majorGcIsContextOnly: majorGcCount < 50,
       heapDeltaBytes: after.heapUsed - before.heapUsed,
-      // A main-thread timer misses synchronous peaks. This is the OS process high-water mark.
       peakRssBytes: process.resourceUsage().maxRSS * 1024,
     },
     result,
@@ -184,7 +175,6 @@ async function allocateForCapture(durationMs: number, bytes: number) {
   let sequence = 0;
   while (allocatedBytes < bytes) {
     const target = Math.min(bytes, ((performance.now() - startedAt) / durationMs) * bytes);
-    // At most 2 MiB per turn; the workload itself must not manufacture the stall.
     const stopAt = Math.min(target, allocatedBytes + 2 * 1024 ** 2);
     while (allocatedBytes < stopAt) {
       const array = Array.from({ length: 16_384 }, (_, index) => index + sequence + 0.125);
@@ -399,7 +389,6 @@ if (mode === "all" || mode === "heap") {
   let inspectorStopMs = 0;
   // oxlint-disable-next-line typescript/unbound-method -- Restored below; calls use Reflect.apply with the live session.
   const originalPost = Session.prototype.post;
-  // Forward inspector overloads unchanged; retain its result only for workload counts.
   Session.prototype.post = function (this: Session, method: string, ...params: unknown[]) {
     const started = performance.now();
     const result: Promise<unknown> = Reflect.apply(originalPost, this, [method, ...params]);
@@ -460,7 +449,6 @@ if (mode === "all" || mode === "heap") {
 }
 if (mode === "all" || mode === "cpu") {
   const warnings: string[] = [];
-  // Production keeps this overlapping recorder alive, avoiding a cold native heap scan.
   const recorder = flight.createStallFlightRecorder((warning) => warnings.push(warning));
   const recorderTimer = setInterval(() => recorder.sample(), 1000);
   try {

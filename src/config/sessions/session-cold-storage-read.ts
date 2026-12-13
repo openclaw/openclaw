@@ -4,14 +4,12 @@ import type { SessionSourceValidation } from "./session-source-authority.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
 
-/** History callers retain their prepared physical target and read owner through restoration. */
 export type SessionColdReadPreparation = {
   target: ResolvedTranscriptReadScope;
   acceptSourceValidation?: (validation: SessionSourceValidation) => void;
   readMetadata: (phase: "initial" | "queued") => Promise<SessionColdMetadataWorkerResult>;
 };
 
-/** Keep metadata and restored reads on the caller's already-retained history owner. */
 export function readRestoredSessionTranscriptInWorker<T>(
   source: {
     scope: SessionTranscriptReadScope;
@@ -42,7 +40,6 @@ export function readRestoredSessionTranscriptInWorker<T>(
   });
 }
 
-/** Restore a cold transcript once; the owner keeps restored history hot for subsequent reads. */
 export async function readRestoredSessionTranscript<T>(
   scope: SessionTranscriptReadScope,
   read: () => T | Promise<T>,
@@ -53,7 +50,6 @@ export async function readRestoredSessionTranscript<T>(
   },
 ): Promise<T> {
   options?.assertCurrent?.();
-  // Read workers report cold storage to their host; only the host restores it.
   if (options?.readOnly) {
     return read();
   }

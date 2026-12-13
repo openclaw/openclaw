@@ -3,11 +3,9 @@ export type PluginSkillRoot = {
   rejectHardlinks: boolean;
 };
 
-/** Filesystem facts owned by Gateway plugin discovery. */
 export type ResolvedPluginSkillRoot = PluginSkillRoot & {
   pluginId?: string;
   terminal?: true;
-  /** Targets selected for SDK publication. Discovery confirms which links exist. */
   linkTargets?: string[];
 };
 

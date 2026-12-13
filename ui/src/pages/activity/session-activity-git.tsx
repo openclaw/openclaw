@@ -101,7 +101,6 @@ function SessionGit(
   const store = sessionPullRequestsForGateway(source.gateway);
   const gatewayProjection = projectGateway(source.gateway);
   const projection = sharedSessionPullRequestsProjection(store);
-  // Each keyed Gateway/session scope owns exactly one remote watch.
   onSettled(() => {
     store.watch(token, [source.key], { foreground: true });
     return () => store.unwatch(token);

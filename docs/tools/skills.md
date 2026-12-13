@@ -939,6 +939,12 @@ A run limited to a tool allowlist gets the installed skills when the list names
 `read` or `skills_read`. Naming only `skills_read` lets the run open skills and
 the files in their folders without the general `read` tool.
 
+Scheduled Scribes can restrict reads to approved sources. Older Gateways
+reject new approvals. Stored jobs with these restrictions use the
+`readerAgentTurn` payload kind so older versions quarantine them. Back up
+before downgrading. Restore the backup on a compatible version to recover
+quarantined jobs. Never remove the restrictions to make an older version accept a job.
+
 When Tool Search defers these tools in its default `tools` mode, call
 `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}` or
 `{"id":"skills_search","args":{"query":"<query>"}}`. The Skills prompt selects

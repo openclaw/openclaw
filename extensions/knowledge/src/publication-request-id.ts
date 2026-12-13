@@ -3,7 +3,6 @@ import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugi
 import type { RememberInput } from "./remember-contract.js";
 import { canonical } from "./storage-types.js";
 
-/** Derive a stable UUIDv8 for a Knowledge publication with a host-supplied identity. */
 export function publicationRequestId(key: string): string {
   const bytes = createHash("sha256").update(key).digest().subarray(0, 16);
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
@@ -17,7 +16,6 @@ export function deriveMemoryFlushRequestId(flushId: string, title: string): stri
   return publicationRequestId(`knowledge-memory-flush\0${flushId}\0${normalized}`);
 }
 
-/** The host flush survives model-call redelivery. Each distinct input has its own receipt. */
 export function rememberRequest(
   input: RememberInput,
   context: Extract<FeatureInvocationContext, { source: "tool" }>,
@@ -25,8 +23,7 @@ export function rememberRequest(
   if (input.requestId !== undefined) {
     return { value: input };
   }
-  const { tool, toolCallId } = context;
-  const flushId = tool.memoryFlush?.flushId;
+  const flushId = context.tool.memoryFlush?.flushId;
   if (flushId) {
     return {
       value: {
@@ -39,16 +36,22 @@ export function rememberRequest(
       ),
     };
   }
+  return { value: { ...input, requestId: toolRequestId("remember", context) } };
+}
+
+export function toolRequestId(
+  operation: "remember" | "create-claim",
+  { tool, toolCallId }: Extract<FeatureInvocationContext, { source: "tool" }>,
+): string {
   const binding = tool.toolBindings?.knowledge_remember;
   const logicalCall: unknown = typeof binding === "function" ? binding(toolCallId) : undefined;
-  const requestId = publicationRequestId(
+  return publicationRequestId(
     JSON.stringify([
-      "knowledge-remember-call",
+      `knowledge-${operation}-call`,
       tool.agentId,
       tool.sessionId ?? tool.sessionKey,
       tool.runId,
       typeof logicalCall === "string" ? logicalCall : toolCallId || randomUUID(),
     ]),
   );
-  return { value: { ...input, requestId } };
 }

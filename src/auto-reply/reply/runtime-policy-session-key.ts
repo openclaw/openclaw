@@ -114,7 +114,6 @@ export function resolveRuntimePolicySessionKey(params: {
     return sessionKey;
   }
 
-  // Direct main-session replies use a peer-scoped key so policy does not leak across DMs.
   return buildAgentPeerSessionKey({
     agentId,
     channel,

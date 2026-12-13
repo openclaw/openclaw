@@ -1,4 +1,3 @@
-/** Gateway writes behind the Scribes controls: start, run now, pause, turn off, repair and update. */
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
@@ -6,7 +5,6 @@ import type { Page } from "./page-context.js";
 import { readConnectionTools } from "./scribe-suggestions.js";
 import {
   DRAFTED_TOOLS,
-  DRAFT_WORKFLOW_TOOLS,
   checkRunMessage,
   defaultOptions,
   rescheduledRunMessage,
@@ -24,7 +22,6 @@ import { jobConversationKey, type ScribeJob, type ScribeSnapshot } from "./scrib
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
-/** Reader-safe failure from a classified scribe action, not a raw Gateway exception. */
 export class ScribeActionError extends Error {}
 
 export async function checkScribeActivation(
@@ -58,17 +55,13 @@ export async function checkScribeActivation(
       throw new ScribeActionError(t("knowledge.scribes.suggested.reviewAgain"));
     }
     readsSkills = scribeReaders.skills.length > 0;
-    const required = [
-      ...Object.values(DRAFT_WORKFLOW_TOOLS),
-      ...(readsSkills ? ["skills_read"] : []),
-    ];
+    const required = [...DRAFTED_TOOLS, ...(readsSkills ? ["skills_read"] : [])];
     const missing = required.filter((name) => !toolsAllow.includes(name));
     if (missing.length) {
       throw unavailable(missing);
     }
     mcpTools = toolsAllow.filter(
-      (name): name is string =>
-        typeof name === "string" && name !== "skills_read" && !DRAFTED_TOOLS.includes(name),
+      (name): name is string => typeof name === "string" && name.includes("__"),
     );
     if (
       (!readsSkills && !mcpTools.length) ||
@@ -110,11 +103,6 @@ export async function checkScribeActivation(
   await preflight(sessionKey);
 }
 
-/**
- * The scribe's conversation, ready for a message or an automation: its existing session (restored
- * from the archive if needed), or a new one titled with the scribe's name, recorded on the
- * snapshot. A scribe keeps one conversation, so its automation and history stay in one place.
- */
 async function ensureScribeConversation(
   host: ScribeHost,
   snapshot: ScribeSnapshot,
@@ -123,7 +111,6 @@ async function ensureScribeConversation(
   const existing = snapshot.session;
   if (existing) {
     if (existing.archived) {
-      // Lifecycle patches name the incarnation they restore.
       await host.request("sessions.patch", {
         key: existing.key,
         agentId,
@@ -141,51 +128,25 @@ async function ensureScribeConversation(
   if (!key) {
     throw new ScribeActionError(t("knowledge.scribes.sessionNotCreated"));
   }
-  // A retry after a failed write reuses this conversation instead of creating another.
   snapshot.session = { key, displayName: scribeLabel(snapshot.scribe) };
   return key;
 }
 
-/**
- * An automation an agent turn created: its runs use that turn's account authority, which can't
- * read channels such as Slack on a schedule, and an administrator's edit can't widen it.
- */
 const isTurnCreated = (job: ScribeJob) => job.scheduledToolPolicy?.mode === "account";
 
-/**
- * Whether the scribe still runs on an automation an agent turn created, which the administrator
- * upgrades by choice: the replacement can't carry over the model account recorded on it (the page
- * can't read it), so its runs use the upgrading administrator's, and a rejected replacement leaves
- * no automation. The page never replaces one on its own.
- */
 export const needsUpgrade = (snapshot: ScribeSnapshot) =>
   snapshot.status !== "missing" && replacesTurnCreated(snapshot);
 
-/** Whether declaring the scribe again replaces an automation an agent turn created. */
 export const replacesTurnCreated = (snapshot: ScribeSnapshot) => snapshot.jobs.some(isTurnCreated);
 
-/** What an ongoing scribe's automation is declared with. */
 type Declaration = {
   schedule: ScribeJob["schedule"];
   runMessage: string;
-  /** Options saved on an earlier automation, passed on when it is replaced. */
   saved?: ReturnType<typeof savedOptions>;
-  /** Set it on or off; left out, an automation kept stays as it is and a replaced pause carries over. */
   enabled?: boolean;
   toolsAllow?: readonly string[];
 };
 
-/**
- * Declare the scribe's one automation for this agent, in its conversation, as this page's
- * administrator: runs use the operator's authority, so they can read channel plugins.
- * - An automation the page wrote earlier for this conversation is kept and updated in place.
- * - Every other one is removed and replaced: one an agent turn created, whose authority can't be
- *   widened in place, and one recorded for another conversation, whose recorded parent an edit
- *   can't move. Its options are carried over and a pause stays.
- * Removal comes before the new automation is added: a same-key automation would take the new
- * declaration with its old authority. If adding then fails, the scribe reads as Available and
- * can be started again; the caller reports the error.
- */
 async function declareScribe(
   host: ScribeHost,
   snapshot: ScribeSnapshot,
@@ -256,18 +217,11 @@ async function declareScribe(
           message: declaration.runMessage,
         },
       });
-  // A declarative cron.add answers `{ created, job }`; cron.update answers the job itself.
   const job = isRecord(result) && isRecord(result.job) ? result.job : result;
   // SAFETY: both answer with the written job.
   return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
 }
 
-/**
- * Start a scribe. A once scribe gets the prompt the start dialog shows, as generated or as the
- * operator edited it, in its conversation; `attempt` identifies one start so a retried send is
- * not delivered twice. An ongoing scribe gets its automation, with the run message shown, and its
- * first run is requested unless the automation stays disabled.
- */
 export async function startScribe(
   host: ScribeHost,
   snapshot: ScribeSnapshot,
@@ -286,9 +240,10 @@ export async function startScribe(
       sessionKey,
       agentId,
       message: text,
-      ...(setup.scribe === "conversations" || setup.scribe === "memory"
-        ? { toolBindings: { knowledge_scribe: scope } }
-        : {}),
+      toolBindings: {
+        knowledge_scribe:
+          setup.scribe === "conversations" || setup.scribe === "memory" ? scope : "source",
+      },
       idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
     });
     return;
@@ -310,7 +265,6 @@ export async function startScribe(
   }
 }
 
-/** The run message a repair or update keeps: the job's own, an unedited earlier one upgraded. */
 function keptRunMessage(snapshot: ScribeSnapshot, job: ScribeJob) {
   const message = job.payload?.message;
   if (message === undefined) {
@@ -321,14 +275,6 @@ function keptRunMessage(snapshot: ScribeSnapshot, job: ScribeJob) {
   return check.state === "outdated" ? check.current : message;
 }
 
-/**
- * Repair a scribe so its automation runs again in its own conversation, turned on.
- * - Archived conversation: restore it and turn the automation back on. Archiving turned the
- *   automation off; one paused before archiving also comes back on, a visible change Disable
- *   undoes.
- * - Otherwise its automation is declared again in its conversation (a new one when the old one
- *   was deleted), keeping its schedule, run message and options.
- */
 export async function repairScribe(
   host: ScribeHost,
   snapshot: ScribeSnapshot,
@@ -385,13 +331,8 @@ function savedOptions(job: ScribeJob, replacement?: string) {
   };
 }
 
-// What a refused run means for the operator, by the scheduler's reason.
 const RUN_REFUSALS = new Set(["stopped", "disabled", "ownerless", "invalid-spec"]);
 
-/**
- * Run the scribe's automation now, even when it is not due. Rejects unless the scheduler queued
- * or ran it (or one is already running): it can answer `ok` without running.
- */
 export async function runScribeNow(host: ScribeHost, job: ScribeJob) {
   const answer = await host.request("cron.run", { id: job.id, mode: "force" });
   if (
@@ -410,7 +351,6 @@ export async function runScribeNow(host: ScribeHost, job: ScribeJob) {
   );
 }
 
-/** Disable or enable the automation; rejected if it changed since it was read. */
 export const setScribePaused = (host: ScribeHost, job: ScribeJob, paused: boolean) =>
   host.request("cron.update", {
     id: job.id,
@@ -418,16 +358,6 @@ export const setScribePaused = (host: ScribeHost, job: ScribeJob, paused: boolea
     ...(job.configRevision ? { expectedConfigRevision: job.configRevision } : {}),
   });
 
-/**
- * Whether the page brings this scribe's automation up to date on its own, in place:
- * - more than one automation of this agent has its declaration key,
- * - it runs in its conversation's own session instead of a fresh child session per run (only the
- *   shape earlier setups generated, its own creating conversation, counts), or
- * - its run message is an unedited one an earlier version generated. An edited one never counts;
- *   the page offers it as an update instead.
- * Missing or running scribes wait: an update must not race a repair or a run in progress. A
- * turn-created automation waits for the administrator's upgrade (`needsUpgrade`).
- */
 export function needsUpdate(snapshot: ScribeSnapshot) {
   const { job, runMessage } = snapshot;
   if (
@@ -439,8 +369,6 @@ export function needsUpdate(snapshot: ScribeSnapshot) {
   ) {
     return false;
   }
-  // An automation changed to another payload kind is the owner's own; an update would replace
-  // its behavior with the scribe's agent turn.
   if (!snapshot.jobs.every((entry) => entry.payload?.kind === "agentTurn")) {
     return false;
   }
@@ -480,7 +408,6 @@ export async function updateScribe(
   });
 }
 
-/** Turn the scribe off: remove its automation and keep its conversation. */
 export const turnOffScribe = (host: ScribeHost, job: ScribeJob) =>
   host.request("cron.remove", {
     id: job.id,

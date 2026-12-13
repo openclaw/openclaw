@@ -5,7 +5,6 @@ import {
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
 
-/** Uses the existing one-shot route draft; never sends the author's prompt. */
 export async function openPluginPromptChat(
   context: ApplicationContext,
   pluginId: string,

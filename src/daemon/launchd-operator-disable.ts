@@ -19,7 +19,6 @@ async function runOperatorDisable(
     serviceTarget: `${resolveLaunchAgentGuiDomain()}/${resolveLaunchAgentLabel(env)}`,
     action,
   };
-  // A captured Doctor migration owns its preimage and commit attribution in this isolate.
   if (hasUpdateDoctorMigrationCapture()) {
     return applyLaunchAgentOperatorDisable(command);
   }

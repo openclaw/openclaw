@@ -1,5 +1,3 @@
-// Runtime implementations for `openclaw plugins` subcommands. Heavy plugin modules stay
-// lazy-loaded so the base CLI can start without activating the plugin registry.
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";

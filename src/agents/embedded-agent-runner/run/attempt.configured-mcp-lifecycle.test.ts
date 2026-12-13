@@ -28,7 +28,6 @@ import {
 const tempPaths: string[] = [];
 let runtime: SessionMcpRuntime;
 
-// Restore harness-skipped tool owners; replace only the MCP transport.
 beforeAll(async () => {
   vi.doUnmock("../../agent-tool-definition-adapter.js");
   vi.doUnmock("../../agent-tools.async.js");
@@ -61,7 +60,6 @@ it.each([false, true])(
     const finalContent = [{ type: "text" as const, text: marker }];
     const runId = `configured-mcp-${cataloged}`;
     const sessionKey = "agent:main:main";
-    // The session lists its full tool set, so tool construction reads the runtime config.
     const config: OpenClawConfig = {
       tools: {
         codeMode: false,
@@ -127,7 +125,6 @@ it.each([false, true])(
         }),
       attemptOverrides: {
         runId,
-        // The session lists its full tool set, which overflows the harness's 2k prompt budget.
         model: makeProviderModelFixture({
           id: "gpt-test",
           api: "openai-completions",

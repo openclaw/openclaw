@@ -56,8 +56,6 @@ export function parseHostForAddressChecks(
   }
   return {
     isLocalhost: false,
-    // URL.hostname canonicalizes IPv6 with brackets in some call sites. Strip
-    // them before net.isIP so address checks do not fall back to hostname rules.
     unbracketedHost:
       normalizedHost.startsWith("[") && normalizedHost.endsWith("]")
         ? normalizedHost.slice(1, -1)

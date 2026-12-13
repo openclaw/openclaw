@@ -45,15 +45,7 @@ type Source = {
   clawhub?: { slug: string; registry: string };
 };
 
-function draftScribe({
-  id,
-  name,
-  skills,
-  tools,
-  agentId,
-  pluginId,
-  clawhub,
-}: Source): ScribeDefinition {
+function draftScribe({ id, name, tools, ...reader }: Source): ScribeDefinition {
   const selectedTools = tools.slice(0, limits.tools);
   return {
     id,
@@ -62,23 +54,16 @@ function draftScribe({
     icon: "box",
     tone: "teal",
     modes: ["ongoing"],
-    drafted: {
-      source: name,
-      agentId,
-      pluginId,
-      clawhub,
-      skills,
-      tools: selectedTools,
-    },
+    drafted: { ...reader, source: name, tools: selectedTools },
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
       work: "",
-      counts: "items read, already in Knowledge, saved, pages and claims written",
+      counts: "items read, already in Knowledge, and claims saved",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
       tools: [
-        ...(skills.length ? ["skills_read"] : []),
+        ...(reader.skills.length ? ["skills_read"] : []),
         ...DRAFTED_TOOLS,
         ...selectedTools.map((tool) => tool.id),
       ],

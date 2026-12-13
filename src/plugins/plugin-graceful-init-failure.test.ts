@@ -83,7 +83,6 @@ it("records a malformed configSchema as a validation failure", async () => {
 });
 
 it("keeps loading siblings and retries validation when a schema cannot be serialized", async () => {
-  // Serialize the fixture without spending the stack that validation must contain.
   const deep =
     '{"type":"object","properties":{"nested":'.repeat(3_000) +
     '{"type":"object"}' +
@@ -94,7 +93,6 @@ it("keeps loading siblings and retries validation when a schema cannot be serial
   const brokenSource = fs.realpathSync(broken.file);
   const stringify = JSON.stringify;
   let signatureFailures = 0;
-  // Native serialization limits differ; only the broken candidate's retention signature fails.
   const serialization = vi.spyOn(JSON, "stringify").mockImplementation((value, ...args) => {
     if (Array.isArray(value) && value[0] === brokenSource) {
       signatureFailures++;

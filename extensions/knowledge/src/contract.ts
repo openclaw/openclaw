@@ -2,6 +2,7 @@ import { defineFeatureContract } from "openclaw/plugin-sdk/feature-contract";
 import { Type } from "typebox";
 import {
   AttachInput,
+  ReadAttachmentInput,
   AttachFileInput,
   AttachOutput,
   AttachmentInput,
@@ -186,13 +187,9 @@ const RecordsOutput = Type.Object({
     }),
   ),
 });
-// Agent tool inputs select data, never response shape: the UI-only *_detail
-// operations keep the presentation options.
 const AgentRecordsInput = Type.Omit(RecordsInput, ["includeCards", "includeEndpoints"], {
   additionalProperties: false,
 });
-// Agent tools return a lean projection by default (see tool-results.ts); every
-// other caller, and an agent asking for full detail, gets the complete output.
 const receipt = Type.Union([LeanReceipt, Receipt]);
 const chroniclePage = Type.Union([LeanChronicleOutput, ChronicleOutput]);
 const lastSeen = Type.Union([LeanLastSeenOutput, LastSeenOutput]);
@@ -233,7 +230,6 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "List records by structured date. Filter by entity, since/until, order, or group=source. Default timeField is occurred_at; use recorded_at/updated_at for Knowledge changes or due_at for commitments. For events since a date use since and order=asc. mode=day takes date, optional week (Monday–Sunday) and timezone; date-only events stay on their authored day. mode=last_seen takes entity and optional occurredOnOrBefore; a mention is not proof of contact and null means no eligible dated record. Use knowledge_records for month/year-only claims. Follow nextOffset with unchanged filters and snapshot.",
-      // The selected-agent proxy calls service operations by name, without tool selectors.
       direct: { input: TimelineInput, output: ChronicleOutput },
       input: Type.Object(
         {
@@ -330,7 +326,7 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Programmatic byte upload: prefer knowledge_attach_file for host-workspace originals. Otherwise chain authorized file-reading/encoding results directly into knowledge_attach; never regenerate, print or copy base64 through a model or child agent. This is upload, not knowledge_attachment (read). Retain an original source file in the authorized vault scope. Generate a distinct lowercase UUID requestId per file, never a filename/source ID and never shared by different files. Send base64 chunks of up to 48 KiB decoded, sequential byte offsets, the same requestId/filename/attribution for all chunks, and final=true on the last chunk. Retry identical chunks after interruption. No total file-size or evidence-count cap. A complete receipt returns evidence to append via save_page.attachments. Uploading alone does not create a page. No local filesystem path is accepted.",
-      input: AttachInput,
+      input: Type.Union([ReadAttachmentInput, AttachInput]),
       output: AttachOutput,
       tool: { name: "knowledge_attach", label: "Attach knowledge source file" },
     },
@@ -424,7 +420,10 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
-      input: ClaimInput,
+      input: Type.Object(
+        { ...ClaimInput.properties, requestId: Type.Optional(ClaimInput.properties.requestId) },
+        { additionalProperties: false },
+      ),
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
     },
@@ -807,13 +806,7 @@ type FullOutputs = {
   lookup: typeof LookupOutput;
   ontology: typeof OntologyOutput;
 };
-// Agent-only reads; the Control UI uses their *_detail operations.
 type AgentOnly = "record" | "records" | "connections";
-/**
- * The contract as the service implements it and as Control UI, operator and
- * command callers receive it: every operation returns its complete output.
- * Only agent tool calls are projected to the lean shapes.
- */
 export type FullOutputContract = Omit<typeof contract, "operations"> & {
   operations: {
     [K in Exclude<keyof Operations, AgentOnly>]: Operations[K] extends { direct: infer S }

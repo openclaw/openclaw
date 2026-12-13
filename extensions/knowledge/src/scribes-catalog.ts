@@ -1,4 +1,3 @@
-/** The scribes Knowledge can start, their options, and the readable prompts that start, run and repair them. */
 import type { IconName } from "./ui-icons.js";
 
 export type BuiltInScribeId =
@@ -14,7 +13,6 @@ export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
 export type MemorySource = "memory-md" | "daily-notes" | "dreams";
-/** Granola meetings to learn from: the owner's own, or every meeting the account can read. */
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -43,26 +41,19 @@ export type SuppliedScribe = {
   tools: readonly string[];
 };
 
-/** Dialog choices for each scribe; the prompts spell them out as settings. */
 export type ScribeOptions = {
   "claim-consolidation": { schedule: ReviewSchedule };
   conversations: { scope: ConversationScope; since: ConversationSince; schedule?: string };
   granola: { meetings: GranolaMeetings; since: GranolaSince; schedule?: string };
-  /** `sent` also lists threads with mail the owner sent, not only mail they received. */
   mail: { since: MailSince; sent: boolean; schedule?: string };
   memory: { sources: MemorySource[] };
   notion: { coverage: NotionCoverage; since: NotionSince; schedule?: string };
-  /**
-   * `userToken` also reads the channels the owner's Slack user token can access; `dms` also reads
-   * direct messages and group DMs.
-   */
   slack: { since: SlackSince; userToken: boolean; dms: boolean; schedule?: string };
 };
 
 export type SuppliedOptions = { choices: Record<string, string>; schedule?: string };
 export type AnyScribeOptions = ScribeOptions[BuiltInScribeId] | SuppliedOptions;
 
-/** One start's choices: the scribe, once or ongoing, its options and the operator's time zone. */
 export type ScribeSetup<Id extends ScribeId = ScribeId> = {
   scribe: Id;
   mode: ScribeMode;
@@ -71,31 +62,20 @@ export type ScribeSetup<Id extends ScribeId = ScribeId> = {
   definition?: ScribeDefinition;
 };
 
-/**
- * A plugin a scribe needs: its id, display name and its Plugins page path. A channel plugin also
- * names its channel, whose account must be configured and running, and the Control UI path where
- * that account is connected.
- */
 export type ScribePlugin = {
   id: string;
   name: string;
   catalogPath: string;
   channel?: { id: string; accountPath: string };
-  /**
-   * For a plugin that only guides a command-line tool: what the page can't read and each run
-   * checks first instead (the tool's sign-in and linked accounts).
-   */
   checkedByRun?: string;
 };
 
-/** Static description of one scribe, shared by the list, detail and start dialog. */
 export type ScribeDefinition = {
   id: ScribeId;
   title: string;
   skill: string;
   icon: IconName;
   tone: "blue" | "teal" | "green" | "amber";
-  /** Plugin whose tools the scribe reads its source through; the page checks it is connected. */
   plugin?: ScribePlugin;
   modes: readonly ScribeMode[];
   requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
@@ -111,18 +91,12 @@ export type ScribeDefinition = {
   unavailable?: { plugin?: string; retired?: boolean };
 };
 
-/** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
 export const CONVERSATIONS_SCHEDULE = "0 4 * * *";
-/** Schedule an ongoing Granola scribe uses: weekdays at 10 AM, 2 PM and 6 PM. */
 export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
-/** Schedule an ongoing Slack scribe uses: weekdays at 9:30 AM, 1:30 PM and 5:30 PM. */
 export const SLACK_SCHEDULE = "30 9,13,17 * * 1-5";
-/** Schedule an ongoing Mail scribe uses: weekdays at 8 AM, 12 PM and 4 PM. */
 export const MAIL_SCHEDULE = "0 8,12,16 * * 1-5";
 export const NOTION_SCHEDULE = "0 6 * * *";
-/** Default review schedule: Sundays at 3:45 AM in the operator's timezone. */
 export const REVIEW_WEEKLY_SCHEDULE = "45 3 * * 0";
-/** Nightly review schedule: 3:45 AM, after the default 3:30 AM maintenance relink. */
 export const REVIEW_NIGHTLY_SCHEDULE = "45 3 * * *";
 
 export const SCRIBES: readonly ScribeDefinition[] = [
@@ -234,75 +208,30 @@ export const DRAFT_WORKFLOW_TOOLS = {
   checkpoint: "knowledge_scribe_checkpoint",
   grep: "knowledge_grep",
   ontology: "knowledge_ontology",
+  attach: "knowledge_attach",
   createClaim: "knowledge_create_claim",
   verify: "knowledge_verify",
 } as const;
 
-export const DRAFTED_TOOLS = [
-  ...Object.values(DRAFT_WORKFLOW_TOOLS),
-  ...[
-    "annotate",
-    "attach",
-    "attachment",
-    "connections",
-    "correct",
-    "create_relationship",
-    "edit_body",
-    "evidence_read",
-    "extract_section",
-    "history",
-    "lookup",
-    "merge",
-    "mutation",
-    "publish_batch",
-    "record",
-    "records",
-    "remember",
-    "resume",
-    "save_page",
-    "source_check",
-    "supersede",
-    "timeline",
-    "withdraw",
-  ].map((tool) => `knowledge_${tool}`),
-].toSorted();
+export const DRAFTED_TOOLS = Object.values(DRAFT_WORKFLOW_TOOLS).toSorted();
 
 export const SCRIBE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const SCRIBE_ID = /^([a-z0-9][a-z0-9._-]{0,63}:)?[a-z][a-z0-9-]{0,47}$/;
-/** Catalog entry for `id`, or undefined for an unknown id. */
 export const scribeById = (id: string) => SCRIBES.find((scribe) => scribe.id === id);
-/** Display name of a scribe's conversation; the page finds the session by it. */
 export const scribeLabel = (scribe: ScribeDefinition) =>
   scribe.supplied ? `Scribe · ${scribe.id} · ${scribe.title}` : `Scribe · ${scribe.title}`;
 export const AUTOMATION_PREFIX = "Knowledge scribe · ";
 export const suppliedDescription = (skill: string, plugin: string) =>
   `Follows the ${skill} skill from ${plugin}.`;
 export const SUPPLIED_DESCRIPTION = /^Follows the (\S+) skill from (.+)\.$/;
-/** Name of the automation an ongoing scribe runs on. */
 export const scribeAutomationName = (scribe: ScribeDefinition) =>
   `${AUTOMATION_PREFIX}${scribe.title}`;
-/** declarationKey of the one automation an ongoing scribe has per agent. */
 export const scribeDeclarationKey = (id: ScribeId) => `knowledge:scribe:${id}`;
-/**
- * Session target of a scribe's automation: each run is a fresh child session of the scribe's
- * conversation, with its memory access and workspace, so it reads the current skills instead of
- * earlier runs' history.
- */
 export const SCRIBE_SESSION_TARGET = "current";
-/**
- * chat.send idempotency key for one once-run attempt in one session. A scribe reuses its
- * conversation across starts, so each attempt (one dialog) gets its own key; retries within
- * the attempt stay deduplicated.
- */
 export const setupIdempotencyKey = (id: ScribeId, sessionKey: string, attempt: string) =>
   `knowledge:scribe:${id}:${sessionKey}:${attempt}`;
 
-/**
- * Default dialog choices: conservative (weekly review; active conversations, last 30 days; the
- * owner's Granola meetings, last 7 days; Gmail from the last 7 days with the owner's sent mail;
- * Slack channels the bot is in, last 7 days, without the user token or direct messages).
- */
 export function defaultOptions<Id extends BuiltInScribeId>(id: Id): ScribeOptions[Id];
 export function defaultOptions(scribe: ScribeDefinition): AnyScribeOptions;
 export function defaultOptions(ref: BuiltInScribeId | ScribeDefinition): AnyScribeOptions {
@@ -333,14 +262,12 @@ export function suppliedDefaults(supplied: SuppliedScribe | undefined): Supplied
   };
 }
 
-/** One start's choices. A once scribe carries no schedule. */
 export function scribeSetup<Id extends ScribeId>(
   id: Id,
   mode: ScribeMode,
   options: ScribeSetup<Id>["options"],
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ): ScribeSetup<Id> {
-  // A once run has no schedule; an undefined key never reaches the prompt.
   const opts =
     mode === "once" && "schedule" in options ? { ...options, schedule: undefined } : options;
   return { scribe: id, mode, options: opts, timezone };
@@ -352,7 +279,6 @@ export const ongoingSetup = (
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ): ScribeSetup => ({ scribe: scribe.id, mode: "ongoing", options, timezone, definition: scribe });
 
-// The schedules the dialog offers, in words.
 const SCHEDULE_WORDS: Record<string, string> = {
   [REVIEW_WEEKLY_SCHEDULE]: "weekly, Sundays at 3:45 AM",
   [REVIEW_NIGHTLY_SCHEDULE]: "nightly at 3:45 AM",
@@ -416,7 +342,6 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
   dreams: "the Dreaming diary (DREAMS.md)",
 };
 
-/** Schedules Change schedule offers an ongoing scribe by name; any other is a custom one. */
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   "claim-consolidation": [REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE],
   conversations: [CONVERSATIONS_SCHEDULE],
@@ -424,40 +349,24 @@ export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   mail: [MAIL_SCHEDULE],
   notion: [NOTION_SCHEDULE],
 };
-/** An offered cron schedule in words ("weekly, Sundays at 3:45 AM"); undefined for any other. */
 export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORDS[expr];
 
-// "a, b and c".
 export const listWords = (items: string[]) =>
   items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "none");
 
-/**
- * Timelines and pages one Knowledge Consolidation run takes on. A weekly run does more, within
- * the scheduler's 60-minute ceiling for an agent turn without its own timeout.
- */
 const CONSOLIDATION_AMOUNTS: Record<ReviewSchedule, { timelines: number; pages: number }> = {
   [REVIEW_WEEKLY_SCHEDULE]: { timelines: 15, pages: 6 },
   [REVIEW_NIGHTLY_SCHEDULE]: { timelines: 10, pages: 5 },
 };
-/** Meetings one scheduled Learn from Granola run ingests, within the same 60-minute ceiling. */
 const GRANOLA_MEETINGS_PER_RUN = 4;
-/** Channels with new messages one scheduled Learn from Slack run ingests, within the same ceiling. */
 const SLACK_CHANNELS_PER_RUN = 6;
-/**
- * Gmail threads one scheduled Learn from Mail run ingests, and the most it triages to find them,
- * within the same ceiling.
- */
 const MAIL_THREADS_PER_RUN = 10;
 const MAIL_TRIAGE_PER_RUN = 80;
 const NOTION_CONNECTION = "notion";
 const NOTION_PAGES_PER_RUN = 8;
 const NOTION_FETCHES_PER_RUN = 40;
-/** How a settings line naming a scheduled run's amount begins. */
 const EACH_RUN = "Each run:";
 
-// The settings a scribe's work reads: conversations, Granola meetings, Gmail threads, Memory
-// files, Slack channels and how much a scheduled run takes on. Schedules are separate.
-// `amounts: false` leaves them out, as for a consolidation automation on a custom schedule.
 function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const { options } = setup;
   const supplied = setup.definition?.supplied;
@@ -519,14 +428,12 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
         : []),
     ];
   }
-  // A once run carries no schedule, and a custom schedule has no amounts.
   const amount = scheduled ? CONSOLIDATION_AMOUNTS[options.schedule] : undefined;
   return amount
     ? [`${EACH_RUN} retire ${amount.timelines} written Timelines and review ${amount.pages} pages.`]
     : [];
 }
 
-// What the scribe does, and the skill that does the work.
 const PURPOSE: Record<BuiltInScribeId, string> = {
   "claim-consolidation":
     "This scribe keeps Knowledge consolidated: it files each claim that names no page on the right page (creating pages for subjects that deserve one), retires duplicates and replaced claims, retires written Timelines, and reviews a few pages each run, folding outcomes into page State.",
@@ -543,7 +450,6 @@ const PURPOSE: Record<BuiltInScribeId, string> = {
     "This scribe reads Slack channels through the Slack plugin's message actions and saves the decisions, commitments and project news discussed there to Knowledge, keeping the people and projects in them up to date.",
 };
 
-// The work step: the skill section that does it, applied to the settings.
 const WORK: Record<BuiltInScribeId, string> = {
   "claim-consolidation":
     'Follow every step of the "Scribe runs" section of the knowledge-claim-consolidation skill: link and retire unlinked claims, retire written Timelines, and review pages. Do each step even when no claim is left to link.',
@@ -560,7 +466,6 @@ const WORK: Record<BuiltInScribeId, string> = {
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };
 
-// What the closing sentence counts after the work.
 const COUNTS: Record<BuiltInScribeId, string> = {
   "claim-consolidation":
     "claims examined, linked, superseded, withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged",
@@ -583,12 +488,6 @@ const ownText = (
 
 const UNATTENDED = "Don't ask questions: nobody is watching this turn.";
 
-/**
- * Wording a run message is generated from; earlier releases generated some of it differently.
- * `work` and `counts` replace a scribe's current work step and closing counts; `rules` are a
- * scribe's extra closing rules after the failure rule; `amounts` adds how much a scheduled
- * consolidation, Granola, Mail or Slack run takes on to its settings.
- */
 type RunWording = {
   access: string;
   work?: Partial<Record<ScribeId, string>>;
@@ -599,7 +498,6 @@ type RunWording = {
 
 const ACCESS_UNPROVISIONED = `Call ${DRAFT_WORKFLOW_TOOLS.status}. Go on when the scope is private and writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write). Otherwise stop: this conversation lacks the owner's private Knowledge access.`;
 const ACCESS_NEVER_WRITTEN = `Call ${DRAFT_WORKFLOW_TOOLS.status}. Go on when the scope is private and writes are enabled; a never-written store reports "unprovisioned" and is created by your first Knowledge call. Otherwise stop: this conversation lacks the owner's private Knowledge access.`;
-// Consolidation framed as claim filing only, before runs followed every step of its skill.
 const CLAIMS_ONLY = {
   work: {
     "claim-consolidation":
@@ -607,8 +505,6 @@ const CLAIMS_ONLY = {
   },
   counts: { "claim-consolidation": "claims examined, linked, superseded, withdrawn and left" },
 };
-// A Granola run that only left meetings pending, with nothing outside the run in the way, did no
-// work it can call done; it says so instead of reporting `on`.
 const GRANOLA_ATTENTION = {
   rules: {
     granola:
@@ -616,11 +512,6 @@ const GRANOLA_ATTENTION = {
   },
 };
 
-/**
- * Every wording a released run message was generated from, oldest first; the last is current.
- * Add the replaced wording here whenever a change alters generated run messages, so the Scribes
- * page can recognize an unedited earlier message and upgrade it.
- */
 const RUN_WORDINGS: readonly RunWording[] = [
   { access: ACCESS_UNPROVISIONED, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN, ...CLAIMS_ONLY },
@@ -654,7 +545,6 @@ const RUN_WORDINGS: readonly RunWording[] = [
   },
 ];
 
-// The access step, work step, closing counts and extra rules a wording generates for one scribe.
 const wordingParts = (scribe: ScribeDefinition, wording: RunWording) => [
   wording.access,
   wording.work?.[scribe.id] ?? ownText(WORK, "work", scribe),
@@ -663,24 +553,16 @@ const wordingParts = (scribe: ScribeDefinition, wording: RunWording) => [
 ];
 const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
 
-// Step 1 of every prompt; `fix` says how the owner restores access.
 const accessStep = (fix: string, wording = CURRENT_WORDING) => `${wording.access} ${fix}`;
 
-// The last step of every prompt: the closing status line.
 const endStep = (state: "on" | "done", what: string) =>
   `End your reply with one line: \`Scribe status: ${state} — <${what}>\`.`;
-// The rule after every prompt's steps.
 const FAILED =
   "If a step fails, stop and end with `Scribe status: failed — <why>` instead. The status line is shown outside the vault: give counts, never vault content.";
 
-// Numbered steps; continuation lines of a step stay indented under it.
 const numbered = (steps: string[]) =>
   steps.map((step, i) => `${i + 1}. ${step.replaceAll("\n", "\n   ")}`);
 
-/**
- * The message an ongoing scribe's automation sends each run: the work settings, the work step
- * and the closing line. Editing it on the automation changes what later runs do.
- */
 export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const scribe = setup.definition ?? scribeById(setup.scribe)!;
   const settings = workSettings(setup, wording, amounts);
@@ -703,11 +585,6 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
   ].join("\n");
 }
 
-/**
- * The message the page sends to run a scribe once: what it does, its settings as bullets, and
- * numbered steps that do the work in this turn. Never includes vault content. An ongoing scribe
- * sends no setup message: the page declares its automation with the run message itself.
- */
 export function setupPrompt(setup: ScribeSetup) {
   const scribe = setup.definition ?? scribeById(setup.scribe)!;
   return [
@@ -737,13 +614,10 @@ export function setupPrompt(setup: ScribeSetup) {
   ].join("\n");
 }
 
-// The keys of a settings table, typed: each table is a `Record` over exactly its choices.
 const choicesOf = <K extends string>(table: Record<K, unknown>) =>
   // SAFETY: `table` is a Record<K, …> literal, so its own keys are exactly K.
   Object.keys(table) as K[];
 
-// Every choice of the settings a run message spells out; a scribe without settings has one.
-/** The scribes whose settings an administrator can change once started: which sources they read. */
 const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
   "conversations",
   "granola",
@@ -754,7 +628,6 @@ const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
 export const hasEditableSettings = (scribe: ScribeDefinition) =>
   EDITABLE_SETTINGS.has(scribe.id) || Boolean(scribe.supplied?.settings.length);
 
-/** The editable settings in the page's words, or undefined for a scribe without any. */
 export function settingsSummary(options: AnyScribeOptions, scribe?: ScribeDefinition) {
   if ("choices" in options) {
     const labels = (scribe?.supplied?.settings ?? []).map(
@@ -830,17 +703,6 @@ function settingsChoices(scribe: ScribeDefinition): AnyScribeOptions[] {
   return [defaultOptions(scribe)];
 }
 
-/**
- * How an ongoing scribe's run message compares with the one Knowledge generates now.
- * - current: it is the current generated message, generated from `options`.
- * - custom: it differs from every generated message, and nothing in it is wording Knowledge has
- *   since replaced.
- * - outdated: an earlier version generated it unchanged from `options`; `current` replaces it.
- * - differs: it differs from every generated message and still carries wording Knowledge has since
- *   replaced, or keeps the current work step without a run amount the current wording adds, so new run instructions are available (the plugin can't tell who changed it). An update
- *   is available); `current` is what resetting it applies, for the settings the message names
- *   (the defaults when it names none Knowledge generates).
- */
 export type RunMessageCheck =
   | { state: "current"; options: AnyScribeOptions }
   | { state: "outdated"; current: string; options: AnyScribeOptions }
@@ -852,10 +714,8 @@ export type RunMessageCheck =
       options?: AnyScribeOptions;
     };
 
-/** The part of an automation's schedule a run message check reads. */
 export type RunSchedule = { kind: string; expr?: string };
 
-/** Compare a scribe automation's run message with every message each version generated. */
 export function checkRunMessage(
   ref: ScribeId | ScribeDefinition,
   message: string,
@@ -863,8 +723,6 @@ export function checkRunMessage(
 ): RunMessageCheck {
   const scribe = typeof ref === "string" ? scribeById(ref)! : ref;
   const { id } = scribe;
-  // The automation's own schedule comes first, so an earlier message that names no amounts is
-  // brought up to the amounts of the schedule it runs on.
   const all = settingsChoices(scribe);
   const expr = schedule?.kind === "cron" ? schedule.expr : undefined;
   const scheduled =
@@ -872,9 +730,6 @@ export function checkRunMessage(
       ? undefined
       : all.find((options) => "schedule" in options && options.schedule === expr);
   const choices = scheduled ? [scheduled, ...all.filter((options) => options !== scheduled)] : all;
-  // A consolidation automation on a schedule the dialog doesn't offer gets no amounts, so the
-  // skill's defaults stay in force instead of another schedule's.
-  // Interval and one-time schedules count as such too; a schedule that isn't read stays unknown.
   const custom =
     schedule !== undefined &&
     (schedule.kind !== "cron" || (schedule.expr !== undefined && !scheduled));
@@ -904,7 +759,6 @@ export function checkRunMessage(
     });
     return { state: "differs", current: generate(named ?? defaultOptions(scribe)) };
   }
-  // A replaced part counts only where the message lacks its current text (which may contain it).
   const current = wordingParts(scribe, CURRENT_WORDING);
   const replaced = earlier.some((wording) =>
     wordingParts(scribe, wording).some(
@@ -921,8 +775,6 @@ export function checkRunMessage(
     ),
   );
   const target = named ?? scheduled ?? defaultOptions(scribe);
-  // An edited message that keeps the current work step but names no run amount, where the current
-  // wording adds one, is offered the amount; one that names its own amount keeps it.
   const missingAmount =
     message.includes(current[1]!) &&
     !message.includes(`- ${EACH_RUN}`) &&
@@ -935,11 +787,6 @@ export function checkRunMessage(
   return { state: "differs", current: generate(target) };
 }
 
-/**
- * The run message an automation moving from `from` to `to` should carry. Only a consolidation
- * message names run amounts by schedule: one Knowledge generated, now or earlier, becomes the
- * current one for the new schedule (without amounts on a custom schedule). Any other is kept.
- */
 export function rescheduledRunMessage(
   id: ScribeId,
   message: string,

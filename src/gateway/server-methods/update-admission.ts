@@ -15,7 +15,6 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-/** Native params are returned only when this request still belongs to the native updater. */
 export async function admitGatewayUpdateRequest(
   request: GatewayRequestHandlerOptions,
   installedRoot?: string | null,
@@ -24,7 +23,6 @@ export async function admitGatewayUpdateRequest(
   if (!assertValidParams(params, validateUpdateRunParams, "update.run", respond)) {
     return null;
   }
-  // Before any owner takes the request: a CLI from another installation must not update this one.
   if (params.checkout && installedRoot) {
     const mismatch = await updateInstallationMismatch(params.checkout, installedRoot);
     if (mismatch) {

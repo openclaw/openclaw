@@ -414,7 +414,6 @@ describe("memory forget phase-signal failures", () => {
   }
 
   it("preserves a later phase write after phase metadata failure", async () => {
-    // Eleven retained writes cross the workspace store's cooperative yield.
     const survivorKeys = Array.from({ length: 11 }, (_, index) => `survivor-${index}`);
     const before = await seedEntries(survivorKeys);
     await h.writeEntry(SHORT_TERM_RECALL_NAMESPACE, "later-entry", recallEntry("later-entry"));
@@ -654,7 +653,6 @@ describe("memory forget worker settlement", () => {
           });
         });
       try {
-        // Failed factory retirement takes precedence over the schema refusal.
         await expect(forget()).rejects.toMatchObject(
           schemaCommit
             ? {
