@@ -175,7 +175,6 @@ it("renews maintenance while a synchronous transcript scan outlasts its lease", 
     .mockImplementation((options, run) => originalLease({ ...options, leaseMs: 3_000 }, run));
   using prepareSpy = interceptStatements((_database, sql, statement) => {
     if (sql.includes('from "transcript_events"') && sql.includes('as "event_json"')) {
-      // Native payload hydration blocks the parent while its independent heartbeat renews.
       const delay = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 70);
       const all = statement.all.bind(statement);
       statement.all = () =>
@@ -419,7 +418,6 @@ it("rewrites every active shape and trajectory snapshot, migrates mixed archives
   );
   {
     using database = openDatabase(databasePath);
-    // Individually safe timestamps must not overflow an aggregate migration fingerprint.
     database
       .prepare("UPDATE transcript_events SET created_at = ?")
       .run(Math.floor(Number.MAX_SAFE_INTEGER / 2) + 100);
