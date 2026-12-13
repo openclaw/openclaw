@@ -755,6 +755,7 @@ export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
   #waiverRequirements?: readonly CompletedReplyRequirement[];
+  #expectedUpdateFingerprint?: string;
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
@@ -775,7 +776,7 @@ export class PersistentResponsesTurn {
     if (payload.previous_response_id) {
       return;
     }
-    if (!Array.isArray(payload.input)) {
+    if (!Array.isArray(payload.input) || !this.#expectedUpdateFingerprint) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
@@ -785,9 +786,7 @@ export class PersistentResponsesTurn {
       (item) =>
         isRecord(item) &&
         item.type === "configuration_update" &&
-        isRecord(item.reasoning) &&
-        isRecord(item.reasoning.experimental) &&
-        isRecord(item.reasoning.experimental.persistent),
+        canonicalResponsesInputFingerprint(item) === this.#expectedUpdateFingerprint,
     );
     const hasUserAfterUpdate =
       updateIndex >= 0 &&
@@ -846,6 +845,7 @@ export class PersistentResponsesTurn {
       reasoning: this.reasoning,
       tools: { add: [{ definition: { type: "clock" } }] },
     };
+    this.#expectedUpdateFingerprint = canonicalResponsesInputFingerprint(update);
     const start = this.#transitionIndex;
     if (
       this.#waiverRequirements &&

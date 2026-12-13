@@ -587,8 +587,10 @@ describe("native OpenAI Responses SSE continuation", () => {
     "onPayload strips completed reply after truncated reply",
     "onPayload strips completed reply after timed stop reply and truncated reply",
     "onPayload strips later stop reply with identical content to earlier length reply",
+    "onPayload strips earlier stop reply with identical content to later length reply",
     "onPayload strips final text after fixed-effort tool call",
     "transformPayload moves configuration_update after the new user message",
+    "transformPayload drops clock tool from configuration_update",
     "thinking-only reply",
     "partial length reply",
     "aborted reply",
@@ -733,8 +735,11 @@ describe("native OpenAI Responses SSE continuation", () => {
             "onPayload strips completed reply after timed stop reply and truncated reply" ||
           scenario ===
             "onPayload strips later stop reply with identical content to earlier length reply" ||
+          scenario ===
+            "onPayload strips earlier stop reply with identical content to later length reply" ||
           scenario === "onPayload strips final text after fixed-effort tool call" ||
           scenario === "transformPayload moves configuration_update after the new user message" ||
+          scenario === "transformPayload drops clock tool from configuration_update" ||
           scenario === "thinking-only reply"
             ? ("stop" as const)
             : scenario === "partial length reply"
@@ -783,20 +788,34 @@ describe("native OpenAI Responses SSE continuation", () => {
             },
           );
         }
-        messages.push(
-          {
+        messages.push({
+          role: "assistant",
+          responseId: "resp_fixed",
+          provider: requestModel.provider,
+          api: requestModel.api,
+          model: requestModel.id,
+          stopReason,
+          timestamp: 4,
+          usage,
+          content,
+        });
+        if (
+          scenario ===
+          "onPayload strips earlier stop reply with identical content to later length reply"
+        ) {
+          messages.push(userMessage("later truncated fixed effort", 4.5), {
             role: "assistant",
-            responseId: "resp_fixed",
+            responseId: "resp_later_truncated",
             provider: requestModel.provider,
             api: requestModel.api,
             model: requestModel.id,
-            stopReason,
-            timestamp: 4,
+            stopReason: "length",
+            timestamp: 4.6,
             usage,
-            content,
-          },
-          userMessage("switch back to persistent", 5),
-        );
+            content: [{ type: "text", text: "Fixed reply." }],
+          });
+        }
+        messages.push(userMessage("switch back to persistent", 5));
       }
     }
     sseState.outcomes.push(sdkUncitedCompletion("resp_fresh", "fresh persistent answer"));
@@ -832,7 +851,30 @@ describe("native OpenAI Responses SSE continuation", () => {
               return { ...payload, input: reordered };
             },
           }
-        : {}),
+        : scenario === "transformPayload drops clock tool from configuration_update"
+          ? {
+              transformPayload: (payload: unknown) => {
+                if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                  return payload;
+                }
+                const input = (payload as { input?: unknown }).input;
+                if (!Array.isArray(input)) {
+                  return payload;
+                }
+                return {
+                  ...payload,
+                  input: input.map((item) =>
+                    item &&
+                    typeof item === "object" &&
+                    "type" in item &&
+                    item.type === "configuration_update"
+                      ? Object.assign({}, item, { tools: { add: [] } })
+                      : item,
+                  ),
+                };
+              },
+            }
+          : {}),
     });
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
@@ -840,6 +882,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       scenario === "onPayload strips completed reply after timed stop reply and truncated reply" ||
       scenario ===
         "onPayload strips later stop reply with identical content to earlier length reply" ||
+      scenario ===
+        "onPayload strips earlier stop reply with identical content to later length reply" ||
       scenario === "onPayload strips final text after fixed-effort tool call";
     const options = {
       apiKey: "synthetic-key",
@@ -862,18 +906,28 @@ describe("native OpenAI Responses SSE continuation", () => {
                 if (!Array.isArray(input)) {
                   return payload;
                 }
-                const lastFixedIndex = input.findLastIndex(
-                  (item) =>
-                    item &&
-                    typeof item === "object" &&
-                    "role" in item &&
-                    item.role === "assistant" &&
-                    JSON.stringify(item).includes("Fixed reply."),
-                );
+                const fixedIndex =
+                  scenario ===
+                  "onPayload strips earlier stop reply with identical content to later length reply"
+                    ? input.findIndex(
+                        (item) =>
+                          item &&
+                          typeof item === "object" &&
+                          "role" in item &&
+                          item.role === "assistant" &&
+                          JSON.stringify(item).includes("Fixed reply."),
+                      )
+                    : input.findLastIndex(
+                        (item) =>
+                          item &&
+                          typeof item === "object" &&
+                          "role" in item &&
+                          item.role === "assistant" &&
+                          JSON.stringify(item).includes("Fixed reply."),
+                      );
                 return {
                   ...payload,
-                  input:
-                    lastFixedIndex >= 0 ? input.filter((_, idx) => idx !== lastFixedIndex) : input,
+                  input: fixedIndex >= 0 ? input.filter((_, idx) => idx !== fixedIndex) : input,
                 };
               },
             }
@@ -883,7 +937,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
     if (
       stripsFixedReply ||
-      scenario === "transformPayload moves configuration_update after the new user message"
+      scenario === "transformPayload moves configuration_update after the new user message" ||
+      scenario === "transformPayload drops clock tool from configuration_update"
     ) {
       const answer = await send();
       expect(answer.stopReason).toBe("error");

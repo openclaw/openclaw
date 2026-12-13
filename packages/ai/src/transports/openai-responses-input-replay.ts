@@ -350,7 +350,8 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     fingerprints.set(item, value);
     return value;
   };
-  const replyCounts = new Map<string, number>();
+  const ineligibleReplyCounts = new Map<string, number>();
+  const eligibleReplyFingerprints = new Set<string>();
   return (input: ResponseInput, output: ResponseInput, message: AssistantHistoryMessage) => {
     const key = message.turnId || message.responseId;
     const offset = input.length;
@@ -361,20 +362,25 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
         (entry) => isRecord(entry) && isTimingItem(entry.item),
       ),
     );
-    let requirements = completedReplyRequirementsByInput.get(input);
+    const isEligibleCompletedReply = message.stopReason === "stop" && !hasTiming;
     for (const item of output) {
       if (("role" in item && item.role === "assistant") || item.type === "function_call") {
         const canonical = canonicalResponsesInputFingerprint(item);
-        const count = (replyCounts.get(canonical) ?? 0) + 1;
-        replyCounts.set(canonical, count);
-        if (message.stopReason === "stop" && !hasTiming) {
-          if (!requirements) {
-            requirements = [];
-            completedReplyRequirementsByInput.set(input, requirements);
-          }
-          requirements.push({ fingerprint: canonical, minCount: count });
+        if (isEligibleCompletedReply) {
+          eligibleReplyFingerprints.add(canonical);
+        } else {
+          ineligibleReplyCounts.set(canonical, (ineligibleReplyCounts.get(canonical) ?? 0) + 1);
         }
       }
+    }
+    if (eligibleReplyFingerprints.size > 0) {
+      completedReplyRequirementsByInput.set(
+        input,
+        Array.from(eligibleReplyFingerprints, (fp) => ({
+          fingerprint: fp,
+          minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,
+        })),
+      );
     }
     if (timing) {
       restoreTiming(input, offset, timing, context);
