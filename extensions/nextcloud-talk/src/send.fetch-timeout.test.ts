@@ -235,9 +235,10 @@ it("keeps send error body snippets UTF-16 safe", async () => {
       response.end(`${prefix}\u{1F600}tail`);
     },
     (baseUrl) =>
-      expect(send("message", baseUrl)).rejects.toThrow(
-        new Error(`Nextcloud Talk: bad request - ${prefix}…`),
-      ),
+      expect(send("message", baseUrl)).rejects.toMatchObject({
+        message: `Nextcloud Talk: bad request - ${prefix}…`,
+        retryable: false,
+      }),
   );
 });
 it.each(["message", "reaction"] as const)(
