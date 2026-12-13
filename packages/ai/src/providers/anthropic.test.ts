@@ -346,6 +346,13 @@ describe("Anthropic provider", () => {
 
   it.each([
     {
+      name: "advances matching single-iteration context with terminal output",
+      initial: { ...wireUsage(50, 8, 6000, 0), iterations: [wireUsage(50, 8, 6000, 0)] },
+      final: { output_tokens: 20 },
+      expectedUsage: { output: 20, totalTokens: 6070 },
+      contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6070 },
+    },
+    {
       name: "keeps final context unavailable for a malformed final iteration",
       initial: wireUsage(12, 0, 120_000, 0),
       final: {

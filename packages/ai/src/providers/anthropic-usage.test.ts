@@ -247,23 +247,82 @@ describe("Anthropic usage", () => {
       },
     );
 
-    it("keeps the latest explicit iteration result across output-only deltas", () => {
+    it("replaces output attribution whenever explicit iterations change", () => {
       const usage = zeroUsage();
       const prompt = applyAnthropicMessageStartUsage(usage, {
-        ...start(6000),
+        ...iteration,
         iterations: [iteration],
       });
-      const available = { state: "available", promptTokens: 6050, totalTokens: 6058 };
-      expect(usage.contextUsage).toEqual(available);
-      for (const iterations of [[], [iteration]]) {
-        applyAnthropicMessageDeltaUsage(usage, { iterations }, prompt);
+      for (const iterations of [[], [iteration, iteration], [iteration]]) {
+        applyAnthropicMessageDeltaUsage(usage, { ...iteration, iterations }, prompt);
         applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
         expect(usage.contextUsage).toEqual(
-          iterations.length ? available : { state: "unavailable" },
+          iterations.length
+            ? {
+                state: "available",
+                promptTokens: 6050,
+                totalTokens: iterations.length === 1 ? 6070 : 6058,
+              }
+            : { state: "unavailable" },
         );
         expect(usage).not.toHaveProperty("cacheTelemetry");
-        expect(usage).toMatchObject({ cacheRead: 6000, output: 20 });
+        expect(usage).toMatchObject({ cacheRead: 6000, output: 20, totalTokens: 6070 });
       }
+    });
+
+    it.each([
+      { input_tokens: undefined },
+      { output_tokens: undefined },
+      { output_tokens: 12 },
+      { cache_creation_input_tokens: undefined },
+      { cache_read_input_tokens: undefined },
+      { input_tokens: 51 },
+      { input_tokens: 6050, cache_read_input_tokens: 0 },
+    ])(
+      "does not attribute cumulative output with conflicting or missing counts %j",
+      (overrides) => {
+        const usage = zeroUsage();
+        const prompt = applyAnthropicMessageStartUsage(usage, {
+          ...iteration,
+          ...overrides,
+          iterations: [iteration],
+        });
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
+        expect(usage.contextUsage).toEqual({
+          state: "available",
+          promptTokens: 6050,
+          totalTokens: 6058,
+        });
+      },
+    );
+
+    it("normalizes inclusive input and stops attributing output after a prompt change", () => {
+      const usage = zeroUsage();
+      const model = { compat: { inputTokensIncludeCacheRead: true } };
+      const inclusive = { ...iteration, input_tokens: 6050 };
+      const prompt = applyAnthropicMessageStartUsage(
+        usage,
+        { ...inclusive, iterations: [inclusive] },
+        model,
+      );
+      for (const delta of [
+        undefined,
+        {},
+        { output_tokens: -1 },
+        { output_tokens: 20 },
+        { output_tokens: 10 },
+        { output_tokens: 15 },
+        { input_tokens: 6051 },
+        { output_tokens: 30 },
+      ]) {
+        applyAnthropicMessageDeltaUsage(usage, delta, prompt, model);
+      }
+      expect(usage.contextUsage).toEqual({
+        state: "available",
+        promptTokens: 6050,
+        totalTokens: 6070,
+      });
+      expect(usage).toMatchObject({ input: 51, output: 30, totalTokens: 6081 });
     });
 
     it("leaves a stream with iterations but no read unmeasured", () => {

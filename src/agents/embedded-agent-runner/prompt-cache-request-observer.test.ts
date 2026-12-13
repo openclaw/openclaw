@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { deriveSessionTotalTokens, normalizeUsage } from "../usage.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import {
   createPromptCacheRequestObserver,
@@ -279,6 +280,26 @@ describe("prompt cache request observer", () => {
     await requestContext(observer);
     observer.onModelUsage(usage(9_150, 0, 0, 9_150));
     expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
+  });
+
+  it("advances normalized session occupancy once per cumulative Anthropic output", () => {
+    const usage = createZeroUsageFixture();
+    const iteration = {
+      input_tokens: 50,
+      cache_read_input_tokens: 6000,
+      cache_creation_input_tokens: 0,
+      output_tokens: 8,
+    };
+    const prompt = applyAnthropicMessageStartUsage(usage, {
+      ...iteration,
+      iterations: [iteration],
+    });
+    const total = () => deriveSessionTotalTokens({ lastCallUsage: normalizeUsage(usage) });
+    expect(total()).toBe(6058);
+    for (const output of [20, 20, 25]) {
+      applyAnthropicMessageDeltaUsage(usage, { output_tokens: output }, prompt);
+      expect(total()).toBe(6050 + output);
+    }
   });
 
   it.each<[string, unknown]>([
