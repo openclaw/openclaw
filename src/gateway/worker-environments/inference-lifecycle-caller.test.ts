@@ -77,7 +77,6 @@ it.for(["start-drain-release", "after-start"] as const)(
         );
         const successorEntered = vi.fn(async () => {});
         successor = withSessionTurn(target, successorEntered);
-        // Accepted custody blocks turns but not mutations until the drain settles.
         await runSessionMutation({
           target: captureSessionTarget({
             storeScope: target.storePath,

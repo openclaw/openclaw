@@ -105,7 +105,6 @@ async function writeMedia(name = "inbound/report.txt", data: string | Buffer = "
   await fs.writeFile(source, data);
   return source;
 }
-// These fixtures run the Linux remote host locally (including GNU stat).
 describe.runIf(process.platform === "linux")("workspace attachments over remote shell", () => {
   it("keeps images readable on Gateway and transfers their originals without a local workspace copy", async () => {
     const bytes = Buffer.from(

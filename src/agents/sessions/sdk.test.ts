@@ -299,7 +299,6 @@ it.each([
     }
   },
 );
-// Registry policy is exercised through the SDK owner, without another cold test bootstrap.
 it.each([
   [undefined, undefined, 30_000, 60_000],
   [1234, 5678, 1234, 5678],
@@ -532,7 +531,6 @@ it("records declared max thinking in a new embedded session", async () => {
 });
 async function createRetrySession(retry?: { baseDelayMs: number; maxRetries: number }) {
   return await createSdkSession({
-    // Retry-only cases need room for the prompt and compaction reserve.
     model: { ...testModel, contextWindow: 32_768 },
     settingsManager: SettingsManager.inMemory({
       retry: retry ?? { baseDelayMs: 0, maxRetries: 1 },
@@ -601,7 +599,6 @@ it.each([false, true])(
         data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1sAAAAASUVORK5CYII=",
       };
       registerSecretValueForRedaction(secret);
-      // Binary blocks must remain byte-exact even when their bytes match registered text.
       registerSecretValueForRedaction(image.data);
       const outcomes = [
         ["returned_error", true, { status: "error", error: "capture failed" }],

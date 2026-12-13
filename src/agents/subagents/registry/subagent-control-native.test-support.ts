@@ -25,7 +25,6 @@ function operationFor(identity: OperationIdentity, storeScope: string) {
   });
 }
 
-// Cleanup follows actual producer settlement, including rejection, on every exit path.
 function ownProducer(run: (finished: Promise<void>) => Promise<void>, cleanup: () => void) {
   const finished = createDeferred();
   const settled = run(finished.promise).finally(cleanup);
@@ -37,7 +36,6 @@ function ownProducer(run: (finished: Promise<void>) => Promise<void>, cleanup: (
   return { finish, settled };
 }
 
-/** The fixture owns an actual async producer; cancellation does not fabricate its receipt. */
 export function attachActiveEmbeddedRun(
   sessionId: string,
   handle: EmbeddedAgentQueueHandle,
@@ -79,7 +77,6 @@ export async function detachActiveEmbeddedRun(
   await producers.get(handle)?.finish();
 }
 
-/** Own a real producer so Stop joins its completion, not a fabricated abort receipt. */
 export function startControlProducer(
   sessionKey: string,
   sessionId: string,

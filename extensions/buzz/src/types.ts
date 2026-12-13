@@ -64,9 +64,7 @@ export function resolveBuzzAccount(params: {
   if (privateKey) {
     try {
       publicKey = resolveBuzzPublicKey(privateKey);
-    } catch {
-      // Startup reports the actionable key error.
-    }
+    } catch {}
   }
   return {
     accountId,

@@ -1,4 +1,3 @@
-// Config publication stages candidates before consuming recovery history.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -138,7 +137,6 @@ export function rewriteConfigBackups(
   }
 }
 
-/** Prepare backup bytes without blocking unrelated Gateway requests. */
 export async function prepareConfigFileWrite(
   params: {
     configPath: string;
@@ -166,12 +164,9 @@ export async function prepareConfigFileWrite(
       params.warn?.(
         "Config backup rotation failed; the config write is continuing without a guaranteed current backup. Before making further config changes, create and verify a backup with `openclaw backup create --verify`.",
       );
-    } catch {
-      // Logging must not turn best-effort backup maintenance into a failed config write.
-    }
+    } catch {}
   };
   assertCurrent?.();
-  // Refuse invalid source bytes before staging them as recovery history.
   assertBeforeMutation();
   const previousRaw =
     params.previousRaw === null
@@ -207,7 +202,6 @@ export async function prepareConfigFileWrite(
       );
     }
     backup = undefined;
-    // Backup creation remains best effort; failed preparation never consumes history.
     assertCurrent?.();
     warnBackupRotationFailure();
   }
@@ -350,14 +344,6 @@ interface PreUpdateSnapshotFs {
 
 const preUpdateConfigSnapshotsWritten = new Set<string>();
 
-/**
- * Captures the first on-disk config state for an update attempt.
- *
- * The snapshot is outside the rotating `.bak` ring so repeated writes during
- * one process keep an operator-visible rollback point for the original file.
- * It publishes through a same-directory rename so a crash mid-write cannot
- * truncate the previous rollback point.
- */
 export async function createPreUpdateConfigSnapshot(params: {
   configPath: string;
   fs: PreUpdateSnapshotFs;
@@ -369,7 +355,6 @@ export async function createPreUpdateConfigSnapshot(params: {
   if (preUpdateConfigSnapshotsWritten.has(snapshotKey)) {
     return;
   }
-  // Mark before I/O so concurrent callers coalesce onto the in-flight snapshot attempt.
   preUpdateConfigSnapshotsWritten.add(snapshotKey);
   const snapshotPath = `${params.configPath}.pre-update`;
   const tempPath = `${snapshotPath}.${randomUUID()}.tmp`;
@@ -382,12 +367,9 @@ export async function createPreUpdateConfigSnapshot(params: {
     });
     await params.fs.rename(tempPath, snapshotPath);
   } catch {
-    // Best-effort: let the update continue, but allow its later snapshot pass to retry.
     try {
       await params.fs.rm(tempPath);
-    } catch {
-      // The temp file may not exist yet; the marker reset below still allows a retry.
-    }
+    } catch {}
     preUpdateConfigSnapshotsWritten.delete(snapshotKey);
   }
 }

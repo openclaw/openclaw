@@ -307,14 +307,12 @@ describe("trigger handling", () => {
     async ({ command, text }) => {
       await withTempHome(async (home) => {
         const action = command.slice(1);
-        // Full runtime: the fast test bootstrap skips the real session rollover.
         const cfg = markCompleteReplyConfig(makeCfg(home), {
           runtimeMode: "full",
         });
         setRuntimeConfigSnapshot(cfg);
         onTestFinished(clearRuntimeConfigSnapshot);
         const storePath = requireSessionStorePath(cfg);
-        // Native topic commands run on the target itself: do not preempt their own turn.
         const targetSessionKey = "agent:main:telegram:group:-1001234567890:topic:42";
         await seedTargetSession(storePath, targetSessionKey, { lifecycleRevision: "before-reset" });
         const hookEvents: string[] = [];

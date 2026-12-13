@@ -843,7 +843,6 @@ describe("anthropic transport stream", () => {
               controller.close();
               return;
             }
-            // Later frames must wait until the consumer snapshots mutable preview arguments.
             if (nextFrame > 2) {
               await gates[Math.min(nextFrame - 3, gates.length - 1)]?.promise;
             }
@@ -1645,8 +1644,6 @@ describe("anthropic transport stream", () => {
     responseModel?: string;
   }>([
     {
-      // Unknown Claude ids take the strict contract: manual budgets are rejected by every
-      // Claude model released since Opus 5, so a new model starts on adaptive thinking.
       name: "uses adaptive thinking for an unknown Claude model",
       model: {
         id: "claude-zzz-9-9",

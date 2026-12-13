@@ -1,4 +1,3 @@
-// Frozen launcher code: only Node built-ins, no database or release dependency.
 export const MANIFEST_RESTORE_SOURCE = String.raw`
 function invalidRestore(file) {
   return new Error("Invalid update restore manifest " + file + ". Preserve it and run openclaw triage before retrying.");

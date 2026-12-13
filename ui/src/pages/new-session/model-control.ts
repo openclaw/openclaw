@@ -335,8 +335,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.metadataIdentityId !== snapshot?.selfUser?.id ||
       (this.metadataHello && this.metadataHello !== snapshot?.hello)
     ) {
-      // Model preferences belong to the agent; an explicit account belongs to this connection.
-      // Neither its availability nor an in-flight preview can cross an identity change.
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
@@ -395,7 +393,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.notify();
       return;
     }
-    // Render passes do not retry a failed read; publication events and picker opens do.
     if (!rebound && this.metadataState.status !== "idle") {
       if (
         this.metadataState.status === "ready" &&
@@ -463,8 +460,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   modelForSubmission(): string {
-    // Scope inspection also reads this intent while the submit gate waits for its preview.
-    // The account suffix never enters the plain model preferences.
     return this.draftAccount
       ? `${this.draftAccount.model}@${this.draftAccount.authProfileId}`
       : this.selected;
@@ -521,7 +516,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     this.pendingSelectionGeneration = ++this.selectionGeneration;
     this.pendingPreference = { fastMode: this.fastMode };
-    // Account previews are draft-local, not the user’s persistent account preference.
     if (!restoredOnly && this.clearDraftAccount()) {
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
     }
@@ -543,7 +537,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (!selection) {
       return;
     }
-    // The durable scope includes URL intent. A later choice in that same draft wins on reload.
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.pendingPreference = selection;
@@ -695,7 +688,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      // Drafts display the normalized program they will submit; there is no saved row to repair.
       requestedAccessProgram: this.accessProgramForSubmission(),
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,

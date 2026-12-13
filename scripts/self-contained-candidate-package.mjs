@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Builds a single-tarball candidate for harnesses that can install only one
-// local package (the Windows-node WSL setup pipeline). Release-shaped
-// candidates keep core dependencies such as @openclaw/ai unbundled because
-// those publish alongside core; before publication, the verified prepublish
-// registry is the only source of those exact versions.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -78,8 +73,6 @@ export function createSelfContainedCandidatePackage({ packageDir, registryDir, o
         dependencyRoot,
         "--strip-components=1",
       ]);
-      // Root already declares these exact versions; dropping them from the bundled
-      // copy keeps npm from resolving a second tree under the bundled package.
       const dependencyJsonPath = path.join(dependencyRoot, "package.json");
       const dependencyJson = readJson(dependencyJsonPath);
       validateBundledPackageDependencyAlignment({

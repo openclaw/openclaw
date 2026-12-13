@@ -937,7 +937,6 @@ describe("ModelRegistry no-auth", () => {
     };
     const auth = await registry.getApiKeyAndHeaders(requestModel);
     expect(getApiKey).not.toHaveBeenCalled();
-    // sdk.no-auth.test.ts owns the OpenAI wire proof after caller-header merging.
     expect(auth).toEqual(
       authResult(CUSTOM_LOCAL_AUTH_MARKER, {
         Authorization: null,

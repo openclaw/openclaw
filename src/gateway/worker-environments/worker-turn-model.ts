@@ -18,7 +18,6 @@ import { executePreparedWorkerInference } from "./inference-runtime.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { assertSupportedTurn } from "./worker-turn-payload.js";
 
-/** Reacquires the admitted runtime, which may be a generation derived for this turn's model. */
 export function workerTurnRuntimeLeaseOptions(
   turn: SessionPlacementTurnParams,
 ): PreparedModelRuntimeLeaseOptions {

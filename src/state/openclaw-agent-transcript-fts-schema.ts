@@ -5,7 +5,6 @@ import { DEPLOYED_FTS_ROWS_SCHEMA } from "./openclaw-agent-transcript-fts-schema
 
 const RETIRED_FTS_ROWS = "session_transcript_fts_rows_legacy22";
 
-/** Preserve the FTS content; replace only its old, possibly incomplete ownership projection. */
 export function migrateDeployedTranscriptFtsRowsInTransaction(
   db: DatabaseSync,
   schemaSql: string,
@@ -47,11 +46,8 @@ export function migrateDeployedTranscriptFtsRowsInTransaction(
       includeEndMarker: false,
     }),
   );
-  // Copy in SQL: rowids may be negative or exceed JavaScript's exact integer range.
   db.exec(`INSERT INTO session_transcript_fts_rows (id, session_id, message_id)
     SELECT rowid, session_id, message_id FROM session_transcript_fts`);
-  // The old lazy migration and interrupted claims can leave unknown or incomplete ownership.
-  // Mark that work pending without changing its claim, cursor, or active-path facts.
   db.exec(`UPDATE session_transcript_index_state AS state SET needs_rebuild = 1
     WHERE needs_rebuild = 0 AND (
       fts_row_count IS NULL

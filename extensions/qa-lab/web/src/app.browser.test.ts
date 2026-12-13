@@ -176,8 +176,6 @@ it("refreshes running Control UI links without hiding errors", async () => {
         ? { run: structuredClone(run) }
         : getJson(url),
   );
-  // The server publishes running/pending before the Gateway link, then waits for transport.
-  // Consume that fingerprint first so it cannot hide a later link-only update.
   await vi.advanceTimersByTimeAsync(1_000);
   const readHref = () => root.querySelector(".header-link")?.getAttribute("href") ?? null;
   for (const next of [
@@ -412,8 +410,6 @@ function mockTabGeometry(root: HTMLElement) {
   const offsets = new WeakMap<Element, number>();
   const width = (nav: Element) =>
     nav.closest(".app-shell--evidence-focus, .app-shell--sidebar-collapsed") ? 800 : 440;
-  // jsdom has no layout. Model the shell width and native clamping while the
-  // actual app binding and revealTab own every focus-driven scroll adjustment.
   const properties = ["clientWidth", "scrollLeft", "getBoundingClientRect"];
   const original = Object.fromEntries(
     properties.map(

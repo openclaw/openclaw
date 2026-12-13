@@ -5,7 +5,6 @@ import {
   SKILL_LEARNING_METHOD_PROMPT,
 } from "./skill-authoring-standards.js";
 
-/** One skill the reviewed turn used, as `agent_end` reports it in `event.skillsUsed`. */
 export type ReviewedSkillUse = { name: string };
 
 const MAX_USED_SKILLS = 20;
@@ -23,11 +22,9 @@ function renderUsedSkills(usedSkills: readonly ReviewedSkillUse[] | undefined): 
   return ["", `Skills used in the last turn: ${shown.join(", ")}${more > 0 ? ` (+${more})` : ""}.`];
 }
 
-/** Background reviewer prompt, appended after bounded conversation evidence. */
 export function buildSkillExperienceReviewPrompt(params: {
   usedSkills?: readonly ReviewedSkillUse[];
   turnAborted?: boolean;
-  /** Propose mode: the review saves a draft for the user instead of changing skills. */
   propose?: boolean;
 }): string {
   return [

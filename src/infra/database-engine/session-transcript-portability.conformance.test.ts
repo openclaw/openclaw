@@ -493,7 +493,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           readSessionTranscriptModelContext(scope),
         );
         expect(read()).toMatchObject(entries.slice(0, 3));
-        // The second bounded read reuses cached navigation pages and must keep private details out.
         for (const _ of [1, 2]) {
           const bounded = read({ maxBytes: 100_000, maxEvents: 2 });
           expect(bounded).toMatchObject(entries.slice(1, 3));
@@ -514,7 +513,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(seed.seed?.retainedInputTokens).toBeGreaterThan(0);
         await append(3);
         withEngineStoreAdmission(() => {
-          // Growth after the read takes detached validation through its prefix scan.
           validateSessionTranscriptContextVersion(scope, version);
           readSessionTranscriptBoundedActiveContextCore(scope, { maxEvents: 9, maxBytes: 99_999 });
           const suffix = { maxBytes: 99_999, maxEvents: 9, retainedCustomDataIds: ["absent"] };
@@ -539,7 +537,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           );
           expect(hidden).toMatchObject({ hidden: true });
         });
-        // Search text replaces NUL; nearby words still find the stored message.
         const query = { agentId: "main", query: "needle", sessionKeys: [scope.sessionKey] };
         expect((await searchSessionTranscripts(query)).hits).toHaveLength(1);
         expect(stored().slice(0, before.length)).toEqual(before);

@@ -181,7 +181,6 @@ it.each([
       expect(starts).toHaveLength(1);
       if (source) {
         expect(starts[0]?.[1]).not.toContain("--channel");
-        // Recorded source outcomes survive a later runtime rebind and disabled upgrades.
         capability.bindingKind = "runtime";
         capability.operations = [];
       } else {
@@ -401,7 +400,6 @@ it.each(["authority", "stop", "scope", "git-target", "consent"])(
   "refuses an invalid %s before submitting to OCM",
   async (refusal) => {
     await withManager(async ({ capability, job }) => {
-      // Stop is the one mid-request refusal left after one-time admission.
       const stop = new AbortController();
       if (refusal === "stop") {
         exec.mockImplementation(async (_command, args) => {
