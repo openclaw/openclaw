@@ -15,7 +15,7 @@ assert.equal(build.commit, expectedCommit, "Candidate archive was built from ano
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "secrets-backup-upgrade-"));
 const prefix = path.join(root, "prefix");
 const packageRoot = path.join(prefix, "lib/node_modules/openclaw");
-const cli = path.join(prefix, "bin/openclaw");
+const cli = path.join(packageRoot, "openclaw.mjs");
 const ref = (id, provider = "recovery", source = "env") => ({ source, provider, id });
 const selected = ref("RECOVERY_OPENAI_KEY");
 const other = ref("OTHER_OPENAI_KEY");
@@ -40,7 +40,7 @@ const writeJson = (file, value) =>
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
 const environment = (state) => ({
   HOME: root,
-  PATH: path.dirname(cli) + path.delimiter + process.env.PATH,
+  PATH: path.join(prefix, "bin") + path.delimiter + process.env.PATH,
   CI: "true",
   TMPDIR: process.env.TMPDIR ?? os.tmpdir(),
   TMP: process.env.TMP ?? os.tmpdir(),
@@ -61,9 +61,10 @@ const state = (name) => {
 };
 const backups = (config) => [".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4"].map((s) => config + s);
 const bytes = (files) => files.map((file) => fs.readFileSync(file));
-const run = (bin, args, env) => execFileSync(bin, args, { cwd: root, env, stdio: "inherit" });
+const run = (bin, args, env) =>
+  execFileSync(bin, args, { cwd: bin === cli ? packageRoot : root, env, stdio: "inherit" });
 const cliJson = (args, env) =>
-  JSON.parse(execFileSync(cli, [...args, "--json"], { cwd: root, env, encoding: "utf8" }));
+  JSON.parse(execFileSync(cli, [...args, "--json"], { cwd: packageRoot, env, encoding: "utf8" }));
 const set = (entries, env) =>
   run(
     cli,
@@ -275,7 +276,7 @@ try {
     const result = spawnSync(
       cli,
       ["secrets", "apply", "--from", execPlan, "--allow-exec", ...mode],
-      { cwd: root, env: execState.env, encoding: "utf8" },
+      { cwd: packageRoot, env: execState.env, encoding: "utf8" },
     );
     assert.notEqual(
       result.status,
