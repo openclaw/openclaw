@@ -165,7 +165,6 @@ export function registerCancellationReconciliationTests({
       captureEntered.resolve();
       return finishCapture.promise;
     });
-    // Leave producer metadata absent so reconciliation must await transcript capture.
     await mod.addSubagentRunForTests(
       makeKilledRun(killedAt, {
         ...child,
@@ -189,7 +188,6 @@ export function registerCancellationReconciliationTests({
       await sweep;
     } finally {
       finishCapture.resolve("late provider result");
-      // Sweep completion hands retirement to detached requester-settle work.
       await settleRootWork();
     }
 
