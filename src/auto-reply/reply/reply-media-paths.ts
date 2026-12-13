@@ -675,8 +675,7 @@ export function applyReplyMediaLoadFailure(
   const failure = createReplyMediaFailure(source, 0, error);
   if (
     !(error instanceof MediaFetchError) &&
-    !(error instanceof LocalMediaAccessError) &&
-    !(error instanceof SaveMediaSourceError) &&
+    !(error instanceof LocalMediaAccessError && error.code === "not-found") &&
     failure.code !== "file-too-large"
   ) {
     throw error;
