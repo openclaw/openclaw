@@ -127,14 +127,7 @@ export function createWhatsAppIngressMonitor(params: {
     WhatsAppDurableInboundPayload,
     WhatsAppIngressMetadata
   >({
-    queue: {
-      ...params.queue,
-      fail: (claim, options) =>
-        params.queue.fail(claim, {
-          ...options,
-          omitMetadataKeys: ["groupHistory", "groupHistoryIngressIds"],
-        }),
-    },
+    queue: params.queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,
@@ -223,6 +216,7 @@ export function createWhatsAppIngressMonitor(params: {
     },
     drain: {
       deferredLaneOccupancy: "release",
+      omitMetadataKeysOnFailure: ["groupHistory", "groupHistoryIngressIds"],
       resolveNonRetryableFailure: resolveWhatsAppIngressNonRetryableFailure,
       deriveLaneKey: (record) => {
         try {

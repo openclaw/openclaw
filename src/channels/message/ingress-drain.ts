@@ -68,6 +68,7 @@ export type CreateChannelIngressDrainOptions<
   ) => Promise<ChannelIngressDrainDispatchResult | void> | ChannelIngressDrainDispatchResult | void;
   resolveNonRetryableFailure?: (err: unknown) => IngressNonRetryableFailure | null;
   onDeadLetter?: IngressDeadLetterNotice<TPayload, TMetadata>;
+  omitMetadataKeysOnFailure?: readonly string[];
   shouldSupersedePending?: (
     newEvent:
       | ChannelIngressQueueRecord<TPayload, TMetadata>

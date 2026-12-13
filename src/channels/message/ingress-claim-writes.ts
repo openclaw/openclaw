@@ -10,7 +10,7 @@ import {
 const INGRESS_TOMBSTONE_RETRY_MAX_ATTEMPTS = 8;
 
 export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
-  options: { abortSignal?: AbortSignal },
+  options: { abortSignal?: AbortSignal; omitMetadataKeysOnFailure?: readonly string[] },
   {
     queue,
     now,
@@ -109,7 +109,13 @@ export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
     commitClaimWriteWithRetry({
       claim,
       label: "dead-letter",
-      write: () => queue.fail(claim, { reason, message, failedAt: now() }),
+      write: () =>
+        queue.fail(claim, {
+          reason,
+          message,
+          failedAt: now(),
+          omitMetadataKeys: options.omitMetadataKeysOnFailure,
+        }),
       falseMeansReclaimed: false,
     }).then((committed) => {
       onTerminal(claim.id);
