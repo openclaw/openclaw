@@ -210,7 +210,6 @@ function auditConfigMarkdown(
   };
 }
 
-// Keep this in sync with the generated-doc locale test in scripts/docs-link-audit.mts.
 function isLocalizedDocPath(filePath: string): boolean {
   return /^\/?[a-z]{2}(?:-[A-Za-z]{2,8})+\//u.test(filePath);
 }

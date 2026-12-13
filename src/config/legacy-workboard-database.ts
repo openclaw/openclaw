@@ -25,7 +25,6 @@ export function projectLegacyWorkboardWrite(
   return applyMergePatch(snapshot.parsed, { database: { engine, families } });
 }
 
-/** Preserve the Workboard-only meaning shipped by openclaw@2026.11.1. */
 export function normalizeLegacyWorkboardDatabaseConfig(
   raw: OpenClawConfig,
   env: NodeJS.ProcessEnv,
