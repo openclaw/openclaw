@@ -1,8 +1,9 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
@@ -14,9 +15,11 @@ import {
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { formatSessionsSendDeliveryFailureNotice } from "../sessions/sessions-send-failure-notice.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -28,10 +31,14 @@ import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
+const RESTART_CANCELLED_SEND_NOTICE_SOURCE = "restart-cancelled-sessions-send";
+
 async function failQueuedInput(
+  context: GatewayRequestContext,
   target: Target,
   row: SessionPendingInputRow,
   assertCurrent: () => void,
@@ -56,6 +63,74 @@ async function failQueuedInput(
     );
   } finally {
     await store.release();
+  }
+  await noticeCancelledSessionsSend(context, target, row);
+}
+
+/**
+ * The sender's reply watcher died with the old process, so a sessions_send message ended here
+ * would otherwise look delivered. Its session gets the same failure notice a failed live send gets.
+ */
+async function noticeCancelledSessionsSend(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+) {
+  const provenance = parseSessionPendingInputMessage(row.message_json).provenance;
+  if (provenance?.kind !== "inter_session" || provenance.sourceTool !== "sessions_send") {
+    return;
+  }
+  const senderKey = provenance.sourceSessionKey;
+  if (!senderKey) {
+    return;
+  }
+  try {
+    const sender = await loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: context.getRuntimeConfig(),
+      key: senderKey,
+    });
+    const sessionId = sender.entry?.sessionId;
+    if (!sessionId) {
+      return;
+    }
+    const content = formatSessionsSendDeliveryFailureNotice({
+      displayKey: target.sessionKey,
+      error: "the Gateway restarted while the message was queued",
+    });
+    const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+      appendSessionTranscriptReport(
+        {
+          agentId: sender.agentId,
+          sessionKey: sender.canonicalKey,
+          storePath: sender.storePath,
+          sessionId,
+        },
+        {
+          kind: "custom",
+          customTypes: ["openclaw.system-note"],
+          // A repeated recovery pass names the same input; do not post it twice.
+          selectReport: (latest) =>
+            isRecord(latest?.details) &&
+            latest.details.source === RESTART_CANCELLED_SEND_NOTICE_SOURCE &&
+            latest.details.runId === row.run_id
+              ? undefined
+              : {
+                  customType: "openclaw.system-note",
+                  content,
+                  display: true,
+                  details: { source: RESTART_CANCELLED_SEND_NOTICE_SOURCE, runId: row.run_id },
+                },
+        },
+      ),
+    );
+    if (!result.ok) {
+      throw new Error(result.error.code);
+    }
+  } catch (error) {
+    // The cancellation stands; a sender that cannot be reached keeps only this log line.
+    context.logGateway.warn(
+      `Queued sessions_send ${row.run_id} sender notice was not recorded: ${String(error)}`,
+    );
   }
 }
 
@@ -99,7 +174,7 @@ export async function continueSessionQueuedInputs(
       return undefined;
     }
     if (options.endCause) {
-      await failQueuedInput(target, row, assertCurrent, options.endCause);
+      await failQueuedInput(context, target, row, assertCurrent, options.endCause);
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
@@ -134,7 +209,7 @@ export async function continueSessionQueuedInputs(
       }
       if (message["__openclaw"]?.activeSteer) {
         // Native delivery may have succeeded before a crash. Never replay into any run.
-        await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
+        await failQueuedInput(context, target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }
       const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
@@ -251,7 +326,7 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(target, row, assertCurrent, endCause);
+      await failQueuedInput(context, target, row, assertCurrent, endCause);
     } finally {
       admitted?.release();
     }

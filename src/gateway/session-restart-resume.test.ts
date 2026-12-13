@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
@@ -928,6 +929,94 @@ it("fails a captured browser-copilot send instead of running without its live bi
       send.mockRestore();
       receipt.finish("cancelled", "failed");
       await receipt.settled?.();
+    }
+  }));
+
+it("tells a sessions_send sender when restart gives up its queued message", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const sender = {
+      agentId: "main",
+      sessionKey: "agent:main:send-requester",
+      sessionId: "send-requester",
+      storePath,
+    };
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:send-target",
+      sessionId: "send-target",
+      storePath,
+    };
+    for (const scope of [sender, target]) {
+      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    }
+    const stage = async (runId: string) => {
+      const receipt = await stageSessionPendingInput(target, {
+        runId,
+        message: {
+          role: "user",
+          content: runId,
+          timestamp: 1,
+          idempotencyKey: `${runId}:user`,
+          provenance: {
+            kind: "inter_session",
+            sourceSessionKey: sender.sessionKey,
+            sourceTool: "sessions_send",
+          },
+        },
+        assertCurrent() {},
+      });
+      assert(receipt, "Queued fixture input was not admitted");
+      return receipt;
+    };
+    const delivered = await stage("send-delivered");
+    const lost = await stage("send-lost");
+    const send = vi.spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess").mockResolvedValue({});
+    const context = createContext();
+    const notices = async () =>
+      (await loadTranscriptEvents(sender)).filter(
+        (event) =>
+          isRecord(event) &&
+          event.type === "custom_message" &&
+          event.customType === "openclaw.system-note",
+      );
+    try {
+      await delivered.runAsync!(() =>
+        appendTranscriptMessage(target, { message: delivered.message }),
+      );
+      const captured = await captureSessionQueuedInputsForRestart(target);
+      captured.preserve();
+      lost.finish("interrupted", "failed");
+      await lost.settled?.();
+      // The delivered input left the queue before restart, so recovery owes its sender nothing.
+      expect(await notices()).toEqual([]);
+      await continueSessionQueuedInputs(context, target, {
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(await readSessionPendingInput(target, lost.inputId)).toMatchObject({
+        state: "cancelled",
+        endCause: "restart-unrecoverable",
+      });
+      expect(await notices()).toEqual([
+        expect.objectContaining({
+          display: true,
+          content: expect.stringContaining(
+            `sessions_send delivery to ${target.sessionKey} failed: the Gateway restarted while the message was queued`,
+          ),
+        }),
+      ]);
+      expect(await loadTranscriptEvents(target)).not.toContainEqual(
+        expect.objectContaining({ customType: "openclaw.system-note" }),
+      );
+    } finally {
+      send.mockRestore();
+      delivered.finish("interrupted", "failed");
+      await delivered.settled?.();
+      lost.finish("cancelled", "failed");
+      await lost.settled?.();
     }
   }));
 
