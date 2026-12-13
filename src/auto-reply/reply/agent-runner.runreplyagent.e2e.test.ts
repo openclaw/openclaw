@@ -31,6 +31,7 @@ import {
   buildHandledBeforeAgentReplyPayloads,
   runBeforeAgentReplyForTurn,
 } from "../../plugins/before-agent-reply.js";
+import type { ReplyBackendQueueMessageOptions } from "../../sessions/session-controller.contracts.js";
 import {
   createReplyOperation,
   type ReplyOperation,
@@ -61,6 +62,9 @@ import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steer
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { channelHistoryEdits } from "./history-edits.js";
+import { buildInboundHistoryFromEntries } from "./history.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import {
   enqueueFollowupRun,
   scheduleFollowupDrain,
@@ -70,6 +74,7 @@ import {
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -1474,7 +1479,7 @@ describe("runReplyAgent active steering", () => {
     }
   });
 
-  it("admits an ordinary rejected steering turn after its predecessor clears", async () => {
+  it.each(["history", "chat_window"])("refreshes %s on steer fallback", async (kind) => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onAdopted = vi.fn();
     state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
@@ -1497,11 +1502,49 @@ describe("runReplyAgent active steering", () => {
       sessionKey: "main",
       storePath,
     });
+    const edits = channelHistoryEdits({}, "room");
+    const entry = { sender: "Ada", body: "Thursday" };
+    const context = buildInboundUserContext({
+      ChatType: "group",
+      ...(kind === "history"
+        ? {
+            InboundHistory: buildInboundHistoryFromEntries({
+              entries: [edits.track({ ...entry, messageId: "1" }, "ada")],
+              limit: 1,
+            }),
+          }
+        : {
+            ChannelStructuredContext: [
+              {
+                label: "Conversation context",
+                type: "chat_window",
+                payload: {
+                  relation: "selected_for_current_message",
+                  messages: [edits.track({ ...entry, message_id: "1" }, "ada")],
+                },
+              },
+            ],
+          }),
+    });
+    followupRun.currentInboundContext = { text: context.text };
+    bindQueuedGroupHistory(followupRun, context.pendingGroupHistory);
+    let submitted: string | undefined;
+    state.backendQueueMessageMock.mockImplementationOnce(
+      (_session, _prompt, options: ReplyBackendQueueMessageOptions) => {
+        edits.edit("1", "ada", "Friday");
+        edits.edit("1", "other", "wrong sender");
+        submitted = options.currentInboundContext?.consumeForSubmission?.().text;
+        edits.edit("1", "ada", "Saturday");
+        return false;
+      },
+    );
 
     try {
       await expect(run()).resolves.toBeUndefined();
 
       expect(state.backendQueueMessageMock).toHaveBeenCalledOnce();
+      expect(submitted).toContain("Ada: Friday");
+      expect(submitted).not.toContain("Thursday");
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
       expect(parkedSteer.consume).not.toHaveBeenCalled();
@@ -1509,6 +1552,9 @@ describe("runReplyAgent active steering", () => {
       await requireScheduledFollowupRunner()(followupRun);
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
+        currentInboundContext: { text: expect.stringContaining("Ada: Saturday") },
+      });
     } finally {
       active.complete();
     }

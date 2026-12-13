@@ -4,7 +4,11 @@ import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { mimeTypeFromFilePath, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
-import { DEFAULT_GROUP_HISTORY_LIMIT, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  channelHistoryEdits,
+  DEFAULT_GROUP_HISTORY_LIMIT,
+  type HistoryEntry,
+} from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { SlackAttachment, SlackFile, SlackMessageEvent } from "../../types.js";
@@ -119,6 +123,10 @@ export async function resolveSlackRoomHistory(params: {
     }
     const entries: HistoryEntry[] = [];
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
+    const edits = channelHistoryEdits(
+      params.ctx,
+      JSON.stringify([params.eventScope?.teamId ?? params.ctx.teamId, params.message.channel]),
+    );
     for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
         kind: "image",
@@ -129,13 +137,18 @@ export async function resolveSlackRoomHistory(params: {
         params.ctx.resolveUserName(id, params.eventScope, "cache-only"),
       );
       params.assertCurrent();
-      entries.push({
-        sender,
-        body: render(message.text),
-        timestamp: resolveSlackTimestampMs(message.ts),
-        messageId: message.ts,
-        ...(media.length > 0 ? { media } : {}),
-      });
+      entries.push(
+        edits.track(
+          {
+            sender,
+            body: render(message.text),
+            timestamp: resolveSlackTimestampMs(message.ts),
+            messageId: message.ts,
+            ...(media.length > 0 ? { media } : {}),
+          },
+          message.userId ?? message.botId,
+        ),
+      );
     }
     return entries;
   } catch (error) {

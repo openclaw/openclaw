@@ -1,5 +1,6 @@
 import type { AllMiddlewareArgs, SlackEventMiddlewareArgs } from "@slack/bolt";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalRecord as asRecord,
@@ -14,6 +15,7 @@ import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-sc
 import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
+import { resolveSlackUserMentions } from "../message-handler/prepare-content.js";
 import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
@@ -202,6 +204,18 @@ export function registerSlackMessageEvents(params: {
               });
               if (!ingressContext) {
                 return;
+              }
+              if (event.type === "message" && event.subtype === "message_changed") {
+                const edited = event.message;
+                if (typeof edited?.text === "string") {
+                  const { render } = await resolveSlackUserMentions([edited.text], (id) =>
+                    ctx.resolveUserName(id, eventScope, "cache-only"),
+                  );
+                  channelHistoryEdits(
+                    ctx,
+                    JSON.stringify([eventScope?.teamId ?? ctx.teamId, message.channel]),
+                  ).edit(edited.ts, subtypeHandler.senderId, render(edited.text));
+                }
               }
               enqueueRoutedSystemEvent(
                 subtypeHandler.describe(ingressContext.channelLabel),

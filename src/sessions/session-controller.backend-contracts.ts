@@ -1,5 +1,5 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { CurrentInboundPromptContext } from "../agents/internal-runtime-context.js";
+import type { SteeringInboundContext } from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -37,7 +37,7 @@ export type {
 } from "../auto-reply/reply/message-injection-authority.js";
 
 export type ReplyBackendQueueMessageOptions = {
-  currentInboundContext?: CurrentInboundPromptContext;
+  currentInboundContext?: SteeringInboundContext;
   steeringMode?: "all";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;

@@ -61,17 +61,24 @@ export type QueuedGroupHistory = Pick<
   attached?: true;
 };
 
+export type PendingGroupHistory = QueuedGroupHistory | (() => Map<string, string>);
+
 export function bindQueuedGroupHistory(
   run: FollowupRun,
-  history: QueuedGroupHistory | undefined,
+  history: PendingGroupHistory | undefined,
 ): void {
   if (history) {
-    Object.defineProperty(run, "pendingGroupHistory", { value: history });
+    Object.defineProperty(
+      run,
+      typeof history === "function" ? "readHistoryEdits" : "pendingGroupHistory",
+      { value: history },
+    );
   }
 }
 
 export type InternalFollowupRun = FollowupRun & {
   pendingGroupHistory?: QueuedGroupHistory;
+  readHistoryEdits?: () => Map<string, string>;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   originatingDeliveryTo?: string;
   groupParticipation?: {

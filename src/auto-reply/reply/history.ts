@@ -1,4 +1,5 @@
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { copyHistoryBinding } from "./history-edits.js";
 import type { HistoryEntry, HistoryMediaEntry } from "./history.types.js";
 
 export const HISTORY_CONTEXT_MARKER = "[Chat messages since your last reply - for context]";
@@ -220,6 +221,7 @@ export function buildInboundHistoryFromEntries(params: {
     if (entry.structuredContext?.length) {
       historyEntry.structuredContext = entry.structuredContext;
     }
+    copyHistoryBinding(entry, historyEntry);
     return historyEntry;
   });
 }
