@@ -367,6 +367,8 @@ export type ReplyPayloadMetadata = {
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    /** Absolute provider reset time in epoch milliseconds. */
+    rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };
   /** The warning owner observed this tool failure; presentation text is not evidence. */
