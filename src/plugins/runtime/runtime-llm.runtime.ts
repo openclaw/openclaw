@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { asFiniteNumber } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
@@ -124,6 +125,8 @@ export async function finalizePluginLlmCompletion(params: {
   hostPluginId?: string;
   suppressUsage?: boolean;
   rawUsage: unknown;
+  runId?: string;
+  failureKind?: "provider_transport_failure" | "provider_error";
   result: Omit<LlmCompleteResult, "usage">;
 }): Promise<LlmCompleteResult> {
   const usage = await finalizePluginModelUsage({
@@ -149,6 +152,9 @@ export async function finalizePluginLlmCompletion(params: {
         model: params.result.model,
         executionMode: params.result.execution.mode,
         executionOwner: params.result.execution.owner,
+        ...(params.runId && { runId: params.runId }),
+        ...(params.result.stopReason && { stopReason: params.result.stopReason }),
+        ...(params.failureKind && { failureKind: params.failureKind }),
         usage: recordedUsage,
       }),
   });
@@ -314,6 +320,7 @@ export function createRuntimeLlm(
       }
 
       const callerResult = createDeferredCore<LlmCompleteResult>();
+      const runId = randomUUID();
       const reject = (error: unknown, assertAuthorized: () => void) => {
         try {
           if (!isLlmOperatorAuthorizationError(error)) {
@@ -372,6 +379,7 @@ export function createRuntimeLlm(
         try {
           callerResult.resolve(
             await work.track(async () => {
+              let attempt = 0;
               const result = await completeWithAuthProfileFailover({
                 prepared,
                 cfg,
@@ -420,22 +428,30 @@ export function createRuntimeLlm(
                     }),
                   };
 
-                  const completion = await completeWithPreparedSimpleCompletionModel({
-                    assertCurrent: assertPreparedCurrent,
-                    model: current.model,
-                    auth: current.auth,
-                    cfg,
-                    context,
-                    options: {
-                      maxTokens: asFiniteNumber(params.maxTokens),
-                      temperature: asFiniteNumber(params.temperature),
-                      ...(params.responseFormat !== undefined
-                        ? { responseFormat: params.responseFormat }
-                        : {}),
-                      ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
-                      signal: modelSignal,
+                  const completion = await completeWithPreparedSimpleCompletionModel(
+                    {
+                      assertCurrent: assertPreparedCurrent,
+                      model: current.model,
+                      auth: current.auth,
+                      cfg,
+                      context,
+                      options: {
+                        maxTokens: asFiniteNumber(params.maxTokens),
+                        temperature: asFiniteNumber(params.temperature),
+                        ...(params.responseFormat !== undefined
+                          ? { responseFormat: params.responseFormat }
+                          : {}),
+                        ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
+                        signal: modelSignal,
+                      },
                     },
-                  });
+                    {
+                      sessionKey: audit.sessionKey,
+                      runId,
+                      requestId: `${runId}:${++attempt}`,
+                      priority: "background",
+                    },
+                  );
                   assertPreparedCurrent();
 
                   return completion;
@@ -450,6 +466,18 @@ export function createRuntimeLlm(
                 cfg,
                 assertCurrent: assertPreparedCurrent,
                 hostPluginId: pluginPolicyId,
+                runId,
+                // A recovered transport leg does not classify the terminal provider error.
+                failureKind:
+                  result.stopReason === "error"
+                    ? result.diagnostics?.some(
+                        (entry) =>
+                          entry.type === "provider_transport_failure" &&
+                          entry.details?.fallbackTransport === undefined,
+                      )
+                      ? "provider_transport_failure"
+                      : "provider_error"
+                    : undefined,
                 // Provider failures resolve as messages; only visible successful output owns usage.
                 suppressUsage:
                   !text.trim() || !["stop", "length", "toolUse"].includes(result.stopReason),
