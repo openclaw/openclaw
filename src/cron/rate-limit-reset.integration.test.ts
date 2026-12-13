@@ -3,7 +3,9 @@ import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-upd
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
+import { loadAuthProfileStoreForRuntimeAsync } from "../agents/auth-profiles/store-runtime.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
+import { markAuthProfileBlockedUntil } from "../agents/auth-profiles/usage.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -153,6 +155,33 @@ it.each(["session-target", "isolated"] as const)(
           expect(requests, result.error).toBe(1);
           expect(result.rateLimitResetAt).toBeGreaterThanOrEqual(startedAt + RESET_SECONDS * 1000);
           expect(result.rateLimitResetAt).toBeLessThanOrEqual(Date.now() + RESET_SECONDS * 1000);
+          if (path === "isolated") {
+            const agentDir = state.agentDir();
+            await markAuthProfileBlockedUntil({
+              store: await loadAuthProfileStoreForRuntimeAsync(agentDir),
+              profileId: "openai:main",
+              blockedUntil: Date.now() + RESET_SECONDS * 1000,
+              source: "codex_rate_limits",
+              agentDir,
+              modelId: "gpt-4.1",
+            });
+            clearRuntimeAuthProfileStoreSnapshots();
+            const cooldown = await runCronIsolatedAgentTurn({
+              occurrence: TEST_SCHEDULED_OCCURRENCE,
+              cfg,
+              deps: {},
+              job,
+              deliveryAttemptFence: null,
+              message: "Reply.",
+              sessionKey: `cron:${job.id}:cooldown`,
+              lane: "cron",
+            });
+            expect(requests).toBe(1);
+            expect(cooldown.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+            expect(cooldown.rateLimitResetAt).toBeGreaterThanOrEqual(
+              startedAt + RESET_SECONDS * 1000,
+            );
+          }
         } finally {
           await resetPreparedModelRuntimeSnapshotsForTest();
           await provider.close();

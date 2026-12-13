@@ -34,11 +34,14 @@ type SchedulerJobRecord = {
   ownerRegistry?: PluginRegistry;
 };
 
+type AgentEventBacklog = { count: number; warned: boolean };
+
 type PluginHostRuntimeState = {
   runContextByRunId: PluginRunContexts;
   schedulerJobsByPlugin: Map<string, Map<string, SchedulerJobRecord>>;
   nextSchedulerJobGeneration: number;
   pendingAgentEventHandlersByRunId: Map<string, Set<Promise<void>>>;
+  agentEventBacklogsByPlugin: Map<string, AgentEventBacklog>;
   closedRunIds: Set<string>;
   terminalEventCleanupExpiredRunIds: Set<string>;
 };
@@ -46,6 +49,7 @@ type PluginHostRuntimeState = {
 const PLUGIN_HOST_RUNTIME_STATE_KEY = Symbol.for("openclaw.pluginHostRuntimeState");
 const TRACKED_RUN_IDS_MAX = 512;
 const PLUGIN_TERMINAL_EVENT_CLEANUP_WAIT_MS = 5_000;
+const PLUGIN_AGENT_EVENT_BACKLOG_WARNING_THRESHOLD = 100;
 const log = createSubsystemLogger("plugins/host-hooks");
 
 function getPluginHostRuntimeState(): PluginHostRuntimeState {
@@ -54,6 +58,7 @@ function getPluginHostRuntimeState(): PluginHostRuntimeState {
     schedulerJobsByPlugin: new Map(),
     nextSchedulerJobGeneration: 1,
     pendingAgentEventHandlersByRunId: new Map(),
+    agentEventBacklogsByPlugin: new Map(),
     closedRunIds: new Set(),
     terminalEventCleanupExpiredRunIds: new Set(),
   }));
@@ -63,11 +68,22 @@ function rememberBoundedRunId(runIds: Set<string>, runId: string): void {
   touchBoundedSet(runIds, runId, TRACKED_RUN_IDS_MAX);
 }
 
-function trackAgentEventHandler(runId: string, pending: Promise<void>): void {
+function trackAgentEventHandler(
+  runId: string,
+  pluginId: string,
+  stream: string,
+  pending: Promise<void>,
+): void {
   const state = getPluginHostRuntimeState();
   const handlers = state.pendingAgentEventHandlersByRunId.get(runId) ?? new Set();
   handlers.add(pending);
   state.pendingAgentEventHandlersByRunId.set(runId, handlers);
+  let backlog = state.agentEventBacklogsByPlugin.get(pluginId);
+  if (!backlog) {
+    backlog = { count: 0, warned: false };
+    state.agentEventBacklogsByPlugin.set(pluginId, backlog);
+  }
+  backlog.count++;
   void pending.finally(() => {
     handlers.delete(pending);
     if (
@@ -76,7 +92,16 @@ function trackAgentEventHandler(runId: string, pending: Promise<void>): void {
     ) {
       state.pendingAgentEventHandlersByRunId.delete(runId);
     }
+    if (--backlog.count === 0 && state.agentEventBacklogsByPlugin.get(pluginId) === backlog) {
+      state.agentEventBacklogsByPlugin.delete(pluginId);
+    }
   });
+  if (backlog.count > PLUGIN_AGENT_EVENT_BACKLOG_WARNING_THRESHOLD && !backlog.warned) {
+    backlog.warned = true;
+    log.warn(
+      `plugin agent event subscriptions backed up: plugin=${pluginId} stream=${stream} pending=${backlog.count}`,
+    );
+  }
 }
 
 async function waitForLiveTerminalEventHandlers(runId: string): Promise<"settled"> {
@@ -253,14 +278,18 @@ function snapshotAgentEventMetadata(event: AgentEventPayload): AgentEventPayload
   return { ...event, data, ...(event.preamble && { preamble: { ...event.preamble } }) };
 }
 
-export function dispatchPluginAgentEventSubscriptions(params: {
+export function dispatchPluginAgentEventSubscriptions({
+  registry,
+  event,
+  isLive,
+}: {
   registry: PluginRegistry | null | undefined;
   event: AgentEventPayload;
   isLive: () => boolean;
 }): void {
-  const subscriptions = params.registry?.agentEventSubscriptions ?? [];
-  const { stream } = params.event;
-  const isTerminalEvent = isTerminalAgentRunEvent(params.event);
+  const subscriptions = registry?.agentEventSubscriptions ?? [];
+  const { runId, stream } = event;
+  const isTerminalEvent = isTerminalAgentRunEvent(event);
   for (const registration of subscriptions) {
     const streams = registration.subscription.streams;
     if ((stream === "exec_audit" || streams?.length) && !streams?.includes(stream)) {
@@ -268,7 +297,7 @@ export function dispatchPluginAgentEventSubscriptions(params: {
     }
     const phases = registration.subscription.phases;
     if (phases && phases.length > 0) {
-      const data = params.event.data;
+      const data = event.data;
       if (
         !data ||
         typeof data !== "object" ||
@@ -279,18 +308,18 @@ export function dispatchPluginAgentEventSubscriptions(params: {
       }
     }
     const pluginId = registration.pluginId;
-    const runId = params.event.runId;
+    const subscriptionId = registration.subscription.id;
     let handlerActive = true;
     const ctx: PluginAgentEventSubscriptionContext = {
       getRunContext: ((namespace: string) =>
-        params.isLive()
+        isLive()
           ? getPluginRunContext({
               pluginId,
               get: { runId, namespace },
             })
           : undefined) as PluginAgentEventSubscriptionContext["getRunContext"],
       setRunContext: (namespace: string, value: PluginJsonValue) => {
-        if (!params.isLive()) {
+        if (!isLive()) {
           return;
         }
         setPluginRunContext({
@@ -303,7 +332,7 @@ export function dispatchPluginAgentEventSubscriptions(params: {
         });
       },
       clearRunContext: (namespace?: string) => {
-        if (!params.isLive()) {
+        if (!isLive()) {
           return;
         }
         clearPluginRunContext({ pluginId, runId, namespace });
@@ -313,27 +342,27 @@ export function dispatchPluginAgentEventSubscriptions(params: {
       const pending = Promise.resolve(
         registration.subscription.handle(
           registration.subscription.payload === "metadata"
-            ? snapshotAgentEventMetadata(params.event)
-            : structuredClone(params.event),
+            ? snapshotAgentEventMetadata(event)
+            : structuredClone(event),
           ctx,
         ),
       )
         .catch((error: unknown) => {
-          logAgentEventSubscriptionFailure(pluginId, registration.subscription.id, error);
+          logAgentEventSubscriptionFailure(pluginId, subscriptionId, error);
         })
         .finally(() => {
           handlerActive = false;
         });
-      trackAgentEventHandler(runId, pending);
+      trackAgentEventHandler(runId, pluginId, stream, pending);
     } catch (error) {
       handlerActive = false;
-      logAgentEventSubscriptionFailure(pluginId, registration.subscription.id, error);
+      logAgentEventSubscriptionFailure(pluginId, subscriptionId, error);
     }
   }
   if (isTerminalEvent) {
-    rememberBoundedRunId(getPluginHostRuntimeState().closedRunIds, params.event.runId);
-    void waitForTerminalEventHandlers(params.event.runId).then(() => {
-      clearPluginRunContext({ runId: params.event.runId });
+    rememberBoundedRunId(getPluginHostRuntimeState().closedRunIds, runId);
+    void waitForTerminalEventHandlers(runId).then(() => {
+      clearPluginRunContext({ runId });
     });
   }
 }
@@ -560,6 +589,7 @@ export function clearPluginHostRuntimeState(): void {
   const state = getPluginHostRuntimeState();
   state.schedulerJobsByPlugin.clear();
   state.pendingAgentEventHandlersByRunId.clear();
+  state.agentEventBacklogsByPlugin.clear();
   state.closedRunIds.clear();
   state.terminalEventCleanupExpiredRunIds.clear();
 }

@@ -60,7 +60,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           : undefined;
       let pinned: ReturnType<typeof pinPrincipal<ReturnType<typeof resolvePrincipal>>>;
       try {
-        await stores.ensure();
+        await stores.ensure(context.signal);
         stores.assertLive(incarnation);
         pinned = pinPrincipal(resolvePrincipal);
       } catch (error) {
