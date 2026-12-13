@@ -15,7 +15,9 @@ import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 const concurrency = Number(process.argv[2] ?? 1);
 const waves = Number(process.argv[3] ?? 500);
 const intervalMs = Number(process.argv[4] ?? 0);
-const sourceRef = process.argv[5];
+const options = process.argv.slice(5);
+const fixedLength = options.includes("--fixed-length");
+const sourceRef = options.find((option) => option !== "--fixed-length");
 assert(global.gc && concurrency > 0 && waves > 0);
 if (sourceRef) {
   const sources = new Map(
@@ -80,7 +82,11 @@ const fixture = new Worker(
     const repo = Buffer.from(workerData.repositoryBody);
     const server = createServer((req, res) => {
       const body = req.url.startsWith("/search/issues?") ? search : repo;
-      res.writeHead(200, { "content-type": "application/json", etag: '"fixture-v1"' });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        etag: '"fixture-v1"',
+        ...(workerData.fixedLength ? { "content-length": body.length } : {}),
+      });
       let offset = 0;
       function write() {
         if (offset >= body.length) {
@@ -95,14 +101,15 @@ const fixture = new Worker(
     });
     server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
   `,
-  { eval: true, workerData: { searchBody, repositoryBody }, env: {} },
+  { eval: true, workerData: { searchBody, repositoryBody, fixedLength }, env: {} },
 );
 try {
   const [port] = await once(fixture, "message");
   let searches = 0;
   let requests = 0;
   const fetchFixture: typeof fetch = (input, init) => {
-    const upstream = new URL(String(input));
+    assert(typeof input === "string");
+    const upstream = new URL(input);
     assert.equal(upstream.origin, "https://api.github.com");
     assert(upstream.pathname === "/search/issues" || upstream.href === repoUrl);
     requests++;
@@ -145,7 +152,9 @@ try {
     return createHash("sha256").update(JSON.stringify(result.details)).digest("hex");
   };
   const beforeResult = await digest();
-  for (let index = 0; index < 24; index++) await invokes[0]!("warm");
+  for (let index = 0; index < 24; index++) {
+    await invokes[0]!("warm");
+  }
   await nextTurn();
   global.gc();
   const heapBefore = process.memoryUsage().heapUsed;
@@ -187,6 +196,7 @@ try {
       intervalMs,
       requests: measuredRequests,
       searches: measuredSearches,
+      fixedLength,
       searchResponseBytes: Buffer.byteLength(searchBody),
       repoResponseBytes: Buffer.byteLength(repositoryBody),
       mainThreadCpuMsPerCall: mainThreadUs / calls / 1000,
