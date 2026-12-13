@@ -25,7 +25,7 @@ export type ClaudeCliTransport = {
 
 /** One Claude Code subprocess and its bidirectional stream-json control channel. */
 export async function createClaudeCliTransport({
-  context,
+  context: launchContext,
   args,
   secretInput,
   currentContext,
@@ -46,14 +46,14 @@ export async function createClaudeCliTransport({
   const owner = createClaudeCliProcessOwner(currentContext, secretInput);
   let child: Awaited<ReturnType<typeof owner.spawn>>;
   try {
-    const env = { ...context.env };
+    const env = { ...launchContext.env };
     delete env.NODE_OPTIONS;
     delete env.DEBUG;
     child = await owner.spawn({
-      ...context,
+      ...launchContext,
       args,
       env,
-      signal: context.abortSignal,
+      signal: launchContext.abortSignal,
     });
   } catch (error) {
     owner[Symbol.dispose]();
