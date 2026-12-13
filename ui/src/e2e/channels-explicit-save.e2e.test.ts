@@ -78,15 +78,7 @@ async function openChannels(page: Page, current: Record<string, unknown> = snaps
     methodResponses: {
       "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
       "plugins.controlUi.list": { plugins: [], diagnostics: [], revision: "empty" },
-      "channels.status": {
-        ts: Date.now(),
-        channelOrder: ["telegram"],
-        channelLabels: { telegram: "Telegram" },
-        channels: { telegram: { configured: true, running: true, connected: true } },
-        channelAccounts: {},
-        channelDefaultAccountId: {},
-        channelMeta: [{ id: "telegram", label: "Telegram" }],
-      },
+      "channels.status": channelStatus(),
       "wizard.start": wizard.start,
       "wizard.next": wizard.next,
       "channels.pairing.list": emptyPairingSnapshot(),
@@ -109,7 +101,60 @@ async function choose(page: Page, name: "Keep editing" | "Discard" | "Save") {
   await answerConfirmModal(page, /^Save changes to /u, name);
 }
 
+function channelStatus(checked = false) {
+  const active = { configured: true, running: true, connected: true };
+  return {
+    ts: Date.now(),
+    channelOrder: ["telegram"],
+    channelLabels: { telegram: "Telegram" },
+    channels: { telegram: checked ? { ...active, probe: { ok: true } } : active },
+    channelAccounts: {},
+    channelDefaultAccountId: {},
+    channelMeta: [{ id: "telegram", label: "Telegram" }],
+  };
+}
+
 suite.define(() => {
+  it("refreshes status after Save but probes only on Check connection", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const { gateway, detail } = await openChannels(page);
+      const limit = detail.getByRole("spinbutton");
+      const check = detail.getByRole("button", { name: "Check connection" });
+      const status = detail.getByRole("status");
+      await limit.fill("3000");
+      const saved = configSnapshot(
+        { channels: { telegram: { ...config.channels.telegram, textChunkLimit: 3000 } } },
+        "channel-config-2",
+        true,
+      );
+      await gateway.setMethodResponse("config.get", saved);
+      await gateway.setMethodResponse("config.patch", {
+        ok: true,
+        config: saved.config,
+        hash: saved.hash,
+      });
+      const after = await gateway.deferNext("channels.status");
+      await detail.getByRole("button", { name: "Save", exact: true }).click();
+      const refresh = await gateway.waitForRequest("channels.status", { after });
+      expect(refresh.params).toMatchObject({ probe: false });
+      await expect.poll(() => status.textContent()).toBe("Saved");
+      await limit.fill("2000");
+      await gateway.resolveDeferred("channels.status", channelStatus());
+      await check.waitFor();
+      expect(await status.textContent()).toBe("Unsaved changes");
+      expect(await limit.inputValue()).toBe("2000");
+      await detail.getByRole("button", { name: "Discard", exact: true }).click();
+      await expect.poll(() => limit.inputValue()).toBe("3000");
+      await gateway.setMethodResponse("channels.status", channelStatus(true));
+      await check.click();
+      await detail.getByText("Connection check passed", { exact: true }).waitFor();
+      expect((await gateway.getRequests("channels.status")).slice(after)).toMatchObject([
+        { params: { probe: false } },
+        { params: { probe: true } },
+      ]);
+    });
+  });
+
   it("holds a partial credential until Save, across closing and leaving", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, detail, token } = await openChannels(page);
@@ -280,14 +325,17 @@ suite.define(() => {
       ).toContain("Unsaved changes");
       expect(await gateway.getRequests("wizard.start")).toHaveLength(0);
 
+      const after = await gateway.deferNext("channels.status");
       await runSetup.click();
       await choose(page, "Save");
       const request = await gateway.waitForRequest("config.patch");
       expect(JSON.parse((request.params as { raw: string }).raw)).toEqual({
         channels: { telegram: { botToken: PARTIAL } },
       });
+      await gateway.waitForRequest("channels.status", { after });
       await gateway.waitForRequest("wizard.start");
       await page.locator(".channels-wizard").waitFor();
+      await gateway.resolveDeferred("channels.status", channelStatus());
       expect(await detail.count()).toBe(0);
     });
   });

@@ -86,6 +86,45 @@ it("a one-claim save reuses settled records instead of rereading the vault", asy
   expect(read.mock.calls.map(([p]) => p).filter((p) => paths.has(p))).toStrictEqual([]);
 });
 
+it("reuses the catalog validated by a page save and sees an external duplicate on the next read", async () => {
+  const { root, config, storage, access } = await fixture();
+  const save = (title: string) =>
+    storage.save(
+      {
+        requestId: randomUUID(),
+        expectedVaultId: config.vaultId,
+        type: "note",
+        title,
+        body: "A synthetic note.",
+      },
+      access,
+      "agent",
+    );
+  expect((await save("Seed page")).state).toBe("published");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 10_000);
+  const catalog = () => storage.run(access, (vault) => vault.list({}));
+  await catalog();
+  vi.setSystemTime(Date.now() + 10_000);
+  const savedAt = new Date().toISOString();
+  const saved = await save("Synthetic page");
+  expect(saved.state).toBe("published");
+  vi.setSystemTime(Date.now() + 10_000);
+  const afterSave = await catalog();
+  expect(afterSave.freshness.scannedAt).toBe(savedAt);
+  const published = afterSave.records.find((item) => item.id === saved.id);
+  if (!published) {
+    throw new Error("Published page missing from the catalog.");
+  }
+  fs.copyFileSync(
+    path.join(root, "private", published.path),
+    path.join(root, "private", "duplicate.md"),
+  );
+  const afterEdit = await catalog();
+  expect(afterEdit.freshness.scannedAt).not.toBe(savedAt);
+  expect(afterEdit.records.map((record) => record.id)).not.toContain(saved.id);
+});
+
 it("overlapping project recalls share one cold parse and stat unchanged files once per warm lookup", async () => {
   const { root, config, storage, access } = await fixture();
   const saved = await storage.remember(

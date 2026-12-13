@@ -216,14 +216,6 @@ export default { id: "room-proof", register(api) {
         "x-forwarded-proto": "https",
         "x-forwarded-for": "203.0.113.10",
       });
-      const devicePath = path.join(
-        process.env.OPENCLAW_STATE_DIR!,
-        "test-device-identities",
-        "openclaw-control-ui-webchat-" + process.platform + "-none-operator",
-        "client",
-        "credentials.sqlite",
-      );
-      const identity = loadOrCreateDeviceIdentity({ path: devicePath });
       const clients: Awaited<ReturnType<typeof connectGatewayClient>>[] = [];
       const instance = await createOpenClawTestInstance({
         name: "plugin-requester-effects",
@@ -280,17 +272,17 @@ export default { id: "room-proof", register(api) {
       await runQaGatewayFixture(
         async () => {
           await instance.startGateway();
-          const connection = {
+          const connection = (person: string) => ({
             url: proxyUrl.replace("https:", "wss:"),
             tlsFingerprint,
             clientName: "openclaw-control-ui" as const,
             mode: "webchat" as const,
             origin: "https://localhost",
-            deviceIdentity: identity,
-          };
+            edgeAuthHeaders: headers(person),
+            deviceIdentity: loadOrCreateDeviceIdentity({ identityKey: person }),
+          });
           const admin = await connectGatewayClient({
-            ...connection,
-            edgeAuthHeaders: headers("administrator"),
+            ...connection("administrator"),
             scopes: ["operator.admin", "operator.read", "operator.write"],
           });
           clients.push(admin);
@@ -302,8 +294,7 @@ export default { id: "room-proof", register(api) {
             scopes = ["operator.admin", "operator.read", "operator.write"],
           ) => {
             const client = await connectGatewayClient({
-              ...connection,
-              edgeAuthHeaders: headers(person),
+              ...connection(person),
               instanceId: person,
               scopes,
             });

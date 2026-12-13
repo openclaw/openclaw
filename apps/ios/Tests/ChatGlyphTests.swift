@@ -29,6 +29,23 @@ struct ChatGlyphTests {
         }
     }
 
+    @Test @MainActor func `favicons keep the link glyph footprint at larger text sizes`() throws {
+        let icon = try #require(UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { context in
+            context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }.cgImage)
+        let font = OpenClawChatTypography.transcriptBody
+        for size: DynamicTypeSize in [.large, .accessibility1] {
+            var environment = EnvironmentValues()
+            environment.dynamicTypeSize = size
+            func measure(_ image: CGImage?) throws -> CGSize {
+                let mark = ChatInlineGlyph.text(for: "link", font: font, environment: environment, favicon: image)
+                let line = (mark + Text(verbatim: "\u{00A0}Map")).font(font).dynamicTypeSize(size)
+                return try #require(ImageRenderer(content: line).uiImage).size
+            }
+            #expect(try measure(icon) == measure(nil))
+        }
+    }
+
     @Test @MainActor func `inline initials release old rasters and redraw the same pixels`() throws {
         struct Raster {
             weak var image: UIImage?
