@@ -629,7 +629,6 @@ export function createPreparedModelCatalogWorker(
             progress = next;
           },
           onRequest: async (payload, { signal }) => {
-            // SAFETY: The catalog worker is the sole producer on this private task channel.
             const hostRequest = payload as PreparedModelCatalogHostRequest;
             if (hostRequest?.kind === "source-admission") {
               signal.throwIfAborted();
@@ -638,7 +637,6 @@ export function createPreparedModelCatalogWorker(
               try {
                 accepted = (await publishSourceAdmission?.(hostRequest.publication)) ?? false;
               } catch (error) {
-                // Receipt persistence is advisory; a write failure must not terminate discovery.
                 process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
               }
               return { input: accepted };

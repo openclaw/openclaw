@@ -590,7 +590,6 @@ if (parentPort) {
   let activeHostRequest:
     | ((request: PreparedModelCatalogHostRequest) => Promise<boolean>)
     | undefined;
-  // Artifacts retain this delegate across tasks, never the channel that first captured them.
   const publishSourceAdmission = (publication: PluginSourceAdmissionPublication) =>
     activeHostRequest?.({ kind: "source-admission", publication }) ?? Promise.resolve(false);
   serveWorkerTasks(
@@ -637,7 +636,6 @@ if (parentPort) {
       const cache = getPluginCache();
       let hostRequests = Promise.resolve(false);
       const requestHost = (hostRequest: PreparedModelCatalogHostRequest) => {
-        // Native publication can overlap preparation/discovery; the channel allows one exchange.
         const pending = hostRequests.then(async () => {
           const response = await channel?.request(hostRequest);
           response?.consumed();
@@ -757,7 +755,6 @@ if (parentPort) {
         return await pendingCatalog;
       } finally {
         try {
-          // Persist every queued revision before the task closes its publication channel.
           await settlePluginNativeAdmissions(cache);
           await hostRequests;
         } finally {

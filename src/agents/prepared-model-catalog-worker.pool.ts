@@ -97,7 +97,6 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
         }
       },
     });
-    // Cached artifacts can publish on later tasks, but never under a replacement store owner.
     this.publishSourceAdmission = createPluginSourceAdmissionPublisher({ env });
   }
 

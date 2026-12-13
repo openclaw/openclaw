@@ -43,7 +43,6 @@ export type WorkerTaskResponse = {
   input: unknown;
   /** Move owned binary replies instead of copying large inventories back to the worker. */
   transferList?: readonly Transferable[];
-  /** Remaining owner budget plus watchdog grace; omit to leave the current deadline unchanged. */
   timeoutMs?: number;
   /** Release input ownership only after worker consumption or confirmed termination. */
   onConsumed?: () => void;

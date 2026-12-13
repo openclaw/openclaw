@@ -120,7 +120,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
         catalogEntry(`native-refresh-${invocation === 1 ? 2 : 1}`),
       );
       if (writeFailure && invocation === 1) {
-        // Advisory persistence failure must return a usable catalog; later settlement can retry.
         continue;
       }
       const persisted = await readCurrentInstalledPluginIndex({ env: fixture.env });
@@ -137,7 +136,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
         expect(fs.readFileSync(fact!.capturedPath, "utf8")).toBe(source.bytes);
       }
       if (invocation === 1) {
-        // The next request must use the retained artifact to admit new native bytes.
         expect(facts.some(([filename]) => filename === nativeSources[1]!.filename)).toBe(false);
       }
     }
