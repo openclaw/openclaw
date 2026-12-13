@@ -3068,12 +3068,18 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
   it.each([
     {
       receipt: {
-        assistantTranscriptIdempotencyKey: "saved-key",
-        assistantTranscriptMessageId: "saved-row",
+        assistantTranscriptIdempotencyKey: " saved-key ",
+        assistantTranscriptMessageId: " saved-row ",
       },
       expected: "key:saved-key",
     },
-    { receipt: { assistantTranscriptMessageId: "saved-row" }, expected: "id:saved-row" },
+    {
+      receipt: {
+        assistantTranscriptIdempotencyKey: " ",
+        assistantTranscriptMessageId: " saved-row ",
+      },
+      expected: "id:saved-row",
+    },
   ])(
     "preserves queued committed identity without inline text ($expected)",
     async ({ receipt, expected }) => {
@@ -3114,9 +3120,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         const [, payload, opts] = call!;
         expect(payload).toMatchObject({ state: "final" });
         expect((payload as { message?: unknown }).message).toBeUndefined();
-        expect(
-          resolveEventNotificationIntent("chat", payload, { ...opts, agentId: "main" })?.completion,
-        ).toMatchObject({ runId, messageId: expected });
+        expect(resolveEventNotificationIntent("chat", payload, opts)?.completion).toMatchObject({
+          runId,
+          messageId: expected,
+        });
       } finally {
         clearAgentRunContext(runId);
       }

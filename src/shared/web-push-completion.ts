@@ -1,5 +1,6 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 
 export type WebPushCompletion = {
   agentId: string;
@@ -13,11 +14,13 @@ export function completionMessageId(message: unknown): string | undefined {
   if (!identity || identity.role !== "assistant" || identity.isImported) {
     return undefined;
   }
-  return identity.idempotencyKey
-    ? `key:${identity.idempotencyKey}`
-    : identity.id
-      ? `id:${identity.id}`
-      : undefined;
+  return encodeCompletionMessageId(identity.idempotencyKey, identity.id);
+}
+
+export function encodeCompletionMessageId(key: unknown, rowId: unknown): string | undefined {
+  const idempotencyKey = normalizeNullableString(key);
+  const id = normalizeNullableString(rowId);
+  return idempotencyKey ? `key:${idempotencyKey}` : id ? `id:${id}` : undefined;
 }
 
 export function readWebPushCompletion(value: unknown): WebPushCompletion | undefined {

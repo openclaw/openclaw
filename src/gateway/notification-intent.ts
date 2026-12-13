@@ -15,6 +15,7 @@ import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { completionMessageId, type WebPushCompletion } from "../shared/web-push-completion.js";
@@ -262,9 +263,10 @@ export function resolveEventNotificationIntent(
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
     const messageId = run.completionMessageId ?? completionMessageId(value.message);
     const completionRunId = normalizeSessionProjectionRunId(value.runId);
+    const completionAgentId = agentId ?? parseAgentSessionKey(sessionKey ?? "")?.agentId;
     const completion =
-      agentId && sessionKey && messageId && completionRunId
-        ? { agentId, sessionKey, runId: completionRunId, messageId }
+      completionAgentId && sessionKey && messageId && completionRunId
+        ? { agentId: completionAgentId, sessionKey, runId: completionRunId, messageId }
         : undefined;
     const body = "An agent completed its response.";
     const reply = readChatMessageText(value.message);

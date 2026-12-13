@@ -28,6 +28,7 @@ import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import { encodeCompletionMessageId } from "../shared/web-push-completion.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -434,11 +435,10 @@ export function createAgentEventHandler({
           const terminalAssistantTranscriptMessageId = readStringValue(
             evt.data?.assistantTranscriptMessageId,
           );
-          const terminalCompletionMessageId = terminalAssistantTranscriptIdempotencyKey
-            ? `key:${terminalAssistantTranscriptIdempotencyKey}`
-            : terminalAssistantTranscriptMessageId
-              ? `id:${terminalAssistantTranscriptMessageId}`
-              : undefined;
+          const terminalCompletionMessageId = encodeCompletionMessageId(
+            terminalAssistantTranscriptIdempotencyKey,
+            terminalAssistantTranscriptMessageId,
+          );
           const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data?.terminalReply);
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);

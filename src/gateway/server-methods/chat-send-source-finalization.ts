@@ -7,6 +7,7 @@ import {
 import type { QueuedFollowupReplyBatch } from "../../auto-reply/reply/queue/types.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { encodeCompletionMessageId } from "../../shared/web-push-completion.js";
 import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
@@ -104,11 +105,10 @@ export function createChatSendLateReplyFinalizer(
     });
     const completionMessageId =
       completion.kind === "completed"
-        ? completion.assistantTranscriptIdempotencyKey
-          ? `key:${completion.assistantTranscriptIdempotencyKey}`
-          : completion.assistantTranscriptMessageId
-            ? `id:${completion.assistantTranscriptMessageId}`
-            : undefined
+        ? encodeCompletionMessageId(
+            completion.assistantTranscriptIdempotencyKey,
+            completion.assistantTranscriptMessageId,
+          )
         : undefined;
     const notificationRun = completeNotificationRunFacts(runFacts, replied, completionMessageId);
     const broadcastParams = {
