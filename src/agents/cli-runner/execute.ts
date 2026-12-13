@@ -36,6 +36,10 @@ import {
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
+import {
+  attachCliMessagingDeliveryEvidence,
+  getCliMessagingDeliveryEvidence,
+} from "./delivery-evidence.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
@@ -285,13 +289,10 @@ export async function executePreparedCliRun(
     forkSuccessorPersistence = params.persistCliSessionForkSuccessor?.(sessionId);
     void forkSuccessorPersistence?.catch(() => undefined);
   };
-  const finishForkSuccessorPersistence = async () => {
-    try {
-      await forkSuccessorPersistence;
-    } catch (error) {
-      forkSuccessorObserved = false;
-      throw error;
-    }
+  const takeForkSuccessorPersistence = () => {
+    const pending = forkSuccessorPersistence;
+    forkSuccessorPersistence = undefined;
+    return pending;
   };
   const executeAttempt = async (): Promise<CliOutput> => {
     assertCurrent();
@@ -675,7 +676,7 @@ export async function executePreparedCliRun(
     if (completedOutput.sessionId) {
       observeForkSuccessor(completedOutput.sessionId);
     }
-    await finishForkSuccessorPersistence();
+    await takeForkSuccessorPersistence();
     if (forkResumeClaimed && !forkSuccessorObserved) {
       throw new Error("forked CLI session did not report a successor session id");
     }
@@ -684,7 +685,7 @@ export async function executePreparedCliRun(
     diagnostics?.emitError(error);
     let failure = error;
     try {
-      await finishForkSuccessorPersistence();
+      await takeForkSuccessorPersistence();
     } catch (persistenceError) {
       failure = new AggregateError(
         [error, persistenceError],
@@ -692,7 +693,8 @@ export async function executePreparedCliRun(
         { cause: error },
       );
     }
-    throw failure;
+    const delivery = completedOutput ?? getCliMessagingDeliveryEvidence(error);
+    throw delivery ? attachCliMessagingDeliveryEvidence(failure, delivery) : failure;
   } finally {
     try {
       await runCliCleanup(params, "cli-outer-resource", async () => {
