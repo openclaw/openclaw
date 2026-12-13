@@ -775,6 +775,16 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   for (const spelling of spellings) {
     expect((await files.ok("get", spelling)).file.content).toBe("literal at\n");
   }
+  const operations = () =>
+    run.mock.calls.map(([command]) => JSON.parse(command.input!).operation as string);
+  const prepareOnly = async (target: string) => {
+    const before = run.mock.calls.length;
+    await files.ok("download", target, undefined, connection);
+    return operations().slice(before);
+  };
+  // Only an ambiguous top-level @ name pays one extra get to verify the opened file.
+  expect(await prepareOnly("report.txt")).toEqual(["download"]);
+  expect(await prepareOnly("@report.txt")).toEqual(["get", "download"]);
   const literal = await files.ok("download", "@report.txt", undefined, connection);
   expect(literal.filename).toBe("@report.txt");
   expect(Buffer.from((await connection.fetch(literal.url)).body as Uint8Array).toString()).toBe(
@@ -1021,6 +1031,111 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+// Windows cannot create the literal backslash directory.
+it.skipIf(process.platform === "win32")(
+  "browses a literal backslash folder on a POSIX device, not its slash sibling",
+  async () => {
+    using connection = createSessionFileDownloadClient();
+    sessionKey = "agent:main:dashboard:device-folder-backslash-list";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId,
+        deviceFolder: { deviceId: "paired-device", path: workspace },
+        lifecycleRevision,
+        updatedAt: Date.now(),
+      },
+    );
+    fs.mkdirSync(workspaceFile("docs\\archive"));
+    fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
+    writeFile("docs\\archive/literal.txt", "literal folder\n");
+    writeFile("docs/archive/sibling.txt", "slash sibling\n");
+    const listed = await files.ok("list", { path: "docs\\archive" });
+    expect(listed.browser.path).toBe("docs\\archive");
+    expect(listed.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
+      "docs\\archive/literal.txt",
+    ]);
+    expect((await files.ok("get", "docs\\archive/literal.txt")).file.content).toBe(
+      "literal folder\n",
+    );
+    const download = await files.ok("download", "docs\\archive/literal.txt", undefined, connection);
+    expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+      "literal folder\n",
+    );
+    // An older device reader lists the slash sibling instead; refuse rather than show it.
+    const currentReader = run.getMockImplementation()!;
+    run.mockImplementation(async (command) => {
+      const input = JSON.parse(command.input!);
+      return currentReader(
+        input.operation === "list" && typeof input.path === "string"
+          ? {
+              ...command,
+              input: JSON.stringify({ ...input, path: input.path.replaceAll("\\", "/") }),
+            }
+          : command,
+      );
+    });
+    onTestFinished(() => {
+      run.mockImplementation(currentReader);
+    });
+    await expect(files.request("list", { path: "docs\\archive" })).rejects.toThrow(
+      "Update OpenClaw on the device",
+    );
+  },
+);
+
+it("opens a folder literally named ~ in a device folder, and the true home separately", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-tilde";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  // The folder is the device's home, so a home reading of ~/report.txt is an in-folder sibling.
+  vi.stubEnv("HOME", workspace);
+  fs.mkdirSync(workspaceFile("~"));
+  writeFile("~/report.txt", "tilde folder\n");
+  writeFile("report.txt", "home sibling, longer\n");
+  const root = await files.ok("list");
+  expect(root.browser.entries.map((entry: { path: string }) => entry.path)).toContain("./~");
+  const listed = await files.ok("list", { path: "./~" });
+  expect(listed.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
+    "./~/report.txt",
+  ]);
+  for (const spelling of ["./~/report.txt", workspaceFile("~/report.txt")]) {
+    expect((await files.ok("get", spelling)).file.content).toBe("tilde folder\n");
+    const download = await files.ok("download", spelling, undefined, connection);
+    expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+      "tilde folder\n",
+    );
+  }
+  // A true home reference still means the device's home.
+  expect((await files.ok("get", "~/report.txt")).file.content).toBe("home sibling, longer\n");
+  // An older device reader opens the entry but rereads it as home to download; refuse that.
+  const currentReader = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    return currentReader(
+      input.operation === "download" && input.path === "./~/report.txt"
+        ? { ...command, input: JSON.stringify({ ...input, path: "~/report.txt" }) }
+        : command,
+    );
+  });
+  onTestFinished(() => {
+    run.mockImplementation(currentReader);
+  });
+  const refused = await files.request("download", "./~/report.txt", undefined, connection).then(
+    (result) => JSON.stringify(result),
+    (error: unknown) => String(error),
+  );
+  expect(refused).toContain("Update OpenClaw on the device");
+});
 
 it("joins preview assets beside a Windows device document path", async () => {
   sessionKey = "agent:main:dashboard:device-folder-windows-assets";

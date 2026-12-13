@@ -86,10 +86,16 @@ export class DeviceFolderOfflineError extends Error {
 }
 
 /** The device opened another file than the literal @-prefixed selection; retrying cannot help. */
+const LITERAL_NAME_REMEDIES = {
+  "@": "rename the file without the leading @",
+  "~": "rename the folder named ~",
+  "\\": "rename the folder without the backslash",
+} as const;
+
 export class DeviceFolderLiteralNameError extends Error {
-  constructor(name: string) {
+  constructor(name: string, marker: keyof typeof LITERAL_NAME_REMEDIES = "@") {
     super(
-      `The device opened a different file than ${name}. Update OpenClaw on the device, or rename the file without the leading @.`,
+      `The device opened a different ${marker === "\\" ? "folder" : "file"} than ${name}. Update OpenClaw on the device, or ${LITERAL_NAME_REMEDIES[marker]}.`,
     );
   }
 }
@@ -194,7 +200,24 @@ export async function resolveDeviceFolderWorkspaceAccess(
         .relative(folder.path, devicePaths.resolve(folder.path, text))
         .split(devicePaths.sep)
         .join("/");
-      return relative.startsWith("@") ? { relative } : undefined;
+      // An in-folder name starting with ~ is a folder entry, not the device's home.
+      return relative.startsWith("@")
+        ? { relative }
+        : /^~(?:$|\/)/.test(relative)
+          ? { relative, marker: "~" as const }
+          : undefined;
+    };
+    const openedRealPath = (identity: string) => {
+      try {
+        const [realPath] = JSON.parse(identity) as unknown[];
+        return typeof realPath === "string"
+          ? devicePaths === path.win32
+            ? realPath.replaceAll("\\", "/")
+            : realPath
+          : undefined;
+      } catch {
+        return undefined;
+      }
     };
     const requestedPath =
       "path" in request && typeof request.path === "string" ? request.path : undefined;
@@ -202,6 +225,23 @@ export async function resolveDeviceFolderWorkspaceAccess(
     const literalPath = selected?.relative ?? selected?.home;
     if (!literalPath) {
       const result = await run(operation, request);
+      // Older device readers list `docs/archive` for a POSIX folder named `docs\archive`.
+      if (
+        operation === "list" &&
+        devicePaths === path.posix &&
+        requestedPath?.includes("\\") &&
+        "browser" in result &&
+        result.browser &&
+        !result.browser.search
+      ) {
+        const expected = requestedPath
+          .split("/")
+          .filter((part) => part && part !== ".")
+          .join("/");
+        if (result.browser.path.replace(/^\.\//, "") !== expected) {
+          throw new DeviceFolderLiteralNameError(requestedPath, "\\");
+        }
+      }
       if ("file" in result && result.file) {
         delete result.file.hash;
       }
@@ -227,12 +267,29 @@ export async function resolveDeviceFolderWorkspaceAccess(
         throw new DeviceFolderLiteralNameError(literalPath);
       }
     };
-    if (operation === "download" && !("offset" in request && request.offset !== undefined)) {
+    const preparing =
+      operation === "download" && !("offset" in request && request.offset !== undefined);
+    const marker = selected && "marker" in selected ? selected.marker : "@";
+    if (preparing && marker === "@") {
       assertOpened((await run("get", { path: literal.path, files: [] })).file);
     }
     const result = await run(operation, literal);
     if (operation === "get" && "file" in result) {
       assertOpened(result.file);
+    }
+    // Older readers open a literal ~ folder entry correctly but reread it as home to download;
+    // the opened file's real path is the device's own evidence of which file it prepared.
+    if (preparing && marker === "~" && "status" in result) {
+      if (result.status === "ok") {
+        if (!openedRealPath(result.identity)?.endsWith(`/${literalPath}`)) {
+          throw new DeviceFolderLiteralNameError(literalPath, "~");
+        }
+      } else if (!("reason" in result && result.reason)) {
+        const found = (await run("get", { path: literal.path, files: [] })).file;
+        if (found && !found.missing) {
+          throw new DeviceFolderLiteralNameError(literalPath, "~");
+        }
+      }
     }
     // Device folders are read-only here; without an edit hash no client offers a save.
     if ("file" in result && result.file) {

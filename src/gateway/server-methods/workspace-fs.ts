@@ -89,7 +89,7 @@ export async function statWorkspacePath(
       : undefined;
   }
   try {
-    return await workspaceRoot.stat(browserPath || ".");
+    return await workspaceRoot.stat(literalHomeRelativePath(browserPath) || ".");
   } catch {
     return undefined;
   }
@@ -146,7 +146,9 @@ export async function listWorkspacePath(
     return result;
   }
   try {
-    return await workspaceRoot.list(browserPath || ".", { withFileTypes: true });
+    return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
+      withFileTypes: true,
+    });
   } catch (error) {
     if (error instanceof FsSafeError && error.code === "invalid-path") {
       throw new FsSafeError(
@@ -386,6 +388,30 @@ export function normalizeRelativePath(value: string | undefined): string {
     .split("/")
     .filter((part) => part && part !== ".")
     .join("/");
+}
+
+/**
+ * A root-relative path by the host filesystem's rules: only Windows reads `\` as a separator,
+ * so a POSIX directory named `docs\archive` stays distinct from `docs/archive`.
+ */
+export function normalizeWorkspaceRelativePath(value: string | undefined): string {
+  if (!value) {
+    return "";
+  }
+  return (path.sep === "\\" ? value.replaceAll("\\", "/") : value)
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+}
+
+/** A root-relative name spelled so fs-safe reads a leading `~` folder, not the home directory. */
+export function literalHomeRelativePath(value: string): string {
+  return /^~(?:$|[\\/])/.test(value) ? `./${value}` : value;
+}
+
+/** A resolved root-relative name spelled so a leading `@` or `~` is read as a literal name. */
+export function literalWorkspaceRelativePath(value: string): string {
+  return value.startsWith("@") ? `./${value}` : literalHomeRelativePath(value);
 }
 
 /**

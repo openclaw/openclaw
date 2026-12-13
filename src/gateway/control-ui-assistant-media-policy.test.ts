@@ -604,6 +604,20 @@ it("refuses @-prefixed media an older device would resolve to its sibling", asyn
   await expectWithheld(source, { bytes: true, context });
 });
 
+it("serves absolute media inside a device folder literally named ~, not its home sibling", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("~/report.png", deviceRoot);
+  await image("report.png", deviceRoot, Buffer.concat([PNG, Buffer.from("sibling")]));
+  vi.stubEnv("HOME", deviceRoot);
+  const context = deviceContext(deviceRoot);
+  const source = `${project}/~/report.png`;
+  const ticket = await mediaTicket(source, { context });
+  await expectBytes(source, { ticket, context }, PNG, "image/png");
+  expect(context.commands.map((input) => JSON.parse(input).path)).not.toContain("~/report.png");
+});
+
 it("matches message-scoped device-folder media by the device's path rules", async () => {
   entry.permissionMode = "full";
   const folder = "C:\\work\\project";

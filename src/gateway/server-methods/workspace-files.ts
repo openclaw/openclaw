@@ -20,7 +20,9 @@ import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./se
 import {
   decodeUtf8Strict,
   listWorkspacePath,
+  literalWorkspaceRelativePath,
   normalizeRelativePath,
+  normalizeWorkspaceRelativePath,
   openWorkspaceRoot,
   readWorkspaceFile,
   readWorkspaceFilePrefix,
@@ -209,7 +211,9 @@ async function toSessionFileEntry(
   const entry: SessionFileEntry = {
     ...base,
     ...(target.outside ? { path: target.absolutePath } : {}),
-    workspacePath: target.outside ? target.absolutePath : browserPath,
+    workspacePath: target.outside
+      ? target.absolutePath
+      : normalizeWorkspaceRelativePath(browserPath),
     missing: false,
     size: stat.size,
     updatedAtMs: toUpdatedAtMs(stat.mtimeMs),
@@ -400,7 +404,7 @@ export async function listSessionWorkspaceFiles(
         ...(truncated ? { truncated } : {}),
       };
     }
-    const browserPath = normalizeRelativePath(requestedPath);
+    const browserPath = normalizeWorkspaceRelativePath(requestedPath);
     const resolved = resolveWorkspacePath(root, browserPath);
     if (!resolved) {
       return undefined;
@@ -420,13 +424,20 @@ export async function listSessionWorkspaceFiles(
       .slice(0, MAX_BROWSER_ENTRIES + 1)
       .map((dirent) => {
         const entryPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
-        return toWorkspaceBrowserEntry(entryPath, dirent, relevance);
+        const entry = toWorkspaceBrowserEntry(entryPath, dirent, relevance);
+        if (entry) {
+          // A folder literally named ~ must not read back as the home directory.
+          entry.path = literalWorkspaceRelativePath(entry.path);
+        }
+        return entry;
       })
       .filter((entry): entry is SessionFileBrowserEntry => Boolean(entry));
     const parent = path.dirname(browserPath);
     return {
-      path: browserPath,
-      ...(browserPath ? { parentPath: parent === "." ? "" : parent } : {}),
+      path: literalWorkspaceRelativePath(browserPath),
+      ...(browserPath
+        ? { parentPath: parent === "." ? "" : literalWorkspaceRelativePath(parent) }
+        : {}),
       entries: sortWorkspaceEntries(entries.slice(0, MAX_BROWSER_ENTRIES)),
       ...(entries.length > MAX_BROWSER_ENTRIES ? { truncated: true } : {}),
     };

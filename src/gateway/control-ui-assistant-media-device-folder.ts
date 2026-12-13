@@ -18,6 +18,7 @@ import {
 } from "./server-methods/session-repository-workspace-access.js";
 import { streamSessionFileWindows } from "./server-methods/sessions-file-download.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { literalWorkspaceRelativePath } from "./server-methods/workspace-fs.js";
 import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "./workspace-file-limits.js";
 
 type MediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
@@ -53,7 +54,7 @@ export function deviceFolderAssetPath(
     joined === ".." ||
     joined.startsWith("../")
     ? undefined
-    : joined;
+    : literalWorkspaceRelativePath(joined);
 }
 
 /** A comparable absolute reference on the folder's device, else undefined. */
@@ -97,7 +98,8 @@ export function deviceFolderRelativePath(source: string, folder: DeviceFolder): 
   ) {
     return undefined;
   }
-  return relative.split(paths.sep).join("/");
+  // An in-folder name that starts with ~ is not the device's home.
+  return literalWorkspaceRelativePath(relative.split(paths.sep).join("/"));
 }
 
 class DeviceFolderMediaError extends Error {
