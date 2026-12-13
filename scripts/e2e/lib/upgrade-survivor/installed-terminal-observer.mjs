@@ -9,7 +9,7 @@ import { fileURLToPath, URL, URLSearchParams } from "node:url";
 import { types } from "node:util";
 import workerThreads from "node:worker_threads";
 import { gzipSync } from "node:zlib";
-import { DAEMON_RUNTIME_PROBE_SOURCE } from "../../../../src/infra/daemon-runtime-probe.generated.mjs";
+import currentProbeDigest from "./daemon-runtime-probe-digest.generated.json" with { type: "json" };
 import {
   fileIdentity,
   installedRecoveryEvidenceMode,
@@ -61,7 +61,7 @@ const publishedProgressSha256 = "3f74e8b47c704a23722b1d6d444bfc189b15b36c88314a7
 const reviewedRevision = "7ef902d3b4126b2f1f5d58aaad3d1340b1e0315d";
 const publishedRevision = "8b18b5578f66eab1501cba4cef2310d88bfb9a41";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const currentProbeSha256 = digest(DAEMON_RUNTIME_PROBE_SOURCE);
+const currentProbeSha256 = currentProbeDigest.sha256;
 const workerUrlDescriptors = Object.getOwnPropertyDescriptors(URL.prototype);
 const workerSearchParamsDescriptors = Object.getOwnPropertyDescriptors(URLSearchParams.prototype);
 const nativeArraySpecies = Object.getOwnPropertyDescriptor(Array, Symbol.species);
