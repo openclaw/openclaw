@@ -179,9 +179,8 @@ export function ChatCommentController(view: {
     editingId = attachment.id;
     const paneId = view.paneId;
     const sessionKey = view.sessionKey;
-    const restoreFocus = (id: string) => {
-      const target = visiblePin(id) ?? (anchor.isConnected && !anchor.hidden ? anchor : null);
-      if (target) {
+    const restoreFocus = (target = anchor) => {
+      if (target.isConnected && !target.hidden) {
         focusWithoutTooltip(target);
       } else {
         focusComposer();
@@ -235,7 +234,7 @@ export function ChatCommentController(view: {
               focusFrame = requestAnimationFrame(() => {
                 focusFrame = undefined;
                 if (canChange(signal) && view.sessionKey === sessionKey) {
-                  restoreFocus(replacement.id);
+                  restoreFocus(visiblePin(replacement.id));
                 }
               });
             });
@@ -248,7 +247,7 @@ export function ChatCommentController(view: {
           },
           onCancel: () => {
             retireEditor();
-            restoreFocus(attachment.id);
+            restoreFocus();
           },
         },
         () =>

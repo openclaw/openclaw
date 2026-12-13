@@ -396,6 +396,12 @@ suite.define(() => {
         await input.fill("Discard this edit.");
         await input.press("Escape");
         await expectFocus(trigger);
+        await trigger.press("Space");
+        await button(preview, "Edit comment 1").click();
+        await input.fill("Discard after scrolling.");
+        await scrollChatThreadToTop(page);
+        await button(ui.editor, "Cancel").click();
+        await expectFocus(trigger);
       },
     );
   });
