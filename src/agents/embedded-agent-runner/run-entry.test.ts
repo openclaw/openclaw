@@ -6,6 +6,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../agent-run-terminal-message.js";
 import type { NormalizedUsage } from "../usage.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
@@ -171,10 +175,13 @@ describe("runEmbeddedAgentEntry", () => {
                 runner: "embedded",
               },
             };
-            candidate.meta.agentMeta!.terminalReceipt = {
-              ...receiptFor("run-shared-fallback", provider, model, "producer-model"),
-              assistantTranscriptIdempotencyKey: "selected-saved-reply",
-            };
+            candidate.meta.agentMeta!.terminalReceipt = bindAgentRunTerminalMessageId(
+              {
+                ...receiptFor("run-shared-fallback", provider, model, "producer-model"),
+                assistantTranscriptIdempotencyKey: "selected-saved-reply",
+              },
+              "selected-saved-row",
+            );
           }
           return candidate;
         },
@@ -209,8 +216,18 @@ describe("runEmbeddedAgentEntry", () => {
       rerouted: true,
     };
     expect(channel.result.result.meta.agentMeta?.terminalReceipt).toMatchObject(expectedReceipt);
+    expect(channel.result.result.meta.agentMeta?.terminalReceipt).not.toHaveProperty(
+      "assistantTranscriptMessageId",
+    );
+    expect(channel.result.terminal.metadata.terminalReceipt).not.toHaveProperty(
+      "assistantTranscriptMessageId",
+    );
+    expect(
+      readAgentRunTerminalMessageId(channel.result.result.meta.agentMeta?.terminalReceipt),
+    ).toBe("selected-saved-row");
     expect(channel.result.terminal.metadata).toMatchObject({
       assistantTranscriptIdempotencyKey: "selected-saved-reply",
+      assistantTranscriptMessageId: "selected-saved-row",
       terminalReceipt: { ...expectedReceipt, terminalDisposition: "visible" },
     });
     expect(channel.result.terminal.metadata.terminalReply).toEqual({

@@ -15,6 +15,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { bindAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
 import {
   bindActiveCronCreatorAuthorityResolver,
   runWithCronCreatorAuthorityCapabilityResolver,
@@ -3068,17 +3069,21 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 
   it.each([
     {
-      receipt: {
-        assistantTranscriptIdempotencyKey: " saved-key ",
-        assistantTranscriptMessageId: " saved-row ",
-      },
+      receipt: bindAgentRunTerminalMessageId(
+        {
+          assistantTranscriptIdempotencyKey: " saved-key ",
+        },
+        " saved-row ",
+      ),
       expected: "key:saved-key",
     },
     {
-      receipt: {
-        assistantTranscriptIdempotencyKey: " ",
-        assistantTranscriptMessageId: " saved-row ",
-      },
+      receipt: bindAgentRunTerminalMessageId(
+        {
+          assistantTranscriptIdempotencyKey: " ",
+        },
+        " saved-row ",
+      ),
       expected: "id:saved-row",
     },
   ])(

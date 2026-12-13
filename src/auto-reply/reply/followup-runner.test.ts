@@ -1,5 +1,7 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { bindAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import {
   resolveSessionTranscriptReadFence,
@@ -113,7 +115,7 @@ function admitTurn(admitted: ReturnType<typeof createTurn>, execution = createEx
 }
 
 function attachSource(source: ReturnType<typeof createTurn>) {
-  const deliver = vi.fn(async () => {});
+  const deliver = vi.fn<(batch: QueuedFollowupReplyBatch) => Promise<void>>(async () => {});
   source.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver };
   return deliver;
 }
@@ -200,22 +202,29 @@ describe("createFollowupRunner", () => {
         sessionId: "session",
         provider: "anthropic",
         model: "claude",
-        terminalReceipt: {
-          runId: "run-1",
-          sessionId: "session",
-          turnId: "turn",
-          requested: { provider: "anthropic", model: "claude" },
-          effective: { provider: "anthropic", model: "claude", responseModel: "claude" },
-          successfulToolNames: [],
-          rerouted: false,
-          terminalDisposition: "visible",
-          [field]: "saved-final",
-        },
+        terminalReceipt: bindAgentRunTerminalMessageId(
+          {
+            runId: "run-1",
+            sessionId: "session",
+            turnId: "turn",
+            requested: { provider: "anthropic", model: "claude" },
+            effective: { provider: "anthropic", model: "claude", responseModel: "claude" },
+            successfulToolNames: [],
+            rerouted: false,
+            terminalDisposition: "visible",
+            assistantTranscriptIdempotencyKey:
+              field === "assistantTranscriptIdempotencyKey" ? "saved-final" : undefined,
+          },
+          field === "assistantTranscriptMessageId" ? "saved-final" : undefined,
+        ),
       };
       state.execute.mockResolvedValue(execution);
       await createRunner()(turn.queued);
       expect(deliver).toHaveBeenCalledOnce();
-      const completion = deliver.mock.calls[0][0].completion;
+      const completion = expectDefined(
+        deliver.mock.calls[0]?.[0],
+        "queued reply delivery",
+      ).completion;
       expect(Object.keys(completion)).toEqual(["kind", "allowCanvasOnly"]);
       expect(JSON.stringify(completion)).toBe('{"kind":"completed","allowCanvasOnly":true}');
       expect(readQueuedReplyCompletionIdentity(completion)).toBe(

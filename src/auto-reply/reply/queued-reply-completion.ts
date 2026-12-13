@@ -1,3 +1,4 @@
+import { readAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
 import { encodeCompletionMessageId } from "../../shared/web-push-completion.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 
@@ -10,13 +11,12 @@ export function bindQueuedReplyCompletionIdentity(
   receipt:
     | {
         assistantTranscriptIdempotencyKey?: string;
-        assistantTranscriptMessageId?: string;
       }
     | undefined,
 ): Extract<Completion, { kind: "completed" }> {
   const messageId = encodeCompletionMessageId(
     receipt?.assistantTranscriptIdempotencyKey,
-    receipt?.assistantTranscriptMessageId,
+    readAgentRunTerminalMessageId(receipt),
   );
   return messageId ? Object.assign(completion, { [completionIdentity]: messageId }) : completion;
 }

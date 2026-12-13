@@ -37,6 +37,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { resolveUserPath } from "../../utils.js";
 import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
+import { readAgentRunTerminalMessageId } from "../agent-run-terminal-message.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agent-scope.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
@@ -721,8 +722,9 @@ async function runEmbeddedAgentForSession(
             ? {
                 assistantTranscriptIdempotencyKey:
                   result.meta.agentMeta.terminalReceipt.assistantTranscriptIdempotencyKey,
-                assistantTranscriptMessageId:
-                  result.meta.agentMeta.terminalReceipt.assistantTranscriptMessageId,
+                assistantTranscriptMessageId: readAgentRunTerminalMessageId(
+                  result.meta.agentMeta.terminalReceipt,
+                ),
               }
             : {}),
         });

@@ -1,5 +1,9 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../agent-run-terminal-message.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
   formatAgentRunRouteChange,
@@ -118,13 +122,16 @@ export function mergeRunEntryExecutionTrace<T extends EmbeddedAgentRunResult>(pa
   const agentMeta = terminalReceipt
     ? {
         ...params.result.meta.agentMeta,
-        terminalReceipt: {
-          ...terminalReceipt,
-          requested,
-          rerouted:
-            terminalReceipt.rerouted ||
-            isProviderModelRerouted(requested, terminalReceipt.effective, params.config),
-        },
+        terminalReceipt: bindAgentRunTerminalMessageId(
+          {
+            ...terminalReceipt,
+            requested,
+            rerouted:
+              terminalReceipt.rerouted ||
+              isProviderModelRerouted(requested, terminalReceipt.effective, params.config),
+          },
+          readAgentRunTerminalMessageId(terminalReceipt),
+        ),
       }
     : params.result.meta.agentMeta;
   return {
@@ -203,7 +210,9 @@ export function buildRunEntryTerminal(params: {
   if (terminalReceipt) {
     metadata.terminalReceipt = terminalReceipt;
     metadata.assistantTranscriptIdempotencyKey = terminalReceipt.assistantTranscriptIdempotencyKey;
-    metadata.assistantTranscriptMessageId = terminalReceipt.assistantTranscriptMessageId;
+    metadata.assistantTranscriptMessageId = readAgentRunTerminalMessageId(
+      agentMeta?.terminalReceipt,
+    );
   }
   if (params.behavior.kind === "channel-delivery" || params.behavior.kind === "followup-delivery") {
     for (const key of [
