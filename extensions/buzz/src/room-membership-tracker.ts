@@ -797,8 +797,17 @@ export async function createBuzzRoomMembershipTracker(params: {
         }
         reconcileMembership(confirmed);
         signal.throwIfAborted();
+        const pending = pendingMemberships.get(channelId);
+        if (pending && [...pending.values()].some((change) => change.present)) {
+          await refreshMembershipOnce(room);
+          signal.throwIfAborted();
+          if (refreshes.has(room)) {
+            continue;
+          }
+        } else {
+          resumePendingRefresh(room);
+        }
         restoring.phase = "replaying";
-        resumePendingRefresh(room);
         await catchUpHistory([room], { until: restoring.until });
         room.restoring = undefined;
         return;

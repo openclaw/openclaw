@@ -370,19 +370,30 @@ it.each(["before", "after"] as const)(
     }
 
     const snapshot = await restoreToReconciliation(bus);
+    const retry = rejoin === "before" ? fixture.pauseNextMembershipQuery() : undefined;
+    if (retry) {
+      fixture.sendMessage("joined before roster caught up", skipped.createdAt + 4);
+    }
     snapshot.release();
+    await retry?.started;
     await bus.refreshDirectory();
     expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
 
     if (rejoin === "after") {
       memberChange("member_joined", 3);
     }
+    expect(messages).toEqual([]);
     publishBotRole(roomId, "bot", skipped.createdAt + 3);
+    retry?.release();
     await vi.waitFor(() => expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true), {
       timeout: 6000,
     });
-    fixture.sendMessage("after confirmed rejoin", skipped.createdAt + 4);
-    await vi.waitFor(() => expect(messages).toEqual(["after confirmed rejoin"]));
+    fixture.sendMessage("after confirmed rejoin", skipped.createdAt + 5);
+    const expected = ["after confirmed rejoin"];
+    if (retry) {
+      expected.push("joined before roster caught up");
+    }
+    await vi.waitFor(() => expect(messages.toSorted()).toEqual(expected));
     expect(fatal).toEqual([]);
   },
 );
