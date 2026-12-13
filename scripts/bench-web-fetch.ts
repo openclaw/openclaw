@@ -1,4 +1,3 @@
-// Web fetch benchmark covers direct response loading, HTML extraction, and fallback cleanup.
 import { performance } from "node:perf_hooks";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import type { LookupFn } from "../src/infra/net/ssrf.js";
@@ -199,8 +198,6 @@ function stats(values: number[]) {
 }
 
 function installMockFetch(params: { body: string; contentType: string }) {
-  // fetchWithSsrFGuard preserves dispatcher support unless global fetch is a
-  // test double. The marker keeps this benchmark offline and deterministic.
   globalThis.fetch = Object.assign(
     async () =>
       new Response(params.body, {
@@ -347,7 +344,6 @@ async function main(): Promise<void> {
     return;
   }
   const options = parseOptions(args);
-  // Preserve runtime import environment, then construct tools inside the offline scope.
   const createCases = await loadCaseFactory();
   const previousApiKey = process.env.FIRECRAWL_API_KEY;
   process.env.FIRECRAWL_API_KEY = "";
