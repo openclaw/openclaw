@@ -4,7 +4,7 @@ import XCTest
 final class ChatComposerPrimaryRoleTests: XCTestCase {
     private func role(
         draft: Bool = false,
-        canSend: Bool = false,
+        followUp: Bool = false,
         reply: Bool = false,
         sentJustNow: Bool = false,
         abortableElsewhere: Bool = false,
@@ -15,8 +15,8 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         live: Bool = false) -> ChatComposerPrimaryRole?
     {
         ChatComposerPrimaryRole.resolve(
-            hasDraftToSend: draft,
-            canSendDraft: canSend,
+            hasDraftToSend: draft || followUp,
+            hasFollowUpDraft: followUp,
             hasReplyToStop: reply || sentJustNow || abortableElsewhere,
             hasReplyRunningElsewhere: elsewhere,
             // A reply this client can stop is always blocking run activity.
@@ -30,12 +30,12 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         // No inert Stop for a reply we cannot abort, and no Send for the draft held under the call row.
         XCTAssertNil(self.role(elsewhere: true, live: true))
         XCTAssertNil(self.role(sentJustNow: true, live: true))
-        XCTAssertNil(self.role(draft: true, canSend: true, live: true))
+        XCTAssertNil(self.role(followUp: true, live: true))
     }
 
     func testIdleComposerFollowsTheDraft() {
         XCTAssertEqual(self.role(), .talk)
-        XCTAssertEqual(self.role(draft: true, canSend: true), .send)
+        XCTAssertEqual(self.role(followUp: true), .send)
         // A draft that cannot go out yet (offline, a tile still preparing or failed) shows a disabled Send.
         XCTAssertEqual(self.role(draft: true), .send)
         // Without Talk there is nothing to start, so the empty field shows a disabled Send.
@@ -44,20 +44,19 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
 
     func testRunStartedByTalkShowsStopWithOrWithoutLiveTalk() {
         XCTAssertEqual(self.role(abortableElsewhere: true, live: true), .stop)
-        XCTAssertEqual(self.role(draft: true, canSend: true, reply: true, live: true), .stop)
+        XCTAssertEqual(self.role(followUp: true, reply: true, live: true), .stop)
         XCTAssertEqual(self.role(abortableElsewhere: true), .stop)
     }
 
-    func testDetachedRunLetsYouSendAnEligibleFollowUpOrStopWhenItCannotSend() {
-        XCTAssertEqual(self.role(draft: true, canSend: true, abortableElsewhere: true), .send)
-        XCTAssertEqual(self.role(draft: true, canSend: false, abortableElsewhere: true), .stop)
+    func testDetachedRunShowsSendForAFollowUpAndStopForAHeldAttachment() {
+        XCTAssertEqual(self.role(followUp: true, abortableElsewhere: true), .send)
+        XCTAssertEqual(self.role(draft: true, abortableElsewhere: true), .stop)
     }
 
-    func testRunningReplyShowsStopUntilASendableDraftExists() {
+    func testRunningReplyShowsSendOnlyForAFollowUpDraft() {
         XCTAssertEqual(self.role(reply: true), .stop)
-        XCTAssertEqual(self.role(draft: true, canSend: true, reply: true), .send)
-        // Attachments and local session commands cannot be queued behind a reply, so Stop stays.
-        XCTAssertEqual(self.role(draft: true, canSend: false, reply: true), .stop)
+        XCTAssertEqual(self.role(followUp: true, reply: true), .send)
+        XCTAssertEqual(self.role(draft: true, reply: true), .stop)
     }
 
     func testSendGoesStraightToStop() {
@@ -68,7 +67,7 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         XCTAssertEqual(self.role(sentJustNow: true, talk: false), .stop)
         XCTAssertEqual(self.role(reply: true, sentJustNow: true), .stop)
         // A new message typed in that window can be sent, like during a running reply.
-        XCTAssertEqual(self.role(draft: true, canSend: true, sentJustNow: true), .send)
+        XCTAssertEqual(self.role(followUp: true, sentJustNow: true), .send)
         // Without the mark (offline queue, local command, timeout) an empty field is Talk again.
         XCTAssertEqual(self.role(), .talk)
     }
@@ -83,7 +82,7 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
     func testOtherActivityNeverOffersTalk() {
         XCTAssertEqual(self.role(blocking: true), .send)
         XCTAssertEqual(self.role(capture: true), .send)
-        XCTAssertEqual(self.role(draft: true, canSend: true, blocking: true), .send)
+        XCTAssertEqual(self.role(followUp: true, blocking: true), .send)
     }
 
     func testTalkReadsWhatItDoesAndOnlyLiveStatus() {
@@ -96,15 +95,20 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         XCTAssertEqual(active, .init(label: "End voice conversation", value: "Listening", hint: ""))
     }
 
-    func testSendHintOnlyWhileAReplyKeepsRunning() {
+    func testSendHintDuringAReplyReflectsWhetherTheDraftCanGoOut() {
         XCTAssertEqual(
-            ChatComposerPrimaryAccessibility.send(isReplyRunning: false, sendKeepsReply: true),
+            ChatComposerPrimaryAccessibility.send(isReplyRunning: true, isEnabled: false, sendKeepsReply: true).hint,
+            "Clear your message to show Stop response.")
+        XCTAssertEqual(
+            ChatComposerPrimaryAccessibility.send(isReplyRunning: false, isEnabled: true, sendKeepsReply: true),
             .init(label: "Send message", value: "", hint: ""))
         XCTAssertEqual(
-            ChatComposerPrimaryAccessibility.send(isReplyRunning: true, sendKeepsReply: true).hint,
+            ChatComposerPrimaryAccessibility.send(isReplyRunning: true, isEnabled: true, sendKeepsReply: true).hint,
             "Sends without stopping the reply. Clear your message to show Stop response.")
         // Interrupt mode stops the reply on send, so the hint would be false there.
-        XCTAssertEqual(ChatComposerPrimaryAccessibility.send(isReplyRunning: true, sendKeepsReply: false).hint, "")
+        XCTAssertEqual(
+            ChatComposerPrimaryAccessibility.send(isReplyRunning: true, isEnabled: true, sendKeepsReply: false).hint,
+            "")
     }
 
     func testStopAlwaysSaysStopResponse() {

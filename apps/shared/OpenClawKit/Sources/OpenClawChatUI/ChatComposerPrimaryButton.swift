@@ -120,19 +120,19 @@ extension OpenClawChatComposer {
 
     var phonePrimaryRole: ChatComposerPrimaryRole? {
         if self.viewModel.usesSuggestionComposer { return .send }
+        let hasAbortableRun = self.viewModel.hasAbortableRun
         return ChatComposerPrimaryRole.resolve(
             // A preparing or failed tile also counts as draft content, so it never offers Start Talk.
             hasDraftToSend: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
-            // A tile still preparing goes with the message, so Send works while it prepares.
-            canSendDraft: self.canSendMessage,
-            hasReplyToStop: self.viewModel.hasAbortableRun ||
+            hasFollowUpDraft: (hasAbortableRun && self.viewModel.hasDraftText) || self.canSendMessage,
+            hasReplyToStop: hasAbortableRun ||
                 (self.primaryReplyMark != nil && !self.replyMarkEnded),
             hasReplyRunningElsewhere: self.viewModel.hasAdvertisedLiveRun ||
                 self.viewModel.hasActiveSessionRunWithoutChatSnapshot,
             hasBlockingRunActivity: self.viewModel.hasBlockingRunActivity,
             isLocalVoiceCaptureActive: self.isLocalVoiceCaptureActive,
             talk: self.talkControl.map {
-                $0.isEnabled ? .live(canStop: self.viewModel.hasAbortableRun) : .available
+                $0.isEnabled ? .live(canStop: hasAbortableRun) : .available
             } ?? .unavailable)
     }
 
@@ -422,7 +422,10 @@ struct ChatComposerPrimaryButton: View {
         case .send where self.send.isSuggestion:
             ChatComposerPrimaryAccessibility(label: String(localized: "Send suggestion"), value: "", hint: "")
         case .send:
-            .send(isReplyRunning: self.send.isReplyRunning, sendKeepsReply: self.send.keepsReply)
+            .send(
+                isReplyRunning: self.send.isReplyRunning,
+                isEnabled: self.send.isEnabled,
+                sendKeepsReply: self.send.keepsReply)
         case .stop:
             .stop(canStop: self.stop.canStop, isStopping: self.stop.isAborting)
         }

@@ -151,7 +151,7 @@ final class ChatTypingFocusTests: XCTestCase {
             (false, .empty, nil, .talk),
             (true, .empty, .stop, .stop),
             (false, .text, nil, .send),
-            (true, .text, .stop, .stop),
+            (true, .text, .stop, .send),
             (false, .attachment, nil, .send),
             (true, .attachment, .stop, .stop),
         ]
@@ -244,12 +244,10 @@ final class ChatTypingFocusTests: XCTestCase {
             return count
         }
 
-        // Stop and Send never show together. The fixture has no outbox, so this draft cannot be
-        // queued behind the reply and the one button stays Stop.
         XCTAssertEqual(try primaryControlCount(), 1)
         XCTAssertFalse(model.canSend)
-        XCTAssertEqual(composer.phonePrimaryRole, .stop)
-        model.input = ""
+        XCTAssertEqual(composer.phonePrimaryRole, .send)
+        model.input = "  \n"
         XCTAssertEqual(try primaryControlCount(), 1)
         XCTAssertEqual(composer.phonePrimaryRole, .stop)
         model.input = "Keep this follow-up draft"

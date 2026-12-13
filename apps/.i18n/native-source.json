@@ -4101,6 +4101,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar+Row.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.72dd35ad8500ec2c","source":"With %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar+Row.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1ce65abf71b2219e","source":"With %lld participants"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPrimaryRole.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.04a8c275c92461a8","source":"Can’t stop this reply from this device right now."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPrimaryRole.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.952a6e10f46a1098","source":"Clear your message to show Stop response."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPrimaryRole.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.20a52c8a06987dad","source":"End voice conversation"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPrimaryRole.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cf9d89cbf01c548c","source":"Send message"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPrimaryRole.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.af77e2bb9334256f","source":"Sends without stopping the reply. Clear your message to show Stop response."},

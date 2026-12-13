@@ -16,7 +16,7 @@ enum ChatComposerPrimaryRole: Equatable {
     /// for a reply goes straight from Send to Stop; the message itself shows that it is sending.
     static func resolve(
         hasDraftToSend: Bool,
-        canSendDraft: Bool,
+        hasFollowUpDraft: Bool,
         // A stoppable reply, or one this client sent just now that has not registered yet.
         hasReplyToStop: Bool,
         hasReplyRunningElsewhere: Bool,
@@ -29,9 +29,7 @@ enum ChatComposerPrimaryRole: Equatable {
             return canStop ? .stop : nil
         }
         if hasReplyToStop {
-            // An eligible follow-up takes the slot. Clearing the draft restores Stop.
-            // If the draft cannot go out during this reply, keep Stop available.
-            return hasDraftToSend && canSendDraft ? .send : .stop
+            return hasFollowUpDraft ? .send : .stop
         }
         if talk == .available, OpenClawChatComposer.showsCompactTalkControl(
             hasDraftToSend: hasDraftToSend,
@@ -67,13 +65,15 @@ struct ChatComposerPrimaryAccessibility: Equatable {
     }
 
     /// `sendKeepsReply` is false only in the Gateway's interrupt mode, where sending stops the reply.
-    static func send(isReplyRunning: Bool, sendKeepsReply: Bool) -> Self {
-        Self(
-            label: String(localized: "Send message"),
-            value: "",
-            hint: isReplyRunning && sendKeepsReply
-                ? String(localized: "Sends without stopping the reply. Clear your message to show Stop response.")
-                : "")
+    static func send(isReplyRunning: Bool, isEnabled: Bool, sendKeepsReply: Bool) -> Self {
+        let hint = if isReplyRunning, !isEnabled {
+            String(localized: "Clear your message to show Stop response.")
+        } else if isReplyRunning, sendKeepsReply {
+            String(localized: "Sends without stopping the reply. Clear your message to show Stop response.")
+        } else {
+            ""
+        }
+        return Self(label: String(localized: "Send message"), value: "", hint: hint)
     }
 
     static func stop(canStop: Bool, isStopping: Bool) -> Self {

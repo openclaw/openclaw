@@ -56,9 +56,12 @@ extension OpenClawChatViewModel {
         }
     }
 
+    var hasDraftText: Bool {
+        !self.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var hasDraftToSend: Bool {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty || !self.composerAttachments.isEmpty
+        self.hasDraftText || !self.composerAttachments.isEmpty
     }
 
     var hasBlockingRunActivity: Bool {

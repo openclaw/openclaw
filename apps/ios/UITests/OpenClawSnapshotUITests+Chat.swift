@@ -764,6 +764,7 @@ extension OpenClawSnapshotUITests {
         input.tap()
         input.typeText("Send this next.")
         self.waitForEnabled(send)
+        XCTAssertFalse(stop.exists)
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.exists)
         let inputBottom = input.frame.maxY
@@ -783,6 +784,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(queueNext.waitForNonExistence(timeout: 3))
         send.tap()
         XCTAssertTrue(send.waitForNonExistence(timeout: 5), "A plain tap must submit the follow-up draft")
+        XCTAssertTrue(app.staticTexts["Send this next."].waitForExistence(timeout: 5))
         XCTAssertFalse(queueNext.exists, "A plain tap must not open the menu")
     }
 
@@ -809,15 +811,22 @@ extension OpenClawSnapshotUITests {
         input.tap()
         input.typeText("Keep this follow-up draft")
         self.attachScreenshot(named: "text-draft-during-active-response")
-        // One primary button. This fixture has no outbox, so the draft waits for the reply and the
-        // button stays Stop; Send never appears beside it.
-        XCTAssertTrue(stop.exists, "Drafting must keep the current response stoppable")
-        XCTAssertFalse(send.exists, "Stop and Send must never show together")
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        XCTAssertFalse(send.isEnabled, "This chat has no outbox to queue the draft")
+        XCTAssertFalse(stop.exists)
+        self.assertMinimumTouchTarget(send)
+
+        self.clearTextField(input)
+        XCTAssertTrue(stop.waitForExistence(timeout: 3))
+        self.waitForEnabled(stop)
+        XCTAssertFalse(send.exists)
         self.assertMinimumTouchTarget(stop)
+        self.attachScreenshot(named: "cleared-draft-during-active-response")
 
         stop.tap()
         XCTAssertTrue(stop.waitForNonExistence(timeout: 8))
-        XCTAssertEqual(input.value as? String, "Keep this follow-up draft")
+        input.tap()
+        input.typeText("Keep this follow-up draft")
         self.waitForEnabled(send)
         send.tap()
         XCTAssertTrue(app.staticTexts["Keep this follow-up draft"].waitForExistence(timeout: 8))
