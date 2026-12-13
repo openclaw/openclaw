@@ -4,7 +4,6 @@ const BEDROCK_VERSION_SUFFIX = /(-v\d+)?(:\d+)?$|-\d+:\d+$/;
 const SIZE_TAG = /^e?\d+(\.\d+)?[bm](-a\d+(\.\d+)?[bm])?(?![a-z])/;
 const VENDOR_PREFIX =
   /^(zai-org|z-ai|zai|x-ai|xai|openai|anthropic|google|moonshotai|deepseek-ai|mistralai)-(?=[a-z])/;
-// Release dates (-20251101, Vertex @20251101), MMDD revisions (-0731) and
 const DATE_SUFFIX =
   /[-@](\d{4}-?\d{2}-?\d{2}|\d{6}|(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])|[23]\d(0[1-9]|1[0-2]))$/;
 const SERVING_SUFFIX = /-(tee|fp8|fp4|free|batch|fast-api|fast|highspeed|contributor|it)$/;

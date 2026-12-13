@@ -35,7 +35,6 @@ import {
   serializeConversation,
 } from "./utils.js";
 
-/** File-operation details stored on generated branch summary entries. */
 export interface BranchSummaryDetails {
   readFiles: string[];
   modifiedFiles: string[];
