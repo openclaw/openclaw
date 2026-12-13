@@ -1,11 +1,3 @@
-/**
- * Resolve `OcPath` against `JsoncAst`. Slot segments concat as if
- * dotted; segments are bracket/quote-aware-split so quoted keys
- * containing `/` or `.` round-trip cleanly.
- *
- * @module @openclaw/oc-path/jsonc/resolve
- */
-
 import type { OcPath } from "../oc-path.js";
 import { splitOcPathSlots } from "../oc-path.js";
 import type { JsoncAst, JsoncEntry, JsoncValue } from "./ast.js";
