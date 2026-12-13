@@ -42,7 +42,7 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
-import { NOTHING_SAVED } from "./remember-contract.js";
+import { NOTHING_SAVED, RememberInput } from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -467,26 +467,47 @@ export function createKnowledgeService(
                 let counts;
                 if (learning) {
                   const { items, unresolved } = memoryImportDates(learning, verified);
-                  const batch = { excerpt: learning.excerpt, items };
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, batch]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...batch, attribution: path, requestId },
-                  });
+                  const requestIdFor = (batch: typeof learning) =>
+                    publicationRequestId(canonical(["memory-import", sourceKey, sha256, batch]));
+                  const filtered = { excerpt: learning.excerpt, items };
+                  let recovered: RememberInput | undefined;
+                  if (unresolved) {
+                    const original = {
+                      ...learning,
+                      attribution: path,
+                      requestId: requestIdFor(learning),
+                    };
+                    if (
+                      Check(RememberInput, original) &&
+                      (
+                        await runtime.client.call("mutation", access, {
+                          requestId: original.requestId,
+                          includeFiles: false,
+                        })
+                      ).receipt
+                    ) {
+                      recovered = original;
+                    }
+                  }
+                  const value = recovered ?? {
+                    ...filtered,
+                    attribution: path,
+                    requestId: requestIdFor(filtered),
+                  };
+                  const saved = await runtime.client.call("remember", access, { value });
                   if (
                     saved.items.length !== learning.items.length ||
                     (saved.receipt && saved.receipt.state !== "published")
                   ) {
                     throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                      `Knowledge has not confirmed every item for ${path}. Check request ${value.requestId} before retrying. Its checkpoint has not advanced.`,
                     );
                   }
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = {
                     saved: inserted,
                     alreadyKnown: saved.items.length - inserted,
-                    ...(unresolved ? { unresolvedDate: true as const } : {}),
+                    ...(unresolved && !recovered ? { unresolvedDate: true as const } : {}),
                   };
                 }
                 if (finishing.operation === "save") {

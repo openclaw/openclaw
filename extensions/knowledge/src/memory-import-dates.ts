@@ -4,7 +4,7 @@ import type { RememberItem } from "./remember-contract.js";
 import { sameTemporalDate } from "./temporal-query.js";
 import { validSourceDate } from "./temporal.js";
 
-const fields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
+const fields = ["due_at", "valid_from", "expires_at", "occurred_at"] as const;
 type DateField = (typeof fields)[number];
 
 const months = [
@@ -36,63 +36,41 @@ const calendar = new RegExp(
   "giu",
 );
 
-function dateRole(prefix: string): DateField | undefined {
-  if (/\b(?:by|due(?: on| at| in)?|deadline(?: is)?|no later than)[: ]*$/iu.test(prefix)) {
-    return "due_at";
-  }
-  if (/\b(?:valid from|effective from|effective)[: ]*$/iu.test(prefix)) {
-    return "valid_from";
-  }
-  if (/\b(?:expires(?: at| on)?|valid until)[: ]*$/iu.test(prefix)) {
-    return "expires_at";
-  }
-  if (!prefix || /\b(?:on|in|at|during|in the year)\s+$/iu.test(prefix)) {
-    return "occurred_at";
-  }
-  return undefined;
-}
-
 function statedDates(text: string) {
-  if (/\b(?:not|never|or|maybe|approximately|earliest|latest)\b|[?;]/iu.test(text)) {
-    return undefined;
-  }
-  const dates = new Map<DateField, string>();
+  const dates: string[] = [];
   for (const match of text.matchAll(calendar)) {
     const [raw, ordinal, first, month, last, year] = match;
+    if ((first || ordinal) && last) {
+      continue;
+    }
     const prefix = text.slice(0, match.index);
-    const field = dateRole(prefix);
-    if (!field || dates.has(field) || ((first || ordinal) && last)) {
-      return undefined;
+    const suffix = text.slice(match.index + raw.length);
+    if (
+      /\b(?:before|after|around|approximately|maybe|until|or|of)\s+$/iu.test(prefix) ||
+      /^\s+or\b|^\s*\?/iu.test(suffix) ||
+      /\b(?:not|never)\b[^.;!?\n]*$/iu.test(prefix)
+    ) {
+      continue;
     }
-    let value = raw;
-    if (month) {
-      const number = months.findIndex((name) => name.toLowerCase() === month.toLowerCase()) + 1;
-      const day = ordinal ? String(ordinals.indexOf(ordinal.toLowerCase()) + 1) : (first ?? last);
-      value =
-        `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : "");
+    if (!month) {
+      if (raw.length === 4 && !/\b(?:in|during|year)\s+$/iu.test(prefix)) {
+        continue;
+      }
+      dates.push(raw);
+      continue;
     }
-    if (value.length === 4 && !/\b(?:in|during|year)\s+$/iu.test(prefix)) {
-      return undefined;
-    }
-    if (field === "occurred_at" && /\b(?:and|but|while|whereas|before|after)\b/iu.test(prefix)) {
-      return undefined;
-    }
-    dates.set(field, value);
+    const number = months.findIndex((name) => name.toLowerCase() === month.toLowerCase()) + 1;
+    const day = ordinal ? String(ordinals.indexOf(ordinal.toLowerCase()) + 1) : (first ?? last);
+    dates.push(
+      `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : ""),
+    );
   }
   return dates;
 }
 
-function supported(
-  field: DateField,
-  value: string,
-  stated: string | undefined,
-  kind: RememberItem["kind"],
-) {
-  if (!stated) {
-    return false;
-  }
+function supported(field: DateField, value: string, stated: string[], kind: RememberItem["kind"]) {
   if (field === "occurred_at" && isOccurrencePeriod(value)) {
-    return stated === value;
+    return stated.includes(value);
   }
   if (field === "due_at" && kind !== "commitment") {
     return false;
@@ -100,7 +78,10 @@ function supported(
   if ((field === "valid_from" || field === "expires_at") && !value.endsWith("Z")) {
     return false;
   }
-  return validSourceDate(value) && validSourceDate(stated) && sameTemporalDate(value, stated);
+  return (
+    validSourceDate(value) &&
+    stated.some((date) => validSourceDate(date) && sameTemporalDate(value, date))
+  );
 }
 
 function statementText(text: string) {
@@ -110,27 +91,37 @@ function statementText(text: string) {
     .replace(/[.!]$/u, "");
 }
 
-function citedStatement(statements: string[], text: string) {
-  if (statements.includes(text)) {
+function citedStatement(excerpt: string, text: string) {
+  const start = excerpt.indexOf(text);
+  if (
+    start >= 0 &&
+    (start === 0 || /(?:[.!?]|\n)\s*(?:[-*+]\s+)?$/u.test(excerpt.slice(0, start))) &&
+    /^(?:[.!](?:\s|$)|\n|$)/u.test(excerpt.slice(start + text.length))
+  ) {
     return text;
   }
-  const candidates = statements.filter((statement) => {
-    if (!statement.startsWith(text + " ")) {
-      return false;
-    }
-    const suffix = statement.slice(text.length);
-    const [date] = suffix.matchAll(calendar);
-    return (
-      date &&
-      /^ (?:on|in|at|by) $/iu.test(suffix.slice(0, date.index)) &&
-      date.index + date[0].length === suffix.length
-    );
-  });
+  const candidates = excerpt
+    .split(/\n|(?<=[.!?])\s+/u)
+    .map(statementText)
+    .filter((statement) => {
+      if (statement === text) {
+        return true;
+      }
+      if (!statement.startsWith(text + " ")) {
+        return false;
+      }
+      const suffix = statement.slice(text.length);
+      const [date] = suffix.matchAll(calendar);
+      return (
+        date &&
+        /^ (?:on|in|at|by) $/iu.test(suffix.slice(0, date.index)) &&
+        date.index + date[0].length === suffix.length
+      );
+    });
   return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 export function memoryImportDates(learning: MemoryImportLearning, verified: boolean) {
-  const statements = verified ? learning.excerpt.split(/\n|(?<=[.!?])\s+/u).map(statementText) : [];
   let unresolved = false;
   const items = learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...claim }) => {
     const proposed = { occurred_at, due_at, valid_from, expires_at };
@@ -138,14 +129,22 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
     if (fields.every((field) => proposed[field] == null)) {
       return item;
     }
-    const statement = citedStatement(statements, statementText(item.text));
-    const dates = statement ? statedDates(statement) : undefined;
+    const statement = verified && citedStatement(learning.excerpt.trim(), statementText(item.text));
+    const dates = statement ? statedDates(statement) : [];
     for (const field of fields) {
       const value = proposed[field];
       if (value == null) {
         continue;
       }
-      if (supported(field, value, dates?.get(field), item.kind)) {
+      if (
+        supported(field, value, dates, item.kind) &&
+        !(
+          field === "occurred_at" &&
+          item.due_at &&
+          validSourceDate(value) &&
+          sameTemporalDate(item.due_at, value)
+        )
+      ) {
         item[field] = value;
       } else {
         unresolved = true;

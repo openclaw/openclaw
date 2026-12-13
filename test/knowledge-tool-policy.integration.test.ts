@@ -159,9 +159,10 @@ it("keeps a completion authored alongside the last page pending until a later re
 it("dates only the cited event when importing a Memory note", async () => {
   const closed = "The hotel closed.";
   const opened = "The hotel opened";
-  const renewal = "The permit was renewed in 2025-06.";
-  const due = "File the report by 2026-12-15.";
-  const excerpt = [closed, `${opened} on March 2, 2022.`, renewal, due].join(" ");
+  const renewal = "Dr. Chen renewed the permit in 2025-06.";
+  const due = "File the report or request an extension by 2026-12-15.";
+  const submit = "Submit the forms on 2026-12-16.";
+  const excerpt = [closed, `${opened} on March 2, 2022.`, renewal, due, submit].join(" ");
   const { f, workspace, work, file } = await openImport(excerpt);
   await f.tool(progress, { operation: "check" });
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
@@ -178,10 +179,11 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "event", text: opened, occurred_at: "2022-03-02" },
       { kind: "event", text: renewal, occurred_at: "2025-06" },
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
+      { kind: "commitment", text: submit, due_at: "2026-12-16" },
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 4, completed: [file.path] });
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 5, completed: [file.path] });
   const records = (await f.tool("knowledge_records", { kind: "claim" })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
@@ -192,8 +194,27 @@ it("dates only the cited event when importing a Memory note", async () => {
     [opened]: ["2022-03-02", undefined],
     [renewal]: ["2025-06", undefined],
     [due]: [undefined, "2026-12-15"],
+    [submit]: [undefined, "2026-12-16"],
   });
   expect(await f.tool(progress, complete)).toMatchObject({ unchanged: true });
+});
+
+it("recovers a partial Memory save when the retry cannot verify its date", async () => {
+  const text = "The gallery opened on 2025-04-01.";
+  const { f, file } = await openImport(text);
+  const save = () =>
+    f.tool(progress, {
+      operation: "save",
+      file: { path: file.path },
+      result: { excerpt: text, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] },
+    });
+  const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
+  await save();
+  const original = await claims();
+  expect(original).toHaveLength(1);
+  delete f.context.workspaceDir;
+  await save();
+  expect(await claims()).toEqual(original);
 });
 
 it("keeps the source wording when a Memory import has no usable calendar date", async () => {
