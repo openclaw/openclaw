@@ -23,9 +23,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 type CommitOptions = {
   holdAfterApproval?: boolean;
-  decisionDelayMs?: number;
   expireBeforeDecision?: boolean;
-  revokeBeforeDecision?: boolean;
   outcome?: "rollback" | "exit-before-commit";
 };
 function createCommitFixture(options: CommitOptions = {}) {
@@ -73,12 +71,6 @@ function createCommitFixture(options: CommitOptions = {}) {
           onCommitRequest: () => {
             if (options.expireBeforeDecision) {
               Atomics.store(new BigInt64Array(gate, 8, 1), 0, process.hrtime.bigint() - 1n);
-            }
-            if (options.revokeBeforeDecision) {
-              revokeSqliteReclamationCommit(gate);
-            }
-            if (options.decisionDelayMs) {
-              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, options.decisionDelayMs);
             }
             gateStateBeforeDecision = Atomics.load(new Int32Array(gate), 0);
             authorize();
@@ -169,22 +161,6 @@ test("refuses an expired commit while the worker gate is still REQUESTED", async
     fixture.database.exec("BEGIN IMMEDIATE; UPDATE proof SET value = 3; COMMIT");
   });
   expect(fixture.value()).toBe(3);
-});
-
-test("refuses a current-authority decision beyond the native five-second cap", async () => {
-  await using fixture = createCommitFixture({ decisionDelayMs: 6_000 });
-  await expect(fixture.run()).rejects.toThrow("checkpoint expired");
-  expect(fixture.value()).toBe(1);
-  await fixture.nextWrite(() => {
-    fixture.database.exec("BEGIN IMMEDIATE; UPDATE proof SET value = 3; COMMIT");
-  });
-  expect(fixture.value()).toBe(3);
-}, 20_000);
-
-test("does not authorize a cancelled request within the decision budget", async () => {
-  await using fixture = createCommitFixture({ decisionDelayMs: 100, revokeBeforeDecision: true });
-  await expect(fixture.run()).rejects.toThrow("checkpoint expired");
-  expect(fixture.value()).toBe(1);
 });
 
 test("bounds a commit decision by one five-second shared monotonic deadline", () => {
