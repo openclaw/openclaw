@@ -155,6 +155,74 @@ describe("prepareCliBundleMcpConfig gemini", () => {
     }
   });
 
+  it("gives each attempt its own Gemini user settings in a home linked to the staged home", async () => {
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+      toolOverrides: { webSearch: false },
+    });
+    const stagedHome = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-home-");
+    const stagedGeminiDir = path.join(stagedHome, ".gemini");
+    const userSettings = { security: { auth: { selectedType: "gemini-api-key" } } };
+    await fs.mkdir(stagedGeminiDir, { recursive: true });
+    await fs.writeFile(path.join(stagedGeminiDir, "settings.json"), JSON.stringify(userSettings));
+    await fs.writeFile(path.join(stagedGeminiDir, "oauth_creds.json"), "{}");
+    prepared.env = { ...prepared.env, GEMINI_CLI_HOME: stagedHome };
+
+    const [first, second] = await Promise.all(
+      ["attempt-1", "attempt-2"].map((captureKey) =>
+        prepareCliBundleMcpCaptureAttempt({ preparedBackend: prepared, captureKey }),
+      ),
+    );
+    const readUser = async (home: string | undefined) =>
+      JSON.parse(await fs.readFile(path.join(home ?? "", ".gemini", "settings.json"), "utf-8"));
+    try {
+      const homes = [first?.env?.GEMINI_CLI_HOME, second?.env?.GEMINI_CLI_HOME];
+      expect(new Set([stagedHome, ...homes]).size).toBe(3);
+      const firstUser = await readUser(homes[0]);
+      expect(firstUser).toMatchObject({
+        ...userSettings,
+        mcp: { allowed: ["openclaw"] },
+        mcpServers: { openclaw: { headers: { "x-openclaw-cli-capture-key": "attempt-1" } } },
+        tools: { exclude: ["google_web_search"] },
+      });
+      expect((await readUser(homes[1])).mcpServers.openclaw.headers).toMatchObject({
+        "x-openclaw-cli-capture-key": "attempt-2",
+      });
+      const attemptGeminiDir = path.join(homes[0] ?? "", ".gemini");
+      expect(await fs.realpath(path.join(attemptGeminiDir, "tmp"))).toBe(
+        await fs.realpath(path.join(stagedGeminiDir, "tmp")),
+      );
+      expect(await fs.realpath(path.join(attemptGeminiDir, "oauth_creds.json"))).toBe(
+        await fs.realpath(path.join(stagedGeminiDir, "oauth_creds.json")),
+      );
+      expect(await readUser(stagedHome)).toEqual(userSettings);
+    } finally {
+      await Promise.all([first?.cleanup?.(), second?.cleanup?.()]);
+    }
+    await expect(fs.access(first?.env?.GEMINI_CLI_HOME ?? "")).rejects.toThrow();
+    expect(await fs.readFile(path.join(stagedGeminiDir, "oauth_creds.json"), "utf-8")).toBe("{}");
+  });
+
+  it("keeps a Gemini home the user configured", async () => {
+    const userHome = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-user-");
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+      env: { GEMINI_CLI_HOME: userHome },
+    });
+    const attempt = await prepareCliBundleMcpCaptureAttempt({
+      preparedBackend: prepared,
+      captureKey: "attempt-123",
+    });
+    try {
+      expect(attempt.env?.GEMINI_CLI_HOME).toBe(userHome);
+      expect(await fs.readdir(userHome)).toEqual([]);
+    } finally {
+      await attempt.cleanup?.();
+    }
+  });
+
   it("fails the attempt when the selected Gemini settings cannot be read", async () => {
     const prepared = await prepareGemini({
       config: { plugins: { enabled: false } },

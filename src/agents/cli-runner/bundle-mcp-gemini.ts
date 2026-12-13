@@ -1,6 +1,10 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { applyMergePatch } from "../../config/merge-patch.js";
-import { readJson, tryReadJson } from "../../infra/json-files.js";
+import { readJson, tryReadJson, writeJson } from "../../infra/json-files.js";
 import type { BundleMcpConfig } from "../../plugins/bundle-mcp.types.js";
 import {
   decodeHeaderEnvPlaceholder,
@@ -38,6 +42,72 @@ async function writeGeminiSettings(
     env: { ...inheritedEnv, GEMINI_CLI_SYSTEM_SETTINGS_PATH: temporary.filePath },
     cleanup: temporary.cleanup,
   };
+}
+
+function projectGeminiUserSettings(
+  user: Record<string, unknown>,
+  selected: Record<string, unknown>,
+): Record<string, unknown> {
+  const userTools = isRecord(user.tools) ? user.tools : {};
+  const selectedTools = isRecord(selected.tools) ? selected.tools : {};
+  const exclude = [
+    ...new Set([
+      ...filterStringEntries(userTools.exclude),
+      ...filterStringEntries(selectedTools.exclude),
+    ]),
+  ];
+  return {
+    ...user,
+    ...(isRecord(selected.mcp) ? { mcp: selected.mcp } : {}),
+    ...(isRecord(selected.mcpServers) ? { mcpServers: selected.mcpServers } : {}),
+    ...(exclude.length > 0 ? { tools: { ...userTools, exclude } } : {}),
+  };
+}
+
+async function linkDirectoryEntries(source: string, target: string, skip: string): Promise<void> {
+  const names = await fs.readdir(source).catch((error: unknown) => {
+    if (extractErrorCode(error) === "ENOENT") {
+      return [];
+    }
+    throw error;
+  });
+  await Promise.all(
+    names
+      .filter((name) => name !== skip)
+      .map((name) => fs.symlink(path.join(source, name), path.join(target, name))),
+  );
+}
+
+// Gemini CLI 0.60.0 and later skip a system settings file that is not root-owned, so
+// the attempt also needs the MCP entries in user scope. The attempt home links every
+// entry of the staged home except the user settings file, so sessions, resume and
+// credentials stay in the staged home while each attempt keeps its own capture key.
+async function stageGeminiAttemptHome(sourceHome: string, settings: Record<string, unknown>) {
+  const sourceGeminiDir = path.join(sourceHome, ".gemini");
+  await Promise.all(
+    ["tmp", "history"].map((name) =>
+      fs.mkdir(path.join(sourceGeminiDir, name), { recursive: true, mode: 0o700 }),
+    ),
+  );
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gemini-home-"));
+  const cleanup = () => fs.rm(root, { recursive: true, force: true });
+  try {
+    const home = path.join(root, "home");
+    const geminiDir = path.join(home, ".gemini");
+    await fs.mkdir(geminiDir, { recursive: true, mode: 0o700 });
+    await linkDirectoryEntries(sourceHome, home, ".gemini");
+    await linkDirectoryEntries(sourceGeminiDir, geminiDir, "settings.json");
+    const user = await tryReadJson<unknown>(path.join(sourceGeminiDir, "settings.json"));
+    await writeJson(
+      path.join(geminiDir, "settings.json"),
+      projectGeminiUserSettings(isRecord(user) ? user : {}, settings),
+      { trailingNewline: true },
+    );
+    return { home, cleanup };
+  } catch (error) {
+    await cleanup().catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function writeGeminiWebSearchDisabledSettings(
@@ -113,13 +183,33 @@ export async function writeGeminiSystemSettings(
       const selected = await readJson<Record<string, unknown>>(
         env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "",
       );
-      return await writeGeminiSettings(
+      const attemptSettings =
         isRecord(selected.mcpServers) && isRecord(selected.mcpServers.openclaw)
           ? withOpenClawMcpCaptureHeader(selected, captureKey)
-          : selected,
+          : selected;
+      const attempt = await writeGeminiSettings(
+        attemptSettings,
         env,
         "openclaw-gemini-mcp-attempt-",
       );
+      // Only a home staged by the backend for this run is projected; a home the user
+      // configured keeps its own settings untouched.
+      const stagedHome = env?.GEMINI_CLI_HOME;
+      if (!stagedHome || stagedHome === inheritedEnv?.GEMINI_CLI_HOME) {
+        return attempt;
+      }
+      const attemptHome = await stageGeminiAttemptHome(stagedHome, attemptSettings).catch(
+        async (error: unknown) => {
+          await attempt.cleanup();
+          throw error;
+        },
+      );
+      return {
+        env: { ...attempt.env, GEMINI_CLI_HOME: attemptHome.home },
+        cleanup: async () => {
+          await Promise.all([attempt.cleanup(), attemptHome.cleanup()]);
+        },
+      };
     },
   };
 }
