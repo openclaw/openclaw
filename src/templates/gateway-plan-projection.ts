@@ -418,7 +418,9 @@ export function projectTemplateAddPlan(
         requirements: plan.readiness.requirements.map((requirement) =>
           requirement.kind === "plugin-setup"
             ? { kind: requirement.kind, owner: `${requirement.plugin}/${requirement.provider}` }
-            : { kind: requirement.kind, owner: requirement.mcpServer },
+            : requirement.kind === "mcp-header"
+              ? { kind: requirement.kind, owner: requirement.mcpServer, name: requirement.name }
+              : { kind: requirement.kind, owner: requirement.mcpServer },
         ),
       },
     },

@@ -21,6 +21,7 @@ import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
 import {
   digestTemplateMcpServer,
+  templateMcpHeaders,
   templateMcpServerConfig,
   templateMcpServerCollisionMessage,
 } from "./mcp.js";
@@ -629,9 +630,9 @@ export async function buildTemplateAddPlan(params: {
       readinessRequirements.push({ kind: "environment", mcpServer: name, name: requiredName });
     }
     if ("headerInputs" in server) {
-      const local = context.config?.mcp?.servers?.[name]?.headers;
+      const local = templateMcpHeaders(context.config?.mcp?.servers?.[name]?.headers);
       for (const header of server.headerInputs ?? []) {
-        if (!exactExisting || !String(local?.[header] ?? "").trim()) {
+        if (!exactExisting || !String(local.get(header.toLowerCase())?.[1] ?? "").trim()) {
           readinessRequirements.push({ kind: "mcp-header", mcpServer: name, name: header });
         }
       }

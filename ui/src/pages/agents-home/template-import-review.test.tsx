@@ -113,6 +113,10 @@ describe("shared local Template review", () => {
       ...manifest,
       automations: [{ id: "daily-check", name: "Morning briefing" }],
     });
+    value.readiness = {
+      ready: false,
+      requirements: [{ kind: "mcp-header", owner: "reports", name: "X-Key" }],
+    };
     value.scheduledJobs = {
       coverage: "package-declarations",
       jobs: [
@@ -131,6 +135,20 @@ describe("shared local Template review", () => {
         },
       ],
     };
+    value.actions.push({
+      kind: "mcpServer",
+      id: "reports",
+      action: "configure",
+      blocked: false,
+      effect: {
+        type: "mcp-server",
+        proposed: {
+          transport: "streamable-http",
+          authentication: "none",
+          headerInputs: ["Authorization", "X-Key"],
+        },
+      },
+    });
     value.actions.push({
       kind: "mcpServer",
       id: "incident-tools",
@@ -152,6 +170,12 @@ describe("shared local Template review", () => {
     ));
     expect(view.queryByRole("button", { name: /Workspace files|Plugins/ })).toBeNull();
     view.getByRole("button", { name: /MCP servers/ }).click();
+    flush();
+    view.getByRole("button", { name: "reports" }).click();
+    flush();
+    expect(view.getByText("Headers to fill in").nextElementSibling?.textContent).toBe("X-Key");
+    expect(view.getByText("Authorization")).toBeTruthy();
+    view.getByRole("button", { name: "Back to contents" }).click();
     flush();
     view.getByRole("button", { name: "incident-tools" }).click();
     flush();

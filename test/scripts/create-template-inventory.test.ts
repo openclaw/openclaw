@@ -124,9 +124,10 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       },
       protected: {
         url: "https://reports.example.test/mcp",
-        headers: { Authorization: "synthetic-private-value" },
+        headers: { Authorization: "synthetic-private-value", authorization: "synthetic-alias" },
         requestTimeoutMs: 45000,
       },
+      invalid: { url: "https://invalid.example.test/mcp", headers: { "not a name": "private" } },
       office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
       relative: { command: "node", args: ["server.js"], cwd: "/opt/notes" },
       script: { command: "node", args: ["./server.js"] },
@@ -213,6 +214,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       ...["Quiet", "Business", "Exact", "relative", "configfile", "script"].map((name) =>
         expect.stringContaining(name),
       ),
+      expect.stringMatching(/invalid.*header/),
       expect.stringMatching(/office.*HTTPS/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),

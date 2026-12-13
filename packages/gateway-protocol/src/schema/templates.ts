@@ -649,10 +649,17 @@ export const TemplateLifecyclePlanResultSchema = closedObject({
     closedObject({
       ready: Type.Boolean(),
       requirements: Type.Array(
-        closedObject({
-          kind: stringLiteralUnion(["environment", "oauth", "plugin-setup", "mcp-header"]),
-          owner: NonEmptyString,
-        }),
+        Type.Union([
+          closedObject({
+            kind: stringLiteralUnion(["environment", "oauth", "plugin-setup"]),
+            owner: NonEmptyString,
+          }),
+          closedObject({
+            kind: Type.Literal("mcp-header"),
+            owner: NonEmptyString,
+            name: NonEmptyString,
+          }),
+        ]),
       ),
     }),
   ),

@@ -105,7 +105,7 @@ it("leaves a new header blank and reuses the recipient's configured value on ano
   const plan = fixturePlan(["notes"], { ...connection, headerInputs: ["Authorization"] });
   await installTemplateMcpServersStateless(plan, { refs: [] });
   expect((await configured("notes"))?.headers).toEqual({ Authorization: "" });
-  const headers = { Authorization: "fixture-recipient-value" };
+  const headers = { authorization: "fixture-recipient-value" };
   await mcpConfigInternal.set({ name: "notes", server: { ...connection, headers } });
   await installTemplateMcpServersStateless(plan, { refs: [] });
   expect((await configured("notes"))?.headers).toEqual(headers);

@@ -27,6 +27,11 @@ export function digestTemplateMcpServer(server: Record<string, unknown>): string
   return digestTemplateValue(migrateLegacyConfiguredMcpServer(server));
 }
 
+export function templateMcpHeaders<T>(headers: Record<string, T> = {}) {
+  const entries = Object.entries(headers);
+  return new Map(entries.map((entry) => [entry[0].toLowerCase(), entry]));
+}
+
 export function templateMcpServerConfig(
   server: TemplateMcpServer,
   existing?: Record<string, unknown>,
@@ -35,11 +40,11 @@ export function templateMcpServerConfig(
     return migrateLegacyConfiguredMcpServer(server);
   }
   const { headerInputs, ...declaration } = server;
-  const local = isRecord(existing?.headers) ? existing.headers : {};
+  const local = templateMcpHeaders(isRecord(existing?.headers) ? existing.headers : {});
   return migrateLegacyConfiguredMcpServer({
     ...declaration,
     headers: Object.fromEntries(
-      headerInputs.map((name) => [name, Object.hasOwn(local, name) ? local[name] : ""]),
+      headerInputs.map((name) => local.get(name.toLowerCase()) ?? [name, ""]),
     ),
   });
 }

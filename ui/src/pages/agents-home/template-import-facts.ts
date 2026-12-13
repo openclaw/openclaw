@@ -30,11 +30,20 @@ export function templateImportFacts(plan: TemplateAddReviewPlan) {
       return rank(a) - rank(b) || a.localeCompare(b);
     });
   const automations = Array.isArray(manifest.automations) ? manifest.automations : [];
-  const mcpServers = plan.actions.flatMap((action) =>
-    action.effect?.type === "mcp-server"
-      ? [{ id: action.id, proposed: action.effect.proposed }]
-      : [],
+  const missingHeaders = Map.groupBy(
+    plan.readiness?.requirements.filter((item) => item.kind === "mcp-header") ?? [],
+    (item) => item.owner,
   );
+  const mcpServers = plan.actions.flatMap(({ id, effect }) => {
+    if (effect?.type !== "mcp-server") {
+      return [];
+    }
+    const missing = new Set(missingHeaders.get(id)?.map((item) => item.name));
+    const headers = Object.groupBy(effect.proposed?.headerInputs ?? [], (name) =>
+      missing.has(name) ? "headerInputs" : "configuredHeaders",
+    );
+    return [{ id, proposed: effect.proposed, headers }];
+  });
   const schedules = (plan.scheduledJobs?.jobs ?? []).map((job) => {
     const declared = automations.find((item) => isRecord(item) && item.id === job.id);
     const name = isRecord(declared) && typeof declared.name === "string" ? declared.name : job.id;
