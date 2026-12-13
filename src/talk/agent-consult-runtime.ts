@@ -11,6 +11,7 @@ import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { resolveLoadedSessionThreadInfo } from "../channels/plugins/session-thread-info-loaded.js";
 import { buildSpawnAuthorityReceipt } from "../config/sessions/session-entry-lineage.js";
 import {
@@ -45,6 +46,7 @@ type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
 
 export type RealtimeVoiceAgentConsultResult = { text: string; yielded?: true };
 
+const REALTIME_VOICE_MEDIA_ONLY_ACK = "I've put it in the chat.";
 const REALTIME_VOICE_YIELD_ACK_MAX_CHARS = 500;
 const REALTIME_VOICE_YIELD_ACK_FALLBACK =
   "I started that work and will share the result when it is ready.";
@@ -782,8 +784,26 @@ async function runRealtimeVoiceAgentConsult(
       const currentInputPayloads = (result.payloads ?? []).filter(
         (payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer !== true,
       );
-      const text = collectRealtimeVoiceAgentConsultVisibleText(currentInputPayloads);
+      const text = collectRealtimeVoiceAgentConsultVisibleText(
+        currentInputPayloads.map((payload) => {
+          const flags: Parameters<typeof collectRealtimeVoiceAgentConsultVisibleText>[0][number] =
+            payload;
+          return {
+            text: parseReplyDirectives(typeof payload.text === "string" ? payload.text : "").text,
+            isError: flags.isError,
+            isReasoning: flags.isReasoning,
+            isCommentary: flags.isCommentary,
+          };
+        }),
+      );
       if (!text) {
+        if (
+          dispatchesInSessionRuntime &&
+          "chatMediaDelivered" in result &&
+          result.chatMediaDelivered === true
+        ) {
+          return { text: REALTIME_VOICE_MEDIA_ONLY_ACK };
+        }
         params.logger.warn(
           "[talk] agent consult produced no answer: agent returned no speakable text",
         );

@@ -1,5 +1,6 @@
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
@@ -9,6 +10,7 @@ import {
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -16,7 +18,10 @@ import {
   attachManagedOutgoingMediaToMessage,
   removeManagedOutgoingMediaBlocks,
 } from "../managed-image-attachments.js";
-import { hasAssistantDisplayMediaContent } from "../server-methods/chat-assistant-content.js";
+import {
+  type AssistantDisplayContentBlock,
+  hasAssistantDisplayMediaContent,
+} from "../server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaAuthority,
   prepareWebchatReplyMediaForDisplay,
@@ -41,7 +46,7 @@ export async function finalizeAgentRunMedia(
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
   >,
   candidates: OutboundPayloadPlan[],
-): Promise<void> {
+): Promise<boolean> {
   const { options, session } = params;
   const visible = new Set(
     selectSourceDeliverablePayloads(
@@ -51,7 +56,7 @@ export async function finalizeAgentRunMedia(
   );
   const plan = candidates.filter((entry) => visible.has(entry.payload));
   if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-    return;
+    return false;
   }
   const runId = params.getRunId();
   const assertCurrent = () => {
@@ -65,7 +70,7 @@ export async function finalizeAgentRunMedia(
   let predicate: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let releaseSource: (() => void) | undefined;
   let releasePlacement: (() => void) | undefined;
-  let work: Promise<void> | undefined;
+  let work: Promise<boolean> | undefined;
   const release = () => {
     active = false;
     predicate?.release();
@@ -169,9 +174,12 @@ export async function finalizeAgentRunMedia(
         ),
       );
       prepared.assertCurrent();
+      const committedMedia = committedSourceContent.some(
+        (content, index) => answersCurrentInput(plan[index]) && content?.some(isManagedMediaBlock),
+      );
       const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
-        return;
+        return committedMedia;
       }
       const { persistedAssistantContent: content, mediaBySource } =
         await prepareWebchatReplyMediaForDisplay({
@@ -205,14 +213,9 @@ export async function finalizeAgentRunMedia(
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
         retained = true;
+        const managedMedia = content.some(isManagedMediaBlock);
         if (
-          content.some(
-            (block) =>
-              block.type === "image" ||
-              block.type === "audio" ||
-              block.type === "video" ||
-              block.type === "attachment",
-          ) &&
+          managedMedia &&
           !(await attachManagedOutgoingMediaToMessage({
             messageId: rewritten.messageId,
             blocks: content,
@@ -225,6 +228,18 @@ export async function finalizeAgentRunMedia(
           readSource: prepared.readSource,
           rewritten: [rewritten],
         });
+        return (
+          committedMedia ||
+          uncommitted.some(
+            (entry) =>
+              answersCurrentInput(entry) &&
+              entry.parts.mediaUrls.some((url) =>
+                mediaBySource
+                  ?.get(normalizeMediaReferenceForComparison(url))
+                  ?.some(isManagedMediaBlock),
+              ),
+          )
+        );
       } catch (error) {
         retained ||= hasSqliteWorkerOutcomeUnknown(error);
         throw error;
@@ -234,8 +249,23 @@ export async function finalizeAgentRunMedia(
         }
       }
     })();
-    await work;
+    return await work;
   } finally {
     release();
   }
+}
+
+function answersCurrentInput(entry: OutboundPayloadPlan | undefined): boolean {
+  return (
+    entry !== undefined && getReplyPayloadMetadata(entry.payload)?.precedingInputAnswer !== true
+  );
+}
+
+function isManagedMediaBlock(block: AssistantDisplayContentBlock): boolean {
+  return (
+    block.type === "image" ||
+    block.type === "audio" ||
+    block.type === "video" ||
+    block.type === "attachment"
+  );
 }

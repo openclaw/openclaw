@@ -2,10 +2,12 @@ import type {
   AdmittedRunContext,
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -25,16 +27,25 @@ import type { TalkClientRunAuthority } from "./client-run-authority.js";
 import { isTalkConsultSourceCurrent } from "./run-ownership.js";
 
 const loadTalkAgentExecution = createLazyRuntimeModule(async () => {
-  const [agentCommand, admission, admissionFacts, runtime, { withTalkConsultPublishedRuntime }] =
-    await Promise.all([
-      import("../../agents/agent-command.js"),
-      import("../../agents/admitted-run-context.js"),
-      import("../../agents/agent-command-admission-facts.js"),
-      import("../../runtime.js"),
-      import("./client-agent-runtime-dispatch.js"),
-    ]);
+  const [
+    agentCommand,
+    admission,
+    admissionFacts,
+    runtime,
+    { withTalkConsultPublishedRuntime },
+    { createAgentRunMediaCustody, resolveAgentRunMediaRequesterContext },
+  ] = await Promise.all([
+    import("../../agents/agent-command.js"),
+    import("../../agents/admitted-run-context.js"),
+    import("../../agents/agent-command-admission-facts.js"),
+    import("../../runtime.js"),
+    import("./client-agent-runtime-dispatch.js"),
+    import("../agent-turn/agent-run-media.js"),
+  ]);
   return {
     agentCommandFromGatewayIngress: agentCommand.agentCommandFromGatewayIngress,
+    createAgentRunMediaCustody,
+    resolveAgentRunMediaRequesterContext,
     attachAgentCommandAdmissionFacts: admissionFacts.attachAgentCommandAdmissionFacts,
     closeAdmittedRunDelegatedAuthority: admission.closeAdmittedRunDelegatedAuthority,
     createOperationalRunInstanceRef: admission.createOperationalRunInstanceRef,
@@ -167,6 +178,128 @@ export function createTalkClientAgentRuntime(params: {
           runParams.abortSignal?.addEventListener("abort", revoke, { once: true });
           try {
             runParams.abortSignal?.throwIfAborted();
+            const commandOptions: AgentCommandGatewayIngressOpts = {
+              message: runParams.prompt,
+              agentId,
+              sessionKey,
+              sessionId,
+              runId: runParams.runId,
+              workspaceDir: runParams.workspaceDir,
+              cwd: runParams.cwd,
+              lane: runParams.lane,
+              extraSystemPrompt: runParams.extraSystemPrompt,
+              thinkingOnce: runParams.thinkLevel,
+              normalizeThinkingLevelOverride: runParams.thinkLevel !== undefined,
+              fastMode: runParams.fastMode,
+              timeout: String(Math.max(1, Math.ceil(runParams.timeoutMs / 1000))),
+              deliver: false,
+              bestEffortDeliver: false,
+              allowModelOverride: false,
+              messageChannel: runParams.messageProvider,
+              messageProvider: runParams.messageProvider,
+              senderIsOwner: runParams.senderIsOwner,
+              toolsAllow: runParams.toolsAllow,
+              toolBindings: runParams.toolBindings,
+              clientCaps: runParams.clientCaps,
+              approvalReviewerDeviceId: runParams.approvalReviewerDeviceId,
+              bashElevated: runParams.bashElevated,
+              runContext,
+              abortSignal: runParams.abortSignal,
+              operationalRunInstance,
+              operatorAuthority: retained?.authority,
+              assertSourceCurrent: retained?.assertSourceCurrent,
+              onSessionIdChanged: (nextSessionId) => {
+                runParams.abortSignal?.throwIfAborted();
+                if (source) {
+                  const identity = getRpcSourceIdentity(source);
+                  if (
+                    params.getRegisteredSource?.() !== source ||
+                    getRpcSourceForGateway(runParams.runId, params.resolveGatewayContext) !==
+                      source ||
+                    source.input.target?.storeScope !== storePath ||
+                    identity.agentId !== agentId ||
+                    !params.rawSourceRef ||
+                    !isTalkConsultSourceCurrent({
+                      entry: source,
+                      connectionId: params.rawSourceRef,
+                      sessionId: identity.sessionId,
+                      sessionKey,
+                      lifecycleGeneration,
+                      phase: "active",
+                    })
+                  ) {
+                    throw new Error("Talk consultation source registration is no longer current");
+                  }
+                  source.adapter.authority?.assertCurrent?.();
+                  updateRpcSourceSessionId(source, nextSessionId);
+                }
+                adoptExecRequestSession({
+                  runId: runParams.runId,
+                  previousSessionId: currentSessionId,
+                  sessionId: nextSessionId,
+                });
+                currentSessionId = nextSessionId;
+                params.onSessionIdChanged?.(nextSessionId);
+              },
+              onAdmittedRunContext: (context) => {
+                admitted = context;
+                if (runParams.abortSignal?.aborted) {
+                  revoke();
+                }
+              },
+              userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                sessionLifecyclePatch: { lastInteractionAt: Date.now() },
+                input: {
+                  text: runParams.prompt,
+                  display: false,
+                  idempotencyKey: buildRunUserTurnIdempotencyKey(runParams.runId),
+                },
+                target: {
+                  agentId,
+                  sessionId,
+                  sessionKey,
+                  storePath,
+                  expectedSessionId: sessionId,
+                  sessionEntry: undefined,
+                  config,
+                  cwd: runParams.workspaceDir,
+                },
+              }),
+            };
+            const media = await execution.createAgentRunMediaCustody({
+              options: commandOptions,
+              incognito: false,
+              session: {
+                agentId,
+                cfg: config,
+                storePath,
+                sessionKey,
+                sessionLoadOptions: { agentId },
+              },
+              requesterContext: execution.resolveAgentRunMediaRequesterContext({
+                runContext: {
+                  ...runContext,
+                  senderName: runParams.senderName,
+                  senderUsername: runParams.senderUsername,
+                  senderE164: runParams.senderE164,
+                  groupChannel: runParams.groupChannel,
+                  groupSpace: runParams.groupSpace,
+                },
+              }),
+              accountId: runParams.agentAccountId,
+              getRunId: () => runParams.runId,
+              isCurrent: () => {
+                try {
+                  params.assertCurrent?.();
+                  assertSourceCurrent();
+                  return runParams.abortSignal?.aborted !== true;
+                } catch {
+                  return false;
+                }
+              },
+              abortSignal: runParams.abortSignal,
+              logGateway: createSubsystemLogger("gateway/talk"),
+            });
             const result = await execution.withTalkConsultPublishedRuntime(
               {
                 agentId,
@@ -176,100 +309,17 @@ export function createTalkClientAgentRuntime(params: {
                 abortSignal: runParams.abortSignal,
               },
               (runtimeContext) =>
-                execution.agentCommandFromGatewayIngress(
-                  {
-                    message: runParams.prompt,
-                    agentId,
-                    sessionKey,
-                    sessionId,
-                    runId: runParams.runId,
-                    workspaceDir: runParams.workspaceDir,
-                    cwd: runParams.cwd,
-                    lane: runParams.lane,
-                    extraSystemPrompt: runParams.extraSystemPrompt,
-                    thinkingOnce: runParams.thinkLevel,
-                    normalizeThinkingLevelOverride: runParams.thinkLevel !== undefined,
-                    fastMode: runParams.fastMode,
-                    timeout: String(Math.max(1, Math.ceil(runParams.timeoutMs / 1000))),
-                    deliver: false,
-                    bestEffortDeliver: false,
-                    allowModelOverride: false,
-                    messageChannel: runParams.messageProvider,
-                    messageProvider: runParams.messageProvider,
-                    senderIsOwner: runParams.senderIsOwner,
-                    toolsAllow: runParams.toolsAllow,
-                    toolBindings: runParams.toolBindings,
-                    clientCaps: runParams.clientCaps,
-                    approvalReviewerDeviceId: runParams.approvalReviewerDeviceId,
-                    bashElevated: runParams.bashElevated,
-                    runContext,
-                    abortSignal: runParams.abortSignal,
-                    operationalRunInstance,
-                    operatorAuthority: retained?.authority,
-                    assertSourceCurrent: retained?.assertSourceCurrent,
-                    onSessionIdChanged: (nextSessionId) => {
-                      runParams.abortSignal?.throwIfAborted();
-                      if (source) {
-                        const identity = getRpcSourceIdentity(source);
-                        if (
-                          params.getRegisteredSource?.() !== source ||
-                          getRpcSourceForGateway(runParams.runId, params.resolveGatewayContext) !==
-                            source ||
-                          source.input.target?.storeScope !== storePath ||
-                          identity.agentId !== agentId ||
-                          !params.rawSourceRef ||
-                          !isTalkConsultSourceCurrent({
-                            entry: source,
-                            connectionId: params.rawSourceRef,
-                            sessionId: identity.sessionId,
-                            sessionKey,
-                            lifecycleGeneration,
-                            phase: "active",
-                          })
-                        ) {
-                          throw new Error(
-                            "Talk consultation source registration is no longer current",
-                          );
-                        }
-                        source.adapter.authority?.assertCurrent?.();
-                        updateRpcSourceSessionId(source, nextSessionId);
-                      }
-                      adoptExecRequestSession({
-                        runId: runParams.runId,
-                        previousSessionId: currentSessionId,
-                        sessionId: nextSessionId,
-                      });
-                      currentSessionId = nextSessionId;
-                      params.onSessionIdChanged?.(nextSessionId);
+                media.run(() =>
+                  execution.agentCommandFromGatewayIngress(
+                    {
+                      ...commandOptions,
+                      prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage,
+                      beforeTerminalDelivery: media.finalize,
                     },
-                    onAdmittedRunContext: (context) => {
-                      admitted = context;
-                      if (runParams.abortSignal?.aborted) {
-                        revoke();
-                      }
-                    },
-                    userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-                      sessionLifecyclePatch: { lastInteractionAt: Date.now() },
-                      input: {
-                        text: runParams.prompt,
-                        display: false,
-                        idempotencyKey: buildRunUserTurnIdempotencyKey(runParams.runId),
-                      },
-                      target: {
-                        agentId,
-                        sessionId,
-                        sessionKey,
-                        storePath,
-                        expectedSessionId: sessionId,
-                        sessionEntry: undefined,
-                        config,
-                        cwd: runParams.workspaceDir,
-                      },
-                    }),
-                  },
-                  execution.defaultRuntime,
-                  undefined,
-                  runtimeContext,
+                    execution.defaultRuntime,
+                    undefined,
+                    runtimeContext,
+                  ),
                 ),
             );
             if (!result) {
@@ -286,7 +336,10 @@ export function createTalkClientAgentRuntime(params: {
               params.onCommandCompleted?.(operationalRunInstance);
             }
             // SAFETY: the command owner returns the embedded run result shape (payloads + meta) it received from the runner.
-            return result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;
+            const embedded = result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;
+            return media.finalMediaDelivered()
+              ? { ...embedded, chatMediaDelivered: true }
+              : embedded;
           } finally {
             try {
               await drainAgentRunTerminalWrites(operationalRunInstance);

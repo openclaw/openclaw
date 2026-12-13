@@ -1,3 +1,4 @@
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { isRpcSourceRegistered } from "../../sessions/session-controller.rpc-sources.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { WebchatReplyMediaRequesterContext } from "../server-methods/chat-reply-media.js";
@@ -55,10 +56,7 @@ export function dispatchAgentRunWithMedia(
     if (!sessionKey) {
       return undefined;
     }
-    const { createAssistantCommentaryMediaCustody } =
-      await import("../server-methods/chat-send-commentary-media.js");
-    const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
-    const mediaParams = {
+    return await createAgentRunMediaCustody({
       options: ingressOpts,
       incognito: dispatch.isIncognito === true,
       session: {
@@ -68,17 +66,7 @@ export function dispatchAgentRunWithMedia(
         sessionKey,
         sessionLoadOptions: { agentId: params.activeSessionAgentId },
       },
-      requesterContext: {
-        ...caller,
-        SenderId: runContext?.senderId ?? caller?.SenderId,
-        SenderName: runContext?.senderName ?? caller?.SenderName,
-        SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
-        SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
-        GroupChannel: runContext?.groupChannel ?? ingressOpts.groupChannel ?? caller?.GroupChannel,
-        GroupSpace: runContext?.groupSpace ?? ingressOpts.groupSpace ?? caller?.GroupSpace,
-        Provider: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Provider,
-        Surface: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Surface,
-      },
+      requesterContext: resolveAgentRunMediaRequesterContext(ingressOpts, caller),
       accountId: ingressOpts.accountId,
       getRunId: () => dispatch.runId,
       isCurrent: () => {
@@ -97,33 +85,80 @@ export function dispatchAgentRunWithMedia(
       },
       abortSignal: abortController.signal,
       logGateway: dispatch.context.logGateway,
-      prepareAssistantTranscriptMessage: ingressOpts.prepareAssistantTranscriptMessage,
-    };
-    const commentary = createAssistantCommentaryMediaCustody(mediaParams);
-    return {
-      run: commentary.run,
-      prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
-      finalize: async (reply) => {
-        if (
-          !reply ||
-          mediaParams.incognito ||
-          ingressOpts.privateCompletion ||
-          ingressOpts.sessionEffects === "internal" ||
-          ingressOpts.deliver === true ||
-          !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)
-        ) {
-          return;
-        }
-        const plan = createOutboundPayloadPlan(reply.payloads).filter(
-          ({ payload }) => payload.sensitiveMedia !== true,
-        );
-        if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-          return;
-        }
-        const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
-        await finalizeAgentRunMedia(mediaParams, reply, plan);
-      },
-    };
+    });
   };
   return dispatchAgentRunFromGateway(dispatch);
+}
+
+/** The authenticated sender and route that media reads are authorized as. */
+export function resolveAgentRunMediaRequesterContext(
+  options: Pick<
+    AgentCommandGatewayIngressOpts,
+    "runContext" | "messageChannel" | "groupChannel" | "groupSpace"
+  >,
+  caller?: WebchatReplyMediaRequesterContext,
+): WebchatReplyMediaRequesterContext {
+  const runContext = options.runContext;
+  return {
+    ...caller,
+    SenderId: runContext?.senderId ?? caller?.SenderId,
+    SenderName: runContext?.senderName ?? caller?.SenderName,
+    SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
+    SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
+    GroupChannel: runContext?.groupChannel ?? options.groupChannel ?? caller?.GroupChannel,
+    GroupSpace: runContext?.groupSpace ?? options.groupSpace ?? caller?.GroupSpace,
+    Provider: runContext?.messageChannel ?? options.messageChannel ?? caller?.Provider,
+    Surface: runContext?.messageChannel ?? options.messageChannel ?? caller?.Surface,
+  };
+}
+
+type AgentRunMediaCustodyParams = Parameters<
+  typeof import("../server-methods/chat-send-commentary-media.js").createAssistantCommentaryMediaCustody
+>[0] & {
+  options: AgentCommandGatewayIngressOpts;
+  incognito: boolean;
+};
+
+/** Own a Gateway run's assistant media: commentary attachments and the visible final. */
+export async function createAgentRunMediaCustody(params: AgentRunMediaCustodyParams) {
+  const { createAssistantCommentaryMediaCustody } =
+    await import("../server-methods/chat-send-commentary-media.js");
+  const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
+  const { options } = params;
+  const mediaParams = {
+    ...params,
+    prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
+  };
+  const commentary = createAssistantCommentaryMediaCustody(mediaParams);
+  let finalMediaDelivered = false;
+  return {
+    run: commentary.run,
+    prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
+    finalMediaDelivered: () => finalMediaDelivered,
+    finalize: async (
+      reply: Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0],
+    ) => {
+      if (!reply) {
+        return;
+      }
+      finalMediaDelivered = false;
+      if (
+        params.incognito ||
+        options.privateCompletion ||
+        options.sessionEffects === "internal" ||
+        options.deliver === true ||
+        !isInternalMessageChannel(options.channel ?? options.messageChannel)
+      ) {
+        return;
+      }
+      const plan = createOutboundPayloadPlan(reply.payloads).filter(
+        ({ payload }) => payload.sensitiveMedia !== true,
+      );
+      if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
+        return;
+      }
+      const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
+      finalMediaDelivered = await finalizeAgentRunMedia(mediaParams, reply, plan);
+    },
+  };
 }

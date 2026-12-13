@@ -383,6 +383,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/startup-local-cli-pairing.test.ts",
   "src/gateway/system-run-approval-binding.contract.test.ts",
   "src/gateway/talk/client-agent-consult.terminal-writes.test.ts",
+  "src/gateway/talk/client-agent-runtime.media.test.ts",
   "src/gateway/talk/client-authority.test.ts",
   "src/gateway/talk/client-gateway-control.agent-consult.test.ts",
   "src/gateway/talk/client-permission-parity.test.ts",
