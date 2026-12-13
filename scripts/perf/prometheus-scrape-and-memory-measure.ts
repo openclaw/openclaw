@@ -1,6 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prometheus-scrape-and-memory-measure.ts
-// Compare five fresh A/B/A triplets with matching digests and response backing
-// overhead below 4 KiB. Require lower allocation and no material CPU or wall-time regression.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { loadavg } from "node:os";

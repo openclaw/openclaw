@@ -30,8 +30,6 @@ export function isBotMentioned(
 ): boolean {
   const normalizedMentions = getMentionIdentities(msg, authDir);
   const self = getSelfIdentity(msg, authDir);
-  // Having our own number in allowFrom suppresses native self-mentions only in DMs.
-  // Explicit caller overrides also apply to groups.
   const admission = msg.admission;
   const isGroupConversation = admission.conversation.kind === "group";
   const isSelfChat =
@@ -47,7 +45,6 @@ export function isBotMentioned(
     return true;
   }
 
-  // Mentions of other participants must not activate the self-number fallback.
   if (hasNativeMentionsOutsideSelfChat) {
     return false;
   }

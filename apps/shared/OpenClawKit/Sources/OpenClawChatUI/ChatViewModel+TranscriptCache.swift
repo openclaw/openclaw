@@ -124,26 +124,19 @@ extension OpenClawChatViewModel {
         return self.displayedStreamingAssistantTextUntracked != nil
     }
 
-    func streamingTextShape(_ text: String?, transcript: inout [OpenClawChatMessage]?) -> [Bool] {
-        let live = self.liveText(text, transcript: &transcript)
-        let segments = live.map { AssistantTextParser.segments(from: $0) } ?? []
-        return [text != nil, !segments.isEmpty, segments.contains { $0.kind == .response }]
+    func streamingTextShape(_ text: String?) -> AssistantTextParser.Visibility? {
+        guard let text else { return nil }
+        guard let live = self.liveText(text) else { return .empty }
+        return AssistantTextParser.visibility(in: live)
     }
 
     func liveText(_ streaming: String?) -> String? {
-        var transcript: [OpenClawChatMessage]?
-        return self.liveText(streaming, transcript: &transcript)
-    }
-
-    private func liveText(_ streaming: String?, transcript: inout [OpenClawChatMessage]?) -> String? {
         guard let text = streaming else { return nil }
         let live = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !live.isEmpty else { return text }
-        let currentTranscript = transcript ?? self.transcriptMessages
-        transcript = currentTranscript
         // Exact recorded text also covers narration and durable-before-stream delivery.
         // Only the partial-prefix case below needs a newly arrived completed reply.
-        let exact = currentTranscript.reversed().prefix { $0.role.lowercased() != "user" }.contains {
+        let exact = self.transcriptMessages.reversed().prefix { $0.role.lowercased() != "user" }.contains {
             $0.role.lowercased() == "assistant" && $0.rawText == live &&
                 (self.streamingAssistantRunID == nil || $0.workRunID == nil ||
                     $0.workRunID == self.streamingAssistantRunID)
@@ -212,10 +205,12 @@ extension OpenClawChatViewModel {
         pendingCacheWriteTask = Task.detached {
             await previous?.value
             if let transcriptCache {
+                let redacted = messages.contains { $0.privateCommandRedactedContent != nil }
+                    ? messages.map(\.retiringPrivateCommandDisplay) : messages
                 await transcriptCache.storeCanonicalTranscript(
                     sessionKey: session.key,
                     agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages.map(\.retiringPrivateCommandDisplay),
+                    messages: redacted,
                     canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
             }
             if let outbox,

@@ -19,7 +19,6 @@ type ReceiptDatabase = { db: EngineConnection; agentId: string };
 const canonicalReceiptAdmission: SqliteDatabaseAdmissionKey<string | null> = {
   name: "agent.canonical-validation-receipt",
   lifetime: "process",
-  // Canonical writers preserve proof; only schema changes and offline repair revoke it.
   schemaDependent: true,
   read: (value) => (value === null || typeof value === "string" ? value : undefined),
 };
@@ -34,11 +33,9 @@ function physicalReceipt(database: ReceiptDatabase): string | undefined {
   if (!physical || typeof physical.identity !== "string") {
     return undefined;
   }
-  // Advance the receipt revision when canonical validation rules change.
   return JSON.stringify([1, database.agentId, physical.identity, physical.birthtime]);
 }
 
-/** Canonical proof follows this file generation; it never certifies physical integrity. */
 export function hasPersistedOpenClawAgentCanonicalValidation(database: ReceiptDatabase): boolean {
   const receipt = physicalReceipt(database);
   return (
@@ -47,7 +44,6 @@ export function hasPersistedOpenClawAgentCanonicalValidation(database: ReceiptDa
   );
 }
 
-/** Load proof from the contract row; a published repair/certification wins over an earlier read. */
 export function loadOpenClawAgentCanonicalValidationReceipt(
   database: ReceiptDatabase,
   observation?: { canonicalReady: string | null },
@@ -76,7 +72,6 @@ export function loadOpenClawAgentCanonicalValidationReceipt(
   return persisted === receipt;
 }
 
-/** The certifying writer records proof in the same authorized transaction as its final batch. */
 export function recordOpenClawAgentCanonicalValidation(database: ReceiptDatabase): void {
   if (!database.db.isTransaction) {
     throw new Error("Canonical validation receipt requires write admission");
@@ -100,7 +95,6 @@ export function recordOpenClawAgentCanonicalValidation(database: ReceiptDatabase
   publishSqliteDatabaseAdmission(database.db, canonicalReceiptAdmission, receipt);
 }
 
-/** Offline repair revokes imported-row proof without changing physical integrity admission. */
 export function clearPersistedOpenClawAgentCanonicalValidation(database: ReceiptDatabase): void {
   if (!hasOpenClawAgentCanonicalValidationReceiptColumn(database.db)) {
     return;

@@ -6,7 +6,6 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerDevicesEnglish);
 
-/** Capability id to its i18n leaf under `devices.capabilities`. */
 const CAPABILITY_COPY_KEYS = new Map<string, string>(
   Object.entries({
     browser: "browser",
@@ -40,10 +39,8 @@ const SESSION_RUNTIME_CAPABILITIES: ReadonlySet<string> = new Set([
   "pi-sessions",
 ]);
 
-// Node-controlled lists are unbounded; grouping does not remove the inventory's render cap.
 const CAPABILITY_LIMIT = 16;
 
-/** Reads as one sentence; each item keeps its explanation in the title. */
 export function CapabilityList(props: { caps: readonly string[] }) {
   const list = createMemo(() => {
     const unique = new Set(

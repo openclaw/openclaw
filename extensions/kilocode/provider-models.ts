@@ -151,7 +151,6 @@ export async function discoverKilocodeModels(
             name: entry.name || entry.id,
             reasoning: parseReasoning(entry),
             input: parseModality(entry),
-            // Rows without parameter metadata keep the default tool-capable behavior.
             ...(Array.isArray(entry.supported_parameters)
               ? { compat: { supportsTools: entry.supported_parameters.includes("tools") } }
               : {}),
@@ -161,7 +160,6 @@ export async function discoverKilocodeModels(
               cacheRead: toPricePerMillion(entry.pricing.input_cache_read),
               cacheWrite: toPricePerMillion(entry.pricing.input_cache_write),
             },
-            // The primary provider window bounds real requests; the catalog-wide value can be larger.
             contextWindow:
               asPositiveSafeInteger(entry.top_provider?.context_length) ??
               asPositiveSafeInteger(entry.context_length) ??
@@ -171,9 +169,7 @@ export async function discoverKilocodeModels(
               KILOCODE_DEFAULT_MAX_TOKENS,
           });
           discoveredIds.add(id);
-        } catch {
-          // A malformed row must not hide a later valid row with the same id.
-        }
+        } catch {}
       }
       for (const staticModel of models.length > 0 ? buildStaticCatalog() : []) {
         if (!discoveredIds.has(staticModel.id)) {

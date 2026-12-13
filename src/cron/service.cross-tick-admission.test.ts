@@ -55,7 +55,6 @@ function blockedJob(id: string, nowMs: number, nextRunAtMs: number) {
 }
 
 afterEach(work.resetGatewayWorkAdmission);
-// Capacity cases fill the default run slots; no spare memory admits an extra run.
 beforeEach(() => {
   mockCronAvailableMemory(0);
 });
@@ -184,7 +183,6 @@ it("keeps a queued condition check pending through a graceful shutdown and resta
   await running.wake(first);
   await vi.waitFor(() => expect(evaluated).toEqual(["w1", "w2", "w3"]));
 
-  // Shutdown closes admission, then the active checks end and free their places.
   work.markGatewayRestartDraining("stop (SIGTERM)");
   release.resolve();
   await waitForCronRunQueue(first);
@@ -196,7 +194,6 @@ it("keeps a queued condition check pending through a graceful shutdown and resta
   work.resetGatewayWorkAdmission();
   const second = boot();
   try {
-    // The fresh process resumes the same occurrence instead of moving to the next interval.
     await start(second);
     await vi.waitFor(() => expect(evaluated).toEqual(["w1", "w2", "w3", "waiter"]));
     await waitForCronRunQueue(second);
@@ -252,7 +249,6 @@ it.each([true, false])(
       nowMs = dueAtMs;
       await running.wake(state);
       await vi.waitFor(() => expect(evaluated).toEqual(["free"]));
-      // The three waiters stay queued: no running marker, so no run slot and no check.
       const waiting = (await loadCronStore(store.storePath)).jobs.filter(
         (job) => job.id !== "free",
       );
@@ -311,11 +307,11 @@ it("queues a source-less one-shot for its busy session before launching the sess
   }
 });
 
-it("checks conditions while every run slot is busy and runs a fired payload when one frees", async () => {
+async function occupiedRunSlots(watcherIds: string[]) {
   let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
   const dueAtMs = nowMs + 1_000;
   const longs = Array.from({ length: 8 }, (_, index) => dueJob(`long-${index}`, nowMs, dueAtMs));
-  const watchers = ["quiet", "fires"].map((id) =>
+  const watchers = watcherIds.map((id) =>
     Object.assign(dueJob(id, nowMs, dueAtMs), {
       schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
       trigger: { script: "return { fire: true }" },
@@ -326,7 +322,7 @@ it("checks conditions while every run slot is busy and runs a fired payload when
   const finish = createDeferred();
   const started: string[] = [];
   const evaluated: string[] = [];
-  const state = cron.createCronRegressionState({
+  const deps = {
     storePath: store.storePath,
     nowMs: () => nowMs,
     cronConfig: { triggers: { enabled: true } },
@@ -337,28 +333,35 @@ it("checks conditions while every run slot is busy and runs a fired payload when
       }
       return { status: "ok" as const, summary: job.id };
     },
-    evaluateCronTrigger: async ({ job }) => {
+    evaluateCronTrigger: async ({ job }: { job: CronJob }) => {
       evaluated.push(job.id);
-      return { kind: "evaluated", fire: job.id === "fires" };
+      return { kind: "evaluated" as const, fire: job.id === "fires" };
     },
-  });
-  const running = await captureCronSchedulerWakeForTest(() => start(state));
+  };
+  const state = cron.createCronRegressionState(deps);
   const fires = async () =>
     (await loadCronStore(store.storePath)).jobs.find((job) => job.id === "fires")?.state;
-  try {
+  async function wakeDueJobs() {
+    const running = await captureCronSchedulerWakeForTest(() => start(state));
     nowMs = dueAtMs;
     await running.wake(state);
-    // Eight payloads hold every run slot; both conditions are checked all the same.
+  }
+  return { state, deps, longs, release, finish, started, evaluated, fires, wakeDueJobs };
+}
+
+it("checks conditions while every run slot is busy and runs a fired payload when one frees", async () => {
+  const { state, longs, release, finish, started, evaluated, fires, wakeDueJobs } =
+    await occupiedRunSlots(["quiet", "fires"]);
+  try {
+    await wakeDueJobs();
     await vi.waitFor(() => expect(evaluated).toEqual(["quiet", "fires"]));
     expect(started.toSorted()).toEqual(longs.map((job) => job.id).toSorted());
-    // The fired condition waits for a run slot, holding neither a slot nor a check.
     await vi.waitFor(async () =>
       expect((await fires())?.runSlotWaitReceiptId).toEqual(expect.any(String)),
     );
     expect((await fires())?.conditionCheckReceiptId).toBeUndefined();
     expect(started).not.toContain("fires");
 
-    // A slot frees: the payload runs on the result of the one check.
     release.resolve();
     await vi.waitFor(() => expect(started).toContain("fires"));
     expect(evaluated).toEqual(["quiet", "fires"]);
@@ -374,44 +377,16 @@ it.each([
   ["a cron config reload keeps", true],
   ["a stop ends", false],
 ])("%s a fired condition's wait for a run slot", async (_name, reload) => {
-  let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
-  const dueAtMs = nowMs + 1_000;
-  const longs = Array.from({ length: 8 }, (_, index) => dueJob(`long-${index}`, nowMs, dueAtMs));
-  const watcher = Object.assign(dueJob("fires", nowMs, dueAtMs), {
-    schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
-    trigger: { script: "return { fire: true }" },
-  });
-  const store = await seedJobs([...longs, watcher]);
-  const release = createDeferred();
-  const finish = createDeferred();
-  const started: string[] = [];
-  const deps = {
-    storePath: store.storePath,
-    nowMs: () => nowMs,
-    cronConfig: { triggers: { enabled: true } },
-    runIsolatedAgentJob: async ({ job }: { job: CronJob }) => {
-      started.push(job.id);
-      if (job.id.startsWith("long-")) {
-        await (job.id === "long-0" ? release : finish).promise;
-      }
-      return { status: "ok" as const, summary: job.id };
-    },
-    evaluateCronTrigger: async () => ({ kind: "evaluated" as const, fire: true }),
-  };
-  const state = cron.createCronRegressionState(deps);
+  const { state, deps, release, finish, started, fires, wakeDueJobs } = await occupiedRunSlots([
+    "fires",
+  ]);
   const replacement = cron.createCronRegressionState(deps);
-  const running = await captureCronSchedulerWakeForTest(() => start(state));
   try {
-    nowMs = dueAtMs;
-    await running.wake(state);
+    await wakeDueJobs();
     await vi.waitFor(async () =>
-      expect(
-        (await loadCronStore(store.storePath)).jobs.find((job) => job.id === "fires")?.state
-          .runSlotWaitReceiptId,
-      ).toEqual(expect.any(String)),
+      expect((await fires())?.runSlotWaitReceiptId).toEqual(expect.any(String)),
     );
 
-    // After a reload the replacement hands the waiting payload a slot once one frees.
     if (reload) {
       handOver(state);
       await start(replacement);
@@ -454,10 +429,8 @@ it("starts one run past the eight default slots per drain while 1 GiB is free", 
     nowMs = dueAtMs;
     await running.wake(state);
     await vi.waitFor(() => expect(started).toHaveLength(9));
-    // Each drain reads memory again and adds at most one run.
     await running.wake(state);
     await vi.waitFor(() => expect(started).toHaveLength(10));
-    // Under 1 GiB free, the queue keeps the rest waiting.
     free.mockReturnValue(1024 ** 3 - 1);
     await running.wake(state);
     expect(started).toHaveLength(10);
@@ -646,7 +619,6 @@ it("counts hook sessions sharing automation's budget when a provider pushes back
     await vi.waitFor(() =>
       expect(getCommandLaneSnapshot(CommandLane.CronNested).groupActive).toBe(16),
     );
-    // Eight automation runs and eight hook turns are in flight: pushback limits automation.
     rateLimited();
     expect(captureCronProviderBackoff()?.allowances).toEqual([{ provider: "stand-in", slots: 0 }]);
   } finally {
@@ -667,13 +639,10 @@ it("starts the quiet minute again on pushback that cannot lower the limit", asyn
   const stopWatch = watchCronProviderPushback();
   try {
     await vi.waitFor(() => expect(inFlight()).toBe(9));
-    // Nine automation sessions and a rate limit: automation drops to its eight default slots.
     rateLimited();
     expect(captureCronProviderBackoff()?.allowances).toEqual([{ provider: "stand-in", slots: 0 }]);
     ends[0]?.resolve();
     await sessions[0];
-    // Another rate limit at eight sessions cannot lower the limit, but the next run still
-    // needs a full minute without pushback.
     after(50_000);
     rateLimited();
     after(10_000);

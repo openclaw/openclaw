@@ -1,6 +1,3 @@
-// Frozen copy of the Skill Workshop prompt section for the deprecated Plugin SDK exports in
-// `agent-harness-runtime`. The skill-workshop plugin owns the live section (its tool's prompt
-// guidance); harnesses get it through listToolPromptGuidance.
 export const DEPRECATED_SKILL_WORKSHOP_TOOL_NAME = "skill_workshop";
 
 /** @deprecated Use listToolPromptGuidance with the run's callable tool names. */

@@ -19,8 +19,6 @@ import * as skillsRootModule from "./skills-root.js";
 import { useWorkshopPluginScope, workshopPluginConfig } from "./test-support.js";
 import * as unusedArchiveModule from "./unused-archive.js";
 
-// Reading cron payloads is a host fact; the Gateway maintenance pin
-// (src/gateway/server-maintenance.workshop-contract.test.ts) proves it against a real cron store.
 const hostCron = vi.hoisted(() => ({ payloadText: "" }));
 vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-workshop-host-runtime")>()),
@@ -225,7 +223,6 @@ it("versions and restores legacy names, including undoing an undo and an archive
   });
   expect(await readLive()).toContain("step 1");
 
-  // The merge target stays locked, so archiving it first refuses the merge instead of racing.
   const [target, merge] = await Promise.allSettled([
     lib.archiveWorkshopSkill(ctx, { name: "release" }),
     archive("release"),
@@ -446,7 +443,6 @@ it.each(["patch", "archive"] as const)(
   "does not %s once authority is revoked during the snapshot",
   async (action) => {
     await create("step 0");
-    // Live at lock time; revoked by the time the snapshot copy finishes.
     const revoking = revokedAfter(1);
     await refuses(
       action === "patch"
@@ -461,7 +457,6 @@ it.each(["patch", "archive"] as const)(
 
 it("keeps the live skill when restore is revoked between the swap's two renames", async () => {
   await createPatched();
-  // Lock time, snapshot publish and the first swap check pass; the final publish is refused.
   await refuses(restore(revokedAfter(3)), "Learning is off.");
   expect(await readLive("deploy")).toContain("step 1");
 });
@@ -523,8 +518,6 @@ describe("archiveUnusedWorkshopSkills", () => {
     return { agents: { defaults } };
   }
   const config = agentConfig();
-  // Host facts the pass reads through the plugin runtime: the live config snapshot and recorded
-  // skill use. The Gateway maintenance pin proves the real usage owner records and returns them.
   let liveConfig: OpenClawConfig;
   let usageTracked: boolean;
   let usage: Map<string, { useCount: number; lastUsedAtMs: number }>;
@@ -627,7 +620,6 @@ describe("archiveUnusedWorkshopSkills", () => {
     await write("references/kept.md", "keep this\n");
     await write(removedPath, "removed\n");
     const cutoff = Date.now() + 1;
-    // The real filesystem clock must cross the cutoff before the unlink.
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(cutoff + 20));
     const removed = await lib.removeWorkshopSkillFile(ctx, {
       name: liveSkillName,
@@ -672,13 +664,11 @@ describe("archiveUnusedWorkshopSkills", () => {
     const cutoff = Date.now() + 1;
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(cutoff + 20));
     for (const name of names) {
-      // Save the real pre-mutation version without creating an activity row.
       await refuses(
         lib.removeWorkshopSkillFile(revokedAfter(2), { name, filePath }),
         "Learning is off.",
       );
     }
-    // These are the two on-disk outcomes an older writer can leave after feed eviction.
     await fs.unlink(skillPath("committed", filePath));
     expect(await lib.listWorkshopChanges("main")).toEqual([]);
     const changes = await archiveUnused(config, cutoff + 30 * DAY_MS);

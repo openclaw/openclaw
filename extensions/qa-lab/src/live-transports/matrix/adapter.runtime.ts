@@ -78,7 +78,6 @@ export async function waitForMatrixQaObserverEvent(params: {
         timeoutMs: 1_000,
       });
     } catch (error) {
-      // A poll spanning the entire restart may fail visibly; rerun that scenario.
       if (!expectedInterruptionAtStart && !params.isExpectedInterruption()) {
         throw error;
       }
@@ -137,8 +136,6 @@ export async function createMatrixQaTransportAdapter(
   const options = context.adapterOptions ?? {};
   const repoRoot = options.repoRoot?.trim() || process.cwd();
   const suffix = randomUUID().slice(0, 8);
-  // Compose derives its default project name from this basename. Keep it unique so
-  // programmatic parallel suite workers cannot stop or replace another harness.
   const harness = await startMatrixQaHarness({
     outputDir: path.join(context.outputDir, `matrix-harness-${suffix}`),
     repoRoot,
@@ -243,8 +240,6 @@ export async function createMatrixQaTransportAdapter(
             text,
             timestamp: event.originServerTs,
           });
-          // Replacements update the logical message but relations still target
-          // the original Matrix event; only the reverse replacement map changes.
           busMessageIds.set(event.eventId, outbound.id);
           continue;
         }

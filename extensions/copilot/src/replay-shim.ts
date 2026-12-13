@@ -16,7 +16,6 @@ const MISSING_SESSION_MESSAGE_PATTERNS: readonly RegExp[] = [
   /\bno such session\b/i,
 ];
 
-// Only missing sessions permit recovery; auth and transport failures must surface.
 export function isMissingCopilotSessionError(error: unknown): boolean {
   const record = asOptionalObjectRecord(error);
   if (record?.status === 404 || record?.statusCode === 404) {
@@ -31,8 +30,6 @@ export function isMissingCopilotSessionError(error: unknown): boolean {
   );
 }
 
-// A timeout may have committed work server-side, so it is side-effecting even
-// without an observed tool call. Replay carries the worst outcome across attempts.
 export function computeReplayMetadata(input: {
   readonly priorReplayInvalid?: boolean;
   readonly priorHadPotentialSideEffects?: boolean;

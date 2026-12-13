@@ -35,14 +35,12 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   const scope = createMemo(() => ({ retired: props.presentationScope }), {
     equals: (previous, next) => previous.retired === next.retired,
   });
-  // A new page/connection lifetime must not carry a selection into another target.
   const [draft, setDraft] = createSignal<Selection | undefined>(() => {
     scope();
     return undefined;
   });
   const submit = (selection: Selection) => {
     setDraft(undefined);
-    // The command owner announces a failure and keeps the selection for reopening.
     void Promise.resolve(
       props.onChange(
         selection.mode === "inherit" ? undefined : selection.mode === "all" ? [] : selection.ids,
@@ -138,7 +136,6 @@ function AgentSelectionDialog(
     }));
     return { rows, ids: new Set(rows.map((row) => row.id)) };
   });
-  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
   const options = createMemo(() => {
     const { rows, ids } = roster();
     const missing = [...new Set([...(props.agentIds ?? []), ...props.selection.ids])]

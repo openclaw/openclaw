@@ -1,4 +1,3 @@
-// Report only completed real-Gateway captures; missing evidence is never reported as zero cost.
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { GatewayResourceSnapshot } from "../lib/gateway-bench-profile.ts";
@@ -238,7 +237,6 @@ export function summarizeStressRun(options: RunOptions): StressRun {
   };
 }
 
-/** Mean signed paired deltas; never average percentages from tiny baselines or minute quantiles. */
 export function compareStressRuns(runs: StressRun[]) {
   const rows = [];
   const groups = new Map(

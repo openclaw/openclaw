@@ -153,8 +153,6 @@ async function readAccentPresentation(page: Page) {
   });
 }
 
-/** Resolves --primary-hover to concrete channels via a painted probe; computed
- * custom-property reads return the raw color-mix() expression, not a color. */
 async function readResolvedPrimaryHover(page: Page): Promise<number[]> {
   return page.evaluate(() => {
     const probe = document.createElement("div");
@@ -162,7 +160,6 @@ async function readResolvedPrimaryHover(page: Page): Promise<number[]> {
     document.body.append(probe);
     const value = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    // Chromium serializes mixed colors as color(srgb r g b) with 0-1 floats.
     const channels = (value.match(/\d+(?:\.\d+)?/g) ?? []).slice(0, 3).map(Number);
     return channels.every((channel) => channel <= 1)
       ? channels.map((channel) => channel * 255)
@@ -273,8 +270,6 @@ suite.define(() => {
       await expectPressed(mintPreset);
       await expectAccent(page, mintAccent, "#000000");
       await expect.poll(() => readPersistedSettings(page)).toMatchObject({ accent: mintAccent });
-      // Dark Knot primary buttons hover on --primary-hover; it must track the
-      // selected accent (mint mixed 18% toward white), not the theme default.
       const hoverChannels = await readResolvedPrimaryHover(page);
       const expectedHover = [0x52, 0xc9, 0x9a].map((channel) =>
         Math.round(channel * 0.82 + 255 * 0.18),
@@ -382,7 +377,6 @@ suite.define(() => {
       await dashboards.getByRole("button", { name: "Pin", exact: true }).click();
       await pinnedDashboards.getByRole("link", { name: "Dashboards", exact: true }).waitFor();
       await dashboards.getByRole("button", { name: "Unpin", exact: true }).waitFor();
-      // Without a writable profile, personal navigation is browser-local, never global config.
       await expect
         .poll(() => readPersistedSettings(page))
         .toMatchObject({ railShortcuts: [...pinsBefore, "route:dashboards"] });
@@ -518,7 +512,6 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           methodResponses: {
-            // Locale unset: the reported bare empty box came from this state.
             "config.get": configResponse({ theme: "claw" }, "locale-omitted-1"),
             "config.schema": computeBaseConfigSchemaResponse({
               generatedAt: "2026-10-15T00:00:00.000Z",
@@ -531,11 +524,9 @@ suite.define(() => {
         await waitForControlUiSettingsTakeover(page);
         await gateway.waitForRequest("config.get");
 
-        // Appearance → Language still owns the setting.
         const languageRow = settingsRow(page, "Language");
         await expect.poll(() => languageRow.locator("openclaw-select-picker").count()).toBe(1);
 
-        // The generic UI prefs form must not re-render it as a bare text box.
         await page.getByRole("tab", { name: "UI", exact: true }).click();
         const panel = page.locator("#config-section-panel");
         await expect.poll(() => panel.locator(".settings-row").count()).toBeGreaterThan(0);

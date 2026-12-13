@@ -23,7 +23,6 @@ const COHERE_NORTH_MINI_CODE_MODEL_ID = "north-mini-code-1-0";
 const COHERE_MODERN_MODEL_IDS = new Set([
   COHERE_COMMAND_A_PLUS_MODEL_ID,
   COHERE_COMMAND_A_REASONING_MODEL_ID,
-  // Modern sweeps require agent tool use; Vision explicitly does not support tools.
   COHERE_NORTH_MINI_CODE_MODEL_ID,
 ]);
 

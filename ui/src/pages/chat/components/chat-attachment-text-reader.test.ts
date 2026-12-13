@@ -9,8 +9,6 @@ describe("readAttachmentText", () => {
   it("settles a data: URL abort after response delivery as AbortError instead of an uncaught native error", async () => {
     const controller = new AbortController();
     const realFetch = globalThis.fetch;
-    // Abort deterministically inside the crash window: the response is delivered
-    // but the reader has not consumed its body yet.
     vi.stubGlobal(
       "fetch",
       async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

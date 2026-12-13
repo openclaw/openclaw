@@ -22,7 +22,6 @@ async function fixture(
   await select.updateComplete;
   const trigger = select.querySelector<HTMLButtonElement>(".agent-select__trigger")!;
   const menu = select.querySelector<HTMLElement>(".agent-select__menu")!;
-  // Keyboard navigation exposes the active option on the element that owns focus.
   const activeId = () => document.activeElement?.getAttribute("aria-activedescendant");
   const open = async () => {
     await page.elementLocator(trigger).click();
@@ -201,12 +200,10 @@ it("windows a large catalog while revealing keyboard targets and filtering searc
   f.select.onSelect = onSelect;
   await f.open();
   await expect.poll(() => f.active?.getAttribute("value")).toBe("agent-250");
-  // 300 agents; the phone sheet is taller than the desktop menu, so more rows fit its window.
   await expect.poll(() => f.items.length > 0 && f.items.length < 60).toBe(true);
   expect(f.active?.getAttribute("aria-posinset")).toBe("251");
   expect(f.active?.getAttribute("aria-setsize")).toBe("300");
   await expect.poll(requested).toEqual(visibleTargets());
-  // Home and End edit the focused search field; the list's own surface walks every row.
   f.list.focus();
   await userEvent.keyboard("{End}");
   await expect.poll(() => f.active?.getAttribute("value")).toBe("agent-299");
@@ -214,7 +211,6 @@ it("windows a large catalog while revealing keyboard targets and filtering searc
   expect(Math.max(...ensure.mock.calls.map(([ids]) => ids.length))).toBeLessThan(60);
   await userEvent.keyboard("{Home}{ArrowDown}");
   await expect.poll(() => f.active?.getAttribute("value")).toBe("agent-1");
-  // Typing on a row searches: the first key moves focus into the visible field.
   await userEvent.keyboard("Agent 297");
   await expect.poll(() => f.items.map((item) => item.getAttribute("value"))).toEqual(["agent-297"]);
   await expect.poll(requested).toEqual(["agent-250", "agent-297"]);

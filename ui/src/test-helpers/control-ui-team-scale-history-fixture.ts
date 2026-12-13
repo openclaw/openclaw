@@ -45,7 +45,6 @@ export type TeamScaleFixtureAsset = {
   headers?: Record<string, string>;
 };
 
-/** A saved reply and unfinished tool group, followed by work completed while away. */
 export function createActiveTranscriptReloadFixture(prefix: unknown[] = [], appendedPairs = 1) {
   const message = (role: string, content: unknown, id: string, offset: number, runId?: string) => ({
     role,
@@ -126,7 +125,6 @@ export function createActiveTranscriptReloadFixture(prefix: unknown[] = [], appe
 }
 
 function createTranscriptThumbnail(seed: number): Buffer {
-  // Repeated 2×4 texture cells keep real decode work below the 96 KiB rendition ceiling.
   const width = 480;
   const height = 240;
   const pixels = Buffer.alloc(width * height * 3);
@@ -195,7 +193,7 @@ export function createTeamScaleHistoryFixture(options: {
         };
       },
     );
-  const selectHistory = <T>(messages: T[], pages = pagesFrom(messages, 24)) => {
+  const selectHistory = <T>(messages: T[], pages = pagesFrom(messages, 8)) => {
     const configuredHistory = {
       messages,
       sessionId: session.sessionId,
@@ -226,11 +224,10 @@ export function createTeamScaleHistoryFixture(options: {
       ...(messages.length > count ? { olderCursor: olderCursor(count) } : {}),
       totalMessages: messages.length,
     });
-    // Explicit long-session comparisons measure all rows; the normal fixture models boot's window.
     const fullInitialWindow =
       options.longSessionScenario !== "paging" &&
       (options.historyStateReceipt || options.longSessionScenario !== undefined);
-    const limitedHistory = windowedHistory(fullInitialWindow ? messages.length : 24);
+    const limitedHistory = windowedHistory(fullInitialWindow ? messages.length : 8);
     const selectedHistory = {
       cases: [
         {
@@ -261,7 +258,7 @@ export function createTeamScaleHistoryFixture(options: {
           }),
         ),
         {
-          match: { sessionKey: session.key, limit: 24, knownState: {} },
+          match: { sessionKey: session.key, limit: 8, knownState: {} },
           response: limitedHistory,
         },
         {
@@ -641,7 +638,7 @@ export function createTeamScaleHistoryFixture(options: {
       ...selectHistory(historyMessages),
     };
   }
-  const initialMessageCount = Math.min(24, historyMessages.length);
+  const initialMessageCount = Math.min(8, historyMessages.length);
   const pages = pagesFrom(historyMessages, initialMessageCount);
   const workload: LongSessionWorkload = {
     scenario: "paging",

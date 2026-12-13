@@ -126,7 +126,6 @@ async function snapshotFiles(root: string) {
   const entries = (await listDirectoryTreeStrict(root)).map((walkEntry) => walkEntry.dirent);
   return await Promise.all(
     entries
-      // Read-only WAL access may create coordination sidecars without changing committed state.
       .filter((entry) => entry.isFile() && !/\.sqlite-(?:wal|shm)$/.test(entry.name))
       .map((entry) => path.join(entry.parentPath, entry.name))
       .toSorted((left, right) => left.localeCompare(right))
@@ -221,7 +220,6 @@ describe("reset canonical sessions", () => {
           coldPath = resolveSessionColdArchivePath(mainStore, cold!.archive_name);
           embeddedColdPath = resolveSessionColdArchivePath(mainStore, embedded!.archive_name);
           const embeddedBytes = await fs.readFile(embeddedColdPath);
-          // Restored backups own embedded bytes, not a coincident file at the old archive path.
           writeSessions(options, (db) =>
             db
               .updateTable("session_transcript_cold_archives")

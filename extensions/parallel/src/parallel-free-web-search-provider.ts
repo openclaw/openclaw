@@ -4,10 +4,6 @@ import {
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
 import { PARALLEL_FREE_SESSION_ID_MAX_LENGTH } from "./parallel-free-web-search-provider.shared.js";
-// Reuse the paid provider's tool schema — both transports accept the same
-// objective + search_queries shape — but the free Search MCP caps session_id at
-// 100 chars (its `tools/list` schema), tighter than the paid v1 REST limit, so
-// the free model-facing schema advertises that tighter bound.
 import { ParallelSearchSchema } from "./parallel-web-search-provider.js";
 
 const ParallelFreeSearchSchema = {
@@ -32,10 +28,6 @@ export function createParallelFreeWebSearchProvider(): WebSearchProviderPlugin {
     hint: "Free web search via Parallel's hosted Search MCP — no API key required",
     configPath: null,
     onboardingScopes: ["text-inference"],
-    // Keyless: always uses Parallel's free hosted Search MCP. Keep it
-    // selectable, but never auto-detected; users must opt in before search
-    // traffic is sent to Parallel's hosted free tier. The paid `parallel`
-    // provider (v1 REST, requires a key) is a separate entry.
     requiresCredential: false,
     envVars: [],
     placeholder: "(no key needed)",
@@ -45,7 +37,6 @@ export function createParallelFreeWebSearchProvider(): WebSearchProviderPlugin {
     ...createWebSearchProviderContractFields({
       credentialPath: "",
       searchCredential: { type: "scoped", scopeId: "parallel-free" },
-      // Both Parallel providers live in the `parallel` plugin.
       selectionPluginId: "parallel",
     }),
     createTool: (ctx) => ({

@@ -14,20 +14,7 @@ Google's [pilot guide](https://ai.dev/connect) covers eligibility and limits. Th
 
 ## Before you start
 
-You need:
-
-- An eligible personal Google AI Ultra subscription, as listed below.
-- Verified age of 18 or older and a location where both Google AI Ultra and the [Gemini API are supported](https://aistudio.google.com/docs/available-regions).
-- An OpenClaw release with the bundled `google` plugin enabled.
-
-| Account or plan                                                                  | Eligible during the pilot                                             |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Personal `@gmail.com`, individual Ultra subscriber or paying family plan manager | Yes.                                                                  |
-| Shared family member                                                             | No. Only the paying family plan manager is eligible.                  |
-| Google AI Pro, Google AI Plus, or no plan                                        | No. [Upgrade to Ultra](https://ai.dev/ultra) or use a Gemini API key. |
-| Workspace, Education, or Google AI Ultra for Business                            | No. Use a Gemini API key.                                             |
-
-If you receive a shared family plan and also hold your own Ultra subscription, Google may still block consent. Use a Gemini API key or an eligible personal account that isn't receiving a shared family plan.
+You need a Google AI Ultra subscription and an OpenClaw release with the bundled `google` plugin enabled.
 
 ## Sign in
 
@@ -37,6 +24,15 @@ Check that Google's consent screen shows **OpenClaw**, never Antigravity. Don't 
 
 <Tabs>
   <Tab title="Control UI">
+    <iframe
+      style={{ width: "100%", height: "auto", aspectRatio: "16 / 9", border: 0, borderRadius: "8px" }}
+      src="https://www.youtube-nocookie.com/embed/wD-XggdTrJg"
+      title="Sign in with Google AI Ultra in the OpenClaw Control UI (51 seconds)"
+      allow="encrypted-media; picture-in-picture"
+      referrerPolicy="strict-origin-when-cross-origin"
+      allowFullScreen
+    ></iframe>
+
     <Steps>
       <Step title="Open the Google provider">
         Go to **Models → Add a provider → Google → Sign in with Google (AI Ultra)**.
@@ -48,6 +44,7 @@ Check that Google's consent screen shows **OpenClaw**, never Antigravity. Don't 
         The account appears under **Models → Providers**. Signing in does not change your default model; choose a plan model in the next section.
       </Step>
     </Steps>
+
   </Tab>
 
   <Tab title="CLI">
@@ -168,6 +165,17 @@ Google sends the browser back to `127.0.0.1` on the computer that runs the brows
 Do not copy a plan sign-in to another computer. Google binds each sign-in to a key on the computer that signed in, so a copied sign-in stops working. Sign in on the Gateway host.
 </Warning>
 
+## Check your allowance
+
+Open **Models → Providers → Google** to see your **Monthly allowance**, the percentage left, and its reset date in local time.
+You can also run `openclaw models status` or send `/status` in chat.
+
+All plan models share this allowance. A missing readout means Google did not return usage data, not that your allowance is zero.
+Chat keeps working when the usage check fails.
+
+The model breakdown shows each model's share of your usage so far, not a separate allowance or limit.
+For example, a model with a 100% share has handled all your usage, not exhausted your monthly allowance.
+
 ## Limits and errors
 
 | Case                              | What you see                                                                | What to do                                                                                                                                   |
@@ -176,7 +184,7 @@ Do not copy a plan sign-in to another computer. Google binds each sign-in to a k
 | Unsupported region                | A notice that plan access isn't available in your region.                   | Check [supported regions](https://aistudio.google.com/docs/available-regions). Turn off VPNs or proxies routing through unsupported regions. |
 | Monthly allowance used            | An allowance notice with Google's refresh countdown, when available.        | Wait for the refresh or use a Gemini API key. Switching plan models doesn't reset the allowance.                                             |
 | Short burst limit                 | A temporary rate-limit pause.                                               | Let OpenClaw retry with short backoff.                                                                                                       |
-| No eligible plan or account       | A notice that the account has no eligible Ultra plan.                       | Check the eligibility requirements above and the signed-in account, [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.       |
+| No eligible plan or account       | A notice that the account has no eligible Ultra plan.                       | Check your account and [Google's guide](https://ai.dev/connect), [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.          |
 
 ### Monthly plan allowance
 
@@ -233,7 +241,7 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
   </Accordion>
 
   <Accordion title="This Google account has no eligible Google AI Ultra plan">
-    Check the [account eligibility requirements](#before-you-start), including family-plan restrictions. Pick the right account, [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.
+    Check [Google's pilot guide](https://ai.dev/connect) for eligibility. Sign in with the right account, [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.
   </Accordion>
 
   <Accordion title="Google sign-in finished without the Gemini permission">

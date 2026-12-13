@@ -6,6 +6,7 @@ import type {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
+import { WIDGET_LOAD_TIMEOUT_MS } from "../../../lib/widget-sandbox-host.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import type { ChatHtmlPreviewElement } from "./chat-html-preview-element.tsx";
@@ -299,6 +300,35 @@ describe("ordinary HTML preview transport", () => {
       "Linked files missing from Preview: 1. Switch to Source to see the HTML.",
     );
     expect(view.html).toBe(html);
+  });
+
+  it("previews a Gateway document's raw HTML, then inlines its resources for the sandbox", async () => {
+    const html = '<img src="chart.svg">';
+    const canvas = Promise.resolve({ ...metadata, html });
+    const request = vi.fn(() => canvas);
+    const fetchAsset = vi.fn(
+      async (_url: URL) => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } }),
+    );
+    vi.stubGlobal("fetch", fetchAsset);
+    const { view } = mount(request, html);
+    view.assetBaseUrl = "/__openclaw__/canvas/documents/cv/index.html";
+    await view.updateComplete;
+    await canvas;
+    await view.updateComplete;
+    const frame = view.querySelector("iframe")!;
+    const transfer = Promise.withResolvers<unknown>();
+    vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((value: unknown) =>
+      transfer.resolve(value),
+    );
+    message(frame, ready(frame));
+    expect(await transfer.promise).toMatchObject({
+      params: { html: `<img src="data:image/svg+xml;base64,${btoa("<svg/>")}">` },
+    });
+    expect(request).toHaveBeenCalledWith("canvas.document.preview", { html }, expect.anything());
+    expect(fetchAsset.mock.calls[0]?.[0]).toMatchObject({
+      pathname: "/__openclaw__/canvas/documents/cv/chart.svg",
+    });
+    vi.unstubAllGlobals();
   });
 
   it("retires an asset response when the same document moves to another owner", async () => {
@@ -725,6 +755,34 @@ describe("ordinary HTML preview transport", () => {
     view.querySelector("button")!.click();
     await frameFor(view);
     expect(request).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("sandbox readiness timeout", () => {
+  it.each([
+    ["an inferred remote origin", undefined, true],
+    ["an explicit origin", "https://sbx.example", false],
+  ])("offers routing guidance only for %s", async (_name, sandboxOrigin, hint) => {
+    const readyTimers: (() => void)[] = [];
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, "setTimeout").mockImplementation(((fn: () => void, delay?: number) => {
+      if (delay === WIDGET_LOAD_TIMEOUT_MS) {
+        readyTimers.push(fn);
+        return 0;
+      }
+      return realSetTimeout(fn, delay);
+    }) as typeof window.setTimeout);
+    const { view } = mount(vi.fn().mockResolvedValue({ ...metadata, sandboxOrigin }));
+    await frameFor(view);
+    await expect.poll(() => readyTimers.length).toBeGreaterThan(0);
+    readyTimers.forEach((fire) => fire());
+    await waitForSolid(() => {
+      expect(view.querySelector('[role="alert"]')).not.toBeNull();
+    });
+    expect(
+      view.querySelector("details")?.textContent?.includes("mcp.apps.sandboxOrigin") ?? false,
+    ).toBe(hint);
+    expect(view.querySelector("button")).not.toBeNull();
   });
 });
 

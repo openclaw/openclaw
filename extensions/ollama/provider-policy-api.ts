@@ -56,13 +56,9 @@ export function normalizeResolvedModel({
   if (model.api !== "ollama" || isHostedRoute({ provider, modelId: model.id, baseUrl })) {
     return undefined;
   }
-  // Qwen3.5 maps native low to thinking-on, which can exhaust the summary deadline.
-  // Keep ordinary server summaries efficient without restricting explicit effort.
   return { ...model, compactionThinkingDefault: "off" as const };
 }
 
-/** Server routes prefer discovery; known cloud routes keep the ordinary surface.
- * Untagged aliases retain the server default because configured rows have no remote-source metadata. */
 export function resolveToolSearchMode({
   provider,
   modelId,
@@ -81,11 +77,6 @@ const OLLAMA_NON_REASONING_THINKING_PROFILE = {
   defaultLevel: "off",
 } satisfies ProviderThinkingProfile;
 
-/**
- * Provider policy surface for Ollama: normalize provider configs used by
- * core defaults/normalizers. This runs during config defaults application and
- * normalization paths (not Zod validation).
- */
 export function normalizeConfig({
   provider,
   providerConfig,

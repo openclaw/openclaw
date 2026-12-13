@@ -38,8 +38,6 @@ type HttpErrorClass = typeof Http.ClickClackHttpError;
 
 export function registerDiscussionTestTransport(remote: Remote, HttpError: HttpErrorClass): string {
   const origin = `https://discussion-${++nextTransport}.fixture.invalid`;
-  // A vi.fn transport is the SSRF guard's mocked-fetch contract, so synthetic
-  // fixture origins skip real DNS pinning.
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -67,7 +65,6 @@ export function registerDiscussionTestTransport(remote: Remote, HttpError: HttpE
       if (!(error instanceof HttpError)) {
         throw error;
       }
-      // The real client translates HTTP errors; transport rejections remain errors.
       const { status, headers } = error;
       return new Response(error.message.slice(`ClickClack ${status}: `.length), {
         status,

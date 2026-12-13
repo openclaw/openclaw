@@ -33,10 +33,6 @@ function resolveCloudflareAiGatewayApiKey(cred: CloudflareAiGatewayCredential): 
   return normalizeOptionalString(cred.key);
 }
 
-/**
- * Returns a provider catalog entry when credentials and Gateway metadata are
- * complete enough to construct an Anthropic-compatible base URL.
- */
 export function buildCloudflareAiGatewayCatalogProvider(params: {
   credential: CloudflareAiGatewayCredential;
   envApiKey?: string;

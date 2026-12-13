@@ -4,7 +4,6 @@ import { lstatIfExists } from "../../infra/path-existence.js";
 import {
   estimateCheckoutObjectBytes,
   estimateCheckoutTransitionBytes,
-  measureDirectoryTreeBytes,
 } from "./capacity.runtime.js";
 import {
   classifyWorktreeEvictions,
@@ -35,8 +34,6 @@ async function inspectProvisioning(
   if (!(await worktreePathExists(includePath))) {
     return { paths: [], estimatedBytes: 0 };
   }
-  // Git can silently ignore non-file exclude inputs instead of reporting an error.
-  // Resolve symlinks as Git does, while rejecting an invalid manifest explicitly.
   if (!(await fs.stat(includePath)).isFile()) {
     throw new Error(".worktreeinclude must resolve to a regular file");
   }
@@ -50,7 +47,6 @@ async function inspectProvisioning(
   if (included.length === 0) {
     return { paths: [], estimatedBytes: 0 };
   }
-  // The inventory is untracked; skip index glob matching and use ./ to reject pathspec magic.
   const result = await runGitBuffered(sourceRoot, ["check-ignore", "--no-index", "--stdin", "-z"], {
     input: splitNullBuffer(included)
       .map((entry) => `./${entry.toString("utf8")}\0`)
@@ -160,8 +156,6 @@ export async function executeGitWorktreeOperation(
         operation.input.targetRef,
         operation.input.replacementRefBase,
       );
-    case "worktree.directory-size":
-      return await measureDirectoryTreeBytes(operation.input.root);
     default:
       throw new Error("Unknown managed-worktree Git operation");
   }

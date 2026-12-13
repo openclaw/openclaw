@@ -57,8 +57,6 @@ describe("agents.workspace RPC handlers", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    // Realpath the tmp root: macOS os.tmpdir() is a /var -> /private/var symlink
-    // and fs-safe compares against the canonical root.
     testRoot = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agents-workspace-test-")),
     );
@@ -144,7 +142,6 @@ describe("agents.workspace RPC handlers", () => {
   });
 
   it("reads images as base64 with their sniffed mime type", async () => {
-    // 1x1 transparent PNG so magic-byte sniffing sees a real image payload.
     const pngBytes = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
       "base64",

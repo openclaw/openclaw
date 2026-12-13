@@ -8,8 +8,6 @@ import {
   resolveUpdateCandidateStatePath,
 } from "./update-candidate-paths.js";
 
-// Exercise Windows projection on every host; native worker coverage lives in
-// update-candidate-state.namespaced-paths.test.ts.
 vi.mock("node:path", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:path")>();
   return { ...actual, default: actual.win32 };
@@ -50,7 +48,6 @@ it.each([
   expect(isPathInside(CANARY_ROOT, projected)).toBe(true);
 });
 
-// The process sits on D: so a drive-less root must take the workspace drive.
 it.each([
   [String.raw`C:\Users\me\clawd`, String.raw`\Users\me\clawd\a.png`, String.raw`.\a.png`],
   [String.raw`\\?\C:\Users\me\clawd`, String.raw`C:\Users\me\clawd\a.png`, String.raw`.\a.png`],

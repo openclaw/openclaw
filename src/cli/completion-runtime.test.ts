@@ -385,7 +385,6 @@ it.for([
 ] as const)(
   "migrates %s completion without deleting user commands: %s",
   async ([shell, replaced, retained], { stateDir }) => {
-    // PowerShell loads BOM-marked UTF-16 profiles on every platform.
     const bom = shell === "powershell" ? "\uFEFF" : "";
     const encoding = bom ? "utf16le" : "utf8";
     await writeCompletionCache(shell);
