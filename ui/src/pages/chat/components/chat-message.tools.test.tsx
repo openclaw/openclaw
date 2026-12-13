@@ -72,7 +72,6 @@ describe("grouped chat rendering", () => {
     const collect = createToolCall("collect", "agents_wait", {});
     const call = at(createAssistantMessage([collect]), 10);
     const result = at(createToolResultMessage("collect", "agents_wait", output), 30);
-    // Results carried inside the call message, including bounded ones that keep only receipts.
     const block = { type: "tool_result", id: "collect", name: "agents_wait", timestamp: 30 };
     const inline = (text: string, extra?: TestMessage) =>
       at(createAssistantMessage([collect, { ...block, text, ...extra }]), 10);
@@ -162,7 +161,6 @@ describe("grouped chat rendering", () => {
           messages: [
             { role: "user", content: "Fix the composer", timestamp: 1 },
             createAssistantMessage("Handed off.", { timestamp: 2, runId: "ask" }),
-            // The first settle wakes the parent's run; the next one steers into it.
             receipt("child-one", 10, { runId: "announce:child-one" }),
             receipt("child-two", 11, { runId: "announce:child-one" }),
           ],
@@ -303,7 +301,7 @@ describe("grouped chat rendering", () => {
     });
     const history = attachHistoryActivity(prepareChatHistoryFixture([activity]));
     await renderToolGroups(groupsOf(buildItems({ messages: history.messages })), {});
-    expectCount('[aria-label="Tracking interrupted for Atlas"]', 1);
+    expectCount('[aria-label="Tracking stopped; result unconfirmed for Atlas"]', 1);
     expectCount("button.chat-tool-msg-summary", 0);
   });
 
@@ -700,8 +698,6 @@ describe("grouped chat rendering", () => {
   });
 
   it.each([false, true])("names subagent lifecycle rows (tool search: %s)", async (dispatched) => {
-    // Tool search records each call twice: the dispatch envelope and the nested call
-    // that carries the activity. Rows present the nested call, never the envelope.
     const runId = "run-1";
     const text = (value: unknown) => [{ type: "text", text: JSON.stringify(value) }];
     const messages = (
@@ -799,7 +795,6 @@ describe("grouped chat rendering", () => {
   it.each([false, true])(
     "keeps a collection wait visible when an ID returned an error (persisted: %s)",
     async (persisted) => {
-      // A capped result keeps only the compact error count recorded before the cap.
       const worker = {
         runId: "done",
         sessionKey: "agent:main:subagent:worker",

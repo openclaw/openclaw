@@ -12,10 +12,8 @@ type PairingCommandAuthParams = {
   senderIsOwner?: boolean;
 };
 
-const COMMAND_OWNER_PAIRING_SCOPES = ["operator.pairing"] as const;
 const PAIRING_SCOPE = "operator.pairing";
 const ADMIN_SCOPE = "operator.admin";
-const TALK_SECRETS_SCOPE = "operator.talk.secrets";
 
 export function resolveAuthLabel(cfg: OpenClawPluginApi["config"]): ResolveAuthLabelResult {
   const mode = cfg.gateway?.auth?.mode;
@@ -35,7 +33,6 @@ export function resolveAuthLabel(cfg: OpenClawPluginApi["config"]): ResolveAuthL
   if (password) {
     return { label: "password" };
   }
-  // Issuer authorization and bootstrap grants stay separate from ingress auth.
   if (mode === "trusted-proxy") {
     return { label: "trusted-proxy" };
   }
@@ -59,22 +56,18 @@ function hasPairingPrivilege(scopes: readonly string[]): boolean {
   return scopes.includes(PAIRING_SCOPE) || scopes.includes(ADMIN_SCOPE);
 }
 
-function hasSetupHandoffPrivilege(scopes: readonly string[]): boolean {
-  return scopes.includes(TALK_SECRETS_SCOPE) || scopes.includes(ADMIN_SCOPE);
-}
-
 export function resolvePairingCommandAuthState(params: PairingCommandAuthParams) {
   const isInternalGatewayCaller = isInternalGatewayPairingCaller(params);
   if (isInternalGatewayCaller) {
-    const approvalCallerScopes = Array.isArray(params.gatewayClientScopes)
+    const callerScopes = Array.isArray(params.gatewayClientScopes)
       ? params.gatewayClientScopes
       : [];
+    const canIssueFullAccessSetup = callerScopes.includes(ADMIN_SCOPE);
     return {
       isInternalGatewayCaller,
-      isMissingPairingPrivilege: !hasPairingPrivilege(approvalCallerScopes),
-      isMissingSetupHandoffPrivilege: !hasSetupHandoffPrivilege(approvalCallerScopes),
-      canIssueFullAccessSetup: approvalCallerScopes.includes(ADMIN_SCOPE),
-      approvalCallerScopes,
+      isMissingPairingPrivilege: !hasPairingPrivilege(callerScopes),
+      isMissingSetupHandoffPrivilege: !canIssueFullAccessSetup,
+      canIssueFullAccessSetup,
     };
   }
 
@@ -84,7 +77,6 @@ export function resolvePairingCommandAuthState(params: PairingCommandAuthParams)
       isMissingPairingPrivilege: false,
       isMissingSetupHandoffPrivilege: false,
       canIssueFullAccessSetup: true,
-      approvalCallerScopes: COMMAND_OWNER_PAIRING_SCOPES,
     };
   }
 
@@ -93,6 +85,5 @@ export function resolvePairingCommandAuthState(params: PairingCommandAuthParams)
     isMissingPairingPrivilege: true,
     isMissingSetupHandoffPrivilege: true,
     canIssueFullAccessSetup: false,
-    approvalCallerScopes: undefined,
   };
 }

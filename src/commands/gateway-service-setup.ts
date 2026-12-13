@@ -14,7 +14,6 @@ export async function prepareGatewayServiceInstall(params: {
   warn: DaemonInstallWarnFn;
 }) {
   const { runtimePinUpdate, ...runtime } = params.selection;
-  // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { durableCliReplacement, ...plan } = await buildGatewayInstallPlan({
     ...runtime,
     port: params.port,
@@ -25,7 +24,6 @@ export async function prepareGatewayServiceInstall(params: {
   });
   return {
     runtime: plan.runtime,
-    // Keep the prepared definition and its inspected runtime pin together.
     install: () =>
       installDurableServiceCli({
         env: runtime.env,

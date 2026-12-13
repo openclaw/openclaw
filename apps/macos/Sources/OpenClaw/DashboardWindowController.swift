@@ -487,9 +487,11 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
                 window.setFrame(WindowPlacement.centeredFrame(size: DashboardWindowLayout.windowSize), display: false)
             }
         }
+        // Give the document keyboard input before AppKit shows the window. Otherwise its
+        // initial key-view traversal selects the first link in an already loaded page.
+        window?.makeFirstResponder(self.webView)
         AppActivation.shared.showWindow(controller: self)
         AppActivation.shared.makeKeyAndOrderFront(window: window)
-        window?.makeFirstResponder(self.webView)
         AppActivation.shared.orderFrontRegardless(window: window)
         AppActivation.shared.activate()
         self.requestBrowserProfileImportOfferIfNeeded()
@@ -797,10 +799,18 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
             refreshGatewayHealth()
             return
         }
-        self.showDashboardFailure(
-            error,
-            message: error.localizedDescription,
-            detail: String(localized: "Choose Reload to try again."))
+        let detail = if self.auth.usesBrowserIdentity, nsError.domain == NSURLErrorDomain,
+                        [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost]
+                            .contains(nsError.code)
+        {
+            String(localized: """
+            Sign-in uses this web address, not your SSH connection. Connect this Mac to a network \
+            that can reach it, then choose Reload.
+            """)
+        } else {
+            String(localized: "Choose Reload to try again.")
+        }
+        self.showDashboardFailure(error, message: error.localizedDescription, detail: detail)
     }
 
     private func showDashboardFailure(_ error: Error, message: String, detail: String) {

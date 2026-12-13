@@ -51,8 +51,6 @@ const GEOCLUE_DEMO_PATHS = [
 const GEOCLUE_TIMESTAMP_RESOLUTION_MS = 1000;
 
 function isLocationDisabledOutput(output: string): boolean {
-  // GeoClue reports both an explicit disable and, on headless hosts without an
-  // authorization agent, an access-denied error; both mean "not permitted here".
   return /Geolocation disabled|disallowed, no agent|AccessDenied|not authorized/iu.test(output);
 }
 
@@ -108,7 +106,6 @@ function parseLocationOutput(output: string, maxAgeMs?: number) {
 }
 
 const MAX_GATEWAY_PAYLOAD_BYTES = 25 * 1024 * 1024;
-// The base64 field sits inside payloadJSON and the node.invoke response frame.
 const MAX_GATEWAY_ENVELOPE_BYTES = 64 * 1024;
 const MAX_BASE64_BYTES = MAX_GATEWAY_PAYLOAD_BYTES - MAX_GATEWAY_ENVELOPE_BYTES;
 const MAX_MEDIA_RAW_BYTES = Math.floor(MAX_BASE64_BYTES / 4) * 3;
@@ -184,12 +181,9 @@ async function listLinuxVideoDevices(ffmpeg: string): Promise<VideoDevice[]> {
         outputCapture: "tail",
       },
     );
-    // FFmpeg intentionally exits after listing formats. Format rows prove the
-    // node supports video capture; the process exit code does not.
     if (!/\b(?:Raw|Compressed)\s*:/u.test(`${probe.stdout}\n${probe.stderr}`)) {
       continue;
     }
-    // The sysfs label is cosmetic; a successful capture probe already identified the device.
     const name = await fs
       .readFile(path.join("/sys/class/video4linux", entry, "name"), "utf8")
       .then((value) => value.trim())
@@ -324,8 +318,6 @@ export function createLinuxNodeCommands(
         }
         const device = await selectVideoDevice(params.deviceId, ffmpeg);
         const maxWidthRaw = readFiniteNumber(params.maxWidth);
-        // Honor small downscale requests, but floor to 2 so the proportional `-2`
-        // height in the scale filter never rounds to a non-positive dimension.
         const maxWidth =
           maxWidthRaw && maxWidthRaw > 0 ? Math.max(2, Math.floor(maxWidthRaw)) : 1600;
         const quality = clamp(readFiniteNumber(params.quality) ?? 0.9, 0.05, 1);
@@ -459,8 +451,6 @@ export function createLinuxNodeCommands(
         let streamedOutput = "";
         let observedTimestamps = 0;
         const result = await runCommandWithTimeout(
-          // where-am-i `-t` is "exit after T seconds" (a process timeout), not the
-          // `-i` time-threshold (update throttle, default 0), so no fix is withheld.
           [whereAmI, "-t", String(Math.ceil(timeoutMs / 1000)), "-a", String(desiredAccuracy)],
           {
             timeoutMs: timeoutMs + 3000,

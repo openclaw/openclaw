@@ -13,7 +13,6 @@ import { sanitizeRenderableLine } from "../tui-formatters.js";
 import { SelectListInput } from "./select-list-input.js";
 
 export interface FilterableSelectItem extends SelectItem {
-  /** Additional searchable fields beyond label */
   searchText?: string;
 }
 
@@ -21,9 +20,6 @@ interface FilterableSelectListTheme extends SelectListTheme {
   filterLabel: (text: string) => string;
 }
 
-/**
- * User types to filter, arrows or Ctrl+P/Ctrl+N navigate, and Escape clears or cancels.
- */
 export class FilterableSelectList extends SelectListInput implements Component, Focusable {
   private selectList?: SelectList;
   private allItems: Array<{ item: FilterableSelectItem; searchText: string }> = [];
@@ -36,7 +32,6 @@ export class FilterableSelectList extends SelectListInput implements Component, 
     private readonly theme: FilterableSelectListTheme,
   ) {
     super();
-    // Input owns terminal key decoding; clearing follows the normal filter refresh.
     this.input.onEscape = () => {
       if (this.input.getValue()) {
         this.input.setValue("");
@@ -47,7 +42,6 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   }
 
   setItems(items: FilterableSelectItem[]): void {
-    // Normalize only the search projection; display stays sanitized and values stay exact.
     this.allItems = items.map((item) => ({
       searchText: [item.label, item.description, item.searchText]
         .filter(Boolean)
@@ -91,7 +85,6 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   }
 
   handleInput(keyData: string): void {
-    // Printable keys must reach the filter; arrows and Ctrl keys own navigation.
     if (matchesKey(keyData, "up") || matchesKey(keyData, "ctrl+p")) {
       this.selectList?.handleInput("\x1b[A");
       return;

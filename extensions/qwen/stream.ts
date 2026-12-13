@@ -96,7 +96,6 @@ function resolveQwenStreamProviderId(ctx: ProviderWrapStreamFnContext): string |
   if (endpoint.endpointClass !== "modelstudio-native") {
     return undefined;
   }
-  // Custom names keep their identity; the physical endpoint selects payload constraints.
   return endpoint.hostname === new URL(QWEN_TOKEN_PLAN_CN_BASE_URL).hostname ||
     endpoint.hostname === new URL(QWEN_TOKEN_PLAN_GLOBAL_BASE_URL).hostname
     ? QWEN_TOKEN_PLAN_PROVIDER_ID
@@ -135,8 +134,6 @@ function patchQwenEffortPayload(
   modelGeneration: "3.8" | "4",
 ): void {
   delete payload.thinking;
-  // An explicit token budget owns reasoning depth; Qwen rejects it together
-  // with reasoning_effort. Preserve caller budgets instead of overriding them.
   if (!enableThinking || payload.thinking_budget !== undefined) {
     delete payload.reasoning_effort;
     return;
@@ -227,7 +224,6 @@ function createQwenThinkingPayloadPatch(
   sourceApi: ProviderWrapStreamFnContext["sourceApi"],
 ): Parameters<typeof createPayloadPatchStreamWrapper>[1] {
   return ({ payload: payloadObj, model, options }) => {
-    // Thinking-only Token Plan models reject disabled thinking, including /think off.
     const effectiveThinkingLevel = resolveQwenThinkingLevel(thinkingLevel, options);
     const enableThinking =
       forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
@@ -239,26 +235,22 @@ function createQwenThinkingPayloadPatch(
     } else {
       payloadObj.enable_thinking = enableThinking;
     }
-    if (
-      (isQwen38ModelId(model.id) || isQwen4MaxModelId(model.id)) &&
-      effectiveThinkingFormat === undefined
-    ) {
-      patchQwenEffortPayload(
-        payloadObj,
-        effectiveThinkingLevel,
-        enableThinking,
-        isQwen4MaxModelId(model.id) ? "4" : "3.8",
-      );
+    const qwenGeneration = tokenPlanContract
+      ? tokenPlanContract.family === "qwen"
+        ? tokenPlanContract.modelGeneration
+        : undefined
+      : isQwen4MaxModelId(model.id)
+        ? "4"
+        : isQwen38ModelId(model.id)
+          ? "3.8"
+          : undefined;
+    if (qwenGeneration && effectiveThinkingFormat === undefined) {
+      patchQwenEffortPayload(payloadObj, effectiveThinkingLevel, enableThinking, qwenGeneration);
     } else if (tokenPlanContract?.family === "deepseek-v4") {
-      // DashScope's OpenAI endpoint uses enable_thinking, while DeepSeek V4
-      // also requires replay reasoning_content and high/max effort mapping.
       patchTokenPlanDeepSeekV4Payload(payloadObj, effectiveThinkingLevel, enableThinking);
     } else if (tokenPlanContract?.family === "kimi") {
-      // Final Token Plan constraints own Kimi replay after caller hooks and
-      // tool-choice normalization; this pass only strips generic fields.
       patchTokenPlanKimiPayload(payloadObj, false);
     } else if (tokenPlanContract?.family === "glm") {
-      // GLM accepts OpenClaw's reasoning levels directly; only GLM 5.2 accepts max.
       patchTokenPlanGlmPayload(
         payloadObj,
         effectiveThinkingLevel,
@@ -298,7 +290,6 @@ export function createQwenThinkingWrapper(
 }
 
 export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
-  // Simple completions use dispatch aliases; payload policy follows the original wire API.
   const sourceApi = ctx.sourceApi ?? ctx.model?.api;
   if (sourceApi && sourceApi !== "openai-completions") {
     return undefined;
@@ -320,16 +311,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     ? undefined
     : resolveQwenThinkingContract(streamProviderId, ctx.modelId);
   const tokenPlanProvider = isQwenTokenPlanProviderId(streamProviderId);
-  // The picker catalog is intentionally curated; direct Token Plan refs still
-  // need provider constraints unless an explicit transport format owns them.
   const useWireConstraints =
     (tokenPlanProvider || tokenPlanContract?.family === "qwen") &&
     !explicitLegacyThinkingFormat &&
     thinkingFormat === undefined;
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);
   if (useWireConstraints) {
-    // One wrapper owns defaults before the caller and wire constraints afterward.
-    // A generic replacement patch would overwrite the caller's chosen effort again.
     const underlying = ctx.streamFn ?? streamSimple;
     const thinkingLevel = ctx.thinkingLevel;
     const wireSourceApi = ctx.sourceApi;

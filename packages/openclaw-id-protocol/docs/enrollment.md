@@ -214,7 +214,7 @@ the certificate's own caps, signature or window: the snapshot is the authority. 
 lets a local certificate with no peer keys read owner mail. It does not grant
 membership or give an account session owner-device authority.
 
-A single connection-owned mailbox long poll updates the notification and **Your devices →
+A single connection-owned mailbox long poll updates the notification and **Signed-in devices →
 Approve a new device** without refreshing. Approval requires matching six-digit numbers.
 Expiry is optional and defaults to none. Failed or uncertain membership submissions are not
 resubmitted by the attempt; no sealed handoff is sent before confirmed admission.
@@ -225,11 +225,11 @@ Manual verification on an existing claw:
    and `127.0.0.1` have different IndexedDB key stores. Sign in to OpenClaw ID if needed.
 2. Open the claw's remote address in a separate fresh browser profile. Sign in as the same
    owner and choose **Approve from another device**.
-3. In the original local Control UI, open the new-browser notification or **Your devices →
+3. In the original local Control UI, open the new-browser notification or **Signed-in devices →
    Approve a new device**. Compare all six digits on both screens; deny if they differ.
 4. Leave expiry blank for no expiry, or enter the desired number of days. Confirm matching
    numbers on both screens and approve. The new browser must reach the Control UI on its own.
-5. For a test browser, revoke its named device from the original browser's **Your devices**
+5. For a test browser, revoke its named device from the original browser's **Signed-in devices**
    afterward. Confirm that its remote connection ends. Do not revoke the original device,
    reset the profile, or paste a recovery kit to make this test pass.
 

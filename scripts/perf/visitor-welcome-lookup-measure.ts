@@ -1,10 +1,3 @@
-/**
- * Warm visitor welcome lookup, using the configured maximum of 500 synthetic grants.
- * Run on each revision: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/visitor-welcome-lookup-measure.ts
- * Five timing/CPU passes and a separate allocation pass, 3,000 lookups each.
- * No Gateway/Cloudflare calls: this isolates invitation lookup before sessions.describe.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -54,6 +47,8 @@ const service = new VisitorAccessService(
   new VisitorPolicyClient(config, unexpected),
   logger,
   unexpected,
+  unexpected,
+  undefined,
   unexpected,
 );
 await service.initialize();

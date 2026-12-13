@@ -543,6 +543,7 @@ function runResolver(args: {
   compareStatus?: string;
   fixtures: string;
   inputs?: unknown;
+  preview?: boolean;
   qualificationAdmission?: Record<string, unknown>;
   qualificationInputs?: Record<string, string>;
   releaseProfile?: string;
@@ -634,6 +635,7 @@ function runResolver(args: {
     BASH_PATH,
     [
       SCRIPT_PATH,
+      ...(args.preview ? ["--preview"] : []),
       "--target-sha",
       args.targetSha,
       "--workflow-sha",
@@ -727,6 +729,19 @@ function parseOutput(output: string): Record<string, string> {
 }
 
 describe("scripts/github/find-reusable-release-validation.sh", () => {
+  it("forecasts reuse of a verified root without emitting workflow outputs", () => {
+    const { priorSha } = getSharedRepo();
+    const record = normalizedEvidence({ targetSha: priorSha, producerSha: priorSha });
+    const result = resolveEvidence(record, {
+      workflowSha: priorSha,
+      preview: true,
+      qualificationAdmission: undefined,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      "Evidence reuse preview: reuse run 111 (exact-target-full-validation-v1), pending authenticated admission",
+    );
+  });
   it.each([
     { trustedWorkflowRef: "main", independent: true },
     { trustedWorkflowRef: `release-publish/${VERIFIER_SHA.slice(0, 12)}-456`, independent: false },

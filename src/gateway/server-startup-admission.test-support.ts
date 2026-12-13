@@ -249,7 +249,6 @@ export function registerGatewayStartupAdmissionTests(params: {
         return null;
       });
       const sidecarsReady = vi.fn();
-      // Session resumption and the hook retain their own startup admission.
       if (stage === "session-resume") {
         pluginRegistry.typedHooks.length = 0;
         hookLoad.release();
@@ -298,10 +297,8 @@ export function registerGatewayStartupAdmissionTests(params: {
           expect(suspension?.commit()).toBe(true);
         }
         hookLoad.release();
-        // Dynamic imports can outlive a turn; close only after the real admission waiter parks.
         await admissionParked.promise;
         connectionWork.beginClose();
-        // Close retains admitted imports, but must retire parked admission without reopening it.
         await connectionWork.drain();
         expect(sidecarsReady).toHaveBeenCalledOnce();
         expect(gatewayStart).not.toHaveBeenCalled();

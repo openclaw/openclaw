@@ -15,7 +15,6 @@ export type ControlUiBrowserChoice = {
   notice?: string;
 };
 
-/** Select only for the Control UI; OAuth and other generic browser opens stay unchanged. */
 export async function resolveControlUiBrowser(): Promise<ControlUiBrowserChoice> {
   const wsl = process.platform === "linux" && (await isWSL());
   const remote = isRemoteEnvironment({ wsl });
@@ -25,14 +24,12 @@ export async function resolveControlUiBrowser(): Promise<ControlUiBrowserChoice>
   ) {
     return { canOpen: false };
   }
-  // WSL's opener belongs to the Windows desktop, not the Linux browser inventory.
   if (wsl) {
     return { canOpen: true };
   }
   let discovery: ControlUiBrowserDiscovery;
   try {
     if (process.platform === "darwin") {
-      // A local CLI without a logged-in console must not open another user's desktop.
       const console = await fs.stat("/dev/console").catch(() => undefined);
       if (!console || console.uid === 0 || console.uid !== process.getuid?.()) {
         return { canOpen: false };
@@ -41,9 +38,6 @@ export async function resolveControlUiBrowser(): Promise<ControlUiBrowserChoice>
         if (process.env.REMOTE_CONTAINERS || process.env.CODESPACES) {
           return { canOpen: false };
         }
-        // #67088/#85340: local Mac terminals can inherit stale SSH_* variables.
-        // Require the current GUI bootstrap, not SSH env alone or console UID
-        // alone: an actual SSH session can belong to that same console user.
         const localGuiSession = await runExec("/bin/launchctl", ["managername"], {
           timeoutMs: 1_000,
           maxBuffer: 256,
@@ -65,7 +59,6 @@ export async function resolveControlUiBrowser(): Promise<ControlUiBrowserChoice>
       return { canOpen: true };
     }
   } catch {
-    // Unavailable discovery is not evidence of an unsupported browser.
     return { canOpen: true };
   }
   if (discovery.headless) {

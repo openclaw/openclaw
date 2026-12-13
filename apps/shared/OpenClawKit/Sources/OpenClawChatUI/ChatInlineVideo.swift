@@ -20,8 +20,24 @@ final class ChatInlineVideos {
         }
     }
 
+    /// The duration follows the bitmap lifetime; neither survives eviction on its own.
+    final class Poster {
+        let image: UIImage
+        private(set) var duration: Double?
+
+        init(image: UIImage, duration: Double?) {
+            self.image = image
+            self.rememberDuration(duration)
+        }
+
+        func rememberDuration(_ seconds: Double?) {
+            guard let seconds, seconds.isFinite, seconds >= 0 else { return }
+            self.duration = seconds
+        }
+    }
+
     @ObservationIgnored private let sent = NSCache<NSString, Sent>()
-    @ObservationIgnored let posters = NSCache<NSString, UIImage>()
+    @ObservationIgnored let posters = NSCache<NSString, Poster>()
     private(set) var activeRow: UUID?
     private(set) var player: ChatMediaVideoPlayer?
 
@@ -189,33 +205,45 @@ struct ChatInlineVideo<Fallback: View>: View {
         }
         self.failed = false
         guard self.poster == nil else { return }
-        if let id = self.source.artifactID, self.source.duration != nil,
-           let poster = self.videos?.posters.object(forKey: id as NSString)
-        {
-            self.poster = poster
-            return
+        let cached = self.source.artifactID.flatMap { self.videos?.posters.object(forKey: $0 as NSString) }
+        if let cached {
+            cached.rememberDuration(self.source.duration)
+            self.poster = cached.image
+            self.assetDuration = cached.duration
+            if self.source.duration != nil || cached.duration != nil { return }
         }
         do {
             let url = try await playbackURL()
             let asset = AVURLAsset(url: url)
+            if let cached {
+                try await self.loadDuration(asset, into: cached)
+                return
+            }
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 1080, height: 1080)
             let frame = try await generator.image(at: .zero).image
+            let poster = ChatInlineVideos.Poster(image: UIImage(cgImage: frame), duration: self.source.duration)
             if self.source.duration == nil {
-                self.assetDuration = try await asset.load(.duration).seconds
+                try await self.loadDuration(asset, into: poster)
             }
             try Task.checkCancellation()
-            let poster = UIImage(cgImage: frame)
-            self.poster = poster
+            self.poster = poster.image
             if let id = self.source.artifactID {
                 self.videos?.posters.setObject(poster, forKey: id as NSString, cost: frame.bytesPerRow * frame.height)
             }
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, self.poster == nil {
                 self.failed = true
             }
         }
+    }
+
+    private func loadDuration(_ asset: AVURLAsset, into poster: ChatInlineVideos.Poster) async throws {
+        let seconds = try await asset.load(.duration).seconds
+        try Task.checkCancellation()
+        poster.rememberDuration(seconds)
+        self.assetDuration = poster.duration
     }
 
     private func startPlayback() async {

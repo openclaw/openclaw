@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { resolvePluginArtifactDeclaredSurface } from "../../plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../plugins/declared-surface-hash.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
 import type { PluginLifecycleRuntimeApply } from "../../plugins/lifecycle.js";
 import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
@@ -56,7 +56,6 @@ it.each([
           agents: { entries: { main: { workspace: state.workspaceDir } } },
           plugins: { allow: [pluginId], load: { paths: [rootDir] } },
         };
-        // A read-only root include is a supported runtime config, even though install writes cannot own it.
         const includedPath = state.statePath("deployment.json");
         await fs.writeFile(includedPath, JSON.stringify(config));
         await state.writeConfig({ $include: includedPath });

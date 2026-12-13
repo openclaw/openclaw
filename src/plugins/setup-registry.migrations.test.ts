@@ -1,4 +1,3 @@
-// Covers bundled config migrations through the plugin setup registry.
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

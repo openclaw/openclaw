@@ -36,16 +36,15 @@ its own inherited restrictions still apply to its listed tools.
 An automatic completion turn for a requester on the Claude CLI backend keeps that same
 captured policy. The tools reach the CLI only through OpenClaw's policy-filtered
 MCP surface, so native CLI tools stay disabled for the turn and every inherited
-deny still applies. Other CLI backends, node-hosted Claude CLI sessions, and
-settle batches do not regain requester tools. Message-tool-only replies keep
+deny still applies. Other local CLIs can resume a private child's automatic reply
+with the same tools if the spawning session reported only those OpenClaw MCP tools
+and its backend enforces the exact selection. A mixed or unknown catalog, a
+Gateway restart, node placement, and settle batches do not qualify. Message-tool-only replies keep
 their existing source-bound `message` grant. When that restricted surface needs
 its own Claude CLI session, the requester's next resumed turn receives the
 completion prompt and reply as bounded quoted context for that same native session; see [CLI backends](/gateway/cli-backends#sessions).
 
-Hidden sub-agents always lose `gateway`, `agents_list`, `session_status`, `progress_card`, `cron`,
-`message`, `sessions_send`, and the `conversations_*` tools regardless of
-depth or role (system-level/interactive tools, parent-owned progress cards, direct delivery surfaces, or
-tools the main agent should coordinate). This hard-deny layer is derived from
+Hidden sub-agents lose `gateway`, `agents_list`, `session_status`, `progress_card`, `message`, `sessions_send`, and `conversations_*` at every depth. They also lose `cron` unless a personal grant allows creating and editing the requester’s own automations. This hard-deny layer is derived from
 the persisted sub-agent session envelope on every turn, including resumed
 sessions; ordinary `allow`/`alsoAllow` entries cannot override it. Hidden
 launches disable `message` before tool construction as defense in depth.
@@ -92,19 +91,22 @@ target on the requesting agent:
 }
 ```
 
-`delegateToolsTo` is an operator-owned permission, not a `sessions_spawn`
-argument. It names exact configured target agents; it does not replace
-`allowAgents` or permit arbitrary targets. Without this grant, the existing
-caller tool ceiling is unchanged. The intake agent remains locally restricted.
+`allowAgents` controls which workers this agent can start. By default, a worker
+listed by exact ID in `delegateToolsTo` can use tools that the requester blocks
+with `tools.deny`. If the requester has a restrictive `tools.allow` list, the
+granted handoff is refused.
 
-The grant applies to native cross-agent handoffs and relaxes only the requesting
-agent's own `tools.deny` layer. Global, provider, sender, conversation, sandbox,
-and inherited restrictions are not delegation grants. Duplicate denials at
-those layers remain denied, and the target still applies its own current tool
-policy and the hard sub-agent restrictions. A restrictive inherited allowlist
-cannot be discarded to make a handoff work. An explicit grant that cannot be
-projected safely fails before creation instead of starting an unusable child.
-ACP retains its original inheritance and admission checks.
+To let the named worker use tools outside that local allowlist, set
+`agents.entries.<requester>.subagents.delegateToolsWithoutOwnAllowlist` to
+`true` in the configuration file. This option is off by default. Omit it or set
+it to `false` to keep the existing rules. The worker still needs permission in
+`allowAgents` and an exact entry in `delegateToolsTo`.
+
+This applies to native `sessions_create` and `sessions_spawn`. A grant requires a
+local tool list to waive. A restrictive profile or a separate allowlist can
+prevent the handoff even with the option enabled. Independent denials still
+block those tools. Sender, sandbox, runtime, inherited and worker limits still
+apply. Other workers inherit the usual restrictions. ACP keeps its own rules.
 
 The initial handoff requires a Gateway-side native tool surface and local
 placement. Cloud-worker and CLI-mediated spawn surfaces cannot originate or
@@ -116,7 +118,11 @@ projection refuse the run.
 Same-agent native helpers of the coding target retain the grant and any
 additional restrictions. They cannot transfer it to a third agent. Completion
 back to the intake agent preserves the intake agent’s original tool snapshot.
-Removing the target grant or its `allowAgents` admission restores the original
+If that snapshot blocks every tool a new grant could add, the spawn fails before
+creating a child. Send a new user message to start the delegation. The intake
+agent can also use `sessions_send` to continue in a child session it can message.
+Turning off allowlist delegation for a grant that depends on it, removing the
+target grant, or removing its `allowAgents` admission restores the original
 ceiling on subsequent preparation and rejects retained actions that depended on
 the grant before their effects. Already-started effects are not rolled back.
 

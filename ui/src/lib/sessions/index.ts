@@ -86,7 +86,6 @@ export function createSessionCapability(
   const cacheLifecycle = createSessionBootSnapshot(gateway, agentSelection, cacheOptions, {
     readState: () => state,
     publish: (next) => {
-      // Cache admission and retirement already own credential/profile boundaries.
       roster.retireWarmLists();
       retirePresentation();
       if (next.resultCached) {
@@ -167,14 +166,10 @@ export function createSessionCapability(
     pullRequestSummaries.delete(normalizedKey);
   };
 
-  // Canonical Gateway rows are the source of truth for everything except the
-  // UI-owned facts the capability keeps beside them, so every published result
-  // passes through the same permission and in-flight row-intent overlays.
   const decorateRows = (
     result: SessionsListResult | null,
     owner = roster.primaryList(),
   ): SessionsListResult | null => {
-    // Row selection cannot undo a newer field fact; pending local choices apply last.
     const projected = permissions.apply(
       result,
       roster.observations.rowRevision,
@@ -204,11 +199,9 @@ export function createSessionCapability(
       } else if (error === null && observerOwnsVisibleError) {
         publish({ ...state, error: null });
       } else if (previousError !== error) {
-        // Query and operation errors must not hide observer transitions from other views.
         notifySubscribers();
       }
       if (previousError !== null && error === null) {
-        // Observer outages do not replay events; every held query must close the gap.
         githubPublication.invalidate();
         void roster.refreshAutomatic({
           ...roster.lastOptions(),
@@ -289,8 +282,6 @@ export function createSessionCapability(
   };
 
   const publishMutation: typeof publish = (next, errorSource) => {
-    // A local mutation can complete without an event or successful refresh.
-    // Retire inactive windows before exposing its publication to selection.
     roster.retireWarmLists();
     roster.observations.descriptions.clear();
     publish(next, errorSource);
@@ -300,7 +291,6 @@ export function createSessionCapability(
     roster.observations.publishedRow(matches) ??
     presentation.result?.sessions.find((row) => matches(row, presentation.agentId));
   const redecorateLists = () => {
-    // Save retained rows before the live list publishes its filtered projection.
     const result = deletions.applyRetained(
       mutations.applyRows(presentation.result, presentation.agentId),
       presentation.agentId,
@@ -407,7 +397,6 @@ export function createSessionCapability(
     return changed;
   };
 
-  // Gateway receipts retire shared session state; first-client adoption preserves the admitted boot roster.
   const stopGateway = gateway.subscribe((next) => {
     const previousClient = connectionClient;
     const connected = next.phase === "connected";
@@ -435,7 +424,6 @@ export function createSessionCapability(
     } else if (!connected && !next.client) {
       retirePresentation();
     } else if (!connected && presentation.result && reconnectListRevision === null) {
-      // Keep the paired presentation through partial startup reads until the canonical list lands.
       reconnectListRevision = canonicalListRevision + 1;
     }
     roster.observeGateway(next, connectionChanged);
@@ -460,7 +448,6 @@ export function createSessionCapability(
       mutations.retireConnection(retainDeferredIntents);
       pullRequestSummaries.clear();
       pullRequestEpochs.clear();
-      // Only queued desired-state changes retain presentation across a replacement client.
       if (identityChanged && !retainDeferredIntents) {
         hydratedClient = null;
         hydratedSelfUserId = null;
@@ -468,7 +455,6 @@ export function createSessionCapability(
         retirePresentation();
         publish({ ...createSessionState(), resultCached: false, startupPending: false });
       }
-      // Client replacement needs a publish; disconnect publishes cleared state below.
       if ((hadPullRequestSummaries || hadSubscriptionError) && connected && next.client) {
         publish({ ...state });
       }
@@ -496,25 +482,20 @@ export function createSessionCapability(
       hydratedClient = scope.client;
       hydratedSelfUserId = selfUserId;
       if (!hydrateConnection) {
-        // Identity updates refresh the current roster without displacing queued picker intent.
         roster.scheduleEvent();
         return;
       }
-      // Register events before delaying bulk metadata; its later read reconciles
-      // anything observed while the selected transcript was loading.
       void sessionEventSubscription.ensure(scope);
-      // A known scope can recover roster and history together, even when its client is replaced.
       void roster
         .bootstrap(
           {
-            ...roster.lastOptions(), // Keep visible roster filters through reconnect hydration.
+            ...roster.lastOptions(),
             agentId: agentSelection.state.selectedId ?? undefined,
           },
           canonicalListScopeKey === presentationScope.key,
         )
         .then(() => {
           if (connection.isCurrent(scope)) {
-            // Child jobs own their own slots; never wait for them inside a scheduler slot.
             void roster.refreshManagedLists();
           }
         })
@@ -525,8 +506,6 @@ export function createSessionCapability(
   const stopSelection = watchSelectedAgent(agentSelection, (nextAgentId, foreground) => {
     retirePresentation();
     notifySubscribers();
-    // Selection publishes before Gateway hydration. A new connection bootstraps
-    // the current selection; route changes on a hydrated connection replace its roster.
     if (nextAgentId && hydratedClient === gateway.snapshot.client) {
       void roster.refreshSelection(() => agentSelection.state.selectedId, foreground);
     }
@@ -554,7 +533,6 @@ export function createSessionCapability(
       reason?: unknown;
       session?: unknown;
     } | null;
-    // Recaps are opt-in Activity data; shared session queries never include them.
     if (event.event === "sessions.changed" && payload?.reason === "activity-summary") {
       roster.observations.captureEventDelivery(connection.capture()).deliver(event);
       return;
@@ -659,8 +637,6 @@ export function createSessionCapability(
     observeRow,
     inheritRow: roster.observations.inheritRow,
     projectRows: roster.observations.projectRows,
-    // Answer/finishing progress can precede the final stream tail. Only the
-    // shared run owner settles roster activity, including passive sessions.
     isRunVisuallyActive: isSessionRunStateActive,
     reconcileRunTerminal,
     refresh: roster.refresh,
@@ -672,6 +648,7 @@ export function createSessionCapability(
     create: mutations.create,
     ...operations,
     patch: mutations.patch,
+    sidebarRootPreview: mutations.sidebarRootPreview,
     patchMany: mutations.patchMany,
     acknowledgeHiddenRuns: mutations.acknowledgeHiddenRuns,
     archiveVisibility: mutations.archiveVisibility,

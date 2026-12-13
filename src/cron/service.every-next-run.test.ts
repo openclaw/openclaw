@@ -29,7 +29,6 @@ function createEveryJob(state: CronJob["state"]): CronJob {
   };
 }
 
-// regression: #22895
 describe("Cron issue #22895 interval scheduling", () => {
   it("does not return an invalid Date when last-run cadence exceeds the timestamp range", () => {
     const job = createEveryJob({ lastRunAtMs: MAX_DATE_TIMESTAMP_MS });

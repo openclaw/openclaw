@@ -4,7 +4,6 @@ import { ChatAuthorAvatar } from "./chat-author-avatar-view.tsx";
 import type { ChatMobilePeopleBodyProps } from "./chat-mobile-people.tsx";
 import "./chat-mobile-people-grid.css";
 
-/** The mobile header supplies this slot outside its action capsule. */
 export function ChatMobilePeopleGrid(props: {
   people: ChatMobilePeople;
   label: string;

@@ -149,7 +149,6 @@ it("serves published skills while discovery is scanning another workspace", asyn
   const other = temporary.make("skills-pending-discovery-");
   await write("New workspace", other);
   const blocked = pauseAfter(() => Promise.resolve());
-  // The wrapper below forwards the original receiver with apply.
   // oxlint-disable-next-line typescript/unbound-method
   const run = WorkerTaskPool.prototype.run;
   vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async function (
@@ -178,7 +177,10 @@ it("serves published skills while discovery is scanning another workspace", asyn
 });
 
 it("does no discovery work during five unchanged minutes", async () => {
+  const admission = observeWatchAdmission();
   await descriptions();
+  await admission.ready;
+  await completePassiveScan(50);
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);
@@ -263,7 +265,6 @@ it("observes edits inside an admitted external symlink target", async () => {
   const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), await fs.realpath(target));
   expect(await descriptions(input)).toEqual(["Original target"]);
   await withinTest(ready, AbortSignal.timeout(10_000));
-  // Publish the startup invalidations before testing a single native edit.
   await refreshSkillsDiscovery();
   await writeSkill({ dir: target, name: "guide", description: "Edited target" });
   await expect.poll(() => descriptions(input), { timeout: 10_000 }).toEqual(["Edited target"]);
@@ -391,7 +392,6 @@ it("keeps watching disabled after config refresh supersedes a skill status read"
     run.mockRestore();
     return this.run(...args);
   });
-  // skills.status first ensures discovery, then reads status using its captured config.
   const read = ensureSkillsWatcher({ workspaceDir: workspace, config, agentId: "main" }).then(() =>
     prepareWorkspaceSkillStatus(workspace, { config, agentId: "main" }),
   );
@@ -436,7 +436,6 @@ it("still fails a read whose registration a shutdown retired mid-scan", async ()
   const read = descriptions();
   await scanning.promise;
   const closed = closeSkillsWatchers();
-  // A shutdown retires the worker, so the resumed scan fails instead of republishing.
   const outcome = expect(read).rejects.toThrow("worker task pool closed");
   release.resolve();
   await outcome;
@@ -529,8 +528,6 @@ it("rediscovers replaced workspaces and roots that disappear and return", async 
   expect(await descriptions(request(), false)).toEqual(["Original"]);
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const { watch, ready } = observeWatchAdmission();
-  // Register the Windows observation on an already prepared source, so this
-  // exercises its handle boundary without changing worker launch semantics.
   Object.defineProperty(process, "platform", { ...platform, value: "win32" });
   try {
     expect(await descriptions()).toEqual(["Original"]);
@@ -601,13 +598,24 @@ it("refreshes supporting resources without publishing an unchanged catalog", asy
   expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resources);
 });
 
+it("keeps the resource revision when an equivalent registration follows a watched edit", async () => {
+  await write("Original");
+  expect(await descriptions()).toEqual(["Original"]);
+  await write("Edited");
+  await completePassiveScan();
+  expect(await descriptions()).toEqual(["Edited"]);
+  const revision = getSkillsResourceVersion(workspace);
+  const executionWorkspaceDir = temporary.make("empty-execution-");
+  await descriptions({ ...request(), executionWorkspaceDir });
+  expect(getSkillsResourceVersion(workspace)).toBe(revision);
+});
+
 it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {
   const target = temporary.make("skills-sandbox-");
   const skill = path.join(workspace, "skills", "guide");
   const synced = path.join(target, "skills", "guide");
   await write("Guide");
   await fs.writeFile(path.join(skill, "helper.txt"), "before");
-  // Without native events, only the 30-minute safety pass can observe these edits.
   vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
   const sync = () =>
     syncWorkspaceSkills({
@@ -618,7 +626,6 @@ it("recopies sandbox skill files after a safety pass only when their bytes chang
       managedSkillsDir: path.join(workspace, ".managed"),
     });
   await sync();
-  // Reconciliation removes files the source lacks, so the marker survives only a reuse.
   const marker = path.join(synced, "marker.txt");
   await fs.writeFile(marker, "kept");
 
@@ -652,8 +659,11 @@ it("invalidates an evicted workspace before accepting its next snapshot", async 
   expect(await descriptions(input)).toEqual(["Changed while evicted"]);
 });
 
-it("discovers new agent-plugin children during the passive worker pass", async () => {
-  const pluginRoot = path.join(workspace, "plugin");
+it("discovers new agent-plugin children before the safety rescan", async () => {
+  const watches = vi
+    .spyOn(directoryWatch, "watchDirectory")
+    .mockReturnValue({ close() {}, on() {} });
+  const pluginRoot = temporary.make("external-agent-plugin-");
   const skillRoot = path.join(pluginRoot, "skills");
   await write("First", skillRoot, "first");
   const input = request();
@@ -682,6 +692,12 @@ it("discovers new agent-plugin children during the passive worker pass", async (
   expect(await names()).toContain("first");
   expect(await names()).not.toContain("second");
   await write("Second", skillRoot, "second");
-  await completePassiveScan();
+  const child = path.join(skillRoot, "second");
+  for (const [dir, notify, recursive] of watches.mock.calls) {
+    if (dir === skillRoot || (recursive && child.startsWith(dir + path.sep))) {
+      notify("rename", path.relative(dir, child));
+    }
+  }
+  await completePassiveScan(50);
   expect(await names()).toContain("second");
 });

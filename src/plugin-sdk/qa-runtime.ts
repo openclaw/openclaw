@@ -1,14 +1,19 @@
 import { createServer } from "node:net";
 import path from "node:path";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  createModelProviderRouteOverrideResolver,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { runExec } from "./process-runtime.js";
 import { loadQaRuntimeModule as loadQaRunnerRuntimeModule } from "./qa-runner-runtime.js";
 import { fetchWithSsrFGuard } from "./ssrf-runtime.js";
 import { normalizeStringEntries } from "./string-coerce-runtime.js";
 
-/** Select the history owner's active transcript branch while retaining physical row order. */
 export function selectQaActiveSessionTranscriptEvents(events: readonly unknown[]) {
   return selectSessionTranscriptActiveEntries({
     entries: events.map((event, index) => ({ event, index })),
@@ -17,12 +22,65 @@ export function selectQaActiveSessionTranscriptEvents(events: readonly unknown[]
   });
 }
 
+export async function isQaOpenClawCodexRouteComparable(
+  config: OpenClawConfig,
+  provider: string,
+  modelId: string,
+) {
+  const { model, profile } = splitTrailingAuthProfile(modelId);
+  const overrides = createModelProviderRouteOverrideResolver({ provider, authoredConfig: config });
+  if (overrides(model) === "present") {
+    return false;
+  }
+  const { resolveProviderModelAuthRoutes } =
+    await import("../agents/provider-model-route-fence.js");
+  const { resolveProviderModelRouteAuthRequirement } =
+    await import("../agents/provider-model-route-auth.js");
+  const configuredMode = profile
+    ? config.auth?.profiles?.[profile]?.mode
+    : resolveMergedModelProviderConfig(config, provider)?.auth;
+  const { resolveModelRouteIntent } = await import("../agents/model-runtime-policy.js");
+  return (["openclaw", "codex"] as const).every((runtimeId) => {
+    const routeIntent = resolveModelRouteIntent({
+      config,
+      provider,
+      modelId,
+      runtimePolicy: { policy: { id: runtimeId }, source: "model" },
+    });
+    const pinnedAuthRequirement =
+      routeIntent?.authRequirement ?? resolveProviderModelRouteAuthRequirement(configuredMode);
+    const decision = resolveProviderModelAuthRoutes({
+      config,
+      provider,
+      modelId: model,
+      routeIntent,
+      pinnedAuthRequirement,
+      env: process.env,
+      requestTransportOverrides: "none",
+    });
+    if (decision?.kind === "incompatible") {
+      return false;
+    }
+    return (
+      decision?.kind !== "routes" ||
+      decision.routes.some(
+        (route) =>
+          (!pinnedAuthRequirement || route.authRequirement === pinnedAuthRequirement) &&
+          (!route.runtimePolicy || route.runtimePolicy.compatibleIds.includes(runtimeId)),
+      )
+    );
+  });
+}
+
 export { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";
 export { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 export { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 export { writeGatewayRestartIntentSync } from "../infra/restart-intent.js";
 export { GATEWAY_RESTART_RESUME_TEXT } from "../gateway/session-restart-resume-prompt.js";
-// Private QA config projection reuses the canonical policy schema and target registry.
+export {
+  CHECKPOINT_INSTRUCTION_MARKER,
+  CHECKPOINT_SECTIONS,
+} from "../agents/sessions/compaction/checkpoint.js";
 export { SecretsConfigSchema } from "../config/zod-schema.core.js";
 export { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 export {
@@ -38,7 +96,6 @@ export type {
   LiveTransportQaSuiteCommandOptions,
 } from "./qa-runner-runtime.js";
 
-/** Inspect hot transcript evidence without admitting a writer or restoring cold sessions. */
 export async function visitQaSqliteTranscriptEvents(
   databasePath: string,
   visit: (eventJson: string) => void,
@@ -58,7 +115,6 @@ export async function visitQaSqliteTranscriptEvents(
     const db = queries.getNodeSqliteKysely<{
       transcript_events: { session_id: string; seq: number; event_json: string };
     }>(database);
-    // QA release fixtures can belong to a published pre-compression schema.
     const eventJson = tableHasColumn(database, "transcript_events", "event_zstd")
       ? payload.transcriptEventJsonSql(database).as("event_json")
       : "event_json";
@@ -75,7 +131,6 @@ export async function visitQaSqliteTranscriptEvents(
   }
 }
 
-/** Release only this QA root's parent stores before its files are removed. */
 export async function closeQaRuntimeStores(tempRoot: string): Promise<void> {
   const [auth, { closeOpenClawAgentDatabasesAsync }, state, { openClawStateDatabaseCache }, paths] =
     await Promise.all([
@@ -85,21 +140,16 @@ export async function closeQaRuntimeStores(tempRoot: string): Promise<void> {
       import("../state/openclaw-state-db-cache.js"),
       import("../state/openclaw-state-db.paths.js"),
     ]);
-  // Agent close releases leases through shared state. Keep that owner alive
-  // until every scoped handle closes, or exit-time release can recreate the root.
   auth.closeAuthProfileReadPool({ kind: "root", rootPath: tempRoot });
   await closeOpenClawAgentDatabasesAsync(tempRoot);
   const statePath = paths.resolveOpenClawStateSqlitePath({
     OPENCLAW_STATE_DIR: path.join(tempRoot, "state"),
   });
-  // Packaged auth can hand this tree to a different UID before Gateway startup.
-  // Close only admitted parent state, never discover a child-private database.
   if (openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity(statePath)) {
     await state.closeOpenClawStateDatabaseByPathAsync(statePath);
   }
 }
 
-/** Read startup facts through the packaged state owners without preparing them. */
 export async function snapshotQaStartupState(env: NodeJS.ProcessEnv) {
   const { collectQaStartupState } = await import("./qa-startup-state.js");
   return collectQaStartupState(env);
@@ -155,14 +205,12 @@ function isQaRuntimeAvailableStrict(): boolean {
 
 export { isQaRuntimeAvailableStrict as isQaRuntimeAvailable };
 
-/** Docker command runner abstraction used by QA Docker helpers and tests. */
 export type QaDockerRunCommand = (
   command: string,
   args: string[],
   cwd: string,
 ) => Promise<{ stdout: string; stderr: string }>;
 
-/** Minimal fetch-like health probe used by QA Docker runtime helpers. */
 export type QaDockerFetchResponse = {
   ok: boolean;
   body?: { cancel?: () => unknown } | null;
@@ -217,7 +265,6 @@ async function findFreeQaDockerPort() {
   });
 }
 
-/** Return the preferred Docker host port unless it is unpinned and already occupied. */
 export async function resolveQaDockerHostPort(preferredPort: number, pinned: boolean) {
   if (pinned || (await isQaDockerPortFree(preferredPort))) {
     return preferredPort;
@@ -291,7 +338,6 @@ async function releaseQaDockerFetchResponse(response: QaDockerFetchResponse | un
   } catch {}
 }
 
-/** Create Docker command, health-check, and compose helpers for QA harnesses. */
 export function createQaDockerRuntime(params: {
   auditContext: string;
   commandTimeoutMs?: number | null;
@@ -352,7 +398,6 @@ export function createQaDockerRuntime(params: {
         break;
       }
       let response: QaDockerFetchResponse | undefined;
-      // Rounding the timer delay must not lose the final probe's deadline ownership.
       const isFinalProbe = remainingMs <= DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS;
       const requestTimeoutMs = resolveTimerTimeoutMs(
         Math.min(DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS, remainingMs),

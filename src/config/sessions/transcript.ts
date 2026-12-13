@@ -115,6 +115,7 @@ type InternalSessionTranscriptDeliveryMirror =
       kind: typeof CRON_DIRECT_DELIVERY_CONTEXT_KIND;
     }
   | PluginNotice
+  | (Pick<ModelFallbackNotice, "kind" | "runId"> & { phase: "retry" })
   | ModelFallbackNotice;
 
 export type SessionTranscriptAssistantMessage = Parameters<SessionManager["appendMessage"]>[0] & {
@@ -185,7 +186,6 @@ export function readRecentUserAssistantTextForSession(
   return readRecentUserAssistantTurnsForSession(params, false);
 }
 
-/** Internal channel reconciliation projection; the SDK reader above stays text-only. */
 export async function readRecentUserAssistantTurnsForSession(
   params: ReadRecentSessionConversationTextParams &
     Pick<ReadRecentSessionConversationTurnOptions, "candidateMessageIds">,
@@ -279,17 +279,14 @@ type SessionTranscriptAssistantAppendOptions = {
   eventId?: string;
   idempotencyKey?: string;
   runId?: string;
-  /** Optional override for store path (mostly for tests). */
   storePath?: string;
   updateMode?: SessionTranscriptUpdateMode;
   config?: OpenClawConfig;
   beforeMessageWrite?: AssistantBeforeMessageWrite;
   assertCurrent?: () => void;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
-  /** Prepare display attachments in the writer queue; replays retain their accepted IDs. */
   prepareDisplayContent?: () => Promise<Array<Record<string, unknown>> | undefined>;
   contextFreeCommand?: true;
-  /** Delivered command exchanges are replayable conversation, not delivery bookkeeping. */
   command?: { text: string; idempotencyKey: string };
 };
 
@@ -433,7 +430,9 @@ async function appendExactAssistantMessageWithSource(
     return {
       ok: false,
       code: "session-rebound",
-      reason: `session rebound for sessionKey: ${sessionKey}`,
+      reason: entry
+        ? `session rebound for sessionKey: ${sessionKey}`
+        : `session-entry-missing for sessionKey: ${sessionKey}`,
     };
   }
   if (!entry && params.command) {
@@ -499,13 +498,9 @@ async function appendExactAssistantMessageWithSource(
     !explicitIdempotencyKey &&
     !params.prepareDisplayContent
   ) {
-    // Reconciliation needs the writer queue. Wait before entering it, then
-    // read the current projected tail again inside the guarded append.
     await waitForSessionTranscriptProjection(target);
   }
   let equivalentAssistant: { messageId: string; assertCurrent: () => void } | undefined;
-  // Keyed mirrors use strict replay identity; text-only suppression must not
-  // hide conflicting media or collapse distinct source messages.
   const turn = await persistSessionTranscriptTurn(target, {
     assertCurrent: params.assertCurrent,
     cwd: entry.spawnedCwd,
@@ -581,7 +576,6 @@ async function appendExactAssistantMessageWithSource(
                   { kind: "idempotency", key: explicitIdempotencyKey },
                 )
               : undefined;
-            // Derived attachment IDs do not replace the caller's text/media replay identity.
             const displayContent = prior
               ? asOptionalRecord(readTranscriptEventMessage(prior.event))?.[
                   ASSISTANT_DISPLAY_CONTENT_FIELD
@@ -686,7 +680,6 @@ async function readLatestVisibleTranscriptMessage(scope: {
     };
   } catch (error) {
     rethrowIncognitoSessionError(error);
-    // Mirror deduplication remains best-effort when transcript reads are unavailable.
     return undefined;
   }
 }

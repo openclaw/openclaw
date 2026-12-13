@@ -16,7 +16,6 @@ export class AppContainerSpawnUnsupportedError extends Error {
 let checked = false;
 let unsupported: AppContainerSpawnUnsupportedError | undefined;
 
-/** libuv before 1.53 loops forever creating child pipes in an AppContainer. */
 export function assertAppContainerSpawnSupported(stdio?: StdioOptions): void {
   if (process.platform !== "win32") {
     return;
@@ -41,7 +40,6 @@ export function assertAppContainerSpawnSupported(stdio?: StdioOptions): void {
   if (!checked) {
     checked = true;
     try {
-      // Keep the token reader and its native loader off non-Windows import paths.
       const tokenModule = createRequire(import.meta.url)("@openclaw/proc-safe/windows-token");
       const { readCurrentAppContainerSid } =
         // SAFETY: this exact pinned CommonJS subpath implements the imported declaration.

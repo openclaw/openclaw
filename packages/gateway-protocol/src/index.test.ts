@@ -58,6 +58,15 @@ describe("precompiled protocol validators", () => {
     );
   });
 
+  it("requires a parent for a working or finished child roster", () => {
+    for (const validate of [p.validateSessionsListParams, p.validateSessionsSubscribeParams]) {
+      expect(validate({ spawnedBy: "parent", subagentView: "working" })).toBe(true);
+      expect(validate({ spawnedBy: "parent", subagentView: "finished" })).toBe(true);
+      expect(validate({ spawnedBy: "parent", subagentView: "anything" })).toBe(false);
+      expect(validate({ subagentView: "working" })).toBe(false);
+    }
+  });
+
   it("accepts bounded session-list attribution without requiring it from other clients", () => {
     check(p.validateSessionsListParams, [
       {},

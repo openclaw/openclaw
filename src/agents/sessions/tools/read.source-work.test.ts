@@ -16,7 +16,6 @@ beforeAll(async () => {
   const preload = path.join(root, "read-observer.mjs");
   await Promise.all(files.map((file) => fs.writeFile(file, "line\n".repeat(500_000))));
   await fs.writeFile(logPath, "");
-  // Observe completed source I/O in every reader process, without replacing its bytes.
   await fs.writeFile(
     preload,
     `

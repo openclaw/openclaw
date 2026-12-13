@@ -50,6 +50,9 @@ export function normalizeManifestActivation(value: unknown): PluginManifestActiv
   if (typeof value.onStartup === "boolean") {
     activation.onStartup = value.onStartup;
   }
+  if (value.agentHarnessesUseProviderId === true) {
+    activation.agentHarnessesUseProviderId = true;
+  }
   for (const key of [
     "onProviders",
     "onAgentHarnesses",
@@ -233,7 +236,6 @@ export function normalizeManifestDashboard(value: unknown): DashboardManifestRes
     return { ok: false, error: "dashboard must be an object" };
   }
   const groups: Array<{ field: keyof PluginManifestDashboard; entries: unknown[] }> = [];
-  // Validate both containers before entries to retain manifest error precedence.
   for (const field of ["dataBindings", "actionVerbs"] as const) {
     const entries = value[field];
     if (entries !== undefined && !Array.isArray(entries)) {

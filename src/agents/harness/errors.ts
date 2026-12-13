@@ -4,9 +4,7 @@ import { recordModelFallbackStop } from "../model-fallback-stop.js";
 export const MODEL_REQUEST_POLICY_DENIED_TEXT =
   "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
 
-/** A native transport confirmed a deployment gate refusal, rather than a provider login failure. */
 export class AgentHarnessModelRequestPolicyError extends Error {
-  // The code is diagnostic; only this host-created Error owns the terminal decision.
   readonly code = "model_request_policy_denied";
   readonly status = 403;
 
@@ -17,10 +15,6 @@ export class AgentHarnessModelRequestPolicyError extends Error {
   }
 }
 
-/**
- * The selected harness runtime is too old to run the requested model. The message names
- * the update; the code lets clients offer a new session on another harness.
- */
 export class AgentHarnessRuntimeUpdateRequiredError extends Error {
   readonly code = HARNESS_UPDATE_REQUIRED_CODE;
 
@@ -41,7 +35,6 @@ export function isMissingAgentHarnessError(err: unknown): err is MissingAgentHar
   return err instanceof MissingAgentHarnessError;
 }
 
-/** A harness lost ownership of the session generation before the attempt could start. */
 export class AgentHarnessSessionSupersededError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -49,7 +42,6 @@ export class AgentHarnessSessionSupersededError extends Error {
   }
 }
 
-/** Required native cleanup failed; the host must preserve the current session generation. */
 export class AgentHarnessSessionCleanupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -57,15 +49,10 @@ export class AgentHarnessSessionCleanupError extends Error {
   }
 }
 
-/** A model-independent harness preflight failed before an attempt could start. */
 export class AgentHarnessPreflightError extends Error {
-  /** Stable machine-readable reason when the owner provides one. */
   readonly code?: string;
-  /** Opts fallback into skipping only candidates owned by the selected harness. */
   readonly scope?: "harness";
-  /** Owner-authored public explanation; message and cause remain diagnostic. */
   readonly userMessage?: string;
-  /** Optional public detail for desktop chat viewers, never channel replies. */
   readonly desktopMessage?: string;
 
   constructor(
@@ -80,7 +67,21 @@ export class AgentHarnessPreflightError extends Error {
   }
 }
 
-/** A native session registration attempted to bypass the host's turn admission. */
+export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {
+  readonly runtimeLabel?: string;
+
+  constructor(message: string, runtimeLabel?: string, userMessage?: string) {
+    super(message, {
+      userMessage:
+        userMessage ??
+        (runtimeLabel
+          ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
+          : undefined),
+    });
+    this.runtimeLabel = runtimeLabel;
+  }
+}
+
 export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflightError {
   override readonly code = "SESSION_CONTROLLER_ADMISSION_REQUIRED";
 
@@ -92,8 +93,12 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
   }
 }
 
-// The host records the selected harness where the attempt runs. Plugins can opt
-// into harness-local fallback, but cannot suppress candidates by naming an owner.
+const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarnessPreflightError {
+  return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_BUSY_CODE;
+}
+
 const agentHarnessPreflightOwners = new WeakMap<AgentHarnessPreflightError, string>();
 
 export function recordAgentHarnessPreflightOwner(error: unknown, harnessId: string): void {
@@ -106,7 +111,6 @@ export function resolveAgentHarnessPreflightOwner(error: unknown): string | unde
   return isAgentHarnessPreflightError(error) ? agentHarnessPreflightOwners.get(error) : undefined;
 }
 
-/** Returns whether fallback would only repeat the same harness preflight failure. */
 export function isAgentHarnessPreflightError(err: unknown): err is AgentHarnessPreflightError {
   return err instanceof AgentHarnessPreflightError;
 }

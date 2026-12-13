@@ -25,20 +25,25 @@ when the requested target or correction remains materially ambiguous.
 Distinguish an erroneous saved assertion from an unsupported answer, conflicting
 source statements, and a fact that changed over time. Contradiction alone does
 not authorize supersession; the one non-user case is a standing statement its own
-holder explicitly replaced
+holder explicitly replaced, including a hold they now lift for the same task
 ([assertions](references/assertions.md#before-creating-reuse-or-reconcile)). Do not manufacture a stored “guard fact” when no
-record exists or treat a retraction as evidence for its opposite.
+record exists or treat a retraction as evidence for its opposite. For an all-clear, retain the new statement as evidence of the lift; the old hold is not evidence that it ended.
+<!-- On ecf62e75dd88, current search returned the Orchid hold even after its all-clear was saved separately. -->
 
 ## Apply the right operation
 
 - **Claim or explicit relationship correction:** call `knowledge_correct` with
   the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
-  vault UUID and ontology fingerprint, and a complete `replacement` of the same
-  `kind`. Replacement fields use the create-claim/create-relationship contract;
-  there is one outer request ID, not a second replacement request. Preserve
-  supported context, attribution, precise dates and evidence; remove or revise
-  what the correction actually changes. The operation publishes the replacement
-  and supersedes the old assertion together, with links in both directions.
+  vault UUID and ontology fingerprint. For a date-only claim correction, send
+  `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
+  the authored body, assertion fields and retained evidence. Supply evidence
+  only if the citations should change. Other corrections use a complete
+  same-kind create payload without inner fences. Read the full authored body
+  with `offset: 0` and follow `nextOffset` when reusing its text. In Code Mode
+  forward citations from `knowledge_record` without `excerpt`, `excerptTruncated`
+  or `verified`.
+  Reuse the original request and UUID after an interruption.
+  The operation supersedes the original and publishes the replacement together.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
   the existing claim as `by` and the earlier claims' fences in `superseded`
   instead of correcting, which would write a duplicate of the replacement. The
@@ -60,7 +65,8 @@ record exists or treat a retraction as evidence for its opposite.
   `title` to rename it and `body` when the combined page should say more than
   the survivor's current prose. The duplicate's ID, title, aliases, claims,
   relationships and links then resolve to the survivor; nothing is corrected one
-  by one. Undo a mistaken merge with `knowledge_unmerge`.
+  by one. To undo a mistaken merge, call `knowledge_merge` with `undo: true`, a
+  new request ID, a reason, and current revision/hash for `survivor` and `absorbed`.
 
 An explicit user correction can supply evidence: retain their exact statement
 with `knowledge_attach`, attribute it to the user, and reference its verified
@@ -78,9 +84,9 @@ Use that person's existing ID for future enrichment. When the handle already has
 its own page, merge it into the established person's page with `knowledge_merge`
 instead of writing a pointer page, withdrawing it, or correcting its claims one by
 one. Merge only on identity evidence (the user's statement, a self-introduction, a
-shared stable account ID), never on name similarity; `knowledge_diagnostics`
-`mergeCandidates` lists pages to check, not pages to merge. Retain the identity
-evidence with `knowledge_attach` and pass it as `evidence`.
+shared stable account ID), never on name similarity. `mergeCandidates` from
+`knowledge_status({view: "diagnostics"})` lists pages to check, not pages to merge.
+Retain the identity evidence with `knowledge_attach` and pass it as `evidence`.
 
 Inspect affected prose, claims and relationships, including source notes, within the correction
 scope. Correct mistaken attribution and unresolved identity where the new evidence

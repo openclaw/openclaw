@@ -120,7 +120,6 @@ async function fixture(
     policy: registration[2],
     async request(request: unknown) {
       const respond = vi.fn();
-      // The host prepares authority; this fixture exercises the registered plugin boundary.
       await registration[1]({
         req: { type: "req", id: "research-fixture", method: "google.research.v1" },
         client: null,

@@ -119,6 +119,7 @@ function createClient(scopes: string[], deviceId?: string, opts?: { isDeviceToke
       scopes,
       ...(deviceId ? { device: { id: deviceId } } : {}),
     },
+    ...(deviceId ? { internal: { operatorDeviceTokenIdentity: { deviceId, key: "key" } } } : {}),
   } as never;
 }
 
@@ -375,7 +376,6 @@ describe("nodeHandlers node.pair.approve", () => {
     const delivery = probe.command(stateWorker, async (command, executeOptions, scope) => {
       const result = await scope.execute(command, executeOptions);
       if (command.type === "node.approve") {
-        // A notification can reconcile connections after COMMIT, before the RPC resumes.
         runtime.nodeRegistry.listCurrentConnectedSync();
         reconciledBeforeReply = true;
         expect(client.invalidated).not.toBe(true);

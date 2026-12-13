@@ -93,12 +93,10 @@ it(
       ),
     );
     const appServer = { ...nativeAppServerOptions(native), sandbox: "read-only" as const };
-    // The raw old client models a process created before this build installed closure tracking.
     const old = await CodexAppServerClient.start(appServer.start);
     context.onTestFinished(async () => {
       await old.closeAndWait();
     });
-    // Two processes initializing a fresh CODEX_HOME race Codex's SQLite state setup.
     await old.initialize();
     expect(old.getServerVersion()).toBe(CODEX_APP_SERVER_VERSION);
     const successor = await createIsolatedCodexAppServerClient({
@@ -128,8 +126,6 @@ it(
         userMcpServersEnabled: false,
         signal: AbortSignal.timeout(20_000),
       };
-      // The specialized cron path retains native rendering, reproducing a legacy
-      // Plan-bearing thread before the ordinary managed continuation takes over.
       const target = await startOrResumeThread({
         ...common,
         params: { ...params, trigger: "cron" },
@@ -147,12 +143,13 @@ it(
       ).resolves.toMatchObject({ status: "completed" });
       const planHeading = "# Plan Mode (Conversational)";
       expect(JSON.stringify(captures[0]?.input)).toContain(planHeading);
+      const siblingInstructions = "Native supervision proof";
       const sibling = assertCodexThreadStartResponse(
         await old.request(
           "thread/start",
           buildCodexThreadConfiguration(params, {
             appServer,
-            developerInstructions: "Native supervision proof",
+            developerInstructions: siblingInstructions,
             preserveNativeCollaboration: true,
           }),
         ),
@@ -207,7 +204,6 @@ it(
       );
       expect(resumedInput).not.toContain("# Collaboration Mode: Default");
 
-      // A real loaded sibling must not become eligible merely because the process retired.
       const readCompleted = createDeferred<void>();
       const request = old.request.bind(old);
       vi.spyOn(old, "request").mockImplementation(async (method, input, options) => {
@@ -243,7 +239,11 @@ it(
         await expect(fenced).rejects.toBe(cancelled);
         expect(old.getCloseError()).toBeUndefined();
         expect(providerRequests).toBe(3);
-        expect(JSON.stringify(captures[2]?.input)).toContain("# Collaboration Mode: Default");
+        const siblingInput = JSON.stringify(captures[2]?.input);
+        expect(siblingInput).toContain(siblingInstructions);
+        expect(siblingInput).not.toContain(planHeading);
+        expect(siblingInput).not.toContain(handoff);
+        expect(siblingInput).not.toContain("# Collaboration Mode: Default");
       } finally {
         stop.abort();
         await Promise.allSettled([fenced]);
@@ -303,7 +303,6 @@ it(
     const owner = await CodexAppServerClient.start(appServer.start);
     await owner.initialize();
     ensureCodexAppServerClientRuntime(owner, { agentDir: path.join(root, "agent") });
-    // A command connection that attached the thread stays live and keeps its subscription.
     const shared = getSharedCodexAppServerClientState();
     const entry = getOrCreateSharedClientEntry(shared, "native-live-owner");
     entry.client = owner;
@@ -338,7 +337,6 @@ it(
       await expect(
         runNativeTurn(owner, target.threadId, "Start this conversation."),
       ).resolves.toMatchObject({ status: "completed" });
-      // The finished turn hands its claim to the owner's warm retention, as `/codex resume` does.
       await expect(
         retainCodexAppServerBindingSubscription(owner, target.threadId, target.liveThreadOwnership),
       ).resolves.toBe(true);

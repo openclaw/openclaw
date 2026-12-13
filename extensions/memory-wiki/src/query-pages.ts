@@ -1,5 +1,3 @@
-// Page reads for wiki queries. This module runs inside the query reader worker,
-// so it carries no host-only state (pools, stores, config).
 import path from "node:path";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
@@ -17,33 +15,21 @@ import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
 
 const QUERY_PAGE_READ_CONCURRENCY = 16;
 
-/**
- * Pages a scan reads between two checkpoints. At each checkpoint the worker asks the host
- * whether to go on; it stops when another task is waiting for its shared compute permit
- * or its worker, so that task waits for one segment rather than the whole scan.
- */
 const WIKI_SCAN_CHECKPOINT_PAGES = 64;
 
-/** The host's checkpoint reply that ends a scan task early; the host resubmits the rest. */
 export const WIKI_SCAN_YIELD = "yield";
 
-/** Serializable ownership scope for bridge pages; `null` admits every page. */
 export type WikiPageVisibility = { scopedAgentId: string };
 
-/** A scan's scope as callers pass it to the reader pool. */
 export type WikiPageReadScope = {
   rootDir: string;
-  /** Explicit page paths; the whole vault when absent. */
   relativePaths?: string[];
-  /** Whole-vault reads skip pages an earlier candidate read already covered. */
   excludePaths?: string[];
   visibility: WikiPageVisibility | null;
 };
 
-/** What a lookup resolves on: the page's path and id. */
 export type WikiPageKey = Pick<QueryableWikiPage, "relativePath" | "id">;
 
-/** One read: list the vault, or read, parse and project an explicit list of pages. */
 export type WikiPageReadTask =
   | { select: "list"; rootDir: string; excludePaths?: string[] }
   | ({ rootDir: string; relativePaths: string[]; visibility: WikiPageVisibility | null } & (
@@ -52,7 +38,6 @@ export type WikiPageReadTask =
       | { select: "page" }
     ));
 
-/** `readPages` counts the leading pages read before a checkpoint stopped the task. */
 export type WikiPageReadResult =
   | { select: "list"; relativePaths: string[] }
   | { select: "search"; results: WikiSearchResult[]; readPages: number }
@@ -60,10 +45,8 @@ export type WikiPageReadResult =
   | { select: "page"; page: QueryableWikiPage | null }
   | { select: "refused"; code: FsSafeError["code"]; message: string };
 
-/** Cancellation checkpoint: an `AbortSignal`, or the pool task control in the worker. */
 type WikiPageReadCancellation = Pick<AbortSignal, "throwIfAborted">;
 
-/** Called between scan segments; resolves true when the scan should stop and return. */
 type WikiPageReadYield = () => Promise<boolean>;
 
 async function listWikiMarkdownFiles(rootDir: string): Promise<string[]> {
@@ -81,7 +64,6 @@ export function excludeWikiPagePaths(relativePaths: string[], excludePaths?: str
   return relativePaths.filter((relativePath) => !excluded.has(relativePath));
 }
 
-/** Read and parse pages in listing order, keeping only each page's projection. */
 async function readQueryableWikiPagesByPaths<T>(
   rootDir: string,
   files: string[],
@@ -92,8 +74,6 @@ async function readQueryableWikiPagesByPaths<T>(
   if (files.length === 0) {
     return [];
   }
-  // Wiki pages retain their existing size and hardlink support as user artifacts.
-  // Verify the opened file's vault boundary without imposing secret-file defaults.
   const vault = await fsRoot(rootDir, { hardlinks: "allow", maxBytes: Infinity });
   const { results } = await runTasksWithConcurrency({
     tasks: files.map((relativePath) => async () => {
@@ -105,8 +85,6 @@ async function readQueryableWikiPagesByPaths<T>(
         const scan = scanWikiPageSummary({ absolutePath, relativePath, raw, includeLinks: false });
         return scan.status === "valid" ? project({ ...scan.page, raw, parsed: scan.parsed }) : null;
       } catch (error) {
-        // Compiled candidates and directory listings can outlive a page. Only absence
-        // may fall through to discovery; boundary refusals must remain terminal.
         if (
           error instanceof FsSafeError &&
           (error.code === "not-found" || error.code === "not-file")
@@ -143,13 +121,6 @@ type WikiPageReadSelection<Task extends WikiPageReadTask> = Extract<
   { select: Task["select"] }
 >;
 
-/**
- * List the vault, or read, parse and score pages for one query task. Each page is
- * projected as it is read (a scoring result, a lookup key, or the one requested page),
- * so a read retains no page text or parse; boundary refusals propagate as
- * `FsSafeError`, and the cancellation checkpoint stops the read between pages. A search
- * or key read asks `shouldYield` between segments and returns early when it says so.
- */
 export function readWikiPagesTask<Task extends WikiPageReadTask>(
   task: Task,
   signal?: WikiPageReadCancellation,
@@ -194,9 +165,6 @@ async function runWikiPageReadTask(
           },
           signal,
         );
-        // A stable sort of the running top followed by the segment keeps ties in listing
-        // order, as one whole-list sort does, and a page cut here already trails
-        // maxResults better pages.
         results = sortWikiSearchResults([...results, ...found]).slice(0, task.maxResults);
       } else {
         const found = await readQueryableWikiPagesByPaths(

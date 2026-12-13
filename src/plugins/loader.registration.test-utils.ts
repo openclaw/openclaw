@@ -1,4 +1,3 @@
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -992,7 +991,6 @@ describe("loadOpenClawPlugins", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
 
     const second = loadOpenClawPlugins(options);
-    // Scalar comparisons avoid materializing the registry's lazy runtime in failure output.
     expect(second === first).toBe(false);
     expect(loadOpenClawPlugins(options) === second).toBe(true);
     await expect(listActiveMemoryPublicArtifacts({ cfg: {} as never })).resolves.toEqual(
@@ -1053,9 +1051,6 @@ describe("loadOpenClawPlugins", () => {
       expectedArtifacts,
     );
 
-    // Simulate what resolvePluginWebSearchProviders and similar read-only paths do:
-    // load plugins again with activate:false. Each per-plugin snapshot/rollback must
-    // preserve the previously registered memory capability.
     loadOpenClawPlugins({
       cache: false,
       activate: false,
@@ -1319,8 +1314,6 @@ describe("loadOpenClawPlugins", () => {
     });
     expect(expectGlobalHookRunner(getGlobalHookRunner()).hasHooks("subagent_ended")).toBe(true);
 
-    // A second activation retires the unpinned first registry entirely; its
-    // hooks must drop instead of dispatching stale config closures.
     loadOpenClawPlugins({
       workspaceDir: secondPlugin.dir,
       config: {
@@ -1463,4 +1456,3 @@ describe("loadOpenClawPlugins", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

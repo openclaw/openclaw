@@ -131,6 +131,29 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
   );
 }
 
+it("paints the first live command and its outcome without waiting for detail imports", () => {
+  document.body.append(container);
+  const args = { command: "sleep 9 && echo SAMPLE_OK" };
+  const draw = (phase: "start" | "result") => {
+    const activity = projectAgentToolActivity({
+      toolCallId: "call",
+      name: "exec",
+      args,
+      phase,
+      isError: false,
+    });
+    activityRoot.render([group("current", [activity], "active-run", args)], liveOptions);
+  };
+  draw("start");
+  advanceTimersByTime(200);
+  const summary = query("summary");
+  expect(summary?.closest("[hidden]")).toBeNull();
+  expect(label()).toBe("Running sleep 9 && echo SAMPLE_OK");
+  draw("result");
+  expect(query("summary")).toBe(summary);
+  expect(label()).toBe("Ran sleep 9 && echo SAMPLE_OK");
+});
+
 it.each([
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
   ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
@@ -386,7 +409,6 @@ it("settles an earlier activity headline only when narration follows in the same
   };
   const project = (items: Parameters<typeof projectTranscriptActivity>[0]) =>
     projectTranscriptActivity(items, { runId, runActive: true });
-  // Steer receipts, the working indicator and queued messages leave the operation live.
   const pending = project([activity, steer, indicator, user("queued")]);
   expect(pending.activityGroupKey).toBe("current");
   activityRoot.render([activity], { ...liveOptions, ...pending });
@@ -455,7 +477,6 @@ it.each(["failed", "blocked"] as const)(
     const nested = nestedStep("write", parent, prepared("child", status));
     await renderActivityFixture([nested], liveOptions);
     expect(label()).toBe("Write index.html");
-    // Failures and reviewer blocks remain distinguishable while other work continues.
     const summary = query("summary")?.textContent;
     if (status === "blocked") {
       expect(summary).toContain("Blocked");
@@ -515,7 +536,7 @@ it.each([false, true])(
   "refreshes a held operation when completion and the next start coexist (duplicate start: %s)",
   (duplicateStart) => {
     activityRoot.render([group("current", [prepared("first")])], liveOptions);
-    advanceTimersByTime(200); // Initial presentation has settled.
+    advanceTimersByTime(200);
     advanceTimersByTime(200);
     const settled = [
       ...(duplicateStart ? [prepared("first")] : []),
@@ -549,7 +570,6 @@ it("coalesces fast completed calls without replaying a queue or delaying their o
   }
   advanceTimersByTime(380);
   expect(label()).toBe("Read fast-30.ts");
-  // A continuous burst must still advance; waiting for a quiet gap would starve it.
   for (let index = 31; index <= 52; index++) {
     advanceTimersByTime(50);
     items.push(prepared(`fast-${index}`, "completed"));

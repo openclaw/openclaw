@@ -8,6 +8,7 @@ import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
+import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -189,9 +190,11 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { missingProfile: true, policyFailure: false, sessionChanged: false },
     { missingProfile: false, policyFailure: true, sessionChanged: false },
     { missingProfile: false, policyFailure: false, sessionChanged: true },
+    { injectionAuthorityFailure: true },
   ])(
     "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted)",
     async ({
+      injectionAuthorityFailure,
       missingProfile,
       policyFailure,
       sessionChanged,
@@ -322,7 +325,9 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             await lifecycle.finalize();
             return;
           }
-          await lifecycle.handleError(failure);
+          await lifecycle.handleError(
+            injectionAuthorityFailure ? new MessageInjectionAuthorityError() : failure,
+          );
           expect(previewGroup?.signal.aborted).toBe(false);
           await lifecycle.finalize();
         } finally {
@@ -429,6 +434,15 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           expect(broadcast).toHaveBeenLastCalledWith(
             "chat",
             expect.objectContaining({ errorMessage: policyMessage }),
+            expect.anything(),
+          );
+        }
+        if (injectionAuthorityFailure) {
+          const message = "The message input is no longer available. Start a new turn to retry.";
+          expect(loadSessionEntry(target)?.lastRunError).toBe(message);
+          expect(broadcast).toHaveBeenLastCalledWith(
+            "chat",
+            expect.objectContaining({ errorMessage: message }),
             expect.anything(),
           );
         }

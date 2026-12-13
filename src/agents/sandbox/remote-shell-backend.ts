@@ -13,6 +13,7 @@ import {
   type RemoteShellSandboxHandle,
 } from "./remote-fs-bridge.js";
 import {
+  ADMIT_REMOTE_WORKSPACE_ROOT,
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
 } from "./remote-shell-bootstrap-python.js";
@@ -179,8 +180,6 @@ class RemoteShellSandboxBackendImpl {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
-    // Concurrent exec/fs calls share one remote copy bootstrap; failures reset
-    // the promise so the next call can retry after transient transport errors.
     this.ensurePromise = this.ensureRuntimeInner();
     try {
       await this.ensurePromise;
@@ -192,8 +191,6 @@ class RemoteShellSandboxBackendImpl {
 
   private async ensureRuntimeInner(): Promise<void> {
     if (this.params.preprovisionedWorkdir) {
-      // The placement lifecycle owns this exact worktree. Backend mirroring here would overwrite
-      // managed files and bypass the placement's manifest/reconciliation boundary.
       return;
     }
     const session = await this.createSession();
@@ -202,10 +199,9 @@ class RemoteShellSandboxBackendImpl {
       this.params.createParams.assertRuntimeCurrent?.();
       const exists = await session.runCommand({
         remoteCommand: buildRemoteCommand([
-          "/bin/sh",
+          "python3",
           "-c",
-          'if [ -d "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
-          "openclaw-sandbox-check",
+          ADMIT_REMOTE_WORKSPACE_ROOT,
           this.params.runtimePaths.runtimeRootDir,
         ]),
       });
@@ -218,9 +214,8 @@ class RemoteShellSandboxBackendImpl {
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
-          'mkdir -p -- "$1" && (umask 077; mkdir -- "$2")',
+          'umask 077; mkdir -- "$1"',
           "openclaw-sandbox-stage",
-          path.posix.dirname(candidate),
           candidate,
         ]),
       });
@@ -256,8 +251,6 @@ class RemoteShellSandboxBackendImpl {
       stagingRoot = undefined;
     } finally {
       if (stagingRoot) {
-        // Preserve the original failure. An unreachable orphan never becomes a
-        // completed workspace, and cleanup must not guess at other publishers.
         await session
           .runCommand({
             remoteCommand: buildRemoteCommand([
@@ -342,8 +335,6 @@ class RemoteShellSandboxBackendImpl {
       return;
     }
     const { remoteSkillsWorkspaceDir, runtimeRootDir } = this.params.runtimePaths;
-    // Session handles may share a destination. Keep a clear from deleting files
-    // another handle is extracting, while keeping distinct provider leases independent.
     await enqueueKeyedTask({
       tails: remoteSkillsRefreshTails,
       key: JSON.stringify([
@@ -444,7 +435,6 @@ function isRemotePathInsideRoot(root: string, candidate: string): boolean {
   );
 }
 
-// Preserve existing remote workspace identities across transport changes.
 export function resolveRemoteShellRuntimePaths(
   workspaceRoot: string,
   scopeKey: string,
@@ -495,8 +485,6 @@ function buildRemoteShellRuntimeId(scopeKey: string): string {
   if (/:workspace:[a-f0-9]{32}$/i.test(trimmed)) {
     return `openclaw-ssh-workspace-${hashTextSha256(trimmed).slice(0, 32)}`;
   }
-  // Keep the path human-readable while hashing the original scope to avoid
-  // collisions after normalization and truncation.
   const safe = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")

@@ -365,6 +365,7 @@ openclaw browser download e12 report.pdf
 openclaw browser waitfordownload report.pdf
 openclaw browser upload /tmp/openclaw/uploads/file.pdf
 openclaw browser upload /tmp/openclaw/uploads/file.pdf --ref e12
+openclaw browser upload job-a/report.pdf --ref e12
 openclaw browser upload media://inbound/file.pdf
 openclaw browser fill --fields '[{"ref":"1","type":"text","value":"Ada"}]'
 openclaw browser dialog --accept
@@ -420,6 +421,12 @@ Notes:
   `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved
   path inside the managed inbound media directory. Nested media refs,
   traversal, symlinks, hardlinks, and arbitrary local paths are still rejected.
+- For generated files with the same name, create a separate job folder under the
+  temp uploads root. For example, keep `<uploads-root>/job-a/report.pdf` and
+  `<uploads-root>/job-b/report.pdf`, then pass `job-a/report.pdf` or
+  `job-b/report.pdf` to `upload`. Relative paths start at the uploads root.
+  Copy or generate regular files there instead of linking them. Job folders
+  under `media/inbound` are not supported.
 - `upload` can also set file inputs directly via `--input-ref` or `--element`; these operations honor the upload timeout.
 - Dialog prompt text preserves whitespace and empty strings exactly. Reading all local or session storage preserves empty keys and keys such as `__proto__`.
 
@@ -549,8 +556,10 @@ profiles. Send actions individually there.
 
 You can wait on more than just time/text:
 
-- Wait for URL (globs supported by Playwright):
+- Wait for URL:
   - `openclaw browser wait --url "**/dash"`
+  - On every profile driver and for `responsebody`, `*` matches within one path segment, `**` matches across `/`, and a pattern with `*` must match the whole URL, including any query string.
+  - Managed and raw CDP profiles follow Playwright's URL glob rules: `/**/` also matches zero segments, `{a,b}` matches either alternative, `\` escapes the next character, a full URL in the pattern is normalized first (scheme and host case, default port, a missing `/` path), and a pattern without glob syntax, such as `https://example.com/dash`, must equal the whole URL. On existing-session profiles and for `responsebody`, braces and `\` are plain characters, `/**/` needs both slashes, a pattern without `*`, such as `/dash` or a full URL, matches any URL that contains it, and `*` alone matches any URL.
 - Wait for load state:
   - `openclaw browser wait --load networkidle`
   - Supported on managed `openclaw` and raw/remote CDP profiles. Profiles using the `existing-session` driver (including the default `user` profile) reject `networkidle`. Use `--url`, `--text`, a selector, or `--fn` waits there.

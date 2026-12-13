@@ -3,9 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { showToast } from "../../lib/toast.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { meetingEntry } from "../../test-helpers/transcripts.test-support.ts";
 import { button, meetingPage, mount } from "./meetings-page.test-support.tsx";
+
+vi.mock(import("../../lib/toast.ts"), async (actual) => ({
+  ...(await actual()),
+  showToast: vi.fn(),
+}));
 
 const waitForText = (page: Element, text: string) =>
   waitForSolid(() => expect(page.textContent).toContain(text));
@@ -21,6 +27,7 @@ const request = vi.fn(async (method: string) =>
 beforeEach(() => {
   detail = { ...meetingPage, summary: undefined };
   summarize.mockReset();
+  vi.mocked(showToast).mockClear();
 });
 
 afterEach(() => {
@@ -28,7 +35,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("generates on open, keeps tabs responsive, and holds failures until explicit retry", async () => {
+it("offers one toast retry for a failed summary even while the transcript tab is open", async () => {
   vi.useFakeTimers();
   const pending = deferred<typeof meetingPage>();
   const retry = deferred<typeof meetingPage>();
@@ -40,23 +47,34 @@ it("generates on open, keeps tabs responsive, and holds failures until explicit 
   transcript.click();
   await waitForSolid(() => expect(transcript.ariaSelected).toBe("true"));
   expect(page.textContent).toContain("Keep the reader quiet and readable.");
-  button(page, "Summary").click();
-  await waitForText(page, "Generating meeting summary");
   await vi.advanceTimersByTimeAsync(9_000);
   expect(summarize).toHaveBeenCalledTimes(1);
   pending.reject(new Error("Summary provider unavailable"));
-  await waitForText(page, "Summary provider unavailable");
+  await waitForSolid(() =>
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t generate the meeting summary. Try again.",
+      actionLabel: "Retry",
+      onAction: expect.any(Function),
+      signal: expect.any(AbortSignal),
+    }),
+  );
+  expect(transcript.ariaSelected).toBe("true");
+  button(page, "Summary").click();
+  await waitForText(page, "No summary yet.");
+  expect(page.querySelector(".transcripts-summary [role=alert]")).toBeNull();
   await vi.advanceTimersByTimeAsync(9_000);
   expect(summarize).toHaveBeenCalledTimes(1);
-  button(page.querySelector(".transcripts-summary")!, "Retry").click();
+  const toast = vi.mocked(showToast).mock.calls[0]![0];
+  toast.onAction?.();
   await waitForText(page, "Generating meeting summary");
-  expect(page.textContent).not.toContain("Summary provider unavailable");
   detail = meetingPage;
   retry.resolve(meetingPage);
   await waitForText(page, "Reader layout discussed.");
   await vi.advanceTimersByTimeAsync(15_000);
   expect(summarize).toHaveBeenCalledTimes(2);
-  expect(page.textContent).not.toContain("Summary provider unavailable");
+  expect(toast.signal?.aborted).toBe(true);
+  expect(showToast).toHaveBeenCalledTimes(1);
 });
 
 it("finishes replacement notes while a cancelled summary request remains unresolved", async () => {

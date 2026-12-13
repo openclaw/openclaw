@@ -166,7 +166,6 @@ it("supports synchronous recorder completion during compatibility", () =>
     await recorder.waitForPendingInputSettlement!();
   }));
 
-// A restart reads the owed kind from the stored row; an adopted row must keep it.
 it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", () =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
@@ -203,8 +202,6 @@ it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", (
     await adopted.settled?.();
   }));
 
-// A shared completion turn answers several owed results. Restart recovery replays every queued
-// owed row, so the fold must leave exactly one row that carries all of them.
 it("folds a shared turn's owed results into one stored row in one write", () =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
@@ -216,8 +213,12 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       kind: "exec" as const,
       text: "Exec completed (second)",
     };
-    await owe(first);
-    await owe(second);
+    const originFacts = {
+      sourceRunId: "launch-A",
+      operatorSource: { kind: "unavailable" as const, reason: "no-source" as const },
+    };
+    await owe({ ...first, originFacts });
+    await owe({ ...second, originFacts });
     await fold({ ...first, text: `${first.text}\n${second.text}` }, [second]);
     const stored = rows("session_pending_inputs", "idempotency_key, message_json") as Array<{
       idempotency_key: string;
@@ -227,6 +228,7 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     expect(JSON.parse(stored[0]!.message_json)).toMatchObject({
       content: "Exec completed (first)\nExec completed (second)",
       kind: "exec",
+      originFacts,
     });
   }));
 

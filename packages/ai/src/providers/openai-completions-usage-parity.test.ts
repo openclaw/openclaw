@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import {
+  startSse,
+  withServer,
+  writeSse,
+} from "../transports/openai-completions-suite.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "../transports/openai-completions-transport.js";
 import type { Context, Model } from "../types.js";
 import { streamOpenAICompletions } from "./openai-completions.js";
@@ -252,6 +257,33 @@ function createFixtureStream(requestModel: Model<"openai-completions">, managed 
 }
 
 preserveTransportHost();
+
+it("records Cortecs inference spend in USD instead of credits", async () => {
+  await withServer(
+    (req, res) => {
+      const cost = req.headers["x-cortecs-cost-unit"] === "USD" ? 0.015 : 13_674;
+      startSse(res);
+      writeSse(res, {
+        id: "cortecs-usage",
+        choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+        usage: wireUsage(22_167, 207, { cost }),
+      });
+      res.end("data: [DONE]\n\n");
+    },
+    async (localUrl) => {
+      configureAiTransportHost({
+        buildModelFetch: () => (_url, init) => fetch(localUrl + "/chat/completions", init),
+      });
+      const result = await createFixtureStream({
+        ...model,
+        provider: "custom-router",
+        baseUrl: "https://api.cortecs.ai/v1",
+      }).result();
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost).toMatchObject({ total: 0.015, totalOrigin: "provider-billed" });
+    },
+  );
+});
 
 it.each([
   { name: "custom endpoint without usage", warns: 1 },

@@ -308,7 +308,7 @@ it.each(["completion", "scope ended"] as const)(
       paused!.requesterSettleWake!.pauseNotice = { acknowledgment: "Need a continuation." };
     });
     await inAdmittedScope([batch[0]!], async (admission) => {
-      expect(admission.managementEntitlement.source).toBe("operator");
+      expect(admission.managementEntitlement?.source).toBe("operator");
       if (outcome === "completion") {
         await finishPause(batch);
       }
@@ -322,7 +322,7 @@ it.each(["completion", "scope ended"] as const)(
     await dispatch(nextBatch, async () => {
       const completionAdmission = consume(nextBatch)!;
       expect(completionAdmission.isCurrent()).toBe(true);
-      expect(completionAdmission.managementEntitlement.source).toBe("operator");
+      expect(completionAdmission.managementEntitlement?.source).toBe("operator");
       await updateBatch(nextBatch, (drafts) => {
         for (const entry of drafts) {
           entry.requesterSettleWake = undefined;
@@ -425,7 +425,6 @@ it.each([
 
 it("continues the cohort authority on its last partition after an earlier one settles", async () => {
   const batch = await capture("original", 2);
-  // The earlier partition is an ordinary settle turn: it neither borrows nor consumes the owner.
   const early = requesterCron.captureRequesterContinuationCaller({
     ...requester,
     requesterSessionId: "requester-session",

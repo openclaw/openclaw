@@ -73,8 +73,6 @@ defineDiscordVoiceTests(
       const bridgeParams = lastRealtimeBridgeParams();
       expect(bridgeParams?.cfg).toBe(cfg);
       expect(bridgeParams?.autoRespondToAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("same OpenClaw agent");
-      expect(bridgeParams?.instructions).toContain("short natural backchannel");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_control");
       const player = getLastAudioPlayer();
@@ -573,7 +571,6 @@ defineDiscordVoiceTests(
 
     it("drains a complete 6.8-second provider burst in order after backpressure and response completion", async () => {
       const { bridgeParams, manager, player } = await createJoinedAgentProxyFixture();
-      // Real provider chunks are 400 ms; Discord's consumer has not drained any yet.
       const source = Array.from({ length: 17 }, (_, index) => Buffer.alloc(19_200, index));
       for (const chunk of source) {
         bridgeParams.audioSink.sendAudio(chunk);

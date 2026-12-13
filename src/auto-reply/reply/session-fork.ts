@@ -34,9 +34,9 @@ type ForkSessionFromParentParams = ParentForkDecisionParams & {
   agentId: string;
   commitGuard?: () => void;
   sessionKey: string;
+  targetSessionId?: string;
   forkFrom?: "last-completed";
 
-  /** Cross-agent forks land the child transcript in the target agent's store. */
   targetStorePath?: string;
 };
 
@@ -70,7 +70,6 @@ export async function resolveParentForkDecision(
 }
 
 function resolveParentForkParams(params: ForkSessionFromParentParams) {
-  // Keep direct callers fail-closed even if they skipped the normal decision step.
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
   return {
     agentId: params.agentId,
@@ -78,6 +77,7 @@ function resolveParentForkParams(params: ForkSessionFromParentParams) {
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     sessionKey: params.sessionKey,
+    targetSessionId: params.targetSessionId,
     storePath: resolveParentForkStorePath(params),
     ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
     ...(params.targetStorePath ? { targetStorePath: params.targetStorePath } : {}),
@@ -120,10 +120,6 @@ function normalizeForkTarget(
   };
 }
 
-/**
- * Forks the parent transcript and persists the child session entry through one
- * storage boundary operation.
- */
 export async function forkSessionEntryFromParent(
   params: ForkSessionEntryFromParentParams,
 ): Promise<ForkSessionEntryFromParentTargetResult> {

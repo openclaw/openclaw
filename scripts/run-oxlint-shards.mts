@@ -206,13 +206,7 @@ export function createOxlintShards({
   // Larger serial Programs amortize type-graph startup on the measured Linux CI
   // class. Unknown/ancestor-constrained memory and explicit stripes retain eight.
   const extensionChunkSize =
-    platform === "linux" &&
-    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
-    constrainedSerial &&
-    !splitExtensions &&
-    !env.OPENCLAW_OXLINT_SHARDS_SERIAL?.trim() &&
-    hostResources.logicalCpuCount >= 4 &&
-    (hostResources.memoryCapacityBytes ?? 0) >= LARGE_CI_EXTENSION_MIN_MEMORY_BYTES
+    !splitExtensions && isLargeExtensionCiHost({ env, platform, hostResources })
       ? LARGE_CI_EXTENSION_CHUNK_SIZE
       : DEFAULT_EXTENSION_CHUNK_SIZE;
   const extensionShards = chunkExtensions
@@ -391,17 +385,38 @@ export async function main(
     splitExtensions,
     only: shardArgs.only,
   });
+  const shardConcurrency = resolveOxlintShardConcurrency({
+    env,
+    platform: process.platform,
+    hostResources,
+    splitCore: shardArgs.splitCore,
+    splitExtensions,
+  });
   const stripedShards = selectExtensionOxlintStripe(
     selectCoreOxlintStripe(filterOxlintShards(shards, shardArgs.only), shardArgs.coreStripe, {
       isolateLargeTargets: true,
+      splitGateway:
+        process.platform === "linux" &&
+        env.GITHUB_ACTIONS === "true" &&
+        shardConcurrency === 1 &&
+        !shardArgs.files &&
+        shardArgs.oxlintArgs.length === 1 &&
+        shardArgs.oxlintArgs[0] === "--threads=1",
     }),
     shardArgs.extensionStripe,
   );
-  const selectedShards = shardArgs.extensionRoots
+  const scopedShards = shardArgs.extensionRoots
     ? createOxlintExtensionRootScope(shardArgs.extensionRoots).selectShards(stripedShards)
     : shardArgs.files
       ? createOxlintFileScope(shardArgs.files).selectShards(stripedShards)
       : stripedShards;
+  const selectedShards = shardArgs.extensionStripe
+    ? compactExtensionOxlintShards(scopedShards, {
+        env,
+        platform: process.platform,
+        hostResources,
+      })
+    : scopedShards;
 
   const needsArtifacts = shouldPrepareExtensionPackageBoundaryArtifactsForShards(
     selectedShards,
@@ -433,13 +448,6 @@ export async function main(
         return code;
       }
     }
-    const shardConcurrency = resolveOxlintShardConcurrency({
-      env,
-      platform: process.platform,
-      hostResources,
-      splitCore: shardArgs.splitCore,
-      splitExtensions,
-    });
     // stderr: stdout may carry machine-readable oxlint output for callers.
     console.error(
       `[oxlint] shard concurrency ${Math.max(1, Math.min(shardConcurrency, selectedShards.length))} ` +
@@ -627,7 +635,10 @@ export function filterOxlintShards<T extends { name: string }>(shards: T[], only
 export function selectCoreOxlintStripe(
   shards: OxlintShard[],
   stripe: ShardStripe | undefined,
-  { isolateLargeTargets = false }: { isolateLargeTargets?: boolean } = {},
+  {
+    isolateLargeTargets = false,
+    splitGateway = false,
+  }: { isolateLargeTargets?: boolean; splitGateway?: boolean } = {},
 ) {
   if (!stripe) {
     return shards;
@@ -636,7 +647,12 @@ export function selectCoreOxlintStripe(
     throw new Error("--core-stripe requires a non-empty core-only shard selection");
   }
   const targets = shards
-    .filter((_, index) => index % stripe.total === stripe.index - 1)
+    // The five-row CI plan otherwise puts both Gateway and UI on its longest row.
+    .filter((shard, index) =>
+      stripe.total === 5 && shard.name === "core:ui"
+        ? stripe.index === 4
+        : index % stripe.total === stripe.index - 1,
+    )
     .flatMap((shard) => shard.args.slice(2));
   // Remote full gates and explicit CI stripes can run large targets separately.
   // Published Git updaters keep full lint aggregated under their fixed command deadline.
@@ -653,10 +669,23 @@ export function selectCoreOxlintStripe(
           },
         ]
       : []),
-    ...isolatedTargets.map((target) => ({
-      name: `core:stripe:${stripe.index}:${target.replaceAll("/", ":")}`,
-      args: ["--tsconfig", CORE_TS_CONFIG, target],
-    })),
+    ...isolatedTargets.flatMap((target) => {
+      const name = `core:stripe:${stripe.index}:${target.replaceAll("/", ":")}`;
+      const args = ["--tsconfig", CORE_TS_CONFIG, target];
+      if (target !== "src/gateway" || !splitGateway) {
+        return [{ name, args }];
+      }
+      // Keep native directory traversal and nested ignores in both smaller checker processes.
+      const subtrees = ["src/gateway/server-methods", "src/gateway/worker-environments"];
+      return [
+        {
+          name,
+          args: [...args, ...subtrees.map((dir) => `--ignore-pattern=${dir}/**`)],
+          canonicalTargets: [target],
+        },
+        { name: `${name}:subtrees`, args: ["--tsconfig", CORE_TS_CONFIG, ...subtrees] },
+      ];
+    }),
   ];
 }
 
@@ -675,6 +704,52 @@ export function selectExtensionOxlintStripe(
     throw new Error("--extension-stripe requires an extension-only shard selection");
   }
   return shards.filter((_, index) => index % stripe.total === stripe.index - 1);
+}
+
+function isLargeExtensionCiHost({ env, platform, hostResources }: Required<ResourceOptions>) {
+  return (
+    platform === "linux" &&
+    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
+    !env.OPENCLAW_OXLINT_SHARDS_SERIAL?.trim() &&
+    resolveCheckMemoryCapacityBytes(hostResources) < CI_PARALLEL_MIN_MEMORY_BYTES &&
+    shouldRunOxlintShardsSerial({ env, platform, hostResources }) &&
+    hostResources.logicalCpuCount >= 4 &&
+    (hostResources.memoryCapacityBytes ?? 0) >= LARGE_CI_EXTENSION_MIN_MEMORY_BYTES
+  );
+}
+
+/** Fill the root stripe's existing eight-target Programs after canonical selection. */
+export function compactExtensionOxlintShards(
+  shards: OxlintShard[],
+  {
+    env = process.env,
+    platform = process.platform,
+    hostResources = resolveHostResources(),
+  }: ResourceOptions = {},
+) {
+  if (
+    !isLargeExtensionCiHost({ env, platform, hostResources }) ||
+    shards[0]?.name !== "extensions:root" ||
+    shards.some((shard) => !shard.name.startsWith("extensions:") || shard.canonicalTargets)
+  ) {
+    return shards;
+  }
+  const targets = shards.flatMap((shard) => shard.args.slice(2));
+  if (Math.ceil(targets.length / DEFAULT_EXTENSION_CHUNK_SIZE) >= shards.length) {
+    return shards;
+  }
+  const result: OxlintShard[] = [];
+  for (let index = 0; index < targets.length; index += DEFAULT_EXTENSION_CHUNK_SIZE) {
+    result.push({
+      name: `extensions:packed-${String(result.length + 1).padStart(2, "0")}`,
+      args: [
+        "--tsconfig",
+        EXTENSION_TS_CONFIG,
+        ...targets.slice(index, index + DEFAULT_EXTENSION_CHUNK_SIZE),
+      ],
+    });
+  }
+  return result;
 }
 
 export function shouldPrepareExtensionPackageBoundaryArtifactsForShards(

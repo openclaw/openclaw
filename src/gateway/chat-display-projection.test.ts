@@ -19,6 +19,34 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
+  const invocation = { toolCallId: "show-card", toolName: "show_connection" };
+  const view = {
+    pluginId: "fixture",
+    viewId: "connection",
+    version: 1,
+    payload: {},
+    summary: "Connection controls.",
+  };
+  const result = {
+    role: "toolResult",
+    ...invocation,
+    content: [text(view.summary)],
+    details: {
+      pluginInlineView: view,
+      pluginInlineViewInvocation: { pluginId: view.pluginId, ...invocation },
+    },
+  };
+  expect(
+    projectChatDisplayMessages([
+      result,
+      { role: "assistant", stopReason: "stop", content: [text("NO_REPLY")] },
+    ]),
+  ).toEqual([
+    { ...result, details: { pluginView: { ...view, ...invocation, type: "plugin_view" } } },
+  ]);
+});
+
 it("keeps size recovery in text fallback without adding prose to the rich card", () => {
   const card = {
     type: "attachment_error",
@@ -43,7 +71,6 @@ it("keeps size recovery in text fallback without adding prose to the rich card",
     expect(message.text).toBe(
       "⚠️ file attachment: Too large to attach. Look for this file in Files.\nSaved the import pack.",
     );
-    // This reader still recognizes only the shipped four attachment-error codes.
     expect(extractTextFromMessage(message)).toBe(message.text);
     expect(message.text).not.toContain("private-filename");
     expect(message.text).not.toContain("Original model text");
@@ -154,6 +181,21 @@ function projectStable(
   }
   return projected;
 }
+
+it.each([38, undefined, 0, -1, Infinity, "38"])(
+  "projects only a positive finite model generation rate (%s)",
+  (generationTokensPerSecond) => {
+    expectSanitized(
+      assistant("Done.", { usage: { output: 190, generationTokensPerSecond } }),
+      assistant("Done.", {
+        usage: {
+          output: 190,
+          ...(generationTokensPerSecond === 38 ? { generationTokensPerSecond } : {}),
+        },
+      }),
+    );
+  },
+);
 
 it("hides private yield inputs without changing canonical arguments", () => {
   const publicInput = { acknowledgment: "Waiting." };
@@ -433,20 +475,17 @@ it("restores widgets from Claude CLI results coalesced into the tool-call messag
   expect(augmentChatHistoryWithCanvasBlocks(messages)[2]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli", url: "/cv_cli" } }],
   });
-  // Parallel tool results stay separate user rows in Claude history; they are not a new prompt.
   const parallelResult = { type: "tool_result", tool_use_id: "toolu_2", content: [text("ok")] };
   const parallel = [...messages.slice(0, 2), { role: "user", content: [parallelResult] }];
   expect(augmentChatHistoryWithCanvasBlocks([...parallel, messages[2]])[3]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
-  // A turn that ends before its visible reply keeps the widget off the previous answer.
   const earlier = assistant([text("Earlier answer.")], {});
   const unanswered = augmentChatHistoryWithCanvasBlocks([earlier, ...messages.slice(0, 2)]);
   expect(unanswered[0]).toBe(earlier);
   expect(unanswered[2]).toMatchObject({
     content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
-  // An interrupted turn keeps its widget instead of handing it to the next prompt's answer.
   const nextAnswer = assistant([text("Next answer.")], {});
   const interrupted = augmentChatHistoryWithCanvasBlocks([
     ...messages.slice(0, 2),
@@ -613,6 +652,30 @@ const terminal = (runId = "run-a") => ({
   details: { runId },
   __openclaw: { id: "terminal-" + runId, seq: 10, runId },
 });
+it("separates background deliveries from the yielded reply that actually stopped", () => {
+  const report = (runId: string, backgroundDelivery?: true) => ({
+    ...terminal(runId),
+    details: { runId, childRunId: "child-review", backgroundDelivery, error: "PRIVATE_DIAGNOSTIC" },
+  });
+  const rows = projectStable([
+    report("subagent-delivery-failure:child-review:1"),
+    report("batched-wake", true),
+    report("yielded-request"),
+    terminal("subagent-delivery-failure:user-supplied:1"),
+  ]);
+  expect(rows.map((row) => row.customType)).toEqual([
+    "subagent-delivery-failed",
+    "subagent-delivery-failed",
+    "run-failed-before-reply",
+    "run-failed-before-reply",
+  ]);
+  expect(rows.flatMap((row) => readRunFailureNotice(row)?.runId ?? [])).toEqual([
+    "yielded-request",
+    "subagent-delivery-failure:user-supplied:1",
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
 it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   "preserves shared failure text while projecting desktop notice %j",
   (desktopNotice) => {
@@ -774,7 +837,7 @@ it.each([
   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
   [
     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
 ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
   for (const content of [[], [text("Partial reply")]]) {

@@ -6,10 +6,9 @@ import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
 } from "./composer-editor-mentions.tsx";
+import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
 import { composerSkillExtension } from "./composer-editor-skills.ts";
 
-/** The lazy integration boundary composes features through native CM extensions.
- * Recipient identity remains mention-owned; skills derive from canonical text. */
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
@@ -25,7 +24,8 @@ export function mountReferenceComposerEditor(
   if (
     !forTransfer &&
     !people.length &&
-    !readComposerSkillReferences(input.value, editingAt).length
+    !readComposerSkillReferences(input.value, editingAt).length &&
+    !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;
   }
@@ -39,6 +39,6 @@ export function mountReferenceComposerEditor(
         ? previousInput
         : nativeHistory,
     avatarUrls,
-    composerSkillExtension(input),
+    [composerSkillExtension(input), composerSessionExtension(input, application?.basePath ?? "")],
   );
 }

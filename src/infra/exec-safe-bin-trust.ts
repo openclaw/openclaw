@@ -1,4 +1,3 @@
-// Resolves trusted directories for safe-bin allowlist policy.
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -8,8 +7,6 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { sameFsObject, swapAsciiCase } from "./path-case.js";
 
-// Keep defaults to OS-managed immutable bins only.
-// User/package-manager bins must be opted in via tools.exec.safeBinTrustedDirs.
 const DEFAULT_SAFE_BIN_TRUSTED_DIRS = ["/bin", "/usr/bin"];
 
 type TrustedSafeBinPathParams = {
@@ -35,9 +32,7 @@ async function pathCaseInsensitive(value: string): Promise<boolean> {
         } catch {
           return false;
         }
-      } catch {
-        // The compared path may not exist yet; probe the closest existing parent.
-      }
+      } catch {}
     }
 
     const parent = path.dirname(candidate);
@@ -107,9 +102,7 @@ async function resolveTrustedSafeBinTargetDirs(
       }
       try {
         dirs.push(path.dirname(await fs.realpath(candidate)));
-      } catch {
-        // Missing binaries are resolved normally at command time.
-      }
+      } catch {}
     }
   }
   return sortUniqueStrings(dirs);

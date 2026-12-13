@@ -46,7 +46,6 @@ function quoteFastImportPath(entryPath: string): string {
   return `${quoted}"`;
 }
 
-/** Both durable results and rollback trees import the exact authenticated bytes. */
 export async function writeWorkspaceGitInput(params: {
   inputPath: string;
   ref: string;
@@ -107,7 +106,6 @@ export async function writeWorkspaceGitInput(params: {
     mode: 0o600,
     mkdir: false,
     durable: false,
-    // Inventory limits also bound manifests, quoted paths, and per-entry framing.
     maxBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES * 2,
   });
 }
