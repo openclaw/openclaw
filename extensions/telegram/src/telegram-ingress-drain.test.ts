@@ -1,4 +1,5 @@
 import { GrammyError } from "grammy";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
@@ -168,6 +169,16 @@ describe("createTelegramIngressMonitor", () => {
       })),
     ),
     {
+      name: "partially delivered callback",
+      callback: true,
+      error: createChannelPartialDeliveryError(telegramApiError(503, "Service Unavailable"), {
+        messageIds: ["42"],
+        visibleReplySent: true,
+      }),
+      reason: "callback-partial-delivery",
+      message: "confirmed message IDs: 42;",
+    },
+    {
       name: "expired callback query",
       callback: true,
       error: new GrammyError(
@@ -258,6 +269,7 @@ describe("createTelegramIngressMonitor", () => {
   });
 
   it.each([
+    { code: 503, description: "Service Unavailable", callback: false, partial: true },
     { code: 400, description: "Bad Request: temporary callback failure", callback: true },
     { code: 429, description: "Too Many Requests: retry after 1", callback: true },
     { code: 503, description: "Service Unavailable", callback: true },
@@ -273,13 +285,19 @@ describe("createTelegramIngressMonitor", () => {
     },
   ])(
     "keeps $code failures retryable and ordered (callback=$callback)",
-    async ({ code, description, callback, method }) => {
+    async ({ code, description, callback, method, partial }) => {
       await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
         const { eventId } = await enqueue(3, callback);
         await enqueue(4);
+        const error = telegramApiError(code, description, method);
         const dispatch = vi.fn(async () => ({
           kind: "failed-retryable" as const,
-          error: telegramApiError(code, description, method),
+          error: partial
+            ? createChannelPartialDeliveryError(error, {
+                messageIds: ["42"],
+                visibleReplySent: true,
+              })
+            : error,
         }));
         const monitor = makeMonitor({ dispatch });
         try {

@@ -1,3 +1,4 @@
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   collectErrorGraphCandidates,
   formatErrorMessage,
@@ -26,6 +27,12 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
   );
   for (const candidate of candidates) {
     const message = formatErrorMessage(candidate);
+    if (callbackFailure && isChannelPartialDeliveryError(candidate)) {
+      return {
+        reason: "callback-partial-delivery" as const,
+        message: `Partial callback delivery; confirmed message IDs: ${candidate.deliveryResult.messageIds?.join(", ") ?? "unknown"}; ${message}`,
+      };
+    }
     if (callbackFailure && candidate instanceof Error) {
       if (
         isRecord(candidate) &&

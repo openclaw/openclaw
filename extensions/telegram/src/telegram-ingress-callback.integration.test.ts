@@ -2,6 +2,7 @@ import type { ServerResponse } from "node:http";
 import path from "node:path";
 import type { Message } from "grammy/types";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   clearPluginInteractiveHandlers,
@@ -13,7 +14,10 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import {
+  closeOpenClawStateDatabaseAsync,
+  useSessionStoreTempDirs,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import { afterAll, expect, it, vi } from "vitest";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
@@ -65,9 +69,13 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   };
 });
 
-it.each(["reply", "editMessage"] as const)(
-  "delivers an oversized callback %s and the next same-chat message",
-  async (operation) => {
+it.each(
+  (["reply", "editMessage"] as const).flatMap((operation) =>
+    [undefined, 1, 2].map((rejectSend) => ({ operation, rejectSend })),
+  ),
+)(
+  "settles an oversized callback $operation and next same-chat message (rejected send=$rejectSend)",
+  async ({ operation, rejectSend }) => {
     downstream.mockClear();
     const stateDir = sessionDirs.make();
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -76,6 +84,7 @@ it.each(["reply", "editMessage"] as const)(
     resetTelegramAccountThrottlersForTest();
     installTelegramIngressQueueRuntime(() => stateDir);
     clearPluginInteractiveHandlers();
+    const handlerFinished = Promise.withResolvers<void>();
     const text = "callback result 🦊 with spaces\n".repeat(350);
     const buttons = [[{ text: "Continue", callback_data: "oversized:continue" }]];
     registerPluginInteractiveHandler("oversized", {
@@ -84,10 +93,19 @@ it.each(["reply", "editMessage"] as const)(
       handler: async (context) => {
         const { respond } = context as TelegramInteractiveHandlerContext;
         await respond[operation]({ text, buttons });
+        handlerFinished.resolve();
         return { handled: true };
       },
     });
+    let sendAttempts = 0;
     fixture.handleRequest = (method, fields, response) => {
+      if (method === "sendMessage" && ++sendAttempts === rejectSend) {
+        response.writeHead(503);
+        response.end(
+          JSON.stringify({ ok: false, error_code: 503, description: "Service Unavailable" }),
+        );
+        return true;
+      }
       if (
         (method === "sendMessage" || method === "editMessageText") &&
         String(fields.text).length > 4096
@@ -128,14 +146,16 @@ it.each(["reply", "editMessage"] as const)(
         runtime: { ...fixture.runtime, error: (error) => runtimeErrors.push(error) },
       });
       await Promise.all(menuSyncs);
-      monitor = createTelegramTransportIngressMonitor({
-        stateDir,
-        bot,
-        accountId: "default",
-        botInfo: telegramBotInfoForTest,
-        pollIntervalMs: 10,
-        onError: (error) => runtimeErrors.push(error),
-      });
+      const makeMonitor = () =>
+        createTelegramTransportIngressMonitor({
+          stateDir,
+          bot,
+          accountId: "default",
+          botInfo: telegramBotInfoForTest,
+          pollIntervalMs: 10,
+          onError: (error) => runtimeErrors.push(error),
+        });
+      monitor = makeMonitor();
       const chat = { id: 111, type: "private", first_name: "Ada" } as const;
       const actor = { id: 111, is_bot: false, first_name: "Ada" };
       const message = { message_id: 80, date: 1_736_380_800, chat, from: actor, text: "Choose" };
@@ -157,9 +177,57 @@ it.each(["reply", "editMessage"] as const)(
       });
       await monitor.waitForIdle();
       await monitor.waitForDeferredClaims();
-      expect(runtimeErrors).toEqual([]);
+      const queue = openTelegramIngressQueue({ stateDir });
+      if (rejectSend === 1) {
+        expect(downstream).not.toHaveBeenCalled();
+        expect(await queue.listPending({ limit: "all" })).toMatchObject([
+          { attempts: 1 },
+          { attempts: 0 },
+        ]);
+        expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+        // Wait for the real ingress backoff and account throttle to deliver the retry.
+        await handlerFinished.promise;
+        await monitor.waitForIdle();
+        await monitor.waitForDeferredClaims();
+      }
+      if (rejectSend === 2) {
+        expect(downstream).toHaveBeenCalledOnce();
+        const acceptedIndex = fixture.requests.findIndex(({ method }) => method === "sendMessage");
+        expect(await queue.listFailed?.({ limit: "all" })).toEqual([
+          expect.objectContaining({
+            reason: "callback-partial-delivery",
+            message: expect.stringContaining(`confirmed message IDs: ${acceptedIndex + 1};`),
+          }),
+        ]);
+        expect((await queue.listFailed?.({ limit: "all" }))?.[0]?.message).toContain(
+          "Service Unavailable",
+        );
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(2);
+        expect(fixture.requests.some(({ method }) => method === "deleteMessage")).toBe(false);
+        await monitor.stop();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+        monitor = makeMonitor();
+        monitor.start();
+        expect(await monitor.admit(callback)).toMatchObject({
+          kind: "durable",
+          queueResult: { kind: "failed" },
+        });
+        await monitor.admit({
+          update_id: 3,
+          message: { ...message, message_id: 82, text: "After restart" },
+        });
+        await monitor.waitForIdle();
+        await monitor.waitForDeferredClaims();
+        expect(downstream).toHaveBeenCalledTimes(2);
+        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(2);
+        return;
+      }
+      if (rejectSend === undefined) expect(runtimeErrors).toEqual([]);
       expect(downstream).toHaveBeenCalledOnce();
-      const sends = fixture.requests.filter(({ method }) => method === "sendMessage");
+      const attempts = fixture.requests.filter(({ method }) => method === "sendMessage");
+      const sends = rejectSend === 1 ? attempts.slice(1) : attempts;
       expect(sends.length).toBeGreaterThan(1);
       expect(sends.map(({ fields }) => fields.text).join("")).toBe(text);
       expect(sends.every(({ fields }) => String(fields.text).length <= 4096)).toBe(true);
@@ -178,12 +246,11 @@ it.each(["reply", "editMessage"] as const)(
           fixture.requests.findLastIndex(({ method }) => method === "sendMessage"),
         );
       }
-      const queue = openTelegramIngressQueue({ stateDir });
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
       expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
       await monitor.admit(callback);
       await monitor.waitForIdle();
-      expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toEqual(sends);
+      expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toEqual(attempts);
       expect(downstream).toHaveBeenCalledOnce();
     } finally {
       await monitor?.stop();

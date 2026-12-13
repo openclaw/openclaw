@@ -3,6 +3,7 @@ import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-run
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramCallbackButton } from "./button-types.js";
+import { mergeTelegramPartialDeliveryError } from "./chunk-delivery.js";
 import type { TelegramQuestionCallback } from "./question-callback-data.js";
 import { splitTelegramPlainTextChunks } from "./rich-plain-fallback.js";
 import { buildInlineKeyboard } from "./send.js";
@@ -77,13 +78,31 @@ export function createTelegramCallbackMessageActions(params: {
       !replyParams?.parse_mode && !replyParams?.entities
         ? splitTelegramPlainTextChunks(text, TELEGRAM_TEXT_CHUNK_LIMIT)
         : [text];
-    for (const chunk of chunks.slice(0, -1)) {
-      await bot.api.sendMessage(callbackMessage.chat.id, chunk, {
-        ...mergedParams,
-        reply_markup: undefined,
+    const messageIds: string[] = [];
+    try {
+      for (const chunk of chunks.slice(0, -1)) {
+        const sent = await bot.api.sendMessage(callbackMessage.chat.id, chunk, {
+          ...mergedParams,
+          reply_markup: undefined,
+        });
+        messageIds.push(String(sent.message_id));
+      }
+      return await bot.api.sendMessage(
+        callbackMessage.chat.id,
+        chunks.at(-1) ?? text,
+        mergedParams,
+      );
+    } catch (error) {
+      if (messageIds.length === 0) {
+        throw error;
+      }
+      // Replaying the callback would duplicate these confirmed sends. Preserve
+      // their identities so ingress records a partial failure instead.
+      throw mergeTelegramPartialDeliveryError(error, {
+        messageIds,
+        visibleReplySent: true,
       });
     }
-    return await bot.api.sendMessage(callbackMessage.chat.id, chunks.at(-1) ?? text, mergedParams);
   };
 
   const replaceCallbackMessage = async (

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Message } from "grammy/types";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTelegramCallbackMessageActions } from "./bot-handlers.callback-actions.js";
@@ -185,7 +186,12 @@ describe("Telegram topic transport payloads", () => {
       };
       const replacement = actions.editCallbackMessageWithButtons(text, fixture.buttons);
       if (rejectReplacement) {
-        await expect(replacement).rejects.toThrow("Service Unavailable");
+        const failure = await replacement.catch((error: unknown) => error);
+        expect(isChannelPartialDeliveryError(failure)).toBe(true);
+        expect(failure).toMatchObject({
+          message: expect.stringContaining("Service Unavailable"),
+          deliveryResult: { messageIds: ["1"], visibleReplySent: true },
+        });
         expect(requests.map(({ method }) => method)).toEqual(["sendMessage", "sendMessage"]);
         return;
       }
