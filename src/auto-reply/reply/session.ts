@@ -584,6 +584,8 @@ async function initSessionStateAttemptLocked(
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
     previousSessionId: retainedTranscript?.previousSessionId,
+    $movedRunId: retainedTranscript?.$movedRunId,
+    $backgroundTurn: retainedTranscript?.$backgroundTurn,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
       ? 0

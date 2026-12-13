@@ -245,6 +245,8 @@ test("sessions.reset preserves spawned session ownership metadata", async () => 
     createdVia: "spawn",
     createdActor: { type: "agent", id: "agent:main:main" },
     createdAt: 1_000,
+    $movedRunId: "received-workflow",
+    $backgroundTurn: { runId: "completed-workflow", endedAt: 1_500 },
     forkSource: {
       sessionKey: "agent:main:root",
       sessionId: "root-session",
