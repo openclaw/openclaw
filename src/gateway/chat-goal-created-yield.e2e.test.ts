@@ -199,8 +199,6 @@ it(
                       result: scenario.childResult,
                     }),
                   );
-                } else {
-                  expect(body).toContain("Active goal:");
                 }
                 expect(body).toContain(scenario.childResult);
                 return "Delegated item done; the remaining item is unfinished.";

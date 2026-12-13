@@ -5,6 +5,14 @@ const SAME_ORIGIN_MEDIA_ROUTE_MARKERS = [
   "/media/inbound/",
 ];
 
+/** Same-origin Gateway media routes, including those under a configured base path. */
+export function isSameOriginMediaRoute(value: string): boolean {
+  return (
+    value.startsWith("/") &&
+    SAME_ORIGIN_MEDIA_ROUTE_MARKERS.some((marker) => value.includes(marker))
+  );
+}
+
 /** Returns the final filename after decoding one URL path-segment layer. */
 function getMediaFileName(value: string, decodeInbound = false): string | undefined {
   const trimmed = value.trim();
@@ -14,8 +22,7 @@ function getMediaFileName(value: string, decodeInbound = false): string | undefi
   const url =
     /^https?:\/\//i.test(trimmed) ||
     (decodeInbound && trimmed.startsWith(MANAGED_INBOUND_MEDIA_PREFIX)) ||
-    (trimmed.startsWith("/") &&
-      SAME_ORIGIN_MEDIA_ROUTE_MARKERS.some((marker) => trimmed.includes(marker)))
+    isSameOriginMediaRoute(trimmed)
       ? URL.parse(trimmed, "https://openclaw.invalid")
       : null;
   if (!url) {

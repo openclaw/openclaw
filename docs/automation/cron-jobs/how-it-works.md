@@ -48,6 +48,7 @@ How the Gateway scheduler runs a job, what it keeps between runs, and how a repe
     - Run-level agent failures count as job errors even with no reply payload, so model/provider failures increment error counters and trigger failure notifications instead of clearing the job as successful.
     - When a job hits `timeoutSeconds`, the scheduler aborts the run and gives it a short cleanup window. If it does not drain, Gateway-owned cleanup force-clears that run's session ownership before the scheduler records the timeout, so queued chat work is not stuck behind a stale processing session.
     - Required preflight memory checkpoints and compaction count as active work, not stalled runner setup. They keep the same per-run wall-clock deadline.
+    - For jobs with a time limit, isolated agent setup normally times out after 60 seconds. If the Gateway's main thread spends at least 90% of that minute on CPU work, setup gets up to another minute. OpenClaw checks each additional minute separately and allows at most four minutes of uninterrupted setup. A shorter job timeout still wins.
     - Setup/startup stalls get a phase-specific timeout (for example `cron: isolated agent setup timed out before runner start` or `cron: isolated agent run stalled before execution start (last phase: context-engine)`). These watchdogs cover embedded and CLI-backed providers even before their external CLI process starts, and are capped independently of long `timeoutSeconds` values so cold-start/auth/context failures surface quickly.
 
   </Accordion>

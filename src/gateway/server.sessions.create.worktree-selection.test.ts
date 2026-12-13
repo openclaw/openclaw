@@ -255,10 +255,10 @@ test.for([
         );
         expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledOnce();
       } finally {
+        worktreeSpy.mockRestore();
         stopTitleObserver();
         releaseWorkspace.resolve();
         await settleWorkspaceRuns(context, storePath, sessionKey, true);
-        worktreeSpy.mockRestore();
         await removeSessionWorktree(sessionKey);
         setActivePluginRegistry(createEmptyPluginRegistry());
         testState.agentConfig = undefined;

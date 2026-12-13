@@ -724,8 +724,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     var streamSegmentID: String? {
-        guard self.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant" else { return nil }
-        return ChatPayloadDecoding.trimmedNonEmptyString(self.streamFallback?.itemId)
+        guard let itemID = self.streamFallback?.itemId,
+              self.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant"
+        else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(itemID)
     }
 
     private struct PrivateCommandDisplay: Decodable {

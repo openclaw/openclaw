@@ -2,6 +2,7 @@ import { defaultRangeExtractor, Virtualizer } from "@tanstack/virtual-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
+import { extractTranscriptRange } from "./chat-transcript-range.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,7 +24,10 @@ function mockAnimationFrames() {
   };
 }
 
-function createPendingWheelRange(viewport = 300) {
+function createPendingWheelRange(
+  viewport = 300,
+  options: { focusedRow?: string; rowsMeasured?: boolean } = {},
+) {
   const invalidate = vi.fn();
   const rows = Array.from({ length: 200 }, (_, index) => ({
     kind: "item" as const,
@@ -46,14 +50,14 @@ function createPendingWheelRange(viewport = 300) {
   const range = new TranscriptInitialRange(
     0,
     () => virtualizer,
-    defaultRangeExtractor,
+    (window, indexes) => extractTranscriptRange(window, indexes, [options.focusedRow ?? null]),
     invalidate,
     () => 0,
     () => true,
     () => 120,
     queueMicrotask,
     () => false,
-    () => true,
+    () => options.rowsMeasured ?? true,
   );
   range.updateRows(rows);
   virtualizer.setOptions({
@@ -65,6 +69,23 @@ function createPendingWheelRange(viewport = 300) {
   onTestFinished(() => range.disconnect());
   return { range, virtualizer, invalidate, present: () => range.presentation(rows) };
 }
+
+it("admits the destination rows when a wheel jump leaves the focused row outside the viewport", () => {
+  const { range, virtualizer, present } = createPendingWheelRange(300, {
+    focusedRow: "50",
+    rowsMeasured: false,
+  });
+  const focused = document.createElement("div");
+  document.body.append(focused);
+  onTestFinished(() => focused.remove());
+  virtualizer.elementsCache.set("50", focused);
+  expect(present().activeRowKeys).toEqual(new Set(["50", "51", "52", "53"]));
+
+  virtualizer.scrollOffset = 2400;
+  range.recordReaderMovement(-3600);
+
+  expect(present().activeRowKeys).toEqual(new Set(["20", "21", "22", "23", "50"]));
+});
 
 it.each([
   { direction: 1, first: ["54", "55", "56"], accumulated: ["58", "59", "60"] },
