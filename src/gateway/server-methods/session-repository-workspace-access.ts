@@ -153,9 +153,12 @@ export async function resolveRepositoryWorkspaceAccess(
     }
     const assertCurrent = (expectedRevision?: number) => {
       assertSession(expectedRevision);
+      // The assertion may only consume the receipt prepared above; it must not hydrate cold state.
       const current = placementRead
         ? placementRead.current()
-        : placements?.getMany([sessionId]).get(sessionId);
+        : placements?.getManyCommitted
+          ? placements.getManyCommitted([sessionId]).get(sessionId)
+          : placements?.getMany([sessionId]).get(sessionId);
       const environment = environments.get(placement.environmentId);
       if (repository.diskAuthority) {
         assertRepositoryWorkspaceDiskIdentity(repository.diskAuthority, environment);

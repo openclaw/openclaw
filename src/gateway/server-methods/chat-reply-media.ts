@@ -37,7 +37,10 @@ import { loadIncognitoGatewaySessionEntryReadOnly } from "../session-utils.js";
 import { resolveSessionWorkerPlacementContext } from "../session-worker-placement-context.js";
 import { resolveSessionWorkspaceRoots } from "../session-workspace-roots.js";
 import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-record.js";
-import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
+import {
+  readCommittedSessionWorkerPlacement,
+  readSessionWorkerPlacementAsync,
+} from "../worker-environments/session-placement-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import {
   buildAssistantReplyContentFromInputs,
@@ -133,9 +136,10 @@ export async function captureWebchatReplyMediaScope(
 ) {
   const readPlacement = (entry: SessionEntry | undefined) =>
     entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
-      ? resolveSessionWorkerPlacementContext()
-          .workerSessionPlacementService?.getMany([entry.sessionId])
-          .get(entry.sessionId)
+      ? readCommittedSessionWorkerPlacement({
+          context: resolveSessionWorkerPlacementContext(),
+          sessionId: entry.sessionId,
+        })
       : undefined;
   let retained: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let active = true;

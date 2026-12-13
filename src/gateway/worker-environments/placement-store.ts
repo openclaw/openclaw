@@ -373,6 +373,33 @@ export function createWorkerSessionPlacementStore(
       });
     },
 
+    /**
+     * Read committed in-process receipts only. This cannot hydrate cold state and must not be
+     * used for inventory reads.
+     */
+    getManyCommitted(
+      sessionIds: readonly string[],
+    ): ReadonlyMap<string, WorkerSessionPlacementRecord> {
+      context.admission.assertCurrent();
+      const records = new Map<string, WorkerSessionPlacementRecord>();
+      for (const sessionId of sessionIds) {
+        const cached = readPlacementReplica(
+          context.admission.identity,
+          required(sessionId, "session id"),
+        );
+        if (!cached) {
+          throw new Error(
+            "Await getManyAsync to read placements without committed in-process receipts.",
+          );
+        }
+        const record = withWorkspaceResultConflict(structuredClone(cached.placement));
+        if (record) {
+          records.set(record.sessionId, record);
+        }
+      }
+      return records;
+    },
+
     /** @deprecated Await getManyAsync; retained through the next Plugin SDK major. */
     getMany(sessionIds: readonly string[]): ReadonlyMap<string, WorkerSessionPlacementRecord> {
       warnPluginSdkDeprecation({
@@ -382,14 +409,7 @@ export function createWorkerSessionPlacementStore(
         compatibility:
           "Synchronous reads use committed in-process receipts; cold or inventory reads require the async replacement.",
       });
-      const records = new Map<string, WorkerSessionPlacementRecord>();
-      for (const sessionId of sessionIds) {
-        const record = store.get(sessionId);
-        if (record) {
-          records.set(record.sessionId, record);
-        }
-      }
-      return records;
+      return store.getManyCommitted(sessionIds);
     },
 
     /** @deprecated Await retireSessionPlacementAsync; removed in the next Plugin SDK major. */

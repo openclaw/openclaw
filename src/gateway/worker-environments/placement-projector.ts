@@ -20,6 +20,7 @@ export type WorkerSessionPlacementReader = Pick<WorkerSessionPlacementStore, "ge
       WorkerSessionPlacementStore,
       | "listAsync"
       | "getManyAsync"
+      | "getManyCommitted"
       | "prepareSessionPlacement"
       | "prepareRuntimeRefresh"
       | "getWorkspaceResultReconcilingSessionIds"
