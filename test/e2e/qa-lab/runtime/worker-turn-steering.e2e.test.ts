@@ -666,6 +666,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         let ackAt = Number.POSITIVE_INFINITY;
         let abortAck: unknown;
         let abortRunId: unknown;
+        let stopByRunId: boolean | undefined;
         if (isStop) {
           // Nothing between acceptance and Stop: no screenshot, history read or polling.
           requestsAtStop = requests.length;
@@ -679,7 +680,11 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             );
             ackAt = call.ackAt!;
             abortAck = call.result;
-            abortRunId = (call.params as { runId?: string } | undefined)?.runId;
+            // A session-key Stop names the run it ended in its ack.
+            abortRunId =
+              (call.params as { runId?: string } | undefined)?.runId ??
+              (call.result as { abortedRunId?: string } | undefined)?.abortedRunId;
+            stopByRunId = (call.params as { runId?: string } | undefined)?.runId !== undefined;
           } else {
             abortRunId = workRunId;
             abortAck = await operator.request("chat.abort", { sessionKey: key, runId: workRunId });
@@ -764,18 +769,19 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
               if (requestRuns[index - 1] === requestRuns[index]) {
                 return [];
               }
-              const users = request.messages.filter((message) => message.role === "user");
+              const userMessages = request.messages.filter((message) => message.role === "user");
               return [
                 {
                   run: requestRuns[index],
                   lastRole: request.messages.at(-1)?.role,
-                  users: users.length,
-                  lastUserHasNonce: text(users.at(-1)?.content).includes(nonce),
+                  users: userMessages.length,
+                  lastUserHasNonce: text(userMessages.at(-1)?.content).includes(nonce),
                 },
               ];
             }),
             abortAck,
             abortTargeted: isStop ? abortRunId === workRunId : undefined,
+            stopByRunId,
             requester: (requesterFinished as { status?: string } | undefined)?.status,
             sendResult: sendResult
               ? {
