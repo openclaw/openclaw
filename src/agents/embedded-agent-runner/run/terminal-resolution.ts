@@ -3,6 +3,7 @@ import { REASONING_DISABLED_ERROR_CODE } from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
+  getReplyPayloadMetadata,
   retainSilentFinalPayloads,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
@@ -26,6 +27,7 @@ import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
+import { isFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
@@ -453,6 +455,23 @@ async function completeEmbeddedRun(
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
   const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
+  const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
+    ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
+    .find(Boolean);
+  const errorReason =
+    storageFailureText ||
+    terminalAborted ||
+    terminalTimedOut ||
+    input.prepared.failureSignal ||
+    input.prepared.terminalToolFailure
+      ? undefined
+      : (resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider) ??
+        providerFailure?.reason);
+  const errorRateLimitResetAt =
+    errorReason === "rate_limit"
+      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
+        providerFailure?.rateLimitResetAt)
+      : undefined;
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
   // Parent runs and lifecycle readers get the same user copy as the person, when one exists.
@@ -466,6 +485,10 @@ async function completeEmbeddedRun(
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
             formatErrorMessage(terminalFailure),
           code: errorCode,
+          ...(errorReason ? { reason: errorReason } : {}),
+          ...(errorRateLimitResetAt !== undefined && Number.isFinite(errorRateLimitResetAt)
+            ? { rateLimitResetAt: errorRateLimitResetAt }
+            : {}),
           fallbackSafe:
             input.incompleteTurnFallbackSafe === true ||
             // A provider failure after partial text is not an answer; another model may
