@@ -95,6 +95,12 @@ it.each(["writable", "blocked", "not-requested"] as const)(
     } finally {
       database.close();
     }
+    const releases = path.join(root, "git-install", "releases");
+    fs.mkdirSync(releases, { recursive: true });
+    fs.writeFileSync(
+      path.join(releases, ".trial"),
+      JSON.stringify({ runId: "failed-first-hop", phase: "trial" }),
+    );
     const receipt = path.join(root, "update.json");
     fs.writeFileSync(receipt, JSON.stringify({ runId: "failed-first-hop" }));
     const settled = `${receipt}.settled`;
