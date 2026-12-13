@@ -292,6 +292,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               attachWhatsAppIngressLifecycle(message, {
                 ...admissionLifecycle,
                 admittedGroupHistory,
+                isReplay: deliveries.some((entry) => entry.turnAdoptionLifecycle?.isReplay),
                 hasBufferedMentionEdit: replacements.size > 0,
                 saveGroupHistory: batchHistoryWriter(entries, replacements),
               }),

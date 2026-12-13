@@ -436,7 +436,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           }
         : undefined,
       group,
-      turnAdoptionLifecycle: lifecycle,
+      turnAdoptionLifecycle: { ...lifecycle, isReplay: !prepared },
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };

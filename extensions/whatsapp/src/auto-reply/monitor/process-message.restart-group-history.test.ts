@@ -264,7 +264,7 @@ async function restartAndRecover(
     groupHistoryLimit?: number;
     debounceMs?: number;
     duringReplay?: (monitor: Monitor) => void;
-    afterReplay?: (monitor: Monitor) => void;
+    afterReplay?: (monitor: Monitor) => void | Promise<void>;
   } = {},
 ) {
   const pending = await queue.listPending({ limit: "all" });
@@ -289,7 +289,7 @@ async function restartAndRecover(
     });
     await waitForInboundWorkDrained();
     if (options.afterReplay) {
-      options.afterReplay(monitor);
+      await options.afterReplay(monitor);
       await vi.waitFor(() => expect(recovered).toHaveLength(expectedDispatches + 1), {
         timeout: 5_000,
       });
@@ -317,10 +317,8 @@ describe("WhatsApp queued followup group context across restart", () => {
       try {
         await sendNote(first, "msg-note-1", "Delivery note: Thursday", 1_700_000_001);
         sendQuestion(first, "msg-question-1", "@123 When is the delivery?", 1_700_000_002);
-        await vi.waitFor(() => expect(seen).toEqual([["Delivery note: Thursday"]]), {
-          timeout: 5_000,
-        });
-        await settle();
+        await waitForInboundWorkDrained();
+        expect(seen).toEqual([["Delivery note: Thursday"]]);
       } finally {
         await first.listener.close();
       }
@@ -1051,7 +1049,42 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it.each(["split", "sole", "independent"])(
+  it("allows live notes to replace history after a replay no longer mentions the bot", async () => {
+    const options = { groupHistoryLimit: 1 };
+    const cfg = makeGroupConfig(options);
+    const queue = createTestDurableInboundQueue();
+    const seen: Array<string[] | undefined> = [];
+    const first = await startMonitor(
+      { ...cfg, messages: { groupChat: { mentionPatterns: ["@helper"] } } },
+      queue,
+      deferTurns(seen),
+      options,
+    );
+    try {
+      await sendNote(first, "original", "Thursday", 1_700_000_060);
+      await sendNote(first, "question", "@helper Which day?", 1_700_000_061);
+      expect(seen).toEqual([["Thursday"]]);
+    } finally {
+      await first.listener.close();
+    }
+    const { recovered } = await restartAndRecover(cfg, queue, 0, {
+      ...options,
+      afterReplay: async (monitor) => {
+        await vi.waitFor(
+          async () => expect(await queue.listPending({ limit: "all" })).toEqual([]),
+          {
+            timeout: 5_000,
+          },
+        );
+        await waitForClaims(queue, 0);
+        await sendNote(monitor, "correction", "Friday", 1_700_000_062);
+        sendQuestion(monitor, "fresh", "@123 Which day?", 1_700_000_063);
+      },
+    });
+    expect(recovered[0]?.history).toEqual(["Friday"]);
+  });
+
+  it.each(["split", "sole", "independent", "same second"])(
     "keeps history for the next mention after a blocked %s replay",
     async (replay) => {
       const cfg = makeGroupConfig();
@@ -1067,8 +1100,13 @@ describe("WhatsApp queued followup group context across restart", () => {
           sendQuestion(first, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_062);
         }
         await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
-        if (replay === "independent") {
-          await sendNote(first, "msg-blk-note-2", "Delivery: Friday", 1_700_000_062);
+        if (replay === "independent" || replay === "same second") {
+          await sendNote(
+            first,
+            "msg-blk-note-2",
+            "Delivery: Friday",
+            replay === "same second" ? 1_700_000_060 : 1_700_000_062,
+          );
           sendQuestion(first, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_063);
           await vi.waitFor(() => expect(seen).toHaveLength(2), { timeout: 5_000 });
         }
@@ -1091,7 +1129,7 @@ describe("WhatsApp queued followup group context across restart", () => {
           attempt += 1;
           return attempt === 1 ? { ...NO_REPLY, beforeAgentRunBlocked: true } : NO_REPLY;
         },
-        { debounceMs: 0, groupHistoryLimit: 1 },
+        { debounceMs: 0, groupHistoryLimit: replay === "same second" ? 2 : 1 },
       );
       try {
         if (replay === "sole") {
@@ -1107,7 +1145,9 @@ describe("WhatsApp queued followup group context across restart", () => {
 
       expect(recovered.map((entry) => entry.history)).toEqual([
         ["Delivery: Thursday"],
-        [replay === "independent" ? "Delivery: Friday" : "Delivery: Thursday"],
+        replay === "same second"
+          ? ["Delivery: Thursday", "Delivery: Friday"]
+          : [replay === "independent" ? "Delivery: Friday" : "Delivery: Thursday"],
       ]);
       expect(recovered[0]?.body).toContain("@123 Blocked question?");
       expect(recovered[1]?.body).toContain("@123 Allowed question?");

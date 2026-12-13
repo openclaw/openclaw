@@ -456,6 +456,7 @@ export function createWebOnMessageHandler(params: {
               : {}),
           },
           params.groupHistoryLimit,
+          ingressLifecycle?.isReplay,
         );
         return { shouldProcess: false } as const;
       }

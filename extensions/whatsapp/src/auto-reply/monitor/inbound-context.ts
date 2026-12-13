@@ -26,7 +26,9 @@ import type {
 export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
-const restoredHistory = new WeakSet<GroupHistoryEntry>();
+// Releasing a blocked turn ends eviction priority, but not the replay order
+// used to break ties between WhatsApp timestamps from the same second.
+const restoredHistory = new WeakMap<GroupHistoryEntry, "pending" | "released">();
 type PendingWindow = () => readonly HistoryEntry[];
 type RefreshTransfer = (source: Set<GroupHistoryEntry>) => Promise<boolean> | undefined;
 type GroupHistoryCheckpoint = {
@@ -57,7 +59,7 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
 
 // An overlapping turn still owns its reserved rows. They become eligible
 // for the unread limit again only when that turn releases them unconsumed.
-function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number) {
+function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number, replay = false) {
   if (rows.length <= limit) {
     return rows;
   }
@@ -67,8 +69,11 @@ function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number) {
     return rows;
   }
   // A quiet sibling can replay before the question that admitted these rows.
-  // Evict ordinary unread rows first, preserving display order in the window.
-  unread.sort((a, b) => Number(restoredHistory.has(a)) - Number(restoredHistory.has(b)));
+  // Live messages resume normal eviction even if the question no longer qualifies.
+  if (replay) {
+    const priority = (row: GroupHistoryEntry) => Number(restoredHistory.get(row) === "pending");
+    unread.sort((a, b) => priority(a) - priority(b));
+  }
   const expired = new Set(unread.slice(0, excess));
   return rows.filter((row) => !expired.has(row));
 }
@@ -78,6 +83,7 @@ export function recordGroupHistory(
   key: string,
   entry: GroupHistoryEntry,
   limit: number,
+  replay = false,
 ) {
   if (limit <= 0) {
     return;
@@ -89,7 +95,7 @@ export function recordGroupHistory(
     limit: Math.max(limit, (histories.get(key)?.length ?? 0) + 1),
   });
   if (rows.length > limit) {
-    histories.set(key, limitUnreadHistory(rows, limit));
+    histories.set(key, limitUnreadHistory(rows, limit, replay));
   }
 }
 
@@ -112,10 +118,10 @@ export function restoreGroupHistory(
       Number(restoredHistory.has(b)) - Number(restoredHistory.has(a)),
   );
   for (const entry of incoming) {
-    restoredHistory.add(entry);
+    restoredHistory.set(entry, "pending");
   }
   histories.delete(key);
-  histories.set(key, limitUnreadHistory(ordered, limit));
+  histories.set(key, limitUnreadHistory(ordered, limit, true));
   evictOldHistoryKeys(histories);
 }
 
@@ -348,8 +354,9 @@ export function snapshotGroupHistory(
   }
   if (reserve) {
     for (const entry of entries) {
-      // A blocked turn releases its rows as ordinary unread history.
-      restoredHistory.delete(entry);
+      if (restoredHistory.has(entry)) {
+        restoredHistory.set(entry, "released");
+      }
       inFlightHistory.add(entry);
     }
   }
@@ -367,7 +374,7 @@ export function snapshotGroupHistory(
       }
       const current = histories.get(key);
       if (reserve && !consumed && current && current.length > limit) {
-        histories.set(key, limitUnreadHistory(current, limit));
+        histories.set(key, limitUnreadHistory(current, limit, true));
       }
       if (consumed && entries.length > 0 && current) {
         const read = new Set(entries);

@@ -43,6 +43,7 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> &
   WhatsAppDurableInboundMetadata & {
     replayOrder?: { receivedAt: number; id: string };
+    isReplay?: boolean;
     hasBufferedMentionEdit?: boolean;
     saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[] | undefined) => Promise<boolean>;
   };
