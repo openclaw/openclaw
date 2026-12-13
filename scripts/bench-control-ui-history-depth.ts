@@ -957,12 +957,11 @@ try {
     { length: options.otherSessions },
     (_, index) => `agent:main:history-depth-other-${index}`,
   );
+  const warmKeys = values["warm-switch"] ? ["agent:main:warm-a", "agent:main:warm-b"] : [];
   for (const [key, count] of [
     [sessionKey, values["warm-switch"] ? 4 : options.messages] as const,
     ...otherKeys.map((other) => [other, otherSessionMessages] as const),
-    ...(values["warm-switch"]
-      ? ["agent:main:warm-a", "agent:main:warm-b"].map((warm) => [warm, options.messages] as const)
-      : []),
+    ...warmKeys.map((warm) => [warm, options.messages] as const),
   ]) {
     const created = await client.request("sessions.create", {
       key,
@@ -1088,6 +1087,7 @@ try {
       }
       warmSummary[label] = entry;
     }
+    report.warmSwitchComplete = full.size === options.pairs;
     report.warmSwitchSummary = warmSummary;
     if (full.size < options.pairs) {
       process.exitCode = 1;
