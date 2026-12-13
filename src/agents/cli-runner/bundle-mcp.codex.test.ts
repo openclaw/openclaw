@@ -222,6 +222,24 @@ describe("prepareCliBundleMcpConfig codex", () => {
     expect(prepared.backend.args).toContain('web_search="disabled"');
   });
 
+  it("keeps app-server startup readiness out of Codex CLI overrides", async () => {
+    const prepared = await prepareCliBundleMcpConfig({
+      mode: "codex-config-overrides",
+      workspaceDir: "/tmp/openclaw-bundle-mcp-codex-readiness",
+      config: userMcpConfig({
+        docs: {
+          transport: "streamable-http",
+          url: "https://docs.example.com/mcp",
+          codex: { startupReadiness: "catalog" },
+        },
+      }),
+    });
+
+    const override = prepared.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
+    expect(override).toContain('docs = { url = "https://docs.example.com/mcp" }');
+    expect(override).not.toContain("startup_readiness");
+  });
+
   it("projects configured wildcard filters as exact Codex CLI overrides", async () => {
     const config = await policyConfig({
       tools: { allow: ["docs__*"] },
