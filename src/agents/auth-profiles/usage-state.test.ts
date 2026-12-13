@@ -470,6 +470,28 @@ describe("clearTransientCooldowns", () => {
     expect(store.usageStats?.authPerm?.disabledReason).toBe("auth_permanent");
   });
 
+  it("keeps an active known shared limit and clears an expired or model-scoped one", () => {
+    const at = Date.now() + 60_000;
+    const limited = (rateLimitReset: { at: number; model?: string }) => ({
+      cooldownUntil: rateLimitReset.at,
+      cooldownReason: "rate_limit" as const,
+      rateLimitReset,
+    });
+    const store = makeStore({
+      shared: limited({ at }),
+      scoped: limited({ at, model: "m1" }),
+      expired: limited({ at: Date.now() - 1 }),
+    });
+    expect(clearTransientCooldowns(store, new Set(["shared", "scoped", "expired"]))).toBe(true);
+    expect(store.usageStats?.shared).toEqual(limited({ at }));
+    expect(store.usageStats?.scoped?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.scoped?.rateLimitReset).toBeUndefined();
+    expect(store.usageStats?.expired?.cooldownReason).toBeUndefined();
+    expect(
+      clearTransientCooldowns(makeStore({ shared: limited({ at }) }), new Set(["shared"])),
+    ).toBe(false);
+  });
+
   it("returns false when no transient cooldowns exist", () => {
     const store = makeStore({
       bill: {

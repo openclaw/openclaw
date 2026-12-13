@@ -383,17 +383,30 @@ export function listProviderRateLimitGateProviders(): string[] {
 }
 
 /**
- * Operator recovery for the given credentials only: end their learned floors and let the limiter
- * pace any queued sends. Shared limits, and gates another credential also holds, keep their deadline.
+ * Operator recovery for the given provider credentials only: end their learned floors and let the
+ * limiter pace any queued sends. A credential is released only for the provider that owns it.
+ * Shared limits, and gates another provider or credential also holds, keep their deadline.
  */
-export function clearProviderRateLimitGates(credentials: Iterable<string>): void {
-  const owned = new Set(Array.from(credentials, (value) => rateLimitKey("", undefined, value)));
+export function clearProviderRateLimitGates(
+  targets: Iterable<{ provider: string; credential: string }>,
+): void {
+  const owned = new Set(
+    Array.from(targets, ({ provider, credential }) =>
+      JSON.stringify([provider, rateLimitKey("", undefined, credential)]),
+    ),
+  );
   for (const gate of new Set(gates.values())) {
     const held = [...gate.keys].flatMap((key) => {
       const at = key.indexOf(":credential:");
       return at < 0 ? [] : [key.slice(at)];
     });
-    if (gate.probe === "shared" || !held.length || !held.every((key) => owned.has(key))) {
+    if (
+      gate.probe === "shared" ||
+      !held.length ||
+      !held.every((key) =>
+        [...gate.providers].every((provider) => owned.has(JSON.stringify([provider, key]))),
+      )
+    ) {
       continue;
     }
     if (!gate.queue.length) {

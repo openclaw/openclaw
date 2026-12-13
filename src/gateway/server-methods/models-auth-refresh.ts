@@ -5,10 +5,8 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
-import {
-  loadPersistedAuthProfileStore,
-  mergeAuthProfileStores,
-} from "../../agents/auth-profiles/persisted.js";
+import { mergeAuthProfileStores } from "../../agents/auth-profiles/persisted.js";
+import { listRuntimeLocalProfileIds } from "../../agents/auth-profiles/runtime-snapshot-owner.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../../agents/auth-profiles/runtime-snapshots.js";
 import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/shared-login-target.js";
 import {
@@ -16,7 +14,10 @@ import {
   updateAuthProfileStoreWithLock,
 } from "../../agents/auth-profiles/store-runtime.js";
 import { isSharedMainAuthProfileAgentDir } from "../../agents/auth-profiles/store.js";
-import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
+import type {
+  AuthProfileStore,
+  RuntimeAuthProfileStore,
+} from "../../agents/auth-profiles/types.js";
 import { clearTransientCooldowns } from "../../agents/auth-profiles/usage-state.js";
 import {
   resolveConfigAwareEnvApiKey,
@@ -56,13 +57,15 @@ async function releaseAgentRateLimitGates(
   assertCurrent: () => void,
 ): Promise<void> {
   const store = await ensureAuthProfileStoreAsync(agentDir, { config, syncExternalCli: false });
-  const profileSecrets = [...selectProfileIds(config, store)].map((profileId) => {
+  const profileTargets = [...selectProfileIds(config, store)].flatMap((profileId) => {
     const profile = store.profiles[profileId];
-    return profile?.type === "api_key"
-      ? profile.key
-      : profile?.type === "token"
-        ? profile.token
-        : profile?.access;
+    const credential =
+      profile?.type === "api_key"
+        ? profile.key
+        : profile?.type === "token"
+          ? profile.token
+          : profile?.access;
+    return profile && credential ? [{ provider: profile.provider, credential }] : [];
   });
   // Config and env keys have no profile and record no health for throttling, so ask every
   // configured provider and every provider that currently holds a gate.
@@ -70,15 +73,15 @@ async function releaseAgentRateLimitGates(
     ...Object.keys(config.models?.providers ?? {}),
     ...listProviderRateLimitGateProviders(),
   ]);
-  const inlineSecrets = [...providers].flatMap((provider) => [
+  const inlineTargets = [...providers].flatMap((provider) =>
     // The published config holds resolved secret refs, so read it as its own source.
-    resolveUsableCustomProviderApiKey({ cfg: config, sourceConfig: config, provider })?.apiKey,
-    resolveConfigAwareEnvApiKey(config, provider)?.apiKey,
-  ]);
-  assertCurrent();
-  clearProviderRateLimitGates(
-    [...profileSecrets, ...inlineSecrets].filter((secret): secret is string => Boolean(secret)),
+    [
+      resolveUsableCustomProviderApiKey({ cfg: config, sourceConfig: config, provider })?.apiKey,
+      resolveConfigAwareEnvApiKey(config, provider)?.apiKey,
+    ].flatMap((credential) => (credential ? [{ provider, credential }] : [])),
   );
+  assertCurrent();
+  clearProviderRateLimitGates([...profileTargets, ...inlineTargets]);
 }
 
 export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
@@ -113,7 +116,21 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
             scope.agentDir && !isSharedMainAuthProfileAgentDir(scope.agentDir)
               ? scope.agentDir
               : undefined;
-          const local = localAgentDir ? loadPersistedAuthProfileStore(localAgentDir) : null;
+          // The auth-store owner publishes which profile ids this agent's own store holds.
+          const localIds = (published as RuntimeAuthProfileStore).runtimeLocalProfileIds
+            ? listRuntimeLocalProfileIds(published)
+            : undefined;
+          if (localAgentDir && !localIds) {
+            respond(
+              false,
+              undefined,
+              errorShape(
+                ErrorCodes.UNAVAILABLE,
+                `Auth store ownership for agent "${scope.agentId}" could not be established; nothing was changed. Retry the refresh.`,
+              ),
+            );
+            return;
+          }
           // Clear shared store cooldowns first so inherited credentials recover
           let sharedCleared = false;
           const sharedResult = await updateAuthProfileStoreWithLock({
@@ -121,9 +138,9 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
             assertCurrent,
             updater: (store) => {
               // Select from the rows being written: the published snapshot can predate them.
-              const ids = selectProfileIds(config, published, store, ...(local ? [local] : []));
+              const ids = selectProfileIds(config, published, store);
               // A local profile hides the shared one with the same id, which is then another account.
-              for (const id of Object.keys(local?.profiles ?? {})) {
+              for (const id of localIds ?? []) {
                 ids.delete(id);
               }
               sharedCleared = clearTransientCooldowns(store, ids);

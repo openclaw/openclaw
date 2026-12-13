@@ -288,6 +288,8 @@ it("releases config and env keys that have no recorded failure", async () => {
   // Secret refs reach admission as process-local sentinels, not as the stored bytes.
   const sealed = limit("inline-provider", mintSecretSentinel("inline-key", { label: "test" }));
   const stranger = limit("inline-provider-other", "someone-else");
+  // The same key text under a provider this refresh did not select is another gate.
+  const sameKeyOtherProvider = limit("inline-provider-other", "inline-key");
 
   await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
 
@@ -295,6 +297,7 @@ it("releases config and env keys that have no recorded failure", async () => {
   expect(environment.held()).toBe(false);
   expect(sealed.held()).toBe(false);
   expect(stranger.held()).toBe(true);
+  expect(sameKeyOtherProvider.held()).toBe(true);
   vi.unstubAllEnvs();
 });
 
@@ -332,6 +335,33 @@ it("keeps shared limits and lets the limiter pace a released queue", async () =>
   expect(organization.held()).toBe(true);
   expect(organizationSent).toBe(false);
   void organizationSend;
+});
+
+it("keeps a saved known shared limit through a flagged refresh", async () => {
+  await using gateway = await startGateway("models-auth-refresh-saved-floor");
+  const at = Date.now() + 3_600_000;
+  const floor = { cooldownUntil: at, cooldownReason: "rate_limit" as const };
+  writeSharedStore({
+    version: 1,
+    profiles: {
+      "saved-floor:shared": { type: "token", provider: "saved-floor", token: "floor-tok" },
+      "saved-floor:model": { type: "token", provider: "saved-floor", token: "model-tok" },
+    },
+    usageStats: {
+      "saved-floor:shared": { ...floor, rateLimitReset: { at } },
+      "saved-floor:model": { ...floor, cooldownModel: "m1", rateLimitReset: { at, model: "m1" } },
+    },
+  });
+  await gateway.publish();
+
+  await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
+
+  const shared = readSharedStore();
+  expect(shared?.usageStats?.["saved-floor:shared"]).toMatchObject({
+    ...floor,
+    rateLimitReset: { at },
+  });
+  expect(shared?.usageStats?.["saved-floor:model"]?.cooldownReason).toBeUndefined();
 });
 
 it("leaves shared accounts outside the agent's auth order cooled down", async () => {
