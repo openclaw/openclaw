@@ -2368,6 +2368,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     } as unknown as AgentMessage;
     const input = makeInput({
       prompt: "CONTINUE-PROMPT",
+      skipPreparedUserTurnMessage: true,
       ...(contextTokenBudget ? { contextTokenBudget } : {}),
       pluginRuntimeRefreshMessages: [refresh],
       continuation: { prompt: "CONTINUE-PROMPT", messages: [tool] },
@@ -2398,6 +2399,69 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text.indexOf("ADMITTED-ASK")).toBeLessThan(text.indexOf("REFRESH-NOTE"));
     expect(text.indexOf("REFRESH-NOTE")).toBeLessThan(text.indexOf("TOOL-START"));
     expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+  });
+
+  it("keeps the admitted task once on an empty refresh", async () => {
+    const input = handoffInput();
+    const admitted = {
+      role: "user",
+      content: "ADMITTED-ASK",
+      timestamp: 2,
+      idempotencyKey: "admitted-key",
+    } as unknown as AgentMessage;
+    input.pluginRuntimeRefreshMessages = [];
+    input.continuation = undefined;
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [
+        { role: "user", content: "OLD-HISTORY", timestamp: 1 },
+        admitted,
+      ],
+    };
+    await runAttempt(input);
+    const text = sent();
+    expect(text.match(/ADMITTED-ASK/gu)).toHaveLength(1);
+    expect(text.indexOf("OLD-HISTORY")).toBeLessThan(text.indexOf("ADMITTED-ASK"));
+    expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+  });
+
+  it("sends retry snapshots already in the transcript once and keeps unpersisted work", async () => {
+    const persisted = {
+      role: "toolResult",
+      toolCallId: "call-old",
+      toolName: "read",
+      content: [{ type: "text", text: `HISTORY-TOOL ${"q".repeat(170 * 1024)}` }],
+      isError: false,
+      timestamp: 1,
+    } as unknown as AgentMessage;
+    const live = {
+      role: "toolResult",
+      toolCallId: "call-live",
+      toolName: "read",
+      content: [{ type: "text", text: "LIVE-WORK" }],
+      isError: false,
+      timestamp: 3,
+    } as unknown as AgentMessage;
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => [],
+      buildSessionContext: () => ({ messages: [persisted] }),
+    });
+    const copy = structuredClone(persisted);
+    const input = makeInput({
+      prompt: "RETRY-TASK",
+      continuation: { prompt: "RETRY-TASK", messages: [copy, structuredClone(persisted), live] },
+    });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [persisted, ...(input.continuation?.messages ?? [])],
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 160 * 1024);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(160 * 1024);
+    expect(text).toContain("LIVE-WORK");
+    expect(text.split("HISTORY-TOOL")).toHaveLength(2);
+    expect(text.endsWith("Current turn:\nRETRY-TASK")).toBe(true);
   });
 
   it("fails explicitly when the active handoff cannot fit", async () => {

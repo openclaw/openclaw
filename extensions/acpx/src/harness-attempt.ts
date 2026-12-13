@@ -744,8 +744,10 @@ export async function runAcpHarnessAttempt(params: {
       ...(input.pluginRuntimeRefreshMessages ?? []),
       ...(input.continuation?.messages ?? []),
     ];
+    const handoffPresent =
+      input.pluginRuntimeRefreshMessages !== undefined || input.continuation !== undefined;
     const seedUnusable =
-      !handoff.length &&
+      !handoffPresent &&
       (promptByteRoom -
         Buffer.byteLength([instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)) -
         separatorBytes -
@@ -767,24 +769,39 @@ export async function runAcpHarnessAttempt(params: {
       message?.role === "user" &&
       Boolean(admittedKey) &&
       Reflect.get(message, "idempotencyKey") === admittedKey;
-    let activeCount = 0;
-    if (seeded && handoff.length) {
-      const suffix = seeded.slice(-handoff.length);
+    let handoffCount = 0;
+    if (seeded && handoffPresent) {
+      const suffix = seeded.slice(seeded.length - handoff.length);
       if (
         suffix.length !== handoff.length ||
         suffix.some((message, index) => message !== handoff[index])
       ) {
         throw new Error("ACP seed did not return the active turn context");
       }
-      activeCount =
-        handoff.length +
-        (input.pluginRuntimeRefreshMessages?.length &&
-        !handoff.some(isAdmittedUser) &&
-        isAdmittedUser(seeded.at(-handoff.length - 1))
-          ? 1
-          : 0);
+      handoffCount = handoff.length;
     }
-    const active = seeded && activeCount ? seeded.slice(-activeCount) : [];
+    const replaySource = seeded
+      ? seeded.slice(0, seeded.length - handoffCount)
+      : buildReplayMessages(entries, previousIndex, admission?.entryId);
+    const transcriptMessages = handoffCount
+      ? new Set(messages.map((message) => JSON.stringify(message)))
+      : undefined;
+    const handoffActive = (seeded ?? [])
+      .slice(seeded ? seeded.length - handoffCount : 0)
+      .filter(
+        (message) => !isAdmittedUser(message) && !transcriptMessages?.has(JSON.stringify(message)),
+      );
+    const admittedEntry = entries.find((entry) => entry.id === admission?.entryId);
+    const originalTask = input.pluginRuntimeRefreshUserPrompt ?? input.continuation?.prompt;
+    const admittedTask: AgentMessage | undefined = !input.skipPreparedUserTurnMessage
+      ? undefined
+      : ([...handoff, ...replaySource].find(isAdmittedUser) ??
+        (admittedEntry?.type === "message" ? admittedEntry.message : undefined) ??
+        recorder?.message ??
+        (originalTask
+          ? { role: "user", content: originalTask, timestamp: Date.now() }
+          : undefined));
+    const active = [...(admittedTask ? [admittedTask] : []), ...handoffActive];
     const activeText = active.length ? `${ACTIVE_HEADER}${JSON.stringify(active)}` : undefined;
     const fixedText = [instructions, activeText, currentTurn].filter(Boolean).join(PART_SEPARATOR);
     if (
@@ -810,11 +827,7 @@ export async function runAcpHarnessAttempt(params: {
     const textAllowanceTokens =
       promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const replayTokens = Math.max(0, textAllowanceTokens - noticeTokens);
-    const previous = (
-      seeded
-        ? seeded.slice(0, seeded.length - activeCount)
-        : buildReplayMessages(entries, previousIndex, admission?.entryId)
-    ).filter((message) => !isAdmittedUser(message));
+    const previous = replaySource.filter((message) => !isAdmittedUser(message));
     const serializedReplay = previous.length ? serializeReplay(previous) : undefined;
     const newestText = serializedReplay?.turns.at(-1)?.text;
     const hasNewest = (candidate: string | undefined) =>
