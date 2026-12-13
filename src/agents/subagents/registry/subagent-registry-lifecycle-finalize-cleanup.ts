@@ -476,17 +476,9 @@ async function finishSubagentCleanup(
     context.isCleanupOwnerCurrent(entry);
   const sweepNeedsCustody = async (target: SubagentRunRecord): Promise<boolean> => {
     try {
-      // Ensure inspectRawReply always reads the authoritative raw transcript even when
-      // preview fields (terminalReply/resultText/fallbackResultText) are absent.
-      const probeTarget: SubagentRunRecord = {
-        ...target,
-        completion: {
-          required: target.expectsCompletionMessage === true,
-          ...target.completion,
-          terminalReply: target.completion?.terminalReply ?? { disposition: "empty" },
-        },
-      };
-      const raw = await readSubagentRunAnnounceResult(probeTarget, () =>
+      // Pass target directly (preserving its runtimeOwner symbol) so isSameSubagentRunOwner
+      // succeeds and ordinary bracket-free replies are never falsely retained.
+      const raw = await readSubagentRunAnnounceResult(target, () =>
         getCurrentSubagentRunOwner(context.options.runs, target),
       );
       if (raw.authoritativeSourceUnavailable || !raw.continuationParts?.length) {
