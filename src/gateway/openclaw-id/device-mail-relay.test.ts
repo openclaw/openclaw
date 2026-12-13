@@ -78,7 +78,6 @@ describe("owner-device mailbox relay", () => {
         stillAuthorized: async () => true,
       }),
     ).rejects.toThrow();
-    // Removed during signature verification: nothing reaches Discovery.
     await expect(
       relayDeviceMail({
         baseUrl: "https://discovery.test",
@@ -165,7 +164,6 @@ describe("owner-device mailbox relay", () => {
       await handleOpenClawIdDeviceMail(options, service);
       expect(respond.mock.lastCall?.[0]).toBe(false);
       expect(respond.mock.lastCall?.[1]).toBeUndefined();
-      // Loopback remains an owner caller, but its removed D must not receive a late response.
       active = true;
       const before = await service.linkStatus();
       let revoked = false;

@@ -2,10 +2,8 @@ import type { PluginManifestControlUiSettingsView } from "../../../src/plugins/m
 
 type DeclaredSettings = PluginManifestControlUiSettingsView["settings"];
 
-/** A setting ID its plugin declared for the view that draws it; only the host makes one. */
 export type PluginSettingId = string & { readonly pluginSettingId: true };
 
-/** The declared entry for an ID; a `<prefix>.*` key stands for each of its items. */
 function declaredEntry(settings: DeclaredSettings, id: string) {
   const item = `${id.slice(0, id.lastIndexOf("."))}.*`;
   return Object.hasOwn(settings, id)
@@ -15,10 +13,6 @@ function declaredEntry(settings: DeclaredSettings, id: string) {
       : undefined;
 }
 
-/**
- * Admits a row's setting ID only when the plugin's manifest declares it for this view, so a
- * plugin cannot draw a core setting or one it never declared.
- */
 export function declaredPluginSetting(settings: DeclaredSettings, id: string): PluginSettingId {
   if (!declaredEntry(settings, id)) {
     throw new Error(

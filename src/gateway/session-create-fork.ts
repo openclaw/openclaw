@@ -20,7 +20,6 @@ import type {
   GatewaySessionStoreTargetWithStore,
 } from "./session-utils-store.types.js";
 
-/** Prepare the selected source history under the destination's creation and workspace custody. */
 export async function prepareGatewaySessionFork(params: {
   request: Pick<
     CreateGatewaySessionParams,
@@ -47,7 +46,6 @@ export async function prepareGatewaySessionFork(params: {
     entry: params.entry,
     loadGatewayModelCatalogSnapshot: request.loadGatewayModelCatalogSnapshot,
   });
-  // Copy the selected branch (or completed prefix) regardless of the next prompt window.
   const forkFromParent = async (assertSourceCurrent?: () => void) =>
     await prepareSessionForkFromParent({
       parentEntry: parent.entry,
@@ -64,7 +62,6 @@ export async function prepareGatewaySessionFork(params: {
       sessionKey: target.canonicalKey,
       storePath: parent.target.storePath,
       ...admission,
-      // Cross-agent forks still write the transcript into the destination's store.
       targetStorePath: target.storePath,
       ...(request.forkFrom ? { forkFrom: request.forkFrom } : {}),
     });

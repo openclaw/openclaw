@@ -1,4 +1,3 @@
-// Qa Lab tests keep Anthropic provider smoke evidence on real model lanes.
 import { describe, expect, it } from "vitest";
 import { readQaScenarioById, readQaScenarioExecutionConfig } from "./scenario-catalog.js";
 import { selectQaFlowSuiteScenarios } from "./suite-planning.js";

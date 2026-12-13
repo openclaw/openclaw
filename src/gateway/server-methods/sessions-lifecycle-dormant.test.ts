@@ -1,4 +1,3 @@
-// Preserve the real registry fixture's module setup before importing handlers.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -26,7 +25,6 @@ it.each([false, true])(
   "deleting a paused child preserves storage iff retirement fails (%s)",
   async (fails) => {
     await captureRuntimeConfigAsyncReader()();
-    // Only requester delivery is unavailable; lifecycle, registry, and storage stay real.
     fixture.wake.mockResolvedValue(false);
     await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,

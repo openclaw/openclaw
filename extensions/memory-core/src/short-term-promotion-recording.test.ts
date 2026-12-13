@@ -1,6 +1,3 @@
-// Memory Core tests cover short-term recall recording of Conversation Summary
-// snippets: heading-inherited ordinary prose is kept, transcript wrappers are
-// still rejected.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it as baseIt, vi } from "vitest";
@@ -96,7 +93,6 @@ describe("short-term recall recording", () => {
       const writeStore = recallStore.writeStore;
       mocks.use(
         vi.spyOn(recallStore, "writeStore").mockImplementation(async (dir, store) => {
-          // Keep work-count instrumentation out of the storage serialization boundary.
           for (const entry of Object.values(store.entries)) {
             Object.defineProperty(entry, "claimHash", {
               configurable: true,

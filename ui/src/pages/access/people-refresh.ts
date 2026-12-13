@@ -1,6 +1,5 @@
 import type { AccessHost } from "./access-host.ts";
 
-/** One page's invalidation subscription; reads are serialized within a connection. */
 export function observePeople(host: AccessHost, read: (isCurrent: () => boolean) => Promise<void>) {
   let disposed = false;
   let connected = host.connection.connected;
@@ -14,7 +13,6 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
     timer = undefined;
   };
 
-  // A read invalidated while in flight is followed by one fresh read, never a lost event.
   const refresh = (): Promise<void> => {
     if (disposed || host.signal.aborted || !connected) {
       return Promise.resolve();
@@ -56,7 +54,6 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
       return;
     }
     connected = host.connection.connected;
-    // A retired transport must not publish into its successor or delay reconnect recovery.
     generation += 1;
     inFlight = undefined;
     pending = false;

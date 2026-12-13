@@ -113,7 +113,6 @@ it.each(["text", "json", "unresolved"] as const)(
       getRuntimeConfig.mockReturnValue(
         providerConfig({ source: "exec", provider: "fixture", id: "token" }),
       );
-      // Unresolved host credentials must prevent provider acquisition.
       resolveCommandSecretRefsViaGateway.mockResolvedValue({
         resolvedConfig: providerConfig(available ? "fixture-resolved-token" : undefined),
         diagnostics: available ? [] : ["knowledge credential is unavailable"],

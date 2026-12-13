@@ -2,7 +2,6 @@ import path from "node:path";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { bindCurrentProcessLifetimeTo, PinnedProcess } from "@openclaw/proc-safe/windows-job";
 
-/** Bind the generated launch to its verified, still-live Task Scheduler process. */
 export function bindWindowsTaskLauncher(launcherKind: "wscript" | "cmd" = "wscript"): void {
   const requireProcess = (
     pid: number,
@@ -52,7 +51,6 @@ export function bindWindowsTaskLauncher(launcherKind: "wscript" | "cmd" = "wscri
     ) {
       throw new Error("Windows task supervisor lost its original WScript launcher");
     }
-    // Retained handles pin identities; creation ordering rejects recycled parent PIDs.
     requireLive(cmd, "CMD launcher");
     requireLive(launcher, "WScript launcher");
     bindCurrentProcessLifetimeTo(launcher);

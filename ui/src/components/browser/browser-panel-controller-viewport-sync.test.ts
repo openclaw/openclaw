@@ -50,14 +50,12 @@ it.each([false, true, undefined])(
     await vi.advanceTimersByTimeAsync(300);
     expect(actions("resize")).toHaveLength(canAutoResizeViewport ? 2 : 0);
 
-    // Local scaling still maps a quarter-frame click to the original CSS viewport.
     const stage = host.renderRoot.querySelector<HTMLElement>(".bp-stage")!;
     vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
     controller.input.handleStageClick(new MouseEvent("click", { clientX: 75, clientY: 50 }));
     await vi.advanceTimersByTimeAsync(0);
     expect(actions("clickCoords")).toEqual([{ kind: "clickCoords", targetId, x: 300, y: 200 }]);
 
-    // The preview policy must not suppress an intentional resize command.
     request.mockClear();
     await resizeBrowserViewport(client, { targetId, width: 900, height: 600 });
     expect(actions("resize")).toEqual([{ kind: "resize", targetId, width: 900, height: 600 }]);

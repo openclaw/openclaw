@@ -3,7 +3,6 @@
   gap: 18px;
 }
 
-/* First-run additions are direct items of the Models page; empty hosts take no space. */
 openclaw-model-setup-page,
 .model-setup__dialogs {
   display: contents;
@@ -19,7 +18,6 @@ openclaw-model-setup-page,
   display: none;
 }
 
-/* Detected after the Models catalog painted: render last so visible rows stay in place. */
 .model-setup__results--below {
   order: 1;
 }
@@ -318,7 +316,6 @@ openclaw-model-setup-page,
   grid-template-rows: minmax(0, 1fr) auto;
 }
 
-/* Sign-in steps size to their content; the provider badge replaces the header. */
 .oc-dialog.model-setup-wizard--sign-in {
   position: relative;
   grid-template-rows: minmax(0, 1fr);
@@ -400,7 +397,6 @@ openclaw-model-setup-page,
   color: var(--muted);
   font-size: 14px;
   line-height: 1.5;
-  /* The signed-in account and the model ready line stay on separate lines. */
   white-space: pre-line;
 }
 

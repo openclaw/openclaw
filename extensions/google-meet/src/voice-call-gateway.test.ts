@@ -109,7 +109,6 @@ it("stops the real gateway client's referenced reconnect after a localhost conne
   });
   const port = await listenOnLoopback(server);
 
-  // Control readiness and deadlines while socket I/O and setImmediate stay real.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const stopAndWait = vi.spyOn(actual.GatewayClient.prototype, "stopAndWait");
   const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");

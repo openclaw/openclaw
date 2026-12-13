@@ -201,7 +201,6 @@ it.each([
   "offers sandboxOrigin guidance behind More info after the ready deadline (sandboxOrigin=$sandboxOrigin)",
   async ({ sandboxOrigin, hint }) => {
     vi.useFakeTimers();
-    // The outer sandbox frame never announces readiness.
     const widget = { ...grantedFrameWidgetFixture(), sandboxOrigin };
     const { root } = mountFrame(widget, connectedContext, {}, true, false);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -211,7 +210,6 @@ it.each([
     const details = notice?.querySelector("details");
     expect(Boolean(details)).toBe(hint);
     if (details) {
-      // The short notice leads; the possible cause stays collapsed until asked for.
       expect(details.open).toBe(false);
       expect(details.querySelector("summary")?.textContent).toBe("More info");
       expect(details.querySelector("p")?.textContent).toContain("mcp.apps.sandboxOrigin");

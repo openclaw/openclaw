@@ -5,7 +5,6 @@ import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { createBrokerReceiver, createBrokerSender, MAX_PENDING_BYTES } from "./ipc.js";
 import { SpawnBrokerError } from "./protocol.js";
 
-/** Byte transport only: socket closure says nothing about a resource's native lifetime. */
 export function createBrokerResourceSocket(
   socket: Socket,
   handlers: { message(value: unknown): void; close(error?: Error): void },
@@ -122,7 +121,6 @@ export function createBrokerResourceSocket(
       if (stopped || socket.destroyed) {
         throw failure ?? new SpawnBrokerError("Spawn broker resource socket closed");
       }
-      // An envelope distinguishes an undefined value from an incomplete broker frame.
       await sender({ value });
     },
     close: () => stop(),

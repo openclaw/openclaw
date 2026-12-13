@@ -28,7 +28,6 @@ assert.equal(getCompileCacheDir(), undefined, "fixture must start without a nati
 process.env.NODE_COMPILE_CACHE = path.join(root, "native-cache");
 const initialEnv = { ...process.env };
 if (owner === "foreign") {
-  // Negative control: a direct Node enable is NOT OpenClaw ownership.
   const enabled = enableCompileCache(path.join(root, "foreign"));
   assert.equal(enabled.status, constants.compileCacheStatus.ENABLED);
 }
@@ -48,7 +47,6 @@ if (owned) {
     NODE_COMPILE_CACHE: handoff.NODE_COMPILE_CACHE,
   });
   assert.deepEqual(unconfigured, { FIXTURE_ONLY: "preserved" });
-  // A later enable attempt must not replace the first owner's input.
   const otherRoot = path.join(root, "other-install");
   fs.mkdirSync(otherRoot);
   enableOpenClawCompileCache({

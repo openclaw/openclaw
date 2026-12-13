@@ -28,12 +28,9 @@ export async function prepareInterruptedManagedServiceFixture(params: {
   updaterStopped?: "native" | "legacy";
   operatorRestart?: "before-recovery" | "service-inspection";
   cut: "before" | "prepared" | "exchanging" | "publishing" | "after" | "risk";
-  /** An earlier run carries a false mark that post-core repair verifies. */
   olderMark?: true;
   finalizeFailure?: true;
-  /** The updater hands its child lease to a candidate worker before SIGKILL, as finalization does. */
   candidateWorker?: "killed" | "exits";
-  /** Instead of SIGKILL, report the pending recovery a finalizer deadline leaves. */
   finalizerTimeout?: true;
 }) {
   const olderMarkRunId = params.olderMark
@@ -223,7 +220,6 @@ export async function prepareInterruptedManagedServiceFixture(params: {
       if (!params.finalizeFailure) {
         return;
       }
-      // The sealed old writer and installed candidate enforce different schema contracts.
       const runtime = path.join(directory, "runtime/managed-handoff-runtime.mjs");
       const previous = "managed-handoff-runtime-previous.mjs";
       await fs.rename(runtime, path.join(path.dirname(runtime), previous));
@@ -269,7 +265,6 @@ export async function prepareInterruptedManagedServiceFixture(params: {
   };
 }
 
-/** An earlier update with a false mark, dated before the interrupted run. */
 function seedFalseDataAtRiskMark(env: NodeJS.ProcessEnv): string {
   const { runId } = createUpdateRun(
     { trigger: "cli", accepted: { startedAtMs: Date.now() - 60_000 } },

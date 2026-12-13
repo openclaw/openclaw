@@ -107,7 +107,6 @@ async function tick() {
 
 function beginRecoverySession(label: string) {
   const now = Date.now();
-  // Existing six-minute eligibility leaves two normal heartbeat windows for this I/O test.
   vi.setSystemTime(now - 300_000);
   const ref = session(label);
   const operation = createReplyOperation({ ...ref, resetTriggered: false });

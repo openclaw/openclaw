@@ -43,7 +43,6 @@ export function finishScopedChatSending(host: ChatHost, scope: StoredChatOutboxS
   host.chatSending = false;
 }
 
-/** Keep ambiguous transport outcomes pending under their original admission key. */
 export function settleQueuedChatSendFailure(
   host: ChatHost,
   queued: ChatQueueItem,
@@ -64,8 +63,6 @@ export function settleQueuedChatSendFailure(
   const reportFailure = (message = error, display?: { inline?: boolean }) => {
     surfaceChatDeliveryFailure(host, sessionKey, prepared.agentId, message, display);
   };
-  // A review can hold an already-dispatched request. Its later failure cannot
-  // restore passive retry authority, even after the provider pause has cleared.
   if (readQueuedMessageById(host, id)?.sendState === "held") {
     return "pending";
   }
@@ -77,10 +74,7 @@ export function settleQueuedChatSendFailure(
     return "failed";
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
-    // Keep the same key after refused or uncertain sends; admission deduplicates input.
     finishScopedChatSending(host, scope);
-    // A live receipt or another pane can retire this row before the ACK deadline.
-    // Missing custody is not a failed storage write, and must not resurrect it.
     if (!readQueuedMessageById(host, id)) {
       return "pending";
     }
@@ -105,9 +99,6 @@ export function settleQueuedChatSendFailure(
       err.message === "gateway not connected";
     const retryDelayMs = retryableGatewayDelayMs(err);
     const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
-    // A live receipt or another pane can retire this row while the request was
-    // in flight. Missing custody is not a failed delivery: never resurrect the
-    // row into the composer or report a storage failure for it.
     if (!readQueuedMessageById(host, id)) {
       finishScopedChatSending(host, scope);
       return "pending";
@@ -169,7 +160,6 @@ export function settleQueuedChatSendFailure(
     }
     return "pending";
   }
-  // Release the completed send before exposing its Retry action.
   finishScopedChatSending(host, scope);
   const restoreCommand =
     options?.restoreOnTerminalFailure === true &&

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Verifies each generated Control UI sidecar encodes the final emitted asset bytes.
 import fs from "node:fs";
 import path from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
