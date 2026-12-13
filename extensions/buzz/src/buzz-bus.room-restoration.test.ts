@@ -165,6 +165,44 @@ it("delivers a running reply when another Buzz room is archived", async () => {
   expect(fatal).toEqual([]);
 });
 
+it.each(["cancelled", "committed"] as const)(
+  "recovers a message once when the previous admission is %s during replay",
+  async (outcome) => {
+    const { roomId } = fixture;
+    const started = createDeferred();
+    const release = createDeferred();
+    const replayed = createDeferred();
+    const bus = await startBus({
+      since: () => skipped.createdAt,
+      onMessage: async (message, _bus, _signal, assertCurrent) => {
+        if (message.text === "marker") {
+          replayed.resolve();
+          return;
+        }
+        started.resolve();
+        await release.promise;
+        if (outcome === "cancelled") {
+          assertCurrent();
+        }
+        messages.push(message.text);
+      },
+    });
+    try {
+      fixture.sendMessage("question", skipped.createdAt + 1);
+      await started.promise;
+      publishArchive(roomId);
+      await bus.refreshDirectory();
+      fixture.sendMessage("marker", skipped.createdAt);
+      await restoreDirectoryRoom(bus, roomId);
+      await replayed.promise;
+    } finally {
+      release.resolve();
+    }
+    await vi.waitFor(() => expect(messages).toEqual(["question"]));
+    expect(fatal).toEqual([]);
+  },
+);
+
 it("retires an archived room while another room is still loading history", async () => {
   const other = randomUUID();
   publishBotRole(other, "bot", skipped.createdAt);
@@ -439,8 +477,8 @@ async function exhaustRosterRetries(
   vi.useRealTimers();
 }
 
-it.each(["delayed grant", "sender removal", "newer live roster"] as const)(
-  "handles empty restore confirmations with a %s",
+it.each(["delayed grant", "sender removal", "newer live roster", "stale snapshot"] as const)(
+  "checks the restored roster after a %s",
   async (scenario) => {
     const { roomId, senderPublicKey } = fixture;
     const unavailable = vi.fn<(error: Error) => void>();
@@ -468,8 +506,11 @@ it.each(["delayed grant", "sender removal", "newer live roster"] as const)(
       await bus.refreshDirectory();
       expect(fatal).toEqual([]);
     }
+    if (scenario === "stale snapshot") {
+      fixture.events.push(roomRoster(roomId, "member", skipped.createdAt - 1));
+    }
     removeStoredRoster(roomId);
-    const snapshot = fixture.pauseNextMembershipQuery();
+    let snapshot = fixture.pauseNextMembershipQuery();
     history.release();
     await snapshot.started;
     if (scenario === "sender removal") {
@@ -477,7 +518,14 @@ it.each(["delayed grant", "sender removal", "newer live roster"] as const)(
       await bus.refreshDirectory();
       expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
     }
-    if (scenario === "newer live roster") {
+    if (scenario === "newer live roster" || scenario === "stale snapshot") {
+      if (scenario === "stale snapshot") {
+        const retry = fixture.pauseNextMembershipQuery();
+        snapshot.release();
+        await Promise.race([retry.started, delivered.promise]);
+        expect(messages).toEqual([]);
+        snapshot = retry;
+      }
       publishBotRole(roomId, "bot", skipped.createdAt + 3);
       removeStoredRoster(roomId);
       unavailable.mockImplementation(delivered.reject);

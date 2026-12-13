@@ -37,7 +37,10 @@ import {
 } from "./replay-dispatch.js";
 import { startBuzzRoomMembershipNotifications } from "./room-membership-notification.js";
 import { queryBuzzRoomMemberships } from "./room-membership-query.js";
-import { createBuzzRoomMembershipTracker } from "./room-membership-tracker.js";
+import {
+  BuzzRoomArchivedError,
+  createBuzzRoomMembershipTracker,
+} from "./room-membership-tracker.js";
 import { resolveBuzzSubscriptionBudget } from "./subscription-budget.js";
 import { decodeBuzzPrivateKey, resolveBuzzPublicKey } from "./types.js";
 
@@ -542,7 +545,7 @@ export async function startBuzzBus(options: {
                 return;
               }
               const admission = (reservation ?? dispatchQueue).enqueue(async () => {
-                await replayGuard.processGuarded(event, async () => {
+                const deliver = async () => {
                   const assertCurrent = () => {
                     roomSignal.throwIfAborted();
                     if (!isMember(message.channelId, event.pubkey)) {
@@ -551,7 +554,17 @@ export async function startBuzzBus(options: {
                   };
                   assertCurrent();
                   await options.onMessage(message, bus, roomSignal, assertCurrent);
-                });
+                };
+                const result = await replayGuard.processGuarded(event, deliver);
+                if (reservation && result.kind === "inflight") {
+                  try {
+                    await result.pending;
+                  } catch (error) {
+                    if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
+                      await replayGuard.processGuarded(event, deliver);
+                    }
+                  }
+                }
               });
               if (admission !== "overflow") {
                 return;

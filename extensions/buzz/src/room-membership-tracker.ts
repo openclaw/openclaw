@@ -37,6 +37,8 @@ const BUZZ_ROOM_METADATA_EDIT_KIND = 9_002;
 const MEMBERSHIP_REFRESH_DELAYS_MS = [100, 500, 1_500, 3_000] as const;
 const MEMBERSHIP_EVENT_CACHE_MAX_ENTRIES = 10_000;
 
+export class BuzzRoomArchivedError extends Error {}
+
 export async function createBuzzRoomMembershipTracker(params: {
   relay: Relay;
   relayPublicKey: string;
@@ -170,9 +172,16 @@ export async function createBuzzRoomMembershipTracker(params: {
       ).get(channelId);
     });
 
-  const newerRoster = (channelId: string, revision: BuzzRoomMembership | undefined) => {
+  const confirmedRoster = (
+    channelId: string,
+    snapshot: BuzzRoomMembership | undefined,
+    initial: BuzzRoomMembership | undefined,
+  ) => {
     const current = memberships.get(channelId);
-    return current && isNewerBuzzRevision(current, revision) ? current : undefined;
+    if (!current || !isNewerBuzzRevision(current, snapshot)) {
+      return snapshot;
+    }
+    return initial && isNewerBuzzRevision(current, initial) ? current : undefined;
   };
 
   const reconcileMembership = (membership: BuzzRoomMembership) => {
@@ -228,7 +237,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (state.generation !== generation) {
         continue;
       }
-      refreshed = newerRoster(channelId, refreshed ?? initial) ?? refreshed;
+      refreshed = confirmedRoster(channelId, refreshed, initial);
       if (!refreshed) {
         continue;
       }
@@ -835,10 +844,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (refreshes.has(room) || (refreshed && generation !== changes.generation)) {
         continue;
       }
-      const newer = newerRoster(channelId, refreshed ?? restoring?.initial);
-      if (newer) {
-        refreshed = restoring ? newer : undefined;
-      }
+      refreshed = confirmedRoster(channelId, refreshed, restoring?.initial);
       if (!refreshed) {
         if (!(await waitForRetry(channelId, attempt++, limit))) {
           return;
@@ -961,7 +967,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (!room) {
         return;
       }
-      retireRoom(room, new Error(`Buzz room ${channelId} archived`));
+      retireRoom(room, new BuzzRoomArchivedError(`Buzz room ${channelId} archived`));
     },
     handleNotification: (notification: BuzzRoomMembershipNotification) => {
       const { roomId, eventId } = notification;
