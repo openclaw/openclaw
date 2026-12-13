@@ -75,6 +75,10 @@ Archived sessions keep earlier messages and recorded failures readable in the
 transcript. Past run failures do not show a recovery banner above the archived
 composer; unarchive the session to continue the conversation.
 
+Archive waits for the session's remaining work, including the final save. If
+cleanup times out, the session stays unarchived. Try **Archive** again after
+cleanup finishes.
+
 Commentary written alongside tool calls stays in place as its own row, and those
 calls join the activity group that follows it instead of appearing as separate rows.
 
