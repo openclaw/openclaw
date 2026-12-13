@@ -191,6 +191,56 @@ struct ChatViewModelOlderHistoryTests {
         #expect(await log.cursors == ["page-1"])
     }
 
+    @Test @MainActor
+    func `paged history keeps row identities across empty delta and repeated out of order delivery`() async throws {
+        let initial = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [historyRow("two", id: "m2", seq: 2)],
+            thinkingLevel: nil,
+            deltaCursor: "c0",
+            olderCursor: "older")
+        let empty = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: nil, messages: [], thinkingLevel: nil, kind: "delta", deltaCursor: "c1")
+        let catchUp = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: nil,
+            messages: [
+                AnyCodable(["message": historyRow("three", id: "m3", seq: 3).value]),
+                AnyCodable(["message": historyRow("four", id: "m4", seq: 4).value]),
+            ],
+            thinkingLevel: nil,
+            kind: "delta",
+            deltaCursor: "c2")
+        let (log, model) = self.fixture(
+            newest: [initial],
+            older: ["older": historyPage([historyRow("one", id: "m1", seq: 1)]), "c0": empty, "c1": catchUp])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        let ids = model.messages.map(\.id)
+        #expect(Self.texts(model) == ["one", "two"])
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(model.messages.map(\.id) == ids)
+        #expect(model.historyDeltaCursor == "c1")
+
+        let live = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "four")], timestamp: 4000)
+        for _ in 0..<2 {
+            model.handleTransportEvent(.sessionMessage(.init(
+                sessionKey: "main", message: live, messageId: "m4", messageSeq: 4)))
+        }
+        #expect(Self.texts(model) == ["one", "two", "four"])
+        let liveID = try #require(model.messages.last?.id)
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["one", "two", "three", "four"])
+        #expect(model.messages.prefix(2).map(\.id) == ids)
+        #expect(model.messages.last?.id == liveID)
+        #expect(Set(model.messages.map(\.id)).count == 4)
+        #expect(model.historyDeltaCursor == "c2")
+        #expect(await log.cursors == ["older", "c0", "c1"])
+    }
+
     @Test(arguments: [false, true], [false, true]) @MainActor
     func `an appended delta cannot borrow a loaded row identity`(prepend: Bool, live: Bool) async {
         let echo = historyRow("echo", seq: 1, timestamp: 1000)
@@ -278,6 +328,28 @@ struct ChatViewModelOlderHistoryTests {
         #expect(await model.loadOlderHistory() == !sharedSource)
         #expect(Self.texts(model) == (sharedSource ? ["canonical", "former source", "newest"] :
                 ["former source", "canonical", "newest"]))
+    }
+
+    @Test @MainActor
+    func `editing an earlier question cannot consume the next local message`() async throws {
+        func page(_ text: String) -> OpenClawChatHistoryPayload {
+            let question = AnyCodable([
+                "role": "user", "timestamp": 1000, "content": text, "idempotencyKey": "first:user",
+            ])
+            return historyPage([question, historyRow("answer", seq: 2)])
+        }
+        let (_, model) = self.fixture(newest: [page("original"), page("retry")], older: [:])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let local = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "retry")], timestamp: 3000, idempotencyKey: "next:user")
+        model.appendMessage(local)
+        let ids = model.messages.map(\.id)
+        try #require(ids.count == 3)
+
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["retry", "answer", "retry"])
+        #expect(model.messages.map(\.id) == ids)
     }
 
     @Test @MainActor
@@ -394,6 +466,31 @@ struct ChatViewModelOlderHistoryTests {
         #expect(observed.texts.isEmpty)
         #expect(!Self.texts(model).contains("one"))
         #expect(model.historyOlderCursor == nil)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a complete replacement retires the old reader prefix`(hasMore: Bool) async {
+        let shared = historyRow("shared", id: "m2", seq: 2)
+        let expired = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: "off", windowReset: true)
+        let (_, reader) = self.fixture(
+            newest: [
+                historyPage([historyRow("old", id: "m1", seq: 1), shared], olderCursor: "page"),
+                historyPage([shared, historyRow("new", id: "m3", seq: 3)], olderCursor: hasMore ? "earlier" : nil),
+            ],
+            older: ["page": expired])
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        #expect(await !(reader.loadOlderHistory()))
+        #expect(Self.texts(reader) == ["shared", "new"])
+        #expect(reader.messages.first?.id == held.messages.last?.id)
+        let visible = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        let before = hasMore ? held.messages.prefix(1).map(\.id) : []
+        #expect(visible.map(\.id) == before + reader.messages.map(\.id))
     }
 
     @Test @MainActor
