@@ -32,7 +32,7 @@ export async function prepareCronSessionWorktree(params: {
       return await fs.realpath(resolveUserPath(dir));
     } catch (error) {
       if (isMissingPathError(error)) {
-        throw new CronSessionLifecycleClaimError(params.sessionKey, message);
+        throw new Error(message, { cause: error });
       }
       throw error;
     }
