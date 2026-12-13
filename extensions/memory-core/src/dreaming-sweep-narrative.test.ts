@@ -416,13 +416,13 @@ describe("dreaming sweep diary publication", () => {
     expect(await sweep.readReport("rem")).toContain(`memory/${DAY}.md`);
   });
 
-  it("checks legacy fallbacks before accepting a weaker cached citation", async () => {
+  it("cites a readable legacy fallback without substituting its text", async () => {
     const sweep = await createSweep({ empty: true });
     const source = "2026-03-01.md";
-    await fs.writeFile(path.join(sweep.workspaceDir, source), "deploy on Friday.");
+    await fs.writeFile(path.join(sweep.workspaceDir, source), Buffer.of(0x93));
     await fs.writeFile(path.join(sweep.workspaceDir, "memory", source), "Do not deploy on Friday.");
     await recall(sweep.workspaceDir, source, "Do not deploy on Friday.");
-    expectHandled(await sweep.run());
+    expectHandled(await sweep.run(), "degraded");
     for (const phase of ["light", "rem"]) {
       expect(await sweep.readReport(phase)).toContain(`memory/${source}:1-1`);
     }

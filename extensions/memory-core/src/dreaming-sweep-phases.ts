@@ -28,8 +28,14 @@ import { formatErrorMessage } from "./dreaming-shared.js";
 import { getMemoryWorkspaceMaintenance, readWorkspaceText } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { resolveAdmissionPolicy } from "./session-ingestion.js";
-import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
-import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
+import {
+  resolveShortTermSourcePathCandidates,
+  shortTermRecallSourceIsFile,
+} from "./short-term-promotion-record.js";
+import {
+  lineRangeOverlapsDreamingFence,
+  rehydratePromotionCandidate,
+} from "./short-term-promotion-rehydrate.js";
 import type { PromotionCandidate, ShortTermRecallEntry } from "./short-term-promotion-types.js";
 import { isContaminatedDreamingSnippet } from "./short-term-promotion-utils.js";
 import {
@@ -102,48 +108,51 @@ export function createDreamingSourceFiles({
     }
     return readText(file, true);
   }
-  async function select<T extends ShortTermRecallEntry | PromotionCandidate>(
-    entries: T[],
-    limit: number,
-    acceptSnippet?: (entry: T, snippet: string) => boolean,
-  ) {
+  async function select<T extends ShortTermRecallEntry>(entries: T[], limit = entries.length) {
     const selected: T[] = [];
-    let slots = 0;
     for (const entry of entries) {
-      if (slots >= limit) {
+      if (selected.length >= limit) {
         break;
       }
-      const deep = "components" in entry;
-      if (
-        deep &&
-        (!isConsolidationCandidateEligible(entry) || isContaminatedDreamingSnippet(entry.snippet))
-      ) {
-        selected.push(entry);
-        slots++;
-        continue;
+      for (const file of resolveShortTermSourcePathCandidates(workspaceDir, entry.path)) {
+        const text = await readCached(file);
+        if (text === undefined) {
+          continue;
+        }
+        if (!lineRangeOverlapsDreamingFence(text.split(/\r?\n/), entry.startLine, entry.endLine)) {
+          selected.push({
+            ...entry,
+            path: path.relative(workspaceDir, file).replaceAll(path.sep, "/"),
+          });
+        }
+        break;
       }
-      let invalid = false;
-      let unavailable = false;
-      const matched = await rehydratePromotionCandidate(
-        workspaceDir,
-        entry,
-        async (file) => {
+    }
+    return selected;
+  }
+  async function selectForPromotion(entries: PromotionCandidate[], limit: number) {
+    const selected: PromotionCandidate[] = [];
+    for (const entry of entries) {
+      if (selected.length >= limit) {
+        break;
+      }
+      if (
+        isConsolidationCandidateEligible(entry) &&
+        !isContaminatedDreamingSnippet(entry.snippet)
+      ) {
+        let invalid = false;
+        let unavailable = false;
+        const match = await rehydratePromotionCandidate(workspaceDir, entry, async (file) => {
           const text = await readCached(file);
           invalid ||= malformed.has(file);
           unavailable ||= errors.has(file) && !malformed.has(file);
           return text;
-        },
-        acceptSnippet && ((snippet) => acceptSnippet(entry, snippet)),
-      );
-      if (deep) {
-        if (matched || !invalid || unavailable) {
-          selected.push(entry);
-          slots++;
+        });
+        if (!match && invalid && !unavailable) {
+          continue;
         }
-      } else if (matched) {
-        selected.push({ ...matched, snippet: entry.snippet });
-        slots++;
       }
+      selected.push(entry);
     }
     return selected;
   }
@@ -152,6 +161,7 @@ export function createDreamingSourceFiles({
     readText,
     readCached,
     select,
+    selectForPromotion,
     skipInvalid(file: string, message: string) {
       malformed.add(file);
       skip(file, message);

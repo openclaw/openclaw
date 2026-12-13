@@ -112,7 +112,7 @@ function compareCandidateWindow(targetSnippet: string, windowSnippet: string): n
 
 function relocateCandidateRange(
   lines: string[],
-  candidate: Pick<PromotionCandidate, "startLine" | "endLine" | "snippet">,
+  candidate: PromotionCandidate,
 ): { startLine: number; endLine: number; snippet: string } | null {
   const targetSnippet = normalizeSnippet(candidate.snippet);
   const preferredSpan = Math.max(1, candidate.endLine - candidate.startLine + 1);
@@ -214,7 +214,7 @@ function relocateCandidateRange(
 const DREAMING_FENCE_START_RE = /<!--\s*openclaw:dreaming:[a-z][a-z0-9-]*:start\s*-->/i;
 const DREAMING_FENCE_END_RE = /<!--\s*openclaw:dreaming:[a-z][a-z0-9-]*:end\s*-->/i;
 
-function lineRangeOverlapsDreamingFence(
+export function lineRangeOverlapsDreamingFence(
   lines: string[],
   startLine: number,
   endLine: number,
@@ -240,14 +240,11 @@ function lineRangeOverlapsDreamingFence(
   return false;
 }
 
-export async function rehydratePromotionCandidate<
-  T extends Pick<PromotionCandidate, "path" | "startLine" | "endLine" | "snippet">,
->(
+export async function rehydratePromotionCandidate(
   workspaceDir: string,
-  candidate: T,
+  candidate: PromotionCandidate,
   readSource?: (sourcePath: string) => Promise<string | undefined>,
-  acceptSnippet?: (snippet: string) => boolean,
-): Promise<T | null> {
+): Promise<PromotionCandidate | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
     let rawSource: string | undefined;
@@ -267,7 +264,7 @@ export async function rehydratePromotionCandidate<
     }
     const lines = rawSource.split(/\r?\n/);
     const relocated = relocateCandidateRange(lines, candidate);
-    if (!relocated || (acceptSnippet && !acceptSnippet(relocated.snippet))) {
+    if (!relocated) {
       continue;
     }
     if (lineRangeOverlapsDreamingFence(lines, relocated.startLine, relocated.endLine)) {

@@ -182,7 +182,7 @@ async function runShortTermDreamingPromotion(params: {
           maxAgeDays: params.config.maxAgeDays,
           nowMs: sweepNowMs,
         });
-        const candidates = await sourceFiles.select(ranked, params.config.limit);
+        const candidates = await sourceFiles.selectForPromotion(ranked, params.config.limit);
         totalCandidates += candidates.length;
         reportLines.push(`- Ranked ${candidates.length} candidate(s) for durable promotion.`);
         if (params.config.verboseLogging) {

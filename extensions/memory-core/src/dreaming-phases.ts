@@ -54,12 +54,7 @@ import {
   type SessionIngestionMessage,
   type SessionIngestionSource,
 } from "./session-ingestion.js";
-import {
-  compareStoreTimestampDesc,
-  isGenericDailyHeading,
-  normalizeSnippet,
-  truncateShortTermSnippet,
-} from "./short-term-promotion-utils.js";
+import { compareStoreTimestampDesc, isGenericDailyHeading } from "./short-term-promotion-utils.js";
 import {
   filterLiveShortTermRecallEntries,
   filterFreshLightDreamingEntries,
@@ -1009,14 +1004,6 @@ export async function ingestDreamingPhaseSignals(
   });
 }
 
-function matchesRecallSnippet(entry: ShortTermRecallEntry, snippet: string): boolean {
-  const cached = normalizeSnippet(entry.snippet);
-  return (
-    truncateShortTermSnippet(normalizeSnippet(snippet)) === cached ||
-    (entry.dailyCount > 0 && buildDailyChunkSnippet(null, [snippet]) === cached)
-  );
-}
-
 async function readDreamingPhaseEntries(
   params: DreamingPhaseRunParams<LightDreamingConfig | RemDreamingConfig>,
   phase: "light" | "rem",
@@ -1058,11 +1045,7 @@ export async function prepareLightDreaming(
     limit: LIGHT_DIARY_HISTORY_LIMIT,
   });
   const entries = prioritizeLightEntriesByDiaryCoverage(rankedEntries, recentDiaryEntries);
-  const capped = await params.sourceFiles.select(
-    entries,
-    params.config.limit,
-    matchesRecallSnippet,
-  );
+  const capped = await params.sourceFiles.select(entries, params.config.limit);
   let data: DreamingPhasePreparation["data"];
   if (capped.length > 0) {
     const themes = uniqueStrings(capped.flatMap((e) => e.conceptTags).filter(Boolean));
@@ -1092,8 +1075,7 @@ export async function prepareRemDreaming(
     workspaceDir: params.workspaceDir,
     nowMs,
   });
-  const select = (entries: ShortTermRecallEntry[]) =>
-    params.sourceFiles.select(entries, entries.length, matchesRecallSnippet);
+  const { select } = params.sourceFiles;
   const stagedEntries = await select(allEntries.filter((entry) => lightKeys.has(entry.key)));
   const entries =
     stagedEntries.length > 0
