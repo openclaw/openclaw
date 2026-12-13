@@ -4,8 +4,6 @@ import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
 import { isStringOption } from "../utils/string-readers.js";
 
-// Input provenance marks whether a user-role message actually came from an
-// external user, another session, or an internal system/tool handoff.
 const INPUT_PROVENANCE_KIND_VALUES = ["external_user", "inter_session", "internal_system"] as const;
 
 type InputProvenanceKind = (typeof INPUT_PROVENANCE_KIND_VALUES)[number];
@@ -17,30 +15,22 @@ export type InputProvenance = {
   sourceChannel?: string;
   sourceTool?: string;
   sourceRole?: "subagent";
-  /** Host-verified relationship to the receiving visible child, not a permission grant. */
   sourceRelation?: "parent";
   sourcePromptPrefix?: string;
-  /** Sender-authored display metadata, never a replacement for transcript content. */
   sourceSummary?: string;
   jobId?: string;
   runId?: string;
-  /** A host tool handoff's committed result for model-history replay. */
   completedToolCall?: { id: string; result: string };
 };
 
-/** Native input attribution, not canonical chat visibility or execution authority. */
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
-  // Forwarded inputs retain their sender in the canonical transcript; their native
-  // copy must not invent another message authored by this session's operator.
   return provenance?.kind === "internal_system" || provenance?.kind === "inter_session";
 }
 
 export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as const;
 
-/** A background fork of another session's conversation; `sourceSessionKey` names that session. */
 export const SESSION_FORK_SOURCE_TOOL = "session_fork" as const;
 
-/** The session a background fork reads, or undefined for every other input. */
 export function readSessionForkSource(provenance: InputProvenance | undefined): string | undefined {
   return provenance?.kind === "internal_system" &&
     provenance.sourceTool === SESSION_FORK_SOURCE_TOOL
@@ -48,7 +38,6 @@ export function readSessionForkSource(provenance: InputProvenance | undefined): 
     : undefined;
 }
 
-/** Execution input, never a delivered cron announcement or a user-authored prompt. */
 export const CRON_EXECUTION_SOURCE_TOOL = "cron_execution" as const;
 
 export function isCronExecutionInputProvenance(provenance: InputProvenance | undefined): boolean {
@@ -57,12 +46,10 @@ export function isCronExecutionInputProvenance(provenance: InputProvenance | und
   );
 }
 
-/** Background exec exit wake; its prompt invites NO_REPLY when nothing new needs reporting. */
 export function isExecCompletionInputProvenance(provenance: InputProvenance | undefined): boolean {
   return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
 }
 
-/** The card is the only visible result of this Gateway-authored status request. */
 export function isProgressCardRefreshInputProvenance(
   provenance: InputProvenance | undefined,
 ): boolean {
@@ -72,7 +59,6 @@ export function isProgressCardRefreshInputProvenance(
   );
 }
 
-/** Shared projection policy for the refresh run, never for its active steering target. */
 export function progressCardRefreshRunProjection(provenance: InputProvenance | undefined) {
   return isProgressCardRefreshInputProvenance(provenance)
     ? {
@@ -84,8 +70,6 @@ export function progressCardRefreshRunProjection(provenance: InputProvenance | u
     : undefined;
 }
 
-// Internal completion provenance is distinct from the webchat routing sentinel.
-// Reusing that sentinel here makes internal work look like browser input.
 export const INTERNAL_PROVENANCE_SOURCE_CHANNEL = "internal" as const;
 
 export const INTER_SESSION_PROMPT_PREFIX_BASE = "[Inter-session message]";
@@ -124,7 +108,6 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
   if (record.sourceRelation === "parent") {
     provenance.sourceRelation = "parent";
   }
-  // Admission snapshots must match their persisted JSON without undefined properties.
   for (const key of [
     "originSessionId",
     "sourceSessionKey",
@@ -151,8 +134,6 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
   return provenance;
 }
 
-// Only attach provenance to user messages that do not already carry it. Existing
-// provenance is preserved because upstream channel/runtime code owns that fact.
 export function applyInputProvenanceToUserMessage<T extends AgentMessage>(
   message: T,
   inputProvenance: InputProvenance | undefined,
@@ -181,7 +162,6 @@ export function isInterSessionInputProvenance(value: unknown): boolean {
   return normalizeInputProvenance(value)?.kind === "inter_session";
 }
 
-/** Child coordination stays available to the model without becoming a chat reply. */
 export function isSubagentCoordinationInputProvenance(
   provenance: InputProvenance | undefined,
 ): boolean {
@@ -245,8 +225,6 @@ export function hasInterSessionUserProvenance(
   return isInterSessionInputProvenance(message.provenance);
 }
 
-// Prefix text is model-facing safety context for inter-session handoffs. It
-// states source metadata without attributing agent-authored input to a human.
 export function buildInterSessionPromptContext(inputProvenance: InputProvenance | undefined) {
   const provenance = inputProvenance?.kind === "inter_session" ? inputProvenance : undefined;
   const details = [
@@ -356,7 +334,6 @@ export function stripInterSessionPromptPrefixForDisplay(text: string): string {
 }
 
 // Idempotently moves the generated provenance envelope to the top of prompt
-// text so later decoration cannot bury the safety instruction.
 export function annotateInterSessionPromptText(
   text: string,
   inputProvenance: InputProvenance | undefined,
