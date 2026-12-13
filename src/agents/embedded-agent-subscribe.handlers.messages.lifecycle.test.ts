@@ -535,7 +535,6 @@ describe("handleMessageUpdate text signatures", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(1_000);
       const context = createMessageUpdateContext({ onAgentEvent });
-      // Real projection distinguishes completion metadata from a second text message.
       context.emitAssistantStreamData = createReplyDelivery(context).emitAssistantStreamData;
       const startPartial = commentaryPartial("Work");
       const finalPartial = commentaryPartial("Working...");
@@ -609,7 +608,6 @@ describe("commentary and flush isolation", () => {
     await updateText(ctx, "text_delta", "Need send.", { content: [commentaryBlock] });
     await updateText(ctx, "text_end", "Need send.", { content: [commentaryBlock] });
 
-    // Signature-only commentary is archived but excluded from reply lanes.
     expect(onAgentEvent).toHaveBeenCalled();
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(flushBlockReplyBuffer).not.toHaveBeenCalled();

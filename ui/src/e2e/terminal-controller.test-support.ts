@@ -7,7 +7,6 @@ declare global {
   }
 }
 
-/** Observe the real source runtime at its module boundary, including after navigation. */
 export async function observeTerminalControllers(page: Page): Promise<void> {
   await page.addInitScript(() => {
     Object.defineProperty(window, "terminalControllersForTest", {
@@ -36,7 +35,6 @@ export async function observeTerminalControllers(page: Page): Promise<void> {
   });
 }
 
-/** Read the real renderer associated with this canvas's independent DOM island. */
 export function readTerminalCanvasState(canvas: Locator) {
   return canvas.evaluate((element) => {
     const host = element.closest(".tp-host");

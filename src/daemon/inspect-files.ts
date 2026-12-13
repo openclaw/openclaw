@@ -14,7 +14,6 @@ export type ExtraGatewayService = {
   scope: "user" | "system";
   marker?: "openclaw" | "clawdbot";
   legacy?: boolean;
-  /** Exact Startup definition; a task label cannot identify this native owner. */
   windowsStartupEntry?: string;
 };
 

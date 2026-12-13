@@ -7,7 +7,6 @@ export type UpdateRunServingIdentity = {
   buildId?: string | null;
 };
 
-/** Project saved failures against the serving process, without rewriting history. */
 export function projectUpdateRunHistory(
   run: Pick<UpdateRunRecord, "status" | "reason" | "verification">,
   serving?: UpdateRunServingIdentity,
@@ -15,7 +14,6 @@ export function projectUpdateRunHistory(
   if (run.status !== "failed" || !serving || run.verification.serviceRunning !== true) {
     return null;
   }
-  // The installed package can already be ahead of the process serving requests.
   const version = normalizeOptionalString(serving.version);
   const recordedVersion = normalizeOptionalString(run.verification.runningVersion);
   const build = normalizeOptionalString(serving.buildId);

@@ -6,8 +6,9 @@ const args = process.argv.slice(3);
 if (args[0] !== "api" || args[args.indexOf("--hostname") + 1] !== "github.com") {
   throw new Error("Unexpected synthetic gh invocation");
 }
-const method = args[args.indexOf("--method") + 1];
-const endpoint = args[args.indexOf("--method") + 2];
+const methodIndex = args.indexOf("--method");
+const method = methodIndex < 0 ? "GET" : args[methodIndex + 1];
+const endpoint = args[methodIndex < 0 ? args.indexOf("--hostname") + 2 : methodIndex + 2];
 if (!(endpoint === "graphql" || endpoint.startsWith("repos/example/setup-proof"))) {
   throw new Error("Synthetic gh target refused");
 }
@@ -45,7 +46,9 @@ if (!response.ok) {
 } else {
   let value = JSON.parse(text);
   const jq = args[args.indexOf("--jq") + 1];
-  if (args.includes("--jq") && jq === "{sha: .merge_base_commit.sha}") {
+  if (args.includes("--jq") && jq === "{ref: .ref, sha: .object.sha}") {
+    value = { ref: value.ref, sha: value.object.sha };
+  } else if (args.includes("--jq") && jq === "{sha: .merge_base_commit.sha}") {
     value = { sha: value.merge_base_commit.sha };
   } else if (args.includes("--jq") && jq.startsWith("map({url:")) {
     value = value.map((p) => ({

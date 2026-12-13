@@ -448,7 +448,6 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
         );
       }
       if (heartbeatSources.has(sourcePath)) {
-        // Add imports HEARTBEAT.md as cron scratch, which has its own size and encoding contract.
         const label = `HEARTBEAT.md source ${JSON.stringify(sourcePath)}`;
         if (bytes.byteLength > CRON_JOB_SCRATCH_MAX_BYTES) {
           return fileFailure(

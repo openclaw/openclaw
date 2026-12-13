@@ -350,7 +350,6 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
           )
         ).status,
       ).toBe(101);
-      // This raw peer deliberately never acknowledges the server's close frame.
       const socket = connection.takeSocket();
       socket.on("error", () => {});
       const received: Buffer[] = [];
@@ -386,7 +385,6 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
   it("closes malformed WebSocket framing before authentication without an unowned error", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     const issueChallenge = vi.spyOn(getBrowserRelayAuthV2Authority(KEY), "issueChallenge");
-    // Client frames must be masked. This fails inside ws, before the auth parser.
     const response = await sendRawV2Frames({
       port: handle.port,
       subsequentFrames: [Buffer.from([0x81, 0x00])],
@@ -404,7 +402,6 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     const authority = getBrowserRelayAuthV2Authority(KEY);
     const issueChallenge = vi.spyOn(authority, "issueChallenge");
     const payload = Buffer.from(JSON.stringify(authHello()).padEnd(payloadBytes, " "));
-    // Valid JSON padding leaves the wire limit as the fragmented case's rejection owner.
     expect(payload.byteLength).toBe(payloadBytes);
     expect(parseRelayAuthHello(parseStrictJsonObject(payload.toString("utf8"))) !== null).toBe(
       true,
@@ -551,8 +548,6 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     sendJson(active, hello([]));
     await vi.waitFor(() => expect(handle?.bridge.extensionConnected).toBe(true));
 
-    // Alias equivalence is covered at the authority boundary in auth-v2.test.ts.
-    // Real sockets use the configured loopback address on every platform.
     const attacker = await Promise.all(
       Array.from({ length: 32 }, () => openExtensionSocket(handle!, EXTENSION_PROTOCOL)),
     );

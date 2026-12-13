@@ -14,7 +14,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { waitForPluginMutationAdmission } from "../shared/plugin-lifecycle-admission.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-/** Capture the local client before a Template batch takes any package or plugin lease. */
 export async function resolvePluginBatchReload(): Promise<PluginInstallBatchReload | undefined> {
   const gateway = await resolvePluginLifecycleGateway();
   return gateway
@@ -43,7 +42,6 @@ export type PluginLifecycleGateway = <T>(
   onCapabilityConsent?: PluginCapabilityConsentHandler,
 ) => Promise<T>;
 
-/** Select the local runtime owner before acquiring a lease the Gateway also needs. */
 export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGateway | null> {
   const owner = await readActiveGatewayLockIdentity({ requireInspection: true });
   if (!owner) {
@@ -115,8 +113,6 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
         if (!acknowledgeCapabilities) {
           throw error;
         }
-        // A batch can need consent for each package. Never retry a transport failure
-        // or a repeated rejection after acknowledging the same plugin.
         reviewedPluginIds.add(consent.pluginId);
         requestParams = { ...params, acknowledgeCapabilities };
       }

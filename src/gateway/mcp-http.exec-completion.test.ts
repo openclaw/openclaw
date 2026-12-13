@@ -180,14 +180,12 @@ it.for<[string, string, string, string, string[] | undefined]>([
     });
     contexts.push(original);
     const normalSurface = await readToolSurface(original, signal);
-    // Ordinary managed Claude turns already use the mediated surface completions require.
     expect(normalSurface).toEqual({
       native: [],
       mcp: toolsAllow ?? expect.arrayContaining(["exec", "session_status"]),
     });
 
     const completionSurfaces: ToolSurface[] = [];
-    // Replace only native model I/O; event dispatch, admission, CLI preparation and MCP stay real.
     const execute = vi
       .spyOn(cliExecution, "executePreparedCliRun")
       .mockImplementation(async (wake) => {

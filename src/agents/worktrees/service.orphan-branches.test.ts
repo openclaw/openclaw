@@ -149,8 +149,6 @@ describe("managed orphan branch cleanup", () => {
   });
 
   it("loads and restores a v2026.11.2 recovery row without branch-cleanup metadata", async () => {
-    // Persist the released worktrees row shape directly, without the current writer.
-    // v2026.11.2: src/state/openclaw-state-schema.sql and registry-read.kernel.ts.
     const id = "stable-recovery";
     const branch = `openclaw/${id}`;
     const snapshotRef = `refs/openclaw/snapshots/${id}`;
@@ -189,7 +187,6 @@ describe("managed orphan branch cleanup", () => {
     const restored = await service.restore({ id });
     expect(await fs.readFile(path.join(restored.path, "README.md"), "utf8")).toBe("base\n");
     await service.remove({ id, reason: "archive" });
-    // Older retirement left this branch behind; the retained row still owns it.
     await git(repo, "branch", branch);
     await updateRegistryWorktree(env, id, { removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 });
     await closeOpenClawStateDatabaseAsync();

@@ -42,7 +42,6 @@ export type ControlUiPageObservation = {
   assetRequests: number;
   assetRequestsCompletedByReady: number | null;
   assetEncodedBytesCompletedByReady: number | null;
-  /** Six-connection HTTP/1.1 capacity floor, not measured dependency depth. */
   http1AssetConnectionWavesByReady: number | null;
 };
 
@@ -62,7 +61,6 @@ declare global {
   }
 }
 
-/** Serialized into the page; keep runtime dependencies inside this function. */
 function installPageObserverInBrowser() {
   if (window.openclawPageBenchmarkObserver) {
     return;
@@ -90,8 +88,6 @@ function installPageObserverInBrowser() {
     ? new PerformanceObserver((list) => tasks.push(...list.getEntries()))
     : undefined;
   const collectShifts = (entries: PerformanceEntry[]) => {
-    // The Layout Instability entry contract supplies value and hadRecentInput.
-    // Capture identity at delivery: virtual rows may retire before the report is read.
     for (const shift of entries as Shift[]) {
       shifts.push({
         startTime: shift.startTime,
@@ -135,7 +131,6 @@ function installPageObserverInBrowser() {
       shiftObserver?.takeRecords();
       tasks.length = 0;
       shifts.length = 0;
-      // Count only at boundaries, before timing, rather than observing hot-list mutations.
       elementsBefore = document.querySelectorAll("*").length;
       endedAt = undefined;
       startedAt = performance.now();
@@ -147,7 +142,6 @@ function installPageObserverInBrowser() {
     },
     read(actionStartedAt, readyAt, assetStartedAt) {
       const start = actionStartedAt ?? startedAt;
-      // The navigation task starts before its inner asset timestamp; retain it in task/CLS proof.
       const assetStart = assetStartedAt ?? start;
       const end = endedAt ?? performance.now();
       tasks.push(...(taskObserver?.takeRecords() ?? []));
@@ -156,7 +150,6 @@ function installPageObserverInBrowser() {
         entry.startTime >= start && entry.startTime < end;
       const observedTasks = tasks.filter(inInterval);
       const observedShifts = shifts.filter(inInterval);
-      // Completed resource entries exclude in-flight requests, as in boot evidence.
       const resources = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
       const assets = resources
         .filter(
@@ -243,14 +236,12 @@ function installPageObserverInBrowser() {
   };
 }
 
-/** Install before navigation; also supports an already-loaded document. */
 export async function installControlUiPageObserver(page: Page) {
   const source = `;(() => { const __name = (fn) => fn; (${installPageObserverInBrowser.toString()})(); })();`;
   await page.addInitScript({ content: source });
   await page.evaluate(source);
 }
 
-/** Call before engine measurement so the initial DOM census is outside its CPU interval. */
 export async function resetControlUiPageObserver(page: Page) {
   return page.evaluate(() => {
     if (!window.openclawPageBenchmarkObserver) {
@@ -260,7 +251,6 @@ export async function resetControlUiPageObserver(page: Page) {
   });
 }
 
-/** Freeze the browser-local boundary; collect records after engine measurement stops. */
 export async function finishControlUiPageObserver(page: Page) {
   return page.evaluate(() => {
     if (!window.openclawPageBenchmarkObserver) {

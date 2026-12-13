@@ -139,13 +139,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   } = terminal;
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalState.outcome);
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
-  // The request boundary compacted at a settled tool batch and stopped this attempt;
-  // the turn always continues from the compacted transcript.
   const boundaryCompacted =
     promptErrorSource === "precheck" && attempt.requestBoundaryCompacted === true;
   const settledEvidence = resolveSettledToolBatchEvidence(attempt, { midTurn: boundaryCompacted });
-  // Project decisions at their existing return points; diagnostics never decide
-  // replay safety or imply that recorded tool results prove settled side effects.
   const recordRecoveryDecision = (
     decision: "accepted" | "rejected",
     reason:
@@ -190,10 +186,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     !settledEvidence.intentionalTermination &&
     !asyncActivity &&
     !attempt.didSendDeterministicApprovalPrompt;
-  // Embedded settings disable session retries; this owner must resume output limits.
   const recoveryAssistant = currentAttemptCompletedAssistant ?? attemptAssistant;
-  // A bodyless length stop can interrupt unfinished work after a tool returned.
-  // Resume its transcript before considering the terminal, tool-free finalizer.
   const emptyLengthStop =
     recoveryAssistant?.stopReason === "length" &&
     recoveryAssistant.content.length === 0 &&
@@ -209,7 +202,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     (isResponsesOutputLimitToolCallError(recoveryAssistant) || emptyLengthNeedsContinuation),
   );
   const canContinueOutputLimit =
-    // These modes omit history; their continuation would replay the same request.
     params.modelRun !== true &&
     params.promptMode !== "none" &&
     !runtime.pluginHarnessOwnsTransport &&
@@ -218,12 +210,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
     toolsAllowContinuation;
-  // A model idle timeout after settled tools can resume their recorded results.
-  // Side effects still forbid replaying the original prompt or switching models.
   const canContinueSettledIdleTimeout =
     idleTimedOut && settledEvidence.allToolsProvenSettled && toolsAllowContinuation;
-  // A provider can reject the next prompt after writes have settled. Compact
-  // their recorded results under this owner without replaying the original task.
   const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
     !terminalInterrupted &&
@@ -252,7 +240,6 @@ export async function recoverEmbeddedRunAttempt(input: {
       updates?.lastRetryFailoverReason === undefined
         ? input.lastRetryFailoverReason
         : updates.lastRetryFailoverReason,
-    // Native V3 owns both explicit intent and omission across all retry paths.
     thinkLevel:
       runtime.thinking.kind === "native"
         ? runtime.thinkLevel
@@ -298,8 +285,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("rejected", "hook_block");
     return completeBlocked("hook_block", formatErrorMessage(promptError));
   }
-  // A tool-free retry has no new settlement evidence. It neither erases a
-  // proven batch nor makes an earlier unproven effect safe to hand off.
   if (attempt.lastToolError) {
     sessionPromptState.activePrompt.includeToolFailureInstruction = true;
   }
@@ -362,7 +347,6 @@ export async function recoverEmbeddedRunAttempt(input: {
       ),
     )) === "missing"
   ) {
-    // The transport saved the repair; execution and delivery owners must both allow replay.
     input.contextRecoveryState.itemConflictRecoveryAttempted = true;
     recordRecoveryDecision("accepted", "item_conflict");
     return retry();
@@ -535,9 +519,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
-  // A provider rejection that streamed nothing changed no transcript state after
-  // settled tools, so the same user turn can be resent instead of continued.
-  // Native harness threads take every prompt as a new turn and keep continuing.
   const rejectedWithoutOutput =
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
@@ -547,8 +528,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
     toolsAllowContinuation;
-  // The finished attempt has released its tools. Continue its transcript, including
-  // partial output and uncertain effects; never resubmit the original user request.
   if (
     !boundaryCompacted &&
     !externalAbort &&
@@ -577,7 +556,6 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(formatErrorMessage(promptError), Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      // This attempt cannot be replayed unless its tools are replay-safe.
       failoverEligible: currentAttemptReplaySafe,
       onRetry: emitRetryStatus,
     }))
@@ -610,8 +588,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
-      // Native snapshots contain only this attempt; embedded retries reload their full transcript.
-      // Accumulating embedded snapshots retains another history on every provider rejection.
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
       unsettledTail: !rejectedWithoutOutput,
     });
@@ -621,9 +597,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     });
   }
   const preparedRuntimeSupersededRetries = input.preparedRuntimeSupersededRetries ?? 0;
-  // A concurrent plugin/runtime reload can supersede the run's prepared model runtime
-  // mid-turn. Release this generation and re-acquire the published one rather than
-  // aborting a settled turn as replay-unsafe.
   if (
     canRecoverSupersededPreparedRuntimeAttempt({
       terminal: attempt.terminal,

@@ -45,7 +45,6 @@ async function admit(request: { provider?: string; model?: string } = {}) {
       modelOverrideRouteResolution: "resolved",
     },
   );
-  // No selection of its own: the session's turns run on the parent's pick.
   const sessionEntry: SessionEntry = {
     sessionId: "inherit-child",
     updatedAt: 1,

@@ -39,7 +39,6 @@ import {
   startNodePairingGateway,
 } from "./gateway-backed-exit.test-helpers.js";
 
-// Measure socket release from the complete payload, excluding cold startup.
 const ONE_SHOT_EXIT_BUDGET_MS = 5_000;
 const TEST_TOKEN = "test-token";
 const cliEntrypoint = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli);
@@ -237,7 +236,6 @@ it.skipIf(process.platform === "win32").each([
         if (!(error instanceof Error) || error.name !== "AbortError") {
           throw error;
         }
-        // Let a broken client unwind cleanly; needing this reply is the failed invariant.
         releasedResponse = true;
         sendMinimalGatewayResponse(socket, id, { nodes: [], pending: [], paired: [] });
       }
@@ -391,7 +389,6 @@ it("exits promptly after cron list emits complete output", async () => {
     url: gateway.url,
     token: TEST_TOKEN,
   });
-  // A parseable JSON buffer starts the socket-release budget.
   let completeOutputAt: number | undefined;
   const result = await runCliProcessChild({
     nodeArgs: [
@@ -404,7 +401,6 @@ it("exits promptly after cron list emits complete output", async () => {
     env: {
       ...process.env,
       HOME: root,
-      // entry.compile-cache owns the compile-cache respawn contract.
       NODE_DISABLE_COMPILE_CACHE: "1",
       NODE_ENV: undefined,
       NODE_OPTIONS: undefined,
@@ -435,7 +431,6 @@ it("exits promptly after cron list emits complete output", async () => {
 
 it("renders a devices list URL override without explicit credentials as expected guidance, not a crash", async () => {
   const root = tempDirs.make("openclaw-devices-list-explicit-auth-");
-  // Reject before connect: configured credentials must never reach a caller-supplied URL.
   const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
     mode: "local",
     auth: { mode: "token", token: "configured-token" },
@@ -449,7 +444,6 @@ it("renders a devices list URL override without explicit credentials as expected
   });
 
   expect(result).toMatchObject({ code: 1, signal: null, stdout: "" });
-  // The shared console redaction masks the word after "--password"; assert around it.
   expect(result.stderr).toContain("Fix: pass --token or --password");
   expect(result.stderr).toContain("--url (or gatewayToken in tools).");
   expect(result.stderr).toContain("remove --url to use the configured target.");

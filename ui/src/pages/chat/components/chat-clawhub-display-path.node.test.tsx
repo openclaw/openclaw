@@ -1,8 +1,5 @@
 /* @vitest-environment jsdom */
 
-// Node-driven integration: real Gateway transcript producers feed the UI reducer
-// and renderer. Its server/state imports must not enter the browser module graph.
-
 import { For } from "solid-js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { projectChatDisplayMessagesWithState } from "../../../../../src/gateway/chat-display-projection.js";
@@ -50,8 +47,6 @@ it.each(["history", "live", "live-before-run-adoption"])(
       __openclaw: { id: `message-${seq}`, seq, runId: "setup-run" },
       ...extra,
     });
-    // Synthetic persisted shape: the message tool stores model text separately
-    // from display-only blocks, and final:false is an intermediate source reply.
     const persisted = [
       row(57, {
         content: [

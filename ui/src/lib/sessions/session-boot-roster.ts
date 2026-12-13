@@ -22,7 +22,6 @@ export function captureBootRoster(
   if (!state.result || state.resultCached || state.loading || state.error) {
     return null;
   }
-  // The lazy sidebar snapshot boundary validates and strips fields before persistence.
   return {
     agentId: state.agentId,
     groups: state.groups,

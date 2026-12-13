@@ -32,7 +32,6 @@ export type PluginHookSessionContext = {
   agentId?: string;
   sessionId: string;
   sessionKey?: string;
-  /** Undefined on older hosts. Current hosts publish a reader or an explicit reason. */
   endedTranscript?: PluginHookEndedTranscript;
 };
 

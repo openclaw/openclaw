@@ -73,8 +73,7 @@ export function resolveChatModelSetup(
     modelUnavailableBanner = !message
       ? undefined
       : reason === "auth-failed"
-        ? // A rejected sign-in is fixed under Models, the same action its failed reply offers.
-          {
+        ? {
             kind: "above-composer",
             text: message,
             actionLabel: t("chat.recovery.openModels"),

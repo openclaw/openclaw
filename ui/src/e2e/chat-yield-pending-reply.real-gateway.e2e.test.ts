@@ -26,8 +26,6 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-// Product E2E: a parent update turn delivers its reply with the message tool, then its
-// sessions_yield finds the earlier turn's child still pending. Only model responses are scripted.
 const uiRoot = path.resolve(process.env.OPENCLAW_UI_E2E_WAIT_CLOCK_UI_ROOT || "dist/control-ui");
 let instance: OpenClawTestInstance;
 let client: Awaited<ReturnType<typeof connectChatGateway>>;
@@ -152,7 +150,6 @@ suite.define(() => {
             .filter({ hasText: fixture.updateReply });
           await expect.poll(() => updateReply.count()).toBe(1);
           await provider.check();
-          // The yield's real already_pending result ends the turn, so the model never receives it.
           expect(provider.receipts.map((receipt) => receipt.tool)).toEqual([
             "sessions_spawn",
             "message",
@@ -169,8 +166,6 @@ suite.define(() => {
               fixture.trailingNarration,
             ),
           };
-          // The reply is already out and the earlier wake resumes the parent: no further model
-          // request for this turn, and no trailing narration in the transcript or the chat.
           expect(proof.updateTurn).toEqual({
             parentRequests: 4,
             trailingNarrationRequests: 0,
@@ -191,7 +186,6 @@ suite.define(() => {
           const updatedEndedAt = await parentEndedAt();
           provider.releaseChild();
           await expect.poll(parentEndedAt).toBeGreaterThan(updatedEndedAt);
-          // Message-tool-only replies keep the resumed text in the transcript, not as a delivery.
           await expect
             .poll(async () =>
               JSON.stringify(

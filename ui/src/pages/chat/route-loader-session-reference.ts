@@ -94,7 +94,6 @@ export async function querySessionReference(
           });
           return isCurrent() ? sessionReferenceResolution(result) : null;
         } catch (error) {
-          // Reconnects abandon old discovery; current failures belong to the route's error view.
           if (!isCurrent()) {
             return null;
           }

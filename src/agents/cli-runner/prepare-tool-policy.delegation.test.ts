@@ -121,8 +121,6 @@ it.each<Overrides>([
   { skipsTurnPreparation: true },
   { params: { cliToolAvailability: nativeSelection } },
   { params: { sessionEntry: { ...session, execHost: "node" } } },
-  { params: { config: { tools: { exec: { host: "node" } } } } },
-  { params: { execOverrides: { host: "node" } } },
 ])("preserves the unmediated ordinary CLI surface: %j", async (overrides) => {
   await expectPolicy(makeInput(overrides, ordinary), overrides.params?.cliToolAvailability);
 });
@@ -174,7 +172,6 @@ it("keeps observed MCP names literal on completion instead of expanding write or
 function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   return makeInput(
     {
-      // Resolve by the policy agent, so per-agent selections follow the turn's owner.
       resolveManagedNativeTools: ({ agentId }) => (agentId === "coder" ? managedNative : []),
       ...overrides,
     },
@@ -188,7 +185,6 @@ it.each([{}, { params: completion }])(
     await expectPolicy(withManagedNative(overrides), { native: managedNative, openClaw: [] }, [
       "*",
     ]);
-    // Prepare reads this list to know the selection confers no file capability.
     const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides));
     expect(result.managedNativeTools).toEqual(managedNative);
   },
@@ -197,6 +193,23 @@ it.each([{}, { params: completion }])(
 it.each<[string, Overrides, Input]>([
   ["delegated execution", {}, base],
   ["workspace-only", { params: { config: { tools: { fs: { workspaceOnly: true } } } } }, ordinary],
+  [
+    "an optional sandbox",
+    { params: { config: { agents: { defaults: { sandbox: { mode: "all" } } } } } },
+    ordinary,
+  ],
+  [
+    "guarded permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "guarded" } } },
+    ordinary,
+  ],
+  ["node commands", { params: { config: { tools: { exec: { host: "node" } } } } }, ordinary],
+  ["run node commands", { params: { execOverrides: { host: "node" } } }, ordinary],
+  [
+    "another CLI's node commands",
+    { backendId: "fixture-cli", params: { execOverrides: { host: "node" } } },
+    ordinary,
+  ],
   ["a caller tool cap", { params: { ...completion, toolsAllow: ["read"] } }, ordinary],
 ])("drops managed native tools for %s", async (_name, overrides, defaults) => {
   const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides, defaults));

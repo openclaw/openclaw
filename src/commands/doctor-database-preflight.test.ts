@@ -70,8 +70,6 @@ it.each([false, true])(
       const agentPath = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
       await closeOpenClawAgentDatabasesAsync();
       await closeStateDatabaseForTest();
-      // A stopped Gateway leaves its WAL family behind; the next native open with
-      // no holder rebuilds -shm and changes the generation recorded at capture.
       const family = state.path("exited-writer");
       fs.mkdirSync(family);
       {

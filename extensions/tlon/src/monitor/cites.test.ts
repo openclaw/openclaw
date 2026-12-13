@@ -20,7 +20,6 @@ function citedContent(params: { nest?: string; postId: string }): unknown {
   ];
 }
 function makeResolver() {
-  // Typed parameter so the recorded call captures the exact composed scry path.
   const scry = vi.fn(async (_path: string) => ({
     essay: { content: [{ inline: ["PRIVATE-CONTENT"] }] },
   }));

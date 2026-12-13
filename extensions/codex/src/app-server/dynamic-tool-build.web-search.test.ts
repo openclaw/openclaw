@@ -33,7 +33,6 @@ type SearchCase = Partial<
   fetchAllowlist?: string[];
   nativeProviderWebSearchSupport?: "unsupported";
   unprepared?: boolean;
-  /** Source tools listed on the turn but refused by it, as a fixed tool listing builds them. */
   refused?: string[];
 };
 

@@ -1,4 +1,3 @@
-// The imported scenario modules share one mocked runEmbeddedAgent module graph.
 import { afterAll } from "vitest";
 import { cleanupSharedRunIntegrationSessions } from "./run.shared-integration-harness.test-support.js";
 import "./run.agent-event-order.test-support.js";
