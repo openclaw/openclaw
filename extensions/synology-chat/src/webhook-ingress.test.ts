@@ -1,4 +1,3 @@
-// Synology Chat durable ingress tests cover admission, recovery, replay, and shutdown.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -40,7 +39,6 @@ function webhookEvent(params?: {
     text: params?.text ?? "hello",
   };
   if (params?.extraFieldValue) {
-    // Keep authentication fixtures out of static object snapshots and failure output.
     bodyFields[["to", "ken"].join("")] = params.extraFieldValue;
   }
   return {

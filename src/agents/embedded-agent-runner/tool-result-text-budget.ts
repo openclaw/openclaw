@@ -39,8 +39,6 @@ export function getToolResultHistoryTextBudget(messages: AgentMessage[]) {
 }
 
 type ToolResultTextEstimate = { text: string; minimumRawWeight: number; chars: number };
-// Initial model history is writable. Text is the revision; weak block keys own its lifetime.
-// Keep history's default weight separate from the guard's floor without retaining every floor.
 const defaultTextEstimates = new WeakMap<object, ToolResultTextEstimate>();
 const weightedTextEstimates = new WeakMap<object, ToolResultTextEstimate>();
 
@@ -84,7 +82,6 @@ export function resolveEffectiveMinKeepChars(
   return Math.max(0, Math.min(minKeepChars, maxChars - suffixFloor));
 }
 
-/** Keep a whole text prefix and a single notice when per-block notices cannot fit. */
 export function keepToolResultTextPrefix(
   blocks: { block: unknown; textChars: number }[],
   maxChars: number,
@@ -109,8 +106,6 @@ export function keepToolResultTextPrefix(
     }
     omittedChars += block.text.length;
     if (noticeIndex === -1) {
-      // Keep the notice at the first omitted text position so text-only checkpoints
-      // can restore the prefix among the canonical non-text blocks.
       noticeIndex = index;
       return [block];
     }
@@ -144,7 +139,6 @@ function sliceToolResultTextBudget(
   }
   let best = "";
   let low = 0;
-  // Every UTF-16 unit costs at least one budget unit, so longer candidates cannot fit.
   let high = Math.min(text.length, budget);
   const additive = [1, 2].includes(Math.max(1, options.minimumRawWeight ?? 1));
   let measuredLength = 0;
@@ -155,9 +149,6 @@ function sliceToolResultTextBudget(
       ? sliceUtf16Safe(text, text.length - midpoint)
       : sliceUtf16Safe(text, 0, midpoint);
     if (additive) {
-      // Safe cuts delimit complete code points, whose integer weights add.
-      // Count only the changed interval; other floors need full measurement
-      // because rounding belongs to each ASCII run.
       const start = Math.min(measuredLength, candidate.length);
       const end = Math.max(measuredLength, candidate.length);
       const delta = fromEnd

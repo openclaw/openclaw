@@ -43,7 +43,6 @@ it("compares fresh effective exec policy and never clears or widens the saved ce
         after: entry("guarded"),
       }),
     ).toBe(false);
-    // No saved mode is not consent to widen an inherited deny/on-miss policy.
     cfg.tools = { exec: { security: "deny", ask: "off" } };
     expect(
       await isParticipationPermissionTightening({

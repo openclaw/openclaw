@@ -117,7 +117,6 @@ openclaw-chat-context-panel {
     padding: 0;
     font-size: 12px;
   }
-  /* Only the panel promotes Compact near the limit; the composer popover keeps it secondary. */
   .chat-context__compact--high {
     background: var(--primary);
     color: var(--primary-foreground);
@@ -424,7 +423,6 @@ openclaw-chat-context-panel {
     font-size: 24px;
   }
 }
-/* A bottom dock must not reserve its entire height for the fixed header. */
 @container context-panel (max-height: 320px) {
   .chat-context-page__header {
     position: static;

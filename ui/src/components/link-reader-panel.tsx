@@ -32,7 +32,6 @@ import { Icon } from "./solid/icon.tsx";
 import { PanelEmptyState } from "./solid/panel-empty-state.tsx";
 import { PanelIconButton } from "./solid/panel-icon-button.tsx";
 
-/** First load: the document's own geometry, so the header and section bar do not jump in. */
 function ReaderLoading(props: { target: LinkReaderTarget }) {
   return (
     <div class="lr-loading">
@@ -180,13 +179,11 @@ function PanelView(
         owner.connect();
       }
     };
-    // Direct Solid hosts settle before their parent inserts them.
     if (host.isConnected) {
       connect();
     } else {
       queueMicrotask(connect);
     }
-    // The shared overlay registry consumes Escape at the document before the reader closes.
     const stopEscape = listen(window, "keydown", (event) => {
       if (
         event.key === "Escape" &&
@@ -207,7 +204,6 @@ function PanelView(
       }
     };
   });
-  // One window listener follows this mounted owner; embedded panels never claim it.
   onSettled(() =>
     listen(window, LINK_READER_PANEL_TOGGLE_EVENT, (event) => {
       if (!host.embedded) {

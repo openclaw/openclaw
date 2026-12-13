@@ -163,9 +163,7 @@ export function useQueuedCollectorFixture() {
   });
 
   afterEach(async () => {
-    // Settle synthetic lifecycle requests before cleanup joins their producers.
     lifecycleRequests.controller.abort(new Error("Queued collector fixture closed"));
-    // Keep dispatch dependencies and session state alive until owned launch cleanup settles.
     await schedulerWork.close();
     await flushPendingSessionsChangedEvents();
     launchedRunIds.splice(0).forEach((runId) => clearAgentRunContext(runId));

@@ -9,7 +9,6 @@ import { planCronTrustedOwnerTurn } from "./mock-openai-cron-trusted-owner.js";
 import { planHookAutomationsScopeTurn } from "./mock-openai-hook-automations-scope.js";
 import { planOwnerCompletionTurn } from "./mock-openai-owner-completion.js";
 
-/** Scripted cron and hook automation turns, checked in a fixed order. */
 export function planAutomationScenarioTurn(params: {
   prompt: string;
   input: ResponsesInputItem[];

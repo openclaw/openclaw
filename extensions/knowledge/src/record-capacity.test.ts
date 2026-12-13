@@ -108,7 +108,7 @@ it("durable bytes accept exact boundary and reject one byte over independently o
   await writeFile(f.file, raw + "x");
   expect(() => files.read("private/" + previous!.path)).toThrow(/Unsafe/);
   expect(() => files.exclusive("private/oversized.md", raw + "x")).toThrow(/byte limit/);
-  await expect(f.scan()).rejects.toThrow(/Unsafe|unavailable|malformed/); // Observation fails closed on unsafe external growth.
+  await expect(f.scan()).rejects.toThrow(/Unsafe|unavailable|malformed/);
   expect((await stat(f.file)).size, "oversized original preserved").toBe(RECORD_MAX_BYTES + 1);
 });
 
@@ -151,7 +151,6 @@ it("large full-record keyword matches keep ranking and label non-localized previ
   ).toBe(0);
   const mixed = await f.storage.search({ query: "Capacity needle" }, f.access);
   expect(mixed.hits[0]!.matches).toStrictEqual(["title", "body"]);
-  // A NUL before repeated matches cannot bypass the bounded preview.
   await writeFile(f.file, prefix + "intro\0" + "needle ".repeat(12000));
   const nul = await f.storage.search({ query: "needle" }, f.access);
   expect(nul.index.state).toBe("ready");
@@ -163,7 +162,6 @@ it("large full-record keyword matches keep ranking and label non-localized previ
 it("publication keeps auxiliary and descriptor limits through staging and retained copies", async () => {
   const f = await capacityFixture(tempDirs, 1000),
     files = new PublicationFiles(f.root);
-  // Each role's limit, plus another canonical destination of the same role.
   const sources = "private/artifacts/sources/";
   const cases: [string, number, PublicationRole, string][] = [
     ["private/ontology.yaml", 65536, "auxiliary", "private/other.yaml"],
@@ -196,7 +194,6 @@ it("publication keeps auxiliary and descriptor limits through staging and retain
     await writeFile(pathFor(f, target), after);
     await writeFile(pathFor(f, change.backup), before + "x");
     expect(() => files.publish(change, () => {})).toThrow(/Unsafe/);
-    // A staged oversize payload for a new destination is refused too.
     const fresh = {
       ...change,
       path: freshPath,
@@ -210,11 +207,9 @@ it("publication keeps auxiliary and descriptor limits through staging and retain
     files.publish(fresh, () => {});
     expect(files.read(fresh.path)).toBe(after);
   }
-  // The root manifest has the auxiliary ceiling, despite being outside the scope.
   expect(() => files.exclusive("vault.json", "x".repeat(65537))).toThrow(/byte limit/);
 });
 
-/** Synthetic vault-relative path for direct adversarial fixture edits. */
 function pathFor(f: any, relative: any) {
   return f.root + "/" + relative;
 }
@@ -289,7 +284,6 @@ it("reserves unique originals before accepting a group and releases import capac
     /split.*same request IDs/i,
   );
   expect(offline.mutation(access, first.requestId).receipt).toBeNull();
-  // This file is excluded from ordinary observation, but still exceeds bulk capacity.
   const cutoff = "artifacts/observation-cutoff.bin";
   const size = 100 * 1024 * 1024;
   await writeFile(path.join(root, "private", cutoff), "");

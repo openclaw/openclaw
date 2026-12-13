@@ -63,7 +63,6 @@ async function settleAnimations(host: HTMLElement) {
     await Promise.all(
       animations.map((animation) =>
         animation.finished.catch((error: unknown) => {
-          // Replaced transitions reject; their replacements still need to settle.
           if (!(error instanceof DOMException && error.name === "AbortError")) {
             throw error;
           }
@@ -210,7 +209,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
       expect(button.width).toBeGreaterThanOrEqual(width === 390 ? 38 : 22);
       expect(button.height).toBeGreaterThanOrEqual(width === 390 ? 38 : 22);
       expect(hitSlop.left).toBe("-4px");
-      // Hit-test the expanded target, not just the visible close button.
       expect(document.elementFromPoint(button.left - 2, button.top + button.height / 2)).toBe(
         dismiss,
       );
@@ -233,7 +231,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
   });
 
   it("restores roomy padding when the title or action wraps after resizing", async () => {
-    // Leave room on both sides of the wrap threshold across system font metrics.
     root.style.setProperty("--font-body", "monospace");
     await useViewport(1280);
     const { host, toast } = await renderToast({
@@ -296,7 +293,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     await renderToast({ message: "Worktrees: release/readiness-check — live run active" }, host);
     const { toast: front } = await renderToast(archived, host);
     await renderToast({ message: "Waiting" }, host);
-    // A reused browser page can leave its real pointer over the new toast lane.
     const { page } = await import("vitest/browser");
     await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
     await waitForSolid(() => expect(lane.hasAttribute("data-open")).toBe(false));
@@ -419,7 +415,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
       const { modal, dialog } = await waitForRenderedModalDialog(document.body);
       const onAction = vi.fn();
       const { toast, action } = await renderToast({ message: "Saved", onAction }, host);
-      // The replacement enters from 14px above its resting place.
       await vi.waitFor(() => expect(rect(toast).top).toBeCloseTo(restingBounds.top, 0));
       expect(host.parentElement).toBe(modal.getOverlayContainer());
       await Promise.all([
@@ -439,7 +434,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
       await confirmation;
       await host.updateComplete;
       expect(host.parentElement).toBe(shell);
-      // Reinserting the host replays the short entry offset.
       await vi.waitFor(() => expect(rect(toast).top).toBeCloseTo(narrowBounds.top, 0));
       expect(rect(toast).right).toBeCloseTo(narrowBounds.right, 0);
       expect(host.textContent).toContain("Saved");

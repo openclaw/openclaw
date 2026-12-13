@@ -88,7 +88,6 @@ it.each([
         : undefined;
     const previousWidget = previous?.widgets[0];
     const database = openOpenClawAgentDatabase({ agentId: target.agentId });
-    // Only progress cards remain optional; their first-use DDL shares write admission.
     if (method === "progressCard.put") {
       database.db.exec("DROP TABLE session_progress_cards;");
     }
@@ -183,12 +182,10 @@ it.each([
       extraHandlers: {
         ...handlers,
         [method]: async (invocation) => {
-          // Authorization may read through the same writer queue before handler entry.
           const { mutationRequest: pendingMutation } = await runOpenClawAgentWorkerWrite(
             database,
             async () => {
               const mutationRequest = Promise.resolve(handler(invocation));
-              // Observe early failure while reserved; the await below still propagates it.
               void mutationRequest.catch(() => {});
               entered.resolve();
               await release.promise;

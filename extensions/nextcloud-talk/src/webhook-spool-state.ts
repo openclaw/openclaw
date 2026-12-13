@@ -51,7 +51,6 @@ function requiredString(value: unknown, field: string): string {
   throw new NextcloudTalkWebhookPayloadError(`Nextcloud Talk webhook is missing ${field}.`);
 }
 
-/** Read one optional signed parent without rejecting an otherwise valid current message. */
 function parseNextcloudTalkQuotedReply(
   envelope: Record<string, unknown>,
 ): NextcloudTalkInboundQuote | undefined {
@@ -77,9 +76,7 @@ function parseNextcloudTalkQuotedReply(
   let structured: unknown;
   try {
     structured = JSON.parse(body);
-  } catch {
-    // Plain text is supported alongside Talk's JSON-encoded rich strings.
-  }
+  } catch {}
   if (isRecord(structured)) {
     const parameters: Record<string, unknown> | undefined = isRecord(structured.parameters)
       ? structured.parameters
@@ -152,7 +149,6 @@ function parseFileAttachment(value: unknown): NextcloudTalkInboundAttachment | u
   };
 }
 
-/** Recognize Talk's file-bearing message Activity without admitting other system events. */
 function parseNextcloudTalkFileSharedActivity(
   envelope: Record<string, unknown>,
 ): ParsedNextcloudTalkFileShare | null {
@@ -180,8 +176,6 @@ function parseNextcloudTalkFileSharedActivity(
   }
   const message = typeof contentRecord?.message === "string" ? contentRecord.message : "";
   const text = message.trim() === "{file}" ? "" : message;
-  // Only referenced user placeholders contribute to mention gating. Actor and
-  // file metadata may contain the bot name without addressing the bot.
   const mentionText = text.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
     const parameter = Object.hasOwn(parameters, key) ? parameters[key] : undefined;
     return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
@@ -217,7 +211,6 @@ export function inspectNextcloudTalkWebhookEnvelope(
   };
 }
 
-// Activity Streams payload: https://nextcloud-talk.readthedocs.io/en/latest/bots/
 const NextcloudTalkWebhookPayloadSchema = z.object({
   type: z.enum(["Create", "Update", "Delete", "Activity"]),
   actor: z.object({
@@ -268,7 +261,6 @@ export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claime
     ...(fileShare ? { mentionText: fileShare.mentionText } : {}),
     mediaType: webhook.object.mediaType || "text/plain",
     timestamp: payload.receivedAt,
-    // Activity Streams does not distinguish Talk room kinds. Runtime lookup refines this.
     isGroupChat: true,
     ...(fileShare?.attachment ? { attachment: fileShare.attachment } : {}),
     ...(fileShare?.attachmentIssue ? { attachmentIssue: fileShare.attachmentIssue } : {}),
@@ -278,7 +270,6 @@ export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claime
 }
 
 export function describeIgnoredWebhookEvent(rawEvent: string): string {
-  // Admission already parsed ignored envelopes; this read selects bounded log fields only.
   const envelope = parseRawObject(rawEvent);
   const type = typeof envelope.type === "string" ? envelope.type : "unknown";
   const object = isRecord(envelope.object) ? envelope.object : null;

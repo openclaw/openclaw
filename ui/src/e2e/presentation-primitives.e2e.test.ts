@@ -28,8 +28,6 @@ async function captureGroup(page: Page, name: string) {
     return;
   }
   const surface = page.locator(".presentation-fixture");
-  // Keep the responsive width while fitting the complete, bounded gallery group.
-  // The loading primitives cap their viewport-dependent minimum at 360px.
   const height = await surface.evaluate(
     (element) => Math.ceil(element.getBoundingClientRect().height) + 32,
   );

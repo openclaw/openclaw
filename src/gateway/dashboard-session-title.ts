@@ -65,23 +65,18 @@ function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number
   if (!isValidBase64(content)) {
     return null;
   }
-  // Three UTF-8 bytes per UTF-16 code unit plus one partial code point is sufficient
-  // to fill the title cap without decoding a multi-megabyte pasted attachment.
   const maxBase64Chars = Math.ceil((maxChars * 3 + 3) / 3) * 4;
   const truncated = content.length > maxBase64Chars;
   const prefixLength = truncated ? maxBase64Chars : content.length;
   const prefix = content.slice(0, prefixLength);
   const bytes = Buffer.from(prefix, "base64");
   try {
-    // Streaming mode withholds an incomplete trailing code point while still
-    // rejecting malformed UTF-8 inside the bounded prefix.
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: truncated });
   } catch {
     return null;
   }
 }
 
-/** Builds the bounded model source shared by dashboard and worktree titles. */
 export function buildDashboardSessionTitleSource(params: {
   message: string;
   attachments?: readonly ChatAttachment[];
@@ -120,7 +115,6 @@ type SessionTitleParams = {
   withSource?: WorktreeSourceStage;
   retryFailedJoin?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Settles with the turn this title overlapped; a failed label retries once after it. */
   retryAfter?: Promise<void>;
   onFallback?: () => void;
   onTitleStateChanged?: () => void;
@@ -134,7 +128,6 @@ function autoTitleSessionKind(sessionKey: string): "dashboard" | "native" | unde
   return rest.startsWith("ios-") || rest.startsWith("node-") ? "native" : undefined;
 }
 
-/** True when this interactive chat key should receive an automatic topic title. */
 export function isDashboardSessionTitleCandidate(params: {
   sessionKey: string;
   userMessage: string;
@@ -143,21 +136,16 @@ export function isDashboardSessionTitleCandidate(params: {
   return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
 }
 
-// Introductions models put before the requested title, e.g. "Session title:",
-// "Concise title for this session:" or "Sitzungstitel:"; topics such as
-// "Fix button label:" stay part of the title.
 const TITLE_LEAD_IN =
   /^(?:(?:concise|short|suggested|proposed|final|correct|session|chat|conversation|kurzer|kürzester|passender|richtiger|vorgeschlagener)\s+)?(?:(?:sitzungs|session-?|chat-?)?(?:title|titel)|label|título)(?:\s+(?:for|für)\s[^:：]*)?\s*[:：]\s*/iu;
 
 function stripTitleLeadIn(line: string): { text: string; introduced: boolean } {
   const collapsed = line.replace(/\s+/g, " ").trim();
   const title = collapsed.replace(TITLE_LEAD_IN, "");
-  // Markdown emphasis around the whole title is formatting, not title text.
   const text = (/^\*\*([^*]+)\*\*$/u.exec(title)?.[1] ?? title).trim();
   return { text, introduced: title !== collapsed };
 }
 
-// Opening quote → matching closing quote, shared by title extraction and wrapper removal.
 const TITLE_QUOTE_PAIRS: Record<string, string> = {
   '"': '"',
   "'": "'",
@@ -181,11 +169,8 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
     .split("\n")
     .map((line) => stripTitleLeadIn(line))
     .filter(({ text }) => text && !text.startsWith("```"));
-  // A line ending in ":" introduces the next one instead of naming the session.
   const candidates = lines.filter(({ text }) => !text.endsWith(":"));
   const [first] = candidates;
-  // Prefer a line the model introduced as the title ("Titel: …"), then a later line
-  // that an over-long first line quotes exactly, as in "… a fitting title is "X".\n\nX".
   const chosen = (
     candidates.find(({ introduced }) => introduced) ??
     (first && first.text.length > DASHBOARD_SESSION_TITLE_MAX_CHARS
@@ -201,7 +186,6 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
   const quotes = /["'`„“”«»‘’]/gu;
   const pending: Array<{ index: number; close: string }> = [];
   const removed = new Set<number>();
-  // Pair after truncation so a cut-off span cannot leave a dangling delimiter.
   for (const match of title.matchAll(quotes)) {
     const character = match[0];
     const index = match.index;
@@ -213,7 +197,6 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
         continue;
       }
       if (after || /s$/iu.test(before)) {
-        // Look past contractions before treating a possessive as a wrapper's closer.
         const nextDelimiter = /‘|(?<![\p{L}\p{M}\p{N}])['’]|['’](?![\p{L}\p{M}\p{N}])/u.exec(after);
         if (
           opening?.close !== character ||
@@ -303,14 +286,13 @@ async function generateDashboardSessionTitle(params: {
   const sourceText = params.sourceText;
   const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!sessionPrimary) {
-    // No configured model can write a title; report it like a failed model.
     params.onFallback?.();
     return null;
   }
   const sessionRuntime = resolveSessionRuntimeOverrideForProvider({
     provider: sessionPrimary.primaryProvider,
     entry:
-      params.entry?.agentRuntimeOverrideSource === "user"
+      params.entry?.agentRuntimeOverrideSource === "user" || params.entry?.modelSelectionLocked
         ? params.entry
         : { ...params.entry, agentRuntimeOverride: undefined },
     cfg: params.cfg,
@@ -323,8 +305,6 @@ async function generateDashboardSessionTitle(params: {
   const primary = useAgentRoute ? agentPrimary : sessionPrimary;
   const agentHarnessRuntimeOverride = useAgentRoute ? undefined : sessionRuntime;
   const { preferredProfile, primaryModelRef: regularModelRef } = primary;
-  // A role that refuses every utility model skips the utility pass without an attempt;
-  // the regular pass below is the session's own permitted model.
   const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -361,8 +341,6 @@ async function generateDashboardSessionTitle(params: {
     return null;
   };
   let title = await generateLabel();
-  // A model that serves one request at a time queues this label behind the reply it
-  // overlapped, so the label can time out before that slot frees. Retry once after it.
   if (!title && params.retryAfter) {
     await params.retryAfter;
     params.assertCurrent?.();
@@ -372,12 +350,10 @@ async function generateDashboardSessionTitle(params: {
   if (title) {
     return title;
   }
-  // The caller decides how to present an exhausted attempt. Never turn a raw prompt into a branch name.
   params.onFallback?.();
   return null;
 }
 
-/** Prepares a creation draft's title without creating or updating a session. */
 export async function prepareDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -404,12 +380,10 @@ export async function prepareDashboardSessionTitle(params: {
   } catch {
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
-    // Speculation is optional; a failed utility pass must not invent a title.
     return null;
   }
 }
 
-/** Names a new automation from its prompt with the session title models, or null to keep the caller's name. */
 export async function generateAutomationName(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -421,7 +395,6 @@ export async function generateAutomationName(params: {
   return sourceText ? await generateDashboardSessionTitle({ ...params, sourceText }) : null;
 }
 
-/** Worktree callers bound their own wait without cancelling another naming owner's request. */
 export async function generateWorktreeSessionTitle(
   params: SessionTitleParams & {
     onError: (error: unknown) => void;
@@ -471,7 +444,6 @@ export async function maybeGenerateDashboardSessionTitle(
   });
 }
 
-/** Joins existing work; only the caller that persists a title returns true. */
 export async function maybeGenerateSessionTitle(params: SessionTitleParams): Promise<boolean> {
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
@@ -497,14 +469,12 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   if (existing) {
     const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
     assertMemoryCurrent();
-    // A failed join can retry once with fresh session state and this caller's authority.
     return !persisted && params.retryFailedJoin
       ? await maybeGenerateSessionTitle({ ...params, retryFailedJoin: false })
       : false;
   }
 
   const finish = async (generation: Promise<string | null>, fallbackReady: boolean) => {
-    // Shipped native clients read saved names, not the dashboard's derived title.
     const displayName =
       (await generation) ??
       (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
@@ -528,14 +498,12 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
             return null;
           }
           if (!displayName) {
-            // Record the outcome, never the prompt or a synthetic branch name.
             return current.titleFallbackReady ? null : { titleFallbackReady: true };
           }
           persisted = true;
           return { displayName };
         },
         {
-          // Naming is metadata, not activity that should reorder the sidebar.
           preserveActivity: true,
           requireWriteSuccess: true,
           ...sessionEntryCommitGuardOptions(assertCommitAllowed),
@@ -549,15 +517,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   };
 
   const run = async (markStarted: () => void) => {
-    // Own this session's eligibility read too. Otherwise a read of the unnamed
-    // row could return after the winning title is committed and its request evicted.
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
     if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
       return false;
     }
     markStarted();
-    // Select the first usable task, not an earlier control-only turn. Carry the
-    // same prepared command metadata through history selection and generation.
     const skillCommands = await prepareTitleSkillCommands({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -578,8 +542,6 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     assertMemoryCurrent();
     const transcriptText = transcriptSource ?? "";
     const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
-    // A first-turn transcript may win the persistence race before title work starts.
-    // When it is the current turn, retain the supplied attachment-enriched source.
     const sourceText =
       resolveSessionTitleSource(entry.pendingWorktree?.titleSource ?? "", skillCommands) ??
       (!transcriptText || (currentText && currentText === transcriptText)
@@ -612,7 +574,6 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         const pending = await withSource((source) => {
           params.commitGuard?.();
           source.assertCurrent();
-          // Release source custody during inference; reacquire it only to persist.
           const completion = runInGenerationContext(() =>
             trackAsyncWork(() => generate(getAsyncWorkSignal())),
           );

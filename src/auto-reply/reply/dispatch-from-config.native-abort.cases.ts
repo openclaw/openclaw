@@ -30,7 +30,6 @@ export function registerNativeDispatchAbortCases(
       createDispatchConfig,
       expectNoReplies,
     } = getRuntime();
-    // Native control preparation keeps source custody without claiming a turn.
     hookMocks.runner.hasHooks.mockImplementation(
       (hookName?: string) => hookName === "before_dispatch",
     );
@@ -163,7 +162,6 @@ export function registerNativeDispatchAbortCases(
       expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
         text: "You are not authorized to use this command.",
       });
-      // Target run must remain active — command admission is source-keyed.
       expect(targetOperation.result).toBeNull();
       expect(getSessionControllerOperation(targetSessionKey)).toBe(targetOperation);
       expect(getSessionControllerOperation(sourceSessionKey)).toBeUndefined();

@@ -1,8 +1,3 @@
-/**
- * Shared workspace and sandbox path boundary helpers.
- *
- * Converts validated absolute or relative inputs into root-relative paths without allowing boundary escapes.
- */
 import path from "node:path";
 import { URL } from "node:url";
 import { hasEncodedFileUrlSeparator, trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
@@ -12,7 +7,6 @@ import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { normalizeFileReferencePrefix, resolveSandboxInputPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 
-/** Compare resolved runtime paths using the declared root's syntax, never the host OS. */
 export function relativePathInsideSandboxRoot(root: string, target: string): string | null {
   const windows = !root.startsWith("/") && path.win32.isAbsolute(root);
   const syntax = windows ? path.win32 : path.posix;
@@ -34,15 +28,12 @@ export function relativePathInsideSandboxRoot(root: string, target: string): str
     : relative;
 }
 
-/** Select the deepest admitted mapping without replacing a supplied miss with a host fallback. */
 export function resolveSandboxPathMapping<
   T extends { readonly hostRoot: string; readonly containerRoot: string },
 >(mappings: readonly T[], target: string): { mapping: T; hostPath: string } | null {
   let selected: { mapping: T; hostPath: string; relative: string } | undefined;
   for (const mapping of mappings) {
     const relative = relativePathInsideSandboxRoot(mapping.containerRoot, target);
-    // A shorter relative suffix means a deeper root after normalization. Equal
-    // roots retain the backend's ordering, including protected mount precedence.
     if (relative === null || (selected && relative.length >= selected.relative.length)) {
       continue;
     }
@@ -73,8 +64,6 @@ function toRelativePathUnderRoot(
   const syntax = windows ? path.win32 : path;
   const rootResolved = syntax.resolve(root);
   const resolvedCandidate = syntax.resolve(resolvedInput);
-  // Strip extended-length Windows prefixes without lowercasing the relative
-  // path that callers use to create files. win32.relative already ignores case.
   const relative = syntax.relative(
     windows ? normalizeWindowsPathPreservingCase(rootResolved) : rootResolved,
     windows ? normalizeWindowsPathPreservingCase(resolvedCandidate) : resolvedCandidate,
@@ -83,7 +72,6 @@ function toRelativePathUnderRoot(
   if (targetsRoot && options.allowRoot) {
     return "";
   }
-  // Absolute results catch Windows drive-relative oddities after normalization.
   if (
     targetsRoot ||
     relative === ".." ||
@@ -97,7 +85,6 @@ function toRelativePathUnderRoot(
   return relative;
 }
 
-/** Return a workspace-relative path after rejecting boundary escapes. */
 export function toRelativeWorkspacePath(
   root: string,
   candidate: string,
@@ -106,17 +93,14 @@ export function toRelativeWorkspacePath(
   return toRelativePathUnderRoot(root, candidate, options);
 }
 
-/** Return a sandbox-relative path, including the sandbox root in boundary errors. */
 export function toRelativeSandboxPath(root: string, candidate: string): string {
   return toRelativePathUnderRoot(root, candidate, undefined, true);
 }
 
-/** Resolve a user-supplied path against `cwd` using the sandbox input rules. */
 export function resolvePathFromInput(filePath: string, cwd: string): string {
   return path.normalize(resolveSandboxInputPath(filePath, cwd));
 }
 
-/** The second possible spelling when a relative @ mention names a literal file. */
 export function literalAtPathCandidate(filePath: string): string | undefined {
   if (!filePath.startsWith("@")) {
     return undefined;
@@ -131,14 +115,11 @@ export function literalAtPathCandidate(filePath: string): string | undefined {
     path.posix.isAbsolute(stripped) ||
     path.win32.isAbsolute(stripped)
   ) {
-    // Absolute/home/URL mentions must reach existing workspace guards unchanged.
     return undefined;
   }
-  // `./` preserves literal @ through legacy resolvers without breaking TUI mentions.
   return `./${filePath}`;
 }
 
-/** Disambiguate an existing literal relative filename from `@` file-reference shorthand. */
 export function preserveAtPrefixedRelativePath(filePath: string, cwd: string): string;
 export function preserveAtPrefixedRelativePath(
   filePath: string,
@@ -194,8 +175,6 @@ export function resolveContainerPathCandidate(filePath: string): string {
     if (localFilePath) {
       candidate = localFilePath;
     } else {
-      // Windows rejects posix-style file:///workspace/... in fileURLToPath; map via URL pathname
-      // when it clearly refers to the container workdir (same idea as sandbox-paths).
       let parsed: URL;
       try {
         parsed = new URL(candidate);

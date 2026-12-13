@@ -34,6 +34,5 @@ export function resolveCopilotSessionModel(
   if (fusionTier !== "standard" && fusionTier !== "high" && fusionTier !== "max") {
     throw new Error('[copilot] fusionTier must be "standard", "high", or "max"');
   }
-  // Fusion effort is a routing tier, separate from the selected model's reasoning effort.
   return { model: "fusion", capi: { fusionTier } };
 }

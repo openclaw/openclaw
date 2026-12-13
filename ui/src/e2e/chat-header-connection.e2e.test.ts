@@ -111,7 +111,6 @@ suite.define(() => {
                 return { x, y, width, height };
               }),
             );
-        // Earlier user rows can leave the virtualizer; keep measuring the cached tail.
         const footer = page
           .locator(".chat-pane-cache__pane--visible .chat-group.user .chat-group-footer__meta")
           .last();
@@ -140,8 +139,6 @@ suite.define(() => {
           }
         };
 
-        // Loading the cached view and fonts can take longer than the connection grace on CI.
-        // Keep browser time under our control until we explicitly enter the slow state.
         const bootTime = Date.now();
         await page.clock.install({ time: bootTime - 60_000 });
         await page.clock.pauseAt(bootTime);
@@ -165,8 +162,6 @@ suite.define(() => {
         await page.clock.fastForward(2_000);
         await status.waitFor({ state: "visible" });
         expect.soft(await geometry()).toEqual(before);
-        // The indicator floats at the pane's top center, above the transcript, and
-        // the pane notice lane starts below it.
         expect(
           await status.evaluate((element) => {
             const indicator = element.getBoundingClientRect();

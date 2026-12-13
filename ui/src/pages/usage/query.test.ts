@@ -64,7 +64,6 @@ it.each([
     { key: "provider", value: "local" },
     { key: "model", value: model },
   ]);
-  // Reselecting keeps the existing quoted term instead of appending a duplicate.
   expect(setQueryTokensForKey(query, "model", [model])).toBe(query);
 
   const options = buildUsageFilterOptions([{ key: "session-1", model, usage: null }]);

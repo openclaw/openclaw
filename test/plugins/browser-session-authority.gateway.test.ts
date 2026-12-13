@@ -215,7 +215,6 @@ it.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             await resumed.promise;
           };
           const connect = chromium.connectOverCDP.bind(chromium);
-          // Delay only the real dependency's settlement; authentication and effects remain real.
           vi.spyOn(chromium, "connectOverCDP").mockImplementation(async (...args) => {
             const connected = await connect(...args);
             const allocate = connected.newContext.bind(connected);

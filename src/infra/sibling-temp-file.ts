@@ -1,5 +1,3 @@
-// Atomic sibling temp writes preserve target-directory permissions and avoid
-// cross-device rename behavior.
 import {
   writeSiblingTempFile as writeSiblingTempFileBase,
   type WriteSiblingTempFileOptions,
