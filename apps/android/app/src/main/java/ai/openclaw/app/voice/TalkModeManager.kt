@@ -2826,7 +2826,8 @@ class TalkModeManager internal constructor(
     key: String,
     raw: String,
   ): String? {
-    if (!lease.supportsMethod("sessions.resolve") || !key.startsWith("agent:")) return null
+    // sessions.resolve is an operator.read method deliberately omitted from hello.
+    if (!key.startsWith("agent:")) return null
     val owner = key.substringAfter("agent:").substringBefore(':')
     val params =
       buildJsonObject {

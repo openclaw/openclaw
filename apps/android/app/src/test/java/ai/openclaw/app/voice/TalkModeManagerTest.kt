@@ -155,9 +155,6 @@ class TalkModeManagerTest {
           manager.setMainSessionKey("agent:main:phone")
         },
         responseForRequest = { request, _ ->
-          if (legacy && request.getValue("method").jsonPrimitive.content == "connect") {
-            return@withStartedTalk """{"features":{"methods":["sessions.resolve"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
-          }
           if (legacy && request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
             val params = request.getValue("params").jsonObject
             if (params["key"] == JsonPrimitive("Legacy") && params["agentId"] == JsonPrimitive("scout")) {
@@ -2016,6 +2013,32 @@ class TalkModeManagerTest {
         }
       } finally {
         closeNodeRuntimeTestFixture(runtime)
+      }
+    }
+
+  @Test
+  fun nativeTalkAcceptsResolvedBareFinalWithoutAdvertisedResolver() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy") },
+        chatAck = """{"runId":"native-talk-turn","status":"started"}""",
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+            val id = request.getValue("id").jsonPrimitive.content
+            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"Legacy","agentId":"ops"}}""")
+            true
+          } else {
+            false
+          }
+        },
+      ) { proof, _ ->
+        currentRecognizer().triggerOnResults(recognitionResults("continue"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { readPrivateField(proof.manager, "pendingRunId") == "native-talk-turn" }
+        val event = chatFinalPayload("native-talk-turn", "reply").replace("\"main\"", "\"Legacy\"")
+        proof.manager.handleGatewayEvent("chat", event)
+        assertNull(readPrivateField(proof.manager, "pendingRunId"))
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
       }
     }
 
