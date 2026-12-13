@@ -606,6 +606,7 @@ export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
+  | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
   | "sourceConversation"
   | "toolsAllowProvenance"

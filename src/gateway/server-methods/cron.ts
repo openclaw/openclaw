@@ -561,6 +561,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? { sourceConversation: operatorCapture.sourceConversation }
         : {}),
       ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
+      ...(operatorSourceCaptured && operatorCapture?.directGatewayCapture
+        ? { directGatewayCapture: true }
+        : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
       commitGuard,

@@ -502,6 +502,9 @@ export async function captureCronCreatorSession(
     }
     return {
       ...(operatorSource ? { operatorSource } : {}),
+      ...(operatorSource && directGatewayRequester && !inheritedAuthority
+        ? { directGatewayCapture: true as const }
+        : {}),
       ...(processSource
         ? {
             streamOperatorSource:

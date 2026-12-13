@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -561,6 +562,7 @@ describe("cron trigger evaluation", () => {
       pending.jobId,
       { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
       {
+        directGatewayCapture: true,
         operatorSource: {
           ...operatorSource,
           sourceRunId: "browser-save",
@@ -658,30 +660,42 @@ describe("cron trigger evaluation", () => {
   });
 
   it.each([
-    { profile: "owner", schedule: editedCron, browser: false },
-    { profile: "owner", schedule: editedCron, browser: true },
-    { profile: "other", schedule: editedCron, browser: false },
-    { profile: "other", schedule: undefined, browser: false },
-  ])("saves across clients %j", async ({ profile, schedule, browser }) => {
+    { client: "cli", profile: "owner", schedule: editedCron, armed: false },
+    { client: "browser", profile: "owner", schedule: editedCron, armed: false },
+    { client: "cli", profile: "other", schedule: editedCron, armed: true },
+    { client: "cli", profile: "other", schedule: undefined, armed: true },
+    { client: "inherited", profile: "owner", schedule: editedCron, armed: true },
+    { client: "participant", profile: "owner", schedule: editedCron, armed: true },
+  ])("saves across clients %j", async ({ client, profile, schedule, armed }) => {
+    const direct = client === "cli" || client === "browser";
+    const snapshot =
+      client === "participant"
+        ? createParticipationTestAuthority({
+            kind: "send",
+            profileId: "owner",
+            sessionKey: "agent:main:invited",
+          }).recoverySnapshot!
+        : operatorRecoverySnapshotFixture("owner", "first", {
+            sourceIngress: client === "browser" ? "control-ui" : "internal",
+          });
     const operatorSource = {
       version: 1,
       kind: "gateway",
       agentId: "main",
       sourceRunId: "create",
-      snapshot: operatorRecoverySnapshotFixture("owner", "first", {
-        sourceIngress: browser ? "control-ui" : "internal",
-      }),
+      snapshot,
     } as const;
     const pending = await pendingWatcher({ schedule: originalCron }, { operatorSource });
     const { h, jobId } = pending;
     const current = h.cron.getJob(jobId)!;
     await h.cron.update(jobId, schedule ? { schedule } : { enabled: true }, {
+      directGatewayCapture: direct ? true : undefined,
       operatorSource: {
         ...operatorSource,
         sourceRunId: "save",
-        snapshot: operatorRecoverySnapshotFixture(profile, "browser", {
-          sourceIngress: "control-ui",
-        }),
+        snapshot: direct
+          ? operatorRecoverySnapshotFixture(profile, "browser", { sourceIngress: "control-ui" })
+          : snapshot,
       },
       operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
         ...current,
@@ -690,9 +704,10 @@ describe("cron trigger evaluation", () => {
     });
     await finishWatcherRun({ ...pending, recover: false });
     const saved = h.cron.getJob(jobId)!;
+    expect(saved.operatorSource?.source.sourceRunId).toBe("save");
     expect(saved.operatorSource?.source.snapshot.profileId).toBe(profile);
-    expect(saved.enabled).toBe(profile !== "owner");
-    expect(saved.state.nextRunAtMs).toEqual(saved.enabled ? expect.any(Number) : undefined);
+    expect(saved.enabled).toBe(armed);
+    expect(saved.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
   });
 
   it.each([
@@ -740,7 +755,11 @@ describe("cron trigger evaluation", () => {
         jobId,
         index === 0 ? { schedule: editedCron } : { enabled: true },
         grant
-          ? { operatorSource: source(runId, grant), operatorSourceExecutionRevision }
+          ? {
+              directGatewayCapture: session ? undefined : true,
+              operatorSource: source(runId, grant),
+              operatorSourceExecutionRevision,
+            }
           : undefined,
       );
       expect(saved.operatorSource?.source.sourceRunId).toBe(grant ? runId : undefined);

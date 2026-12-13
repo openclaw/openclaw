@@ -34,7 +34,7 @@ import {
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
-function isDirectGatewaySource(source: NonNullable<CronStoredJob["operatorSource"]>["source"]) {
+function isIndependentOperator(source: NonNullable<CronStoredJob["operatorSource"]>["source"]) {
   const { snapshot } = source;
   return (
     source.kind === "gateway" &&
@@ -49,6 +49,7 @@ export async function persistUpdatedJob(params: {
   state: CronServiceState;
   previousJob: CronStoredJob;
   nextJob: CronStoredJob;
+  directGatewayCapture?: true;
   source: ReturnType<typeof captureCronJobMutationSource>;
   mutationMethod: "cron.add" | "cron.update";
   commitGuard?: () => void;
@@ -146,27 +147,21 @@ export async function persistUpdatedJob(params: {
               (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
-        const sameSource = oldSource
-          ? isDeepStrictEqual(
-              oldSource,
-              newSource?.kind === "gateway"
-                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
-                : newSource,
-            )
-          : !newSource || (cadenceEdit && isDirectGatewaySource(newSource));
         const sameDirectOperator =
-          oldSource &&
+          params.directGatewayCapture &&
           newSource &&
-          isDirectGatewaySource(oldSource) &&
-          isDirectGatewaySource(newSource) &&
-          oldSource.snapshot.profileId === newSource.snapshot.profileId &&
-          oldSource.agentId === newSource.agentId;
+          isIndependentOperator(newSource) &&
+          (oldSource
+            ? isIndependentOperator(oldSource) &&
+              oldSource.snapshot.profileId === newSource.snapshot.profileId &&
+              oldSource.agentId === newSource.agentId
+            : cadenceEdit);
         const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
         const sameTask =
           runningOnce &&
           !ownerChanged &&
           (!scheduleChanged || cadenceEdit) &&
-          (sameSource || sameDirectOperator) &&
+          (sameDirectOperator || isDeepStrictEqual(oldSource, newSource)) &&
           resolveCronJobRunRevision({
             ...committedJob,
             name: previousJob.name,
