@@ -2,7 +2,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { loginOption } from "../test-helpers/model-providers.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -81,6 +85,12 @@ suite.define(() => {
         ];
         const gateway = await installMockGateway(page, {
           sessionKey,
+          ...(kind === "card"
+            ? {
+                featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+                operatorScopes: ["operator.read"],
+              }
+            : {}),
           agentModel: "openai/gpt-4.1",
           methodResponses: {
             "models.authStatus": {
