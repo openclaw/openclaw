@@ -520,11 +520,11 @@ merge_outcome_record_fork_refusal() {
 }
 
 merge_outcome_fork_refusal_guidance() {
-  local workflow=""
+  local workflow="" reason="${1:-Native fork admin check refused before dispatch.}"
   if jq -e '.workflowAdmission != null or .workflowRecovery != null or .forkRefusalRecovery.workflow != null' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
     workflow=" --current-workflow"
   fi
-  echo "Native fork admin check refused before dispatch. After investigation, retry only with fresh admission: scripts/pr merge-recover ${MERGE_OUTCOME_REF##*/} $MERGE_OUTCOME_OID --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin$workflow" >&2
+  echo "$reason After investigation, retry only with fresh admission: scripts/pr merge-recover ${MERGE_OUTCOME_REF##*/} $MERGE_OUTCOME_OID --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin$workflow" >&2
   return 1
 }
 
@@ -1382,9 +1382,21 @@ merge_outcome_reconcile() {
       echo "Run scripts/pr merge-run $pr again to reconcile only; inspect GitHub queue/auto status if it does not complete."
       [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .accepted)" = true ] && return 0
     fi
-    if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
-      merge_outcome_fork_refusal_guidance
-      return 1
+    if [ "$state" = OPEN ] && [ "$phase" = intent ] &&
+      jq -e '.forkSource != null and .accepted == false' <<< "$MERGE_OUTCOME_RECORD" >/dev/null &&
+      jq -e '.pr.isInMergeQueue == false and .pr.autoMergeRequest == null' <<< "$MERGE_OBSERVATION" >/dev/null; then
+      if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+        merge_outcome_fork_refusal_guidance
+        return 1
+      fi
+      local root worktree
+      if root=$(repo_root) && worktree="$root/.worktrees/pr-$pr" &&
+        [ -d "$worktree" ] && [ ! -L "$worktree" ] && [ ! -L "$root/.worktrees" ] &&
+        ( cd "$worktree" && node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" \
+          provider-rejection "$MERGE_OUTCOME_OID" .local <<< "$MERGE_OUTCOME_RECORD" ) >/dev/null 2>&1; then
+        merge_outcome_fork_refusal_guidance "GitHub rejected the fork admin request: base branch modified (HTTP 405)."
+        return 1
+      fi
     fi
     merge_outcome_stop "prior dispatch unresolved (state=$state, phase=$phase); OPEN, process death, head changes, and elapsed time do not prove non-execution"
     return 1
@@ -1398,7 +1410,7 @@ merge_outcome_reconcile() {
   landed="$MERGE_LANDED"
   merge_outcome_stable "$pr" || return 1
   if [ "$phase" = intent ]; then
-    merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c --arg landed "$landed" '.phase="merged" | .landed=$landed | del(.forkDispatchRefusal)')" || return 1
+    merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c --arg landed "$landed" '.phase="merged" | .landed=$landed')" || return 1
   elif [ "$landed" != "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .landed)" ]; then
     merge_outcome_stop "remote merge receipt differs from the retained receipt"; return 1
   fi
@@ -1409,6 +1421,8 @@ merge_outcome_reconcile() {
   fi
   if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e 'has("headDrift")' >/dev/null; then
     echo "MERGED pushed head $head (retained auto head $(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .head)) as $landed; receipt retained at $MERGE_OUTCOME_REF."
+  elif jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    echo "MERGED exact prepared head $head as $landed. This attempt sent no merge request; receipt retained at $MERGE_OUTCOME_REF."
   else
     echo "MERGED exact attempted head $head as $landed; receipt retained at $MERGE_OUTCOME_REF."
   fi
@@ -1565,6 +1579,11 @@ merge_outcome_comment_body() {
   local pr="$1" head landed method route label ci_url
   head=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .head) || return 1
   landed=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .landed) || return 1
+  if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    printf 'Verified that prepared head [%s](%s/pull/%s/commits/%s) landed as commit [%s](%s/commit/%s). This attempt sent no merge request: a local check stopped it before dispatch.' \
+      "$head" "$MERGE_REPO_URL" "$pr" "$head" "$landed" "$MERGE_REPO_URL" "$landed"
+    return
+  fi
   method=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .method) || return 1
   route=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .route) || return 1
   if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
@@ -1814,7 +1833,7 @@ merge_complete() {
       "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .landed)" \
       "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .main)") || return 1
     body=$(merge_outcome_comment_body "$pr") || return 1
-    printf -v body '%s\n- Reconstructed after merge landing-parent audit: %s (retained admission main `%s`, actual parent `%s`). No original at-landing audit is claimed.' \
+    printf -v body '%s\n- Reconstructed after merge landing-parent audit: %s (main recorded for this attempt `%s`, actual parent `%s`). No original at-landing audit is claimed.' \
       "$body" "$(printf '%s\n' "$audit" | jq -r .status)" \
       "$(printf '%s\n' "$audit" | jq -r .expectedParentSha)" \
       "$(printf '%s\n' "$audit" | jq -r .actualParentSha)"

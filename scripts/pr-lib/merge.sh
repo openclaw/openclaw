@@ -1442,7 +1442,7 @@ merge_run() {
       merge_outcome_stop "workflow binding changed before first admission"; return 1;
     }
     if [ -n "$fork_source" ]; then
-      node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$admission" || return 1
+      node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$admission" <<< "$intent" || return 1
     fi
     intent=$(printf '%s\n' "$intent" | jq -c --argjson provenance "$admission" '.workflowAdmission=$provenance') || return 1
   fi
@@ -1454,7 +1454,7 @@ merge_run() {
       [ "$provenance" = "$PR_WORKFLOW_RECOVERY_PROVENANCE" ] || {
         merge_outcome_stop "workflow binding changed before fork admin recovery"; return 1;
       }
-      node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$provenance" || return 1
+      node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$provenance" <<< "$intent" || return 1
     fi
     if [ -n "$refused_fork_source" ]; then
       intent=$(jq -c --argjson workflow "$PR_WORKFLOW_RECOVERY_PROVENANCE" '.forkRefusalRecovery.workflow=$workflow' <<< "$intent") || return 1

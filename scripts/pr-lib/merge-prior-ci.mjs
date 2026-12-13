@@ -259,7 +259,7 @@ function verifyForkDispatchRefusal(inspectRecord, outcome, ...sources) {
   }
 }
 
-function verifyForkRecoveryReader(provenance) {
+function verifyForkRecoveryReader(provenance, intent) {
   const { from, to } = JSON.parse(provenance);
   requireEvidence(oid.test(from) && oid.test(to), "invalid fork recovery workflow sources");
   const cleanup = (revision) =>
@@ -271,6 +271,30 @@ function verifyForkRecoveryReader(provenance) {
     current && cleanup(from) === current,
     "cannot qualify the original bound workflow to complete with the contributor fork intact; refusal retained, no dispatch",
   );
+  if (from !== to && Object.hasOwn(intent, "recovery")) {
+    const inventory = git(["show", `${to}:scripts/pr-lib/wrapper-components.txt`])
+      .toString("utf8")
+      .trimEnd()
+      .split("\n");
+    const changed = git([
+      "--literal-pathspecs",
+      "diff-tree",
+      "-r",
+      "--no-renames",
+      "--no-commit-id",
+      "--name-only",
+      from,
+      to,
+      "--",
+      "scripts/pr",
+      "scripts/pr-lib",
+      ...inventory,
+    ]);
+    requireEvidence(
+      changed.length === 0,
+      "cannot qualify the original bound workflow to settle a refused recovery without a new request capture; original outcome retained, no dispatch",
+    );
+  }
 }
 
 function qualifyProviderRejection(recordJson, outcome, source) {
@@ -1415,7 +1439,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   try {
     const [mode, ...args] = process.argv.slice(2);
     if (mode === "fork-recovery-reader") {
-      verifyForkRecoveryReader(args[0]);
+      verifyForkRecoveryReader(args[0], JSON.parse(readFileSync(0, "utf8")));
       process.exit(0);
     }
     if (mode === "fork-dispatch-refusal" || mode === "fork-refusal-record") {
