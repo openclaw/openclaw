@@ -37,4 +37,33 @@ describe("runPreparedReply owner decision", () => {
       operation.complete();
     }
   });
+
+  it.each([
+    ["anthropic", "claude-sonnet-4-6", true],
+    ["openai", "gpt-5.6", false],
+  ] as const)(
+    "gates fallback provenance on primary %s/%s",
+    async (primaryProvider, primaryModel, kept) => {
+      const sessionEntry = {
+        sessionId: "s",
+        updatedAt: 1,
+        modelOverride: "minimax/m2",
+        modelOverrideSource: "auto" as const,
+        modelOverrideFallbackOriginProvider: "anthropic",
+        modelOverrideFallbackOriginModel: "claude-sonnet-4-6",
+      };
+      await runPreparedReply(
+        baseParams({
+          cfg: { agents: { defaults: { model: "openai/gpt-5.6" } } },
+          sessionEntry,
+          sessionStore: { "session-key": sessionEntry },
+          primaryProvider,
+          primaryModel,
+        }),
+      );
+      const call = expectDefined(vi.mocked(runReplyAgent).mock.calls.at(-1)?.[0], "run");
+      expect(call.followupRun.run.hasSessionModelOverride).toBe(kept);
+      expect(call.followupRun.run.hasAutoFallbackProvenance).toBe(kept || undefined);
+    },
+  );
 });

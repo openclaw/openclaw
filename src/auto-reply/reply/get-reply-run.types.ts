@@ -54,6 +54,8 @@ export type RunPreparedReplyParams = {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   provider: string;
   model: string;
+  primaryProvider?: string;
+  primaryModel?: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
   preparedThinkingCatalog?: ModelCatalogEntry[];
   /** Turn-local account pin from the selected model reference. */

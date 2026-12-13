@@ -5,6 +5,7 @@ import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope
 import {
   hasLegacyAutoFallbackWithoutOrigin,
   hasSessionAutoModelFallbackProvenance,
+  hasStaleAutoFallbackOrigin,
 } from "../../agents/agent-scope.js";
 import {
   runWithCronCreatorAuthorityCapability,
@@ -13,6 +14,7 @@ import {
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -173,13 +175,18 @@ export async function executePreparedReplyRun(
   } = params;
 
   const runModelOverrideSource = preparedSessionState.sessionEntry?.modelOverrideSource;
+  const runPrimary =
+    params.primaryProvider && params.primaryModel
+      ? { provider: params.primaryProvider, model: params.primaryModel }
+      : resolveDefaultModelForAgent({ cfg, agentId });
   const runHasSessionModelOverride =
     runModelOverrideSource !== "default" &&
     Boolean(
       normalizeOptionalString(preparedSessionState.sessionEntry?.modelOverride) ||
       normalizeOptionalString(preparedSessionState.sessionEntry?.providerOverride),
     ) &&
-    !hasLegacyAutoFallbackWithoutOrigin(preparedSessionState.sessionEntry);
+    !hasLegacyAutoFallbackWithoutOrigin(preparedSessionState.sessionEntry) &&
+    !hasStaleAutoFallbackOrigin(preparedSessionState.sessionEntry, runPrimary);
   const runHasAutoFallbackProvenance =
     runHasSessionModelOverride &&
     hasSessionAutoModelFallbackProvenance(preparedSessionState.sessionEntry);

@@ -26,6 +26,15 @@ import type {
  * reply path: a session model pick or a model lock keeps the mapping out.
  */
 function resolveSessionChannelModelRef(
+  params: Parameters<typeof resolveSessionChannelModelPrimary>[0],
+) {
+  const e = params.entry;
+  return e?.modelOverride?.trim() || e?.providerOverride?.trim() || isModelSelectionLocked(e)
+    ? undefined
+    : resolveSessionChannelModelPrimary(params);
+}
+
+export function resolveSessionChannelModelPrimary(
   params: {
     cfg: OpenClawConfig;
     agentId: string;
@@ -35,13 +44,7 @@ function resolveSessionChannelModelRef(
   } & ModelManifestNormalizationContext,
 ) {
   const { cfg, entry } = params;
-  if (
-    !cfg.channels?.modelByChannel ||
-    !entry ||
-    entry.modelOverride?.trim() ||
-    entry.providerOverride?.trim() ||
-    isModelSelectionLocked(entry)
-  ) {
+  if (!cfg.channels?.modelByChannel || !entry) {
     return undefined;
   }
   const origin = sessionDeliveryOrigin(entry);

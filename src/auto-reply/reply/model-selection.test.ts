@@ -621,6 +621,35 @@ describe("automatic fallback provenance", () => {
     expectUnset(entry, "modelProvider", "model", "contextTokens");
     expectUnset(entry, "authProfileOverride", "authProfileOverrideSource");
   });
+
+  it.each(["user", "auto"] as const)(
+    "clears stale non-chat auto-fallback (%s auth)",
+    async (authSrc) => {
+      authMocks.store.profiles[`${provider}:pin`] = { type: "api_key", provider, key: "k" };
+      const entry = makeEntry({
+        ...fallback,
+        modelOverrideFallbackOriginProvider: "ollama",
+        modelOverrideFallbackOriginModel: "gemma4:26b",
+        authProfileOverride: `${provider}:pin`,
+        authProfileOverrideSource: authSrc,
+      });
+      const state = await selectSession({}, provider, model, entry, {
+        ...fallbackOptions,
+        preparedModelCatalog: preparedCatalog([
+          { provider, id: model, name: model },
+          {
+            provider: "openrouter",
+            id: fallback.modelOverride,
+            name: "fb",
+            inference: { chat: false },
+          },
+        ]),
+      });
+      expect(state.model).toBe(model);
+      expect(entry.modelOverrideFallbackOriginProvider).toBeUndefined();
+      expect(entry.authProfileOverride).toBe(authSrc === "user" ? `${provider}:pin` : undefined);
+    },
+  );
 });
 
 it("keeps a missing explicit auth pin through credential restoration", async () => {

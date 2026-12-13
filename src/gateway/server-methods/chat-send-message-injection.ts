@@ -4,11 +4,16 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import {
   hasLegacyAutoFallbackWithoutOrigin,
   hasSessionAutoModelFallbackProvenance,
+  hasStaleAutoFallbackOrigin,
   resolveAgentWorkspaceDir,
 } from "../../agents/agent-scope.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
-import { resolveModelFallbackAvailability } from "../../agents/model-selection-config.js";
+import {
+  resolveDefaultModelForAgent,
+  resolveModelFallbackAvailability,
+} from "../../agents/model-selection-config.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -64,6 +69,7 @@ import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-t
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
+import { resolveSessionChannelModelPrimary } from "../session-utils-model-selection.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
@@ -268,6 +274,17 @@ export function createChatSendMessageInjectionStarter(params: {
         ...caller
       } = overlay;
       phase?.mark("detail.run_admission.steer_continuation");
+      const primary = resolveDefaultModelForAgent({ cfg, agentId });
+      const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
+      const effectivePrimary =
+        resolveSessionChannelModelPrimary({ cfg, agentId, entry, defaultProvider }) ?? primary;
+      const source =
+        entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource;
+      const hasOverride =
+        entry?.modelOverrideSource !== "default" &&
+        Boolean(entry?.modelOverride || entry?.providerOverride) &&
+        !hasLegacyAutoFallbackWithoutOrigin(entry) &&
+        !hasStaleAutoFallbackOrigin(entry, effectivePrimary);
       join = await prepareReplyMessageContinuation({
         target,
         assertCurrent,
@@ -287,13 +304,9 @@ export function createChatSendMessageInjectionStarter(params: {
             agentId,
             sessionKey,
             selectedModel: resolvedSessionModel,
-            hasSessionModelOverride:
-              entry?.modelOverrideSource !== "default" &&
-              Boolean(entry?.modelOverride || entry?.providerOverride) &&
-              !hasLegacyAutoFallbackWithoutOrigin(entry),
-            modelOverrideSource:
-              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-            hasAutoFallbackProvenance: hasSessionAutoModelFallbackProvenance(entry),
+            hasSessionModelOverride: hasOverride,
+            modelOverrideSource: hasOverride ? source : undefined,
+            hasAutoFallbackProvenance: hasOverride && hasSessionAutoModelFallbackProvenance(entry),
             modelSelectionLocked: entry?.modelSelectionLocked,
           }),
         },
