@@ -63,8 +63,7 @@ async function loadOwner(root, index) {
     hashes[file] = createHash("sha256").update(source).digest("hex");
     if (key === "errors") {
       const start = "export function createSqliteLifecycleAggregateError(";
-      const end =
-        "/** Settle a synchronous SQLite operation and preserve both operation and cleanup failures. */";
+      const end = "export function runWithSqliteCleanup<";
       assert.equal(source.split(start).length, 2, "lifecycle error start anchor changed");
       assert.equal(source.split(end).length, 2, "lifecycle error end anchor changed");
       assert(source.indexOf(end) > source.indexOf(start), "lifecycle error anchors reordered");
