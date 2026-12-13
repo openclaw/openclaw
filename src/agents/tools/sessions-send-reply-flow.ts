@@ -441,7 +441,7 @@ export async function finishSessionsSendReply(params: {
     }
     const { acknowledgeSubagentResultForRequesterTurn } =
       await import("../subagents/registry/subagent-registry-requester-claim.js");
-    const { describeEndedSubagentCommands } =
+    const { describeEndedSubagentCommands, pendingDescendantReview } =
       await import("../subagents/registry/subagent-registry-execution-cleanup.js");
     const { subagentRuns } = await import("../subagents/registry/subagent-registry-memory.js");
     const expected = subagentRuns.get(runId);
@@ -480,7 +480,8 @@ export async function finishSessionsSendReply(params: {
     if (
       !entry ||
       !isSameSubagentRunOwner(entry, expected) ||
-      entry.execution.endedAt === undefined
+      entry.execution.endedAt === undefined ||
+      pendingDescendantReview(entry)
     ) {
       return accepted();
     }

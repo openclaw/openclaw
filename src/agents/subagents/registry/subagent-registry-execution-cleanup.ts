@@ -17,7 +17,7 @@ import {
   stopTaskExecProcesses,
 } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
-import type { ProcessSession } from "../../bash-process-registry.js";
+import { listRunningSessions, type ProcessSession } from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -162,7 +162,7 @@ async function hasActiveBinding(sessionKey: string) {
   }
 }
 
-function pendingDescendantReview(entry: SubagentRunRecord) {
+export function pendingDescendantReview(entry: SubagentRunRecord) {
   if (
     entry.execution.outcome?.status !== "ok" ||
     entry.cleanupCompletedAt !== undefined ||
@@ -247,9 +247,17 @@ function taskIsLive(taskRunId: string, sessionKey: string, agentId?: string) {
   return false;
 }
 
+async function releaseBoundCommands(taskRunId: string, sessionKey: string) {
+  for (const session of listRunningSessions()) {
+    if (session.startedByTaskRunId === taskRunId && session.sessionKey === sessionKey) {
+      await session.durable?.releaseTask?.();
+    }
+  }
+}
+
 const boundAtCompletion = new WeakMap<object, Promise<boolean | undefined>>();
 
-async function endedSubagentTask(entry: SubagentRunRecord) {
+async function endedSubagentTask(entry: SubagentRunRecord, cleanup = false) {
   const { childSessionKey, childAgentId } = entry;
   if (
     !hasSubagentRunEnded(entry) ||
@@ -263,7 +271,18 @@ async function endedSubagentTask(entry: SubagentRunRecord) {
     const key = getSubagentRunRuntimeKey(entry);
     const binding = boundAtCompletion.get(key) ?? hasActiveBinding(childSessionKey);
     boundAtCompletion.set(key, binding);
-    if (await binding) {
+    let bound: boolean | undefined;
+    try {
+      bound = await binding;
+    } finally {
+      if (bound === undefined && boundAtCompletion.get(key) === binding) {
+        boundAtCompletion.delete(key);
+      }
+    }
+    if (bound !== false) {
+      if (bound && cleanup) {
+        await releaseBoundCommands(taskRunId, childSessionKey);
+      }
       return undefined;
     }
   }
@@ -321,7 +340,10 @@ export function reconcileRestoredSubagentProcesses(
     return;
   }
   void runWithGatewayDetachedWorkContinuation(async () => {
-    if ((await hasActiveBinding(sessionKey)) === false) {
+    const bound = await hasActiveBinding(sessionKey);
+    if (bound) {
+      await releaseBoundCommands(taskRunId, sessionKey);
+    } else if (bound === false) {
       await stopTaskProcesses(
         taskRunId,
         sessionKey,
@@ -342,7 +364,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     }
     const { childSessionKey, childAgentId } = run;
     void runWithGatewayDetachedWorkContinuation(async () => {
-      const ended = await endedSubagentTask(run);
+      const ended = await endedSubagentTask(run, true);
       if (ended) {
         await stopTaskProcesses(ended.taskRunId, childSessionKey, childAgentId, ended.matches);
       }

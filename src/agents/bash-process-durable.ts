@@ -633,6 +633,15 @@ function bind(
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
     observe: observeStatus,
+    releaseTask: () =>
+      enqueue(async () => {
+        if (terminal || !record.startedByTaskRunId) {
+          return;
+        }
+        await persistence.upsert({ ...record, startedByTaskRunId: undefined });
+        delete record.startedByTaskRunId;
+        delete session.startedByTaskRunId;
+      }),
     cancel: (assertSource) => {
       pendingRestartWakes.delete(record);
       void cancel("manual-cancel", assertSource).catch(warn);
