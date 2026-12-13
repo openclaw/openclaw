@@ -1,4 +1,3 @@
-import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { resolveOpenAIResponsesPromptCacheLifetimeMs } from "@openclaw/ai/transports";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -93,41 +92,20 @@ export function readObservedPromptCacheTtlMs(
   return undefined;
 }
 
-type PromptCacheLifetimeParams = {
+export function resolvePromptCacheLifetimeMs(params: {
   model: Model;
   route: { provider: string; model: string };
   readBranch: () => readonly TranscriptEntry[];
   retention: "none" | "short" | "long" | undefined;
   promptCacheTtl: unknown;
-};
-
-/**
- * The route's prompt-cache lifetime. With `renewal`, the lifetime a prewarm of this request
- * renews, or why it renews none: a lifetime shown for the session does not mean its transport
- * can renew it.
- */
-export function resolvePromptCacheLifetimeMs(params: PromptCacheLifetimeParams): number | undefined;
-export function resolvePromptCacheLifetimeMs(
-  params: PromptCacheLifetimeParams & { renewal: { requestParams?: Record<string, unknown> } },
-): number | string;
-export function resolvePromptCacheLifetimeMs(
-  params: PromptCacheLifetimeParams & { renewal?: { requestParams?: Record<string, unknown> } },
-): number | string | undefined {
-  const refusal =
-    params.renewal &&
-    (params.retention === "none"
-      ? "no known warmable lifetime"
-      : resolvePromptCachePrewarmRefusal(params.model, params.renewal.requestParams));
-  if (refusal) {
-    return refusal;
-  }
-  const ttlMs =
+}): number | undefined {
+  return (
     resolveOpenAIResponsesPromptCacheLifetimeMs(
       params.model,
       params.retention ?? "short",
       params.promptCacheTtl === "12h" || params.promptCacheTtl === "30m"
         ? params.promptCacheTtl
         : undefined,
-    ) ?? readObservedPromptCacheTtlMs(params.readBranch(), params.route);
-  return ttlMs ?? (params.renewal ? "no known warmable lifetime" : undefined);
+    ) ?? readObservedPromptCacheTtlMs(params.readBranch(), params.route)
+  );
 }

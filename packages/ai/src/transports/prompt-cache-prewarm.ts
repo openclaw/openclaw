@@ -5,15 +5,19 @@ import {
 } from "./openai-responses-payload-policy.js";
 
 /**
- * Why this model's transport cannot send a `cachePrewarm` request, or undefined when it sends
- * one: Anthropic Messages `max_tokens: 0`, OpenAI Responses `prompt_cache_options.prewarm`.
- * Any other transport would answer a prewarm as an ordinary generation.
+ * Why this request cannot renew a prompt cache as a `cachePrewarm`, or undefined when it can:
+ * Anthropic Messages `max_tokens: 0`, OpenAI Responses `prompt_cache_options.prewarm`. Any other
+ * transport would answer a prewarm as an ordinary generation, and a request sent with
+ * `cacheRetention: "none"` carries no cache to renew.
  */
 export function resolvePromptCachePrewarmRefusal(
   model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
   requestParams?: Record<string, unknown>,
 ): string | undefined {
-  if (model.api !== "anthropic-messages" && !isOpenAIResponsesApi(model.api)) {
+  if (
+    requestParams?.cacheRetention === "none" ||
+    (model.api !== "anthropic-messages" && !isOpenAIResponsesApi(model.api))
+  ) {
     return "no known warmable lifetime";
   }
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).

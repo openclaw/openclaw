@@ -18,6 +18,13 @@ it.each([
     undefined,
     undefined,
   ],
+  // Without cache markers there is nothing to renew, even where earlier writes are on record.
+  [
+    "disabled retention",
+    makeProviderModel("anthropic-messages", "anthropic", "claude-test"),
+    { cacheRetention: "none" },
+    "no known warmable lifetime",
+  ],
   // Bedrock Converse reports cache-write tiers, but a prewarm there would generate a reply.
   [
     "Bedrock Converse",
