@@ -442,6 +442,21 @@ describe("GitHub publication branch history", () => {
     },
   );
 
+  it("recognizes mixed-case co-author keys on an SSH-signed head without changing contributor values", async () => {
+    const credit = human.replace("Co-authored-by:", "Co-Authored-By:");
+    await signHead(`Reviewed change
+
+${credit}`);
+    const head = await f.head();
+    await f.published("mixed-case-credit", { headCommit: head });
+    mocks.attribution.mockReturnValue({
+      trailers: [human.replace("7+alice@", "8+alice@")],
+      logins: ["alice"],
+      prompt: "",
+    });
+    await f.rejected("different-contributor", "identity_changed", "re-sign");
+  });
+
   it("refuses missing contributor credit on an SSH-signed head without treating prose as credit", async () => {
     await signHead(`Reviewed change\n\n${human}\n\nExample only.`);
     await f.rejected("missing-credit", "identity_changed", "re-sign");
