@@ -80,11 +80,13 @@ export async function buildAgentSessionPatch(params: {
           policy: params.resetPolicy,
         })
     : undefined;
-  const requestedSessionMatchesEntry = Boolean(
-    params.requestedSessionId && params.freshEntry?.sessionId?.trim() === params.requestedSessionId,
-  );
+  const currentSessionId = params.freshEntry?.sessionId?.trim();
+  const targetsCurrentSession =
+    currentSessionId &&
+    (currentSessionId === params.requestedSessionId ||
+      currentSessionId === params.expectedExistingSessionId);
   const terminalCheck =
-    params.isSystemGatewayRun || requestedSessionMatchesEntry
+    params.isSystemGatewayRun || targetsCurrentSession
       ? undefined
       : resolveTerminalMainSessionTranscriptRegistryCheck({
           entry: params.freshEntry,
@@ -94,8 +96,7 @@ export async function buildAgentSessionPatch(params: {
           mainKey: params.cfg.session?.mainKey,
           storePath: params.storePath,
         });
-  const failedSession =
-    params.freshEntry?.status === "failed" && Boolean(params.freshEntry.sessionId?.trim());
+  const failedSession = params.freshEntry?.status === "failed" && Boolean(currentSessionId);
   const needsMetadata = failedSession || terminalCheck !== undefined;
   // Transcript facts can change independently of the session row.
   const metadata =
