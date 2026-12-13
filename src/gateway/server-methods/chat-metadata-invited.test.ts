@@ -161,8 +161,6 @@ it.for(["publication", "guard consumption"] as const)(
       const entered = createDeferred();
       const release = createDeferred();
       const consume = vi.fn();
-      // This probes the retained guard contract. Production metadata reads only the
-      // published catalog; session-fork transport tests cover real inference I/O.
       fixture.readChatMetadata.mockImplementationOnce(async (scope) => {
         entered.resolve();
         await release.promise;

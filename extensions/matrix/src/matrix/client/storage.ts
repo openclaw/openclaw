@@ -68,9 +68,7 @@ async function readStoredRootMetadata(rootDir: string): Promise<MatrixStorageMet
       if (stored) {
         return stored;
       }
-    } catch {
-      // Root selection remains best-effort; a write path will surface SQLite failures.
-    }
+    } catch {}
   }
   return {};
 }
@@ -95,7 +93,6 @@ function isCompatibleStorageRoot(params: {
   ) {
     return false;
   }
-  // Sibling reuse requires the same confirmed device across token rotations.
   return metadata.deviceId?.trim() === params.deviceId.trim();
 }
 
@@ -116,8 +113,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
   };
   const deviceId = params.deviceId?.trim();
 
-  // Without a confirmed device identity, reusing a populated sibling root after
-  // token rotation can silently bind this run to the wrong Matrix device state.
   if (!deviceId) {
     return canonical;
   }
@@ -128,8 +123,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
     canonicalMetadata.deviceId?.trim() === deviceId &&
     canonicalMetadata.currentTokenStateClaimed === true;
 
-  // A claimed canonical root is authoritative. Scanning token-history siblings
-  // would synchronously open and retain every per-root SQLite store during startup.
   if (canonicalRootOwnsCurrentToken) {
     return canonical;
   }
@@ -155,8 +148,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
     if (entry.name === params.canonicalTokenHash) {
       continue;
     }
-    // Sibling reuse is only defined for exact token-hash roots. Filtering here
-    // keeps archived SQLite state out of compatibility checks and scoring.
     if (!isMatrixActiveTokenRootDirectory(entry.name)) {
       continue;
     }
@@ -351,7 +342,6 @@ function prepareStorageMetaMutation(
       mutation.kind === "initialize"
         ? mutation.metadata.accountId
         : (metadata.accountId ?? DEFAULT_ACCOUNT_KEY),
-    // Initialization without an identity must not erase a device learned during a CAS wait.
     deviceId:
       mutation.kind === "device"
         ? mutation.deviceId

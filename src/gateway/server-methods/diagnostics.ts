@@ -39,8 +39,6 @@ function profileHandler<P>(
     );
     const hasAuthority = () => !client?.invalidated && (hasCurrentClientAuthority?.() ?? true);
     const outcome = await capture(params, { signal: lifetime, hasAuthority });
-    // A retired connection must not receive the completed profile. The owner has
-    // already stopped/disconnected before this handler resolves during shutdown.
     if (lifetime.aborted || !hasAuthority()) {
       return;
     }
@@ -93,7 +91,7 @@ export const diagnosticsHandlers: GatewayRequestHandlers = {
   "diagnostics.heapSnapshot": profileHandler(
     "Heap snapshot",
     validateDiagnosticsHeapSnapshotParams,
-    "diagnostics.heapSnapshot accepts only an optional reason string (at most 256 characters)",
+    "diagnostics.heapSnapshot accepts only an optional reason string (at most 256 characters) and an optional positive integer threadId",
     async (params, authority) => {
       const { captureDiagnosticHeapSnapshot } =
         await import("../../logging/diagnostic-heap-snapshot.js");
@@ -114,8 +112,6 @@ export const diagnosticsHandlers: GatewayRequestHandlers = {
   },
   "diagnostics.stability": async ({ params, respond }) => {
     try {
-      // Normalization owns parameter bounds so malformed diagnostic requests
-      // return a client error instead of leaking logging internals.
       const query = normalizeDiagnosticStabilityQuery(params);
       respond(true, getDiagnosticStabilitySnapshot(query), undefined);
     } catch (err) {

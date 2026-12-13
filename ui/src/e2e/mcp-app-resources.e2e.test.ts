@@ -70,7 +70,6 @@ suite.define(() => {
           serverName: "manuals",
           query: "dispatch",
         });
-      // Closing the menu leaves the admitted request and the draft query intact.
       await page.getByRole("button", { name: "Add attachment", exact: true }).click();
       await picker.waitFor({ state: "hidden" });
       await openResources(page);
@@ -92,7 +91,6 @@ suite.define(() => {
       expect(await page.getByRole("searchbox", { name: "Search" }).count()).toBe(0);
       await composer.getByRole("button", { name: "Remove Dispatch reference.txt" }).click();
       await chip.waitFor({ state: "detached" });
-      // A completed search can go stale on the same app between visits.
       await gateway.setMethodResponse("mcp.app.mention", { resources: [] });
       await openResources(page);
       await picker.getByText("No resources match your search.").waitFor();
@@ -124,7 +122,6 @@ suite.define(() => {
         await picker.getByRole("searchbox").fill("dispatch");
         const source = picker.getByRole("menuitem", { name: longName });
         const bounds = (await source.boundingBox())!;
-        // A long label once put the source selector's arrow outside a narrow phone.
         expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
         await source.tap({ position: { x: bounds.width - 6, y: bounds.height / 2 } });
         await page.getByRole("menuitem", { name: "Manuals", exact: true }).tap();

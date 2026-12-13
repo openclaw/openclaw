@@ -17,7 +17,6 @@ import { sessionSubscriptionHandlers } from "./server-methods/sessions-subscript
 import type { GatewayRequestHandlers } from "./server-methods/types.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 
-// A session writer may open an agent's main conversation before anyone has used it.
 afterEach(() => vi.restoreAllMocks());
 
 const MAIN = "agent:main:main";
@@ -84,7 +83,6 @@ async function createFixture(cfg: OpenClawConfig, role: Parameters<typeof roleCl
       subscribed: subscribers.get(opt.canonicalKey ?? key).has(result.connId),
     };
   };
-  // Another creator's draft main conversation.
   const seedForeignDraft = () =>
     sessions.upsertSessionEntryCore(
       { agentId: "main", sessionKey: MAIN },
@@ -104,12 +102,9 @@ describe("starting an agent's main conversation", () => {
     async (roles) => {
       const cfg = roles ? rolePolicyConfig() : {};
       await withMainWriter(cfg, async ({ subscribe, seedForeignDraft }) => {
-        // The first turn would create main for this writer, so its absence is not a secret.
         expect(await subscribe(MAIN)).toEqual(admitted);
-        // Other absent keys, and readers that cannot start a conversation, stay hidden.
         expect(await subscribe("agent:main:other")).toEqual(hidden);
         expect(await subscribe(MAIN, { scopes: ["operator.sessions.read"] })).toEqual(hidden);
-        // Another creator's draft main stays hidden from the same writer.
         await seedForeignDraft();
         expect(await subscribe(MAIN)).toEqual(hidden);
       });
@@ -123,7 +118,6 @@ describe("starting an agent's main conversation", () => {
     await withMainWriter(
       rolePolicyConfig(agents),
       async ({ subscribe }) => {
-        // A first turn on an excluded agent is refused, so its main stays indistinguishable.
         expect(await subscribe(MAIN)).toEqual(expected);
       },
       "write",

@@ -79,9 +79,7 @@ type WorkerComputerOwnerOptions = {
   warn: (message: string) => void;
 };
 
-/** Captures one environment's desktop under its placement or conversation attachment owner. */
 export function createEnvironmentComputerTransportOwner(options: WorkerComputerOwnerOptions) {
-  // Retries can rebuild bindings and attachment preparations within one admitted run.
   const takeoversByRun = new WeakMap<AgentRunDelegatedAuthority, Set<string>>();
   return async (
     source: WorkerEnvironmentComputerAuthority,
@@ -133,8 +131,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
       }
     };
     assertPlacement();
-    // Shared paired hosts retain their approved public contract; disposable workers use only
-    // their private endpoint. A failed private probe never selects another connected computer.
     const privateNode = environment.sharedHost
       ? undefined
       : await nodeTransport.getCurrentNode(node.nodeId);
@@ -351,8 +347,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
               })
             : undefined;
         };
-        // Tool construction can also build a schema-only projection. Only an actual
-        // operation opens a binding; independent projections never retire the active tool.
         let execution: { logicalId: string; physicalId: string } | undefined;
         let bindingClosing: Promise<unknown> | undefined;
         const inFlight = new Set<Promise<unknown>>();
@@ -394,8 +388,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
           if (isInput) {
             inputControllers.add(controller);
           }
-          // RPC tool grants can close independently of the run or placement.
-          // Carry their exact authority through policy work and the final dispatch.
           const assertInvocationCurrent = () => {
             assertCurrent();
             assertAuthorized?.();
@@ -509,9 +501,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
                 activeBindings.delete(binding);
                 return { ok: true };
               }
-              // Releasing an owned native execution survives input-policy revocation.
-              // Only this fixed physical close crosses the lease/connection guard;
-              // no plugin handler, caller override, approval, or input is revived.
               const result = await send(
                 {
                   operation: "close",
@@ -565,7 +554,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
               if (!commandIsAllowed("computer.act")) {
                 throw new Error("Session computer command has no active policy or permission");
               }
-              // Every takeover needs a replay identity before it can evict a human controller.
               if (!request.idempotencyKey) {
                 throw new Error("Agent takeover requires an idempotency key");
               }
@@ -575,7 +563,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
                 request.idempotencyKey,
               ]);
               if (!completedTakeovers.has(takeoverKey)) {
-                // Even without a controller, retire observations started before takeover.
                 inputNeedsObservation = true;
                 controlGeneration += 1;
                 options.desktopRegistry.takeControl(
@@ -594,8 +581,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
               }
               return { ok: true };
             }
-            // Remote execution IDs are correlation only. The Gateway alone mints
-            // the native owner, so a copied UUID cannot join or close another binding.
             execution ??= { logicalId, physicalId: randomUUID() };
             activeBindings.add(binding);
             releaseControlListener ??= options.desktopRegistry?.onControlChanged(
@@ -654,7 +639,6 @@ export function createEnvironmentComputerTransportOwner(options: WorkerComputerO
   };
 }
 
-/** Placement admission retains its exact turn claim; attachments use the same transport owner. */
 export function createWorkerComputerTransportOwner(
   options: WorkerComputerOwnerOptions & {
     placements: Pick<WorkerSessionPlacementStore, "get" | "getAsync" | "validateTurnClaim">;

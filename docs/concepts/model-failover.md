@@ -509,7 +509,7 @@ State is stored in the per-agent SQLite auth state:
 }
 ```
 
-Overloaded and rate-limit errors allow one same-provider auth-profile rotation by default before advancing to the next configured model fallback. The active runtime first uses its eligible same-model recovery budget. Auth-profile rotation and model fallback still require evidence that replaying the original attempt is safe. One exception continues instead of replaying: when a rate limit the same model cannot wait out arrives after every tool in the attempt has settled, the next configured model fallback continues the turn from the recorded tool results without resending the request or rerunning tools.
+Overloaded and rate-limit errors allow one same-provider auth-profile rotation by default before advancing to the next configured model fallback. The active runtime first uses its eligible same-model recovery budget. After all tools have settled, the embedded runner can recover from a temporary authentication failure using their recorded results. It tries one refresh of the selected account when eligible, then the next authorized account or configured model. For a rate limit the same model cannot wait out, it goes directly to the next configured model. A runtime that would need to resend the original request stops the handoff.
 
 Confirmed pre-execution tool rejections do not by themselves make an attempt
 replay-unsafe. Non-replay-safe operations that started, or may have started,

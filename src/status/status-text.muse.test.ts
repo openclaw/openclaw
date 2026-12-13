@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { AgentRunAttemptTerminal } from "../agents/agent-run-terminal-outcome.js";
@@ -27,7 +28,6 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildStatusText } from "./status-text.js";
 
-// Loaded plugins use the native host graph, where turn authority is module-local.
 const requireHost = createRequire(import.meta.url);
 const { createOperationalRunInstanceRef, prepareAgentRunAdmission } = requireHost(
   "../agents/admitted-run-context.ts",
@@ -52,7 +52,6 @@ vi.mock(
     const chat = behavior?.chat;
     const defaults = chat?.defaults;
     const reasoning = defaults?.reasoning;
-    // Use a different level from Meta's fallback so the test catches an ignored profile.
     if (reasoning?.level !== "high") {
       throw new Error("Expected the shipped Muse Spark profile to declare High");
     }
@@ -155,7 +154,9 @@ async function describeMuseAttemptFailure(
   });
 }
 
-it("uses the same accepted Muse profile default for status and the bound MSP session", async () => {
+it("uses the same accepted Muse profile default for status and the bound MSP session", async ({
+  signal,
+}) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const binaryPath = fileURLToPath(
       new URL("../../extensions/muse/src/test-support/fake-muse.mjs", import.meta.url),
@@ -271,7 +272,8 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
             modelRegistry,
             thinkLevel,
             prompt,
-            timeoutMs: 10_000,
+            timeoutMs: MAX_TIMER_TIMEOUT_MS,
+            abortSignal: signal,
           };
           expect(resolveAgentHarnessOwnerPluginId(harness)).toBe(runtime);
           const queueInputAdapter = resolveAgentHarnessQueueInputAdapter(harness);

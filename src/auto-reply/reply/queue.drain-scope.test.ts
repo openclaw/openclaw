@@ -1,5 +1,3 @@
-// Drains outlive their enqueue request. Inheriting its closed AsyncWorkScope
-// would reject tracked work and silently retry the queued turn forever.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import {
@@ -22,15 +20,19 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it.each([false, true])("checkpoints deferred history (restored=%s)", async (restored) => {
+it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async (mode) => {
+  const editable = mode === "editable";
+  const restored = mode === "restored";
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
+  const changes = new Map<string, string>();
   let captured: GroupHistorySnapshot | undefined;
   const makeRequest = (
     senderId: string,
@@ -38,7 +40,12 @@ it.each([false, true])("checkpoints deferred history (restored=%s)", async (rest
     limit: number,
     restoredHistory?: GroupHistorySnapshot,
   ) => {
-    const entries = bodies.map((body) => ({ sender: "Room", body }));
+    const entries = bodies.map((captured) => ({
+      sender: "Room",
+      get body() {
+        return changes.get(captured) ?? captured;
+      },
+    }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
       { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
       undefined,
@@ -54,6 +61,9 @@ it.each([false, true])("checkpoints deferred history (restored=%s)", async (rest
         capture: async (history) => {
           captured = history;
         },
+        ...((senderId === "Alice" || editable) && {
+          retainQueuedRows: () => (entry: { body: string }) => entry.body,
+        }),
       },
     );
     const run = createRun(
@@ -64,7 +74,12 @@ it.each([false, true])("checkpoints deferred history (restored=%s)", async (rest
         originatingChatType: "group",
         currentInboundContext: { text },
       },
-      { agentId: "main", sessionKey: key, senderId, sourceReplyDeliveryMode: "message_tool_only" },
+      {
+        agentId: "main",
+        sessionKey: key,
+        senderId,
+        sourceReplyDeliveryMode: "message_tool_only",
+      },
     );
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
@@ -95,22 +110,29 @@ it.each([false, true])("checkpoints deferred history (restored=%s)", async (rest
     expect(reservation).toBeDefined();
     expect(enqueueFollowupRun(key, evicted, settings, "none", undefined, false)).toBe(true);
     const input = evicted.controllerInput!;
-    handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
+    handoffCompletedSourceReply(operation, evicted);
     expect(enqueueFollowupRun(key, survivor, settings, "none", undefined, false)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
     reservation!.consume();
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
-    handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
+    handoffCompletedSourceReply(operation, survivor);
+    changes.set("quiet", "changed A");
+    changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
+      consumePendingGroupHistory(run);
       calls.push(run);
     });
     operation.complete();
     await survivor.controllerInput!.settlement.promise;
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
-    expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(context.text).toMatch(
+      editable
+        ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
+        : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
+    );
     expect(captured?.entries.map(({ line }) => line).join("\n")).toMatch(
       /Room: quiet[\s\S]*Room: newest/,
     );
@@ -122,7 +144,7 @@ it.each([false, true])("checkpoints deferred history (restored=%s)", async (rest
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
     expect(context.fragments?.[0]).toMatchObject({
       kind: "conversation-data",
-      text: expect.stringContaining("Room: quiet"),
+      text: expect.stringContaining(editable ? "Room: changed A" : "Room: quiet"),
     });
   } finally {
     operation.complete();
@@ -226,7 +248,6 @@ it("drained followup turn keeps tracked work accepted after the triggering scope
       requestRoot.run(async () => {
         enqueueFollowupRun(key, createRun({ prompt: "queued while request admitted" }), settings);
         scheduleFollowupDrain(key, async () => {
-          // Model the runner's ambient tracker after the enqueue scope closes.
           await scopeClosed.promise;
           const trackOwner = captureAsyncWorkTracker();
           const work = new AsyncWorkScope();
@@ -249,8 +270,6 @@ it("drained followup turn keeps tracked work accepted after the triggering scope
       }),
     );
 
-    // The enqueue request returns and its owner closes the request scope while the
-    // detached drain is still pending behind its debounce.
     requestRoot.release();
     await requestScope.drain();
     scopeClosed.resolve();
@@ -277,7 +296,6 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
     withSessionControllerOwner(previous, () => {
       enqueueFollowupRun(key, queued, { mode: "followup", debounceMs: 0, cap: 10 });
       scheduleFollowupDrain(key, async () => {
-        // Backend admission must acquire new custody, not stale ambient ownership.
         try {
           expect(getCurrentSessionControllerOwner()).toBeUndefined();
           const successor = createReplyOperation({

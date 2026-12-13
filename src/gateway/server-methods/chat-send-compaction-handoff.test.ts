@@ -82,7 +82,6 @@ it("retains the accepted chat target through successive compactions during prepa
     const ownedWork: Promise<unknown>[] = [];
     const observeOwned = <T>(work: Promise<T>): Promise<T> => {
       ownedWork.push(work);
-      // Observe immediately; retirement below still joins and reports every rejection.
       void work.catch(() => {});
       return work;
     };
@@ -118,7 +117,6 @@ it("retains the accepted chat target through successive compactions during prepa
     const observeChatDispatch = vi
       .spyOn(chatDispatch, "startChatDispatch")
       .mockImplementation((params) => {
-        // The ACK and preparation gate can fail before the test resumes.
         owned = params;
         void observeOwned(params.admission.gatewayWorkAdmission.released);
         completion = observeOwned(originalStart(params));
@@ -160,7 +158,6 @@ it("retains the accepted chat target through successive compactions during prepa
     let failed = false;
     const cleanupFailures = new Set<unknown>();
     try {
-      // The queued compaction precedes this chat input in the same mailbox.
       successorInput = reserveSessionControllerSource(sessionKey, {
         target: captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
         policy: { mode: "followup" },
@@ -221,7 +218,6 @@ it("retains the accepted chat target through successive compactions during prepa
         }
         releaseRuntimePlugins.resolve();
       }
-      // Dispatch finalization and the asynchronous input-actor release own distinct tails.
       await dispatchCompletion;
       await admitted.admission.gatewayWorkAdmission.released;
       expect(rpcSourceTesting.has(runId)).toBe(false);
@@ -256,7 +252,6 @@ it("retains the accepted chat target through successive compactions during prepa
           cleanupFailures.add(error);
         }
       };
-      // Unblock all test-owned producers before joining either chat receipt.
       release(() => releasePreparation.resolve());
       release(() => releaseRuntimePlugins.resolve());
       release(() => predecessor.complete());

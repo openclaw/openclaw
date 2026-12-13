@@ -6,7 +6,6 @@ import { capturePreparedModelRuntimeLifetime } from "./prepared-model-runtime.li
 import type { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js";
 import type { PreparedModelRuntimeRefreshOptions } from "./prepared-model-runtime.types.js";
 
-/** Publication scheduling may finish before acquisition; shutdown joins both. */
 export class PreparedModelRuntimePublicationQueue {
   #tail: Promise<void> = Promise.resolve();
   readonly #pending = new Set<Promise<unknown>>();
@@ -44,7 +43,6 @@ export class PreparedModelRuntimePublicationQueue {
   ): Promise<void> {
     const assertLifetime = capturePreparedModelRuntimeLifetime();
     const refresh = this.admit(publication, isCurrent);
-    // Join outside the queue so successors can run; startup bounds only this observer.
     const completion = options.joinSupersedingPublication
       ? (async () => {
           let current = refresh;

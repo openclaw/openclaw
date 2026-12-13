@@ -153,7 +153,6 @@ describe("roster activity lifecycle", () => {
         { archived },
         { agentId: "ember", expectedSessionId: row.sessionId, deferListRefresh: true },
       );
-      // The second operation is Undo. No event or list read may supply either receipt.
       expect(store.snapshot.result?.sessions[0]?.archived).toBe(archived);
       expect(
         filterSessionRows(store.snapshot.result!, { archivedFilter: "all" }).sessions,
@@ -356,7 +355,6 @@ describe("roster activity lifecycle", () => {
     expect(store.snapshot.result).toBe(previous);
     expect(subscribe).toHaveBeenCalledTimes(1);
 
-    // An unrelated failed read must neither replace nor hide the observer outage.
     request.mockRejectedValueOnce(new Error(operationError));
     await sessions.refresh({ agentId: "ember", force: true });
     expect(sessions.state.error).toBe(operationError);
@@ -369,7 +367,6 @@ describe("roster activity lifecycle", () => {
     });
     notify.mockClear();
     await vi.advanceTimersByTimeAsync(100);
-    // Recovery is visible before any gap-closing list response can publish.
     expect(subscribe).toHaveBeenCalledTimes(2);
     expect(sessions.state.error).toBe(operationError);
     expect(store.snapshot.subscriptionError).toBeNull();

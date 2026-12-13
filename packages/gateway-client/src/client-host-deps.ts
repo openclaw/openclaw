@@ -7,8 +7,6 @@ export type DeviceIdentity = {
   publicKeyPem: string;
 };
 
-// The package stays reusable by depending on host callbacks for OpenClaw-owned
-// state: device keys, token storage, proxy routing, logging, and TLS formatting.
 export type GatewayClientHostDeps = GatewayClientDeviceAuthStorage & {
   loadOrCreateDeviceIdentity?: () => DeviceIdentity | undefined;
   signDevicePayload?: (privateKeyPem: string, payload: string) => string;

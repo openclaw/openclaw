@@ -107,7 +107,6 @@ type MemoryManagerPurpose = Parameters<typeof getMemorySearchManager>[0]["purpos
 function emitMemoryCommandWarning(message: string, toStderr: boolean): void {
   defaultRuntime[toStderr ? "error" : "log"](warn(terminalText`${message}`));
 }
-/** Tells the operator that a Memory Core command acts on its sidecar index only. */
 export function emitMemoryCoreSidecarNotice(owner: string, params?: { json?: boolean }): void {
   emitMemoryCommandWarning(formatMemoryCoreSidecarNotice(owner), Boolean(params?.json));
 }
@@ -159,12 +158,10 @@ export async function withMemoryCommand(params: {
   inspectSources?: boolean;
   acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
-  /** Refuse instead of answering from the sidecar index when another plugin owns the slot. */
   requiresMemorySlot?: boolean;
   run: (context: { manager: MemoryManager; cfg: OpenClawConfig; agentId: string }) => Promise<void>;
 }): Promise<OpenClawConfig> {
   const { agent, json } = params.options;
-  // Status owns one aggregate document; single-agent commands report acquisition failures here.
   const onUnavailable = json && !params.allAgents ? defaultRuntime.writeJson : undefined;
   const { config: cfg, diagnostics } = await loadMemoryCommandConfig(
     params.commandName,

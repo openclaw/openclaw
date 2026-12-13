@@ -1,6 +1,3 @@
-/**
- * Tests media runtime SDK barrel behavior.
- */
 import { describe, expect, it } from "vitest";
 import { isInboundPathAllowed, normalizeInboundPathRoots } from "./media-runtime.js";
 

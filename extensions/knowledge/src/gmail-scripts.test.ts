@@ -18,7 +18,6 @@ const run = (script: string, args: string[], cwd?: string) =>
   });
 
 const b64 = (text: string) => Buffer.from(text).toString("base64url");
-// A thread as Composio returns it: Ann asks, the owner answers in ISO-8859-1 above the quoted ask.
 const contract = {
   threadId: "18c0ffee0001",
   historyId: "900",
@@ -75,7 +74,6 @@ const contract = {
     },
   ],
 };
-// A message body whose declared charset cannot be decoded at all.
 const undecodable = {
   messageText: undefined,
   payload: {
@@ -106,6 +104,11 @@ const mail = (id: string, message: Record<string, unknown>) => ({
 const htmlPart = (text: string) => ({ mimeType: "text/html", body: { data: b64(text) } });
 const badPlain = undecodable.payload.parts[0]!;
 const badHtml = { ...badPlain, mimeType: "text/html" };
+const blankPlain = {
+  mimeType: "text/plain",
+  headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }],
+  body: { data: b64(" ") },
+};
 const alternative = (...parts: unknown[]) => ({ mimeType: "multipart/alternative", parts });
 
 it.each([
@@ -130,6 +133,18 @@ it.each([
     name: "skip supplied text containing embedded NULs",
     supplied: "H\0i\0",
     payload: alternative(badPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "HTML over unreadable supplied text when every part decodes",
+    supplied: "Total: \ufffd\ufffd",
+    payload: alternative(blankPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "skip supplied NULs when every part decodes",
+    supplied: "H\0i\0",
+    payload: alternative(blankPlain, htmlPart("<p>Readable full body</p>")),
     expected: "Readable full body",
   },
   {
@@ -214,7 +229,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
       payload: { headers: [{ name: "List-Unsubscribe", value: "<mailto:u@acme.example>" }] },
     }),
     alert: mail("18c0ffee00a2", { sender: "Bank <no-reply@bank.example>" }),
-    // A calendar request is known by its MIME part, whatever its subject says.
     invite: mail("18c0ffee00a3", {
       sender: "Ann Lee <ann@acme.example>",
       subject: "Project sync",
@@ -235,12 +249,10 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
       sender: "Shop <hello@shop.example>",
       labelIds: ["INBOX", "CATEGORY_PROMOTIONS"],
     }),
-    // Updates are not bulk mail: contracts and document requests arrive there.
     update: mail("18c0ffee00a5", {
       sender: "Docs <docs@sign.example>",
       labelIds: ["INBOX", "CATEGORY_UPDATES"],
     }),
-    // An HTML-only reply: the quoted commitment is not the sender's new text.
     html: mail("18c0ffee00a6", {
       sender: "Ann Lee <ann@acme.example>",
       messageText: undefined,
@@ -278,7 +290,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
     ["18c0ffee00a6", null],
   ]);
   expect(rows[6].decision.state.value.messages[0].text).toBe("Thanks.");
-  // The owner replied, so the promotions label does not leave the thread out; the draft is no message.
   expect(rows[0]).toMatchObject({
     history_id: "900",
     newest_message_id: "18c0ffee0002",
@@ -287,7 +298,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
     link: "https://mail.google.com/mail/?authuser=owner%40example.com#all/18c0ffee0001",
   });
   expect(rows[1].decision).toBeUndefined();
-  // The message digest follows which messages the thread holds, not their labels.
   const opened = structuredClone(contract);
   opened.messages[1]!.labelIds = ["INBOX"];
   const pruned = { ...structuredClone(contract), messages: contract.messages.slice(0, 1) };
@@ -305,8 +315,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
   };
   expect(await digest(opened)).toBe(rows[0].messages_digest);
   expect(await digest(pruned)).not.toBe(rows[0].messages_digest);
-  // One undecodable thread does not hide the readable threads beside it: it gets an error row
-  // naming it and the batch exits non-zero, while the readable thread still triages.
   const good = mail("18c0ffee00c1", { sender: "Ann Lee <ann@acme.example>" });
   const bad = mail("18c0ffee00c2", { sender: "Ann Lee <ann@acme.example>", ...undecodable });
   await writeFile(path.join(dir, "good.json"), JSON.stringify(good));
@@ -338,8 +346,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
   expect(batchRows[0].error).toBeUndefined();
   expect(Object.keys(batchRows[1])).toStrictEqual(["thread_id", "error"]);
   expect(batchRows[1].error).toMatch(/x-made-up/);
-  // A failed second read of a thread an earlier read merged is still a failed thread: the error
-  // row replaces the success row, so a half-merged thread never triages as complete.
   await writeFile(
     path.join(dir, "half.json"),
     JSON.stringify(mail("18c0ffee00c1", { sender: "Ann Lee <ann@acme.example>", ...undecodable })),
@@ -430,7 +436,6 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
     attachments: "pilot.pdf",
   });
 
-  // Reading it again after it was opened changes labels, not hashes.
   const opened = structuredClone(contract);
   opened.messages[1]!.labelIds = ["INBOX", "CATEGORY_PROMOTIONS"];
   await writeFile(file("thread.json"), JSON.stringify(opened));
@@ -477,8 +482,6 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
     item_count: 2,
   });
 
-  // A failed second input for the same thread must not publish the half-merged export: an
-  // incomplete JSONL under a complete manifest would reconcile the missing messages as deleted.
   await writeFile(file("bad.json"), JSON.stringify(mail("18c0ffee0001", undecodable)));
   const half = spawnSync(
     process.execPath,
@@ -501,9 +504,6 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   await expect(readFile(file("half.jsonl"), "utf8")).rejects.toThrow();
 });
 
-// A stand-in Composio CLI that records each call and answers from a scripted mailbox. It is
-// CommonJS in a .cjs file, so a module-typed package.json above the temp folder can't change it,
-// and its wrapper runs it with the test's own runtime, which may be Bun rather than node.
 const FAKE_CLI = String.raw`const { appendFileSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
@@ -600,7 +600,6 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   const listed = read(["list", "--after", "1795651200", "--sent", "--output", "list.json"]);
   expect(listed.status).toBe(0);
   const list = JSON.parse(await readFile(path.join(dir, "list.json"), "utf8"));
-  // Oldest change first, each thread once across both queries.
   expect(list.threads.map((thread: { id: string }) => thread.id)).toStrictEqual([
     "18c0ffee00b1",
     "18c0ffee0001",
@@ -628,14 +627,12 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     "t",
   ]);
   expect(JSON.parse(fetched.stdout).files).toHaveLength(2);
-  // Every page of a long thread is read into one file.
   expect(
     JSON.parse(await readFile(path.join(dir, "t", "18c0ffee0001.json"), "utf8")),
   ).toStrictEqual({
     threadId: "18c0ffee0001",
     messages: [{ messageId: "m1" }, { messageId: "m2" }],
   });
-  // An answer the CLI saved to a file is read whole, and the file and its folder are removed.
   const stored = read(["threads", "--id", "18c0ffee0001", "--output-dir", "s"], "stored");
   expect(stored.status).toBe(0);
   expect(
@@ -644,9 +641,7 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     threadId: "18c0ffee0001",
     messages: [{ messageId: "m1" }, { messageId: "m2" }],
   });
-  // The CLI was told to save answers under .composio in the working folder.
   expect(await readdir(path.join(dir, ".composio"))).toStrictEqual([]);
-  // Every tool the script ran reads Gmail; nothing else reached the CLI.
   const slugs = new Set(
     [...listCalls, ...(await calls())].flatMap((call) =>
       call[0] === "execute" && call[1] ? [call[1]] : [],
@@ -658,11 +653,9 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     "GMAIL_LIST_THREADS",
   ]);
 
-  // A thread ID that is not one never reaches the CLI.
   const refused = read(["threads", "--id", "../../etc", "--output-dir", "t"]);
   expect(refused.status).toBe(2);
   expect(await calls()).toStrictEqual([]);
-  // Each connection failure names its problem.
   const problem = (args: string[], mode: string) => JSON.parse(read(args, mode).stdout).problem;
   expect(problem(["check"], "signed-out")).toBe("signed-out");
   expect(problem(["check"], "unlinked")).toBe("gmail-not-linked");

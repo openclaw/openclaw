@@ -38,7 +38,6 @@ export const LAB_FEATURES = (
       ...BOOLEAN_GATE,
       id: "openclawId",
       configPath: ["gateway", "openclawId", "enabled"],
-      // Off writes false and keeps the service URLs an operator configured.
       resetScope: null,
     },
     {

@@ -1,15 +1,3 @@
-/**
- * Synchronous chat.metadata auth-generation check, not a whole-Gateway benchmark.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-metadata-auth-check-measure.ts \
- *   --agents 8 --iterations 5000 --pairs 5 [--allocations]
- * Pairs alternate AB/BA; allocation sampling runs separately from timing.
- * Baseline is the pre-change authStoresCurrent loop. Both arms use real auth revision
- * readers and synthetic process-owned state, without opening a database or Gateway.
- * Agent count drives this operation; session/plugin/client counts do not enter it.
- * Work-count regression (also runnable on the base revision):
- * node --experimental-test-module-mocks --import ./scripts/tsx.mjs \
- *   scripts/perf/chat-metadata-auth-check-measure.ts --check-reads
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";

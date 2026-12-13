@@ -202,7 +202,6 @@ it.each([
       output: 15,
       cacheRead: 40,
       totalTokens: 121,
-      // The prompt count includes cached content; tool-use prompt tokens are also prompt.
       contextUsage: { state: "available", promptTokens: 106, totalTokens: 121 },
     },
   ],
@@ -394,13 +393,17 @@ it("forwards stop sequences to Google generation config", () => {
   expect(params.config?.stopSequences).toEqual(["STOP"]);
 });
 
-it("strips the internal cache boundary marker from systemInstruction", () => {
+it("keeps the SDK system prefix free of cache markers and session Runtime facts", () => {
   const params = buildParams(model, {
-    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic`,
+    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\nRuntime: session=alpha\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->`,
     messages: [user("hello")],
   });
   expect(params.config?.systemInstruction).toBe("Stable\nDynamic");
   expect(JSON.stringify(params)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
+  expect(params.contents).toEqual([
+    { role: "user", parts: [{ text: "Runtime: session=alpha" }] },
+    { role: "user", parts: [{ text: "hello" }] },
+  ]);
 });
 
 type GoogleSharedTestModel = ReturnType<typeof makeModel> | ReturnType<typeof makeGeminiCliModel>;

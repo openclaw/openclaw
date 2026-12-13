@@ -72,7 +72,6 @@ it.each([
       schedule: { kind: "at", at: runAt },
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "do not replay" },
-      // Current policy is intentionally mutable and must not decide replay.
       delivery: { mode, bestEffort: true },
       failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron" },
       state: { runningAtMs },
@@ -120,7 +119,6 @@ it("buffers quiet-trigger repair notifications until the recovery commit", () =>
   });
   restore(
     { durationMs: undefined },
-    // A retired trigger writer keeps the error streak, so this replay disables the job.
     { triggerEval: { fired: false, stateChanged: false }, triggerStateRetired: true },
   );
 

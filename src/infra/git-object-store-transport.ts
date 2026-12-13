@@ -7,7 +7,6 @@ import {
 } from "../process/exec-result.js";
 import { ignoreMissingPath } from "./errno.js";
 
-/** Isolate transport refs/config while publishing packs directly into the existing store. */
 export async function withGitObjectStoreTransport<T>(
   cwd: string,
   command: (cwd: string, args: string[]) => Promise<string>,

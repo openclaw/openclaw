@@ -13,7 +13,6 @@ import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace
 
 type SubagentRegistryActivation = (resolveGatewayContext: GatewayContextResolver) => Promise<void>;
 
-/** Resume explicit graceful-shutdown markers through ordinary input admission. */
 export async function runGatewayStartupObservers(params: {
   registry: PluginRegistry;
   resolveGatewayContext: GatewayContextResolver;
@@ -136,7 +135,6 @@ export async function runGatewayStartupObservers(params: {
       params.log.warn(`gateway_start hook failed: ${String(err)}`);
     });
   } finally {
-    // Independent observers overlap, but shutdown joins all accepted startup work.
     await sentinelRefresh;
   }
 }

@@ -12,10 +12,6 @@ import type { MsgContext } from "../templating.js";
 const DEFAULT_INBOUND_DEDUPE_TTL_MS = 20 * 60_000;
 const DEFAULT_INBOUND_DEDUPE_MAX = 5000;
 
-/**
- * Keep inbound dedupe shared across bundled chunks so the same provider
- * message cannot bypass dedupe by entering through a different chunk copy.
- */
 const INBOUND_DEDUPE_CACHE_KEY = Symbol.for("openclaw.inboundDedupeCache");
 const INBOUND_DEDUPE_INFLIGHT_KEY = Symbol.for("openclaw.inboundDedupeClaims");
 
@@ -34,14 +30,11 @@ type InboundDedupeClaimResult =
 
 function resolveInboundDedupeSessionScope(ctx: MsgContext): string {
   const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
-  // One command event can target several sessions; dedupe each addressed operation.
   if (commandTarget) {
     return commandTarget;
   }
   const sessionKey = normalizeOptionalString(ctx.SessionKey) || "";
   const parsed = parseAgentSessionKey(sessionKey);
-  // The same physical inbound message should never run twice for the same
-  // agent, even if a routing bug presents it under both main and direct keys.
   return parsed ? `agent:${parsed.agentId}` : sessionKey;
 }
 
@@ -79,8 +72,6 @@ export function claimInboundDedupe(
   if (inboundDedupeInFlight.has(key)) {
     return { status: duplicate ? "duplicate" : "inflight" };
   }
-  // Spend recovery on the first claim, even if its old receipt expired. A later
-  // call from this same owner must not supersede its own completed admission.
   const recovered = opts?.reclaimPendingInput?.() === true;
   if (duplicate) {
     if (!recovered) {
@@ -93,7 +84,6 @@ export function claimInboundDedupe(
   return {
     status: "claimed",
     commit: () => {
-      // Abandonment can precede dispatch finalization; retired claims cannot recommit.
       if (inboundDedupeInFlight.get(key) === owner) {
         inboundDedupeCache.check(key, undefined, owner);
         inboundDedupeInFlight.delete(key);
@@ -103,7 +93,6 @@ export function claimInboundDedupe(
       if (inboundDedupeInFlight.get(key) === owner) {
         inboundDedupeInFlight.delete(key);
       }
-      // Expiry may have admitted a newer attempt; release only this claim's entry.
       inboundDedupeCache.delete(key, owner);
     },
   };

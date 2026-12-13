@@ -2,7 +2,6 @@ import { realpathSync } from "node:fs";
 import { relative, resolve as resolvePath, sep } from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 
-/** Preserve the supplied spelling when the path cannot be resolved. */
 export function canonicalizePath(path: string): string {
   try {
     return realpathSync(path);

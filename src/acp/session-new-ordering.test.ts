@@ -4,7 +4,6 @@ import { AcpSessionNewOrdering } from "./session-new-ordering.js";
 
 type Step = { inbound: AnyMessage } | AnyMessage;
 
-/** Observes inbound traffic synchronously before dispatch, as serveAcpGateway does. */
 async function runSteps(steps: Step[]): Promise<AnyMessage[]> {
   const ordering = new AcpSessionNewOrdering();
   const stream = new TransformStream<AnyMessage, AnyMessage>({

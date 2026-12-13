@@ -22,7 +22,6 @@ const AutomationMeaningfulResultSchema = closedObject({
   outcome: AutomationMeaningfulOutcomeSchema,
   summary: AutomationResultSummarySchema,
 });
-/** A quiet check needs no prose; meaningful facts always carry a bounded summary. */
 export const AutomationResultSchema = Type.Union([
   closedObject({
     outcome: Type.Literal("no_change"),

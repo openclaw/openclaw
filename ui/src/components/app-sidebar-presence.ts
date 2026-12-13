@@ -34,7 +34,6 @@ type SidebarPresenceHost = {
 
 export function sidebarPresenceScope(host: SidebarPresenceHost): SidebarPresenceScope {
   const sessionsVisible = host.navigationView === "sessions" && !host.contextualSidebar;
-  // Mounted refs include plugin-delegated lists while excluding collapsed or paged-out rows.
   const { sessionKeys, activityProfileIds } = sessionsVisible
     ? host.mountedPresence()
     : { sessionKeys: new Set<string>(), activityProfileIds: new Set<string>() };

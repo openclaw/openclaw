@@ -45,7 +45,6 @@ it.each(["include", "invalid", "doctor"] as const)(
       let result: Awaited<ReturnType<typeof repairLegacyConfigForUpdateChannel>>;
       if (scenario === "doctor") {
         await using ctx = await prepareDoctorContext(configPath);
-        // Deferred model advice leaves the actual migration to Doctor's config flow.
         expect(await read(configPath)).toBe(before);
         expect(ctx.configResult.shouldWriteConfig).toBe(true);
         await runInitialConfigWriteHealth(ctx);
@@ -99,7 +98,6 @@ it.each(["unchanged", "root edit", "include edit", "different profile"] as const
         const originalInclude = await read(includePath);
         const persist = () =>
           repairLegacyConfigForUpdateChannel({ configSnapshot: snapshot, plan, jsonMode: true });
-        // Planning is read-only; original authored bytes still exist at the seal boundary.
         expect(snapshot.raw).toBe(original);
         expect(await read(includePath)).toBe(originalInclude);
         if (scenario === "unchanged") {

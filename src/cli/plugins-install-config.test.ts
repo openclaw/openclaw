@@ -1,4 +1,3 @@
-// Plugin install config tests cover install specs and generated plugin config.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +66,6 @@ const installWriteOptions = {
   inputBase: "source",
   envSnapshotForRestore: { INSTALL_CONFIG_READ_VALUE: "read-time" },
   assertConfigPathForWrite: assertConfigPathForWriteMock,
-  // Central install persistence stamps the journal origin onto every write.
   auditOrigin: "plugin-install",
   expectedConfigPath: "/tmp/config.json5",
   ownedConfigPathForWrite: "/tmp/config.json5",

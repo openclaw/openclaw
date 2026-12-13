@@ -1,5 +1,3 @@
-// Sanctioned low-level scope/Kysely entry point for doctor, migrations, and infrastructure.
-// Runtime feature code imports the session accessor barrel instead of this module.
 import { channel } from "node:diagnostics_channel";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
@@ -86,7 +84,6 @@ const writeEnvironmentKeys = [
   "OPENCLAW_CONFIG_READONLY",
 ];
 
-/** Checks the freshly read identity and lifecycle before a synchronous transcript mutation. */
 export function transcriptWriteScopeIsCurrent(
   entry:
     | Pick<InternalSessionEntry, "sessionId" | "activeWriterRunId" | "lifecycleRevision">
@@ -138,7 +135,6 @@ export function withSqliteSessionDatabase<T>(
     if (diagnostics) {
       diagnostics.admissionMode = "async";
     }
-    // The caller keeps its FIFO section while the existing owner joins the integrity child.
     const result = withOpenClawAgentDatabaseRuntime(options, admittedOperation, assertCurrent);
     return finishAdmission ? result.finally(finishAdmission) : result;
   } catch (error) {
@@ -269,7 +265,6 @@ export async function runExclusiveSqliteSessionWrite<T>(
     throw error;
   } finally {
     if (sessionWriteDiagnostics.hasSubscribers) {
-      // Profiling retains fixed owner categories and timings, never database or admission identities.
       sessionWriteDiagnostics.publish({ ...timingFields(completedAt), writer, outcome });
     }
   }
@@ -278,13 +273,11 @@ export async function runExclusiveSqliteSessionWrite<T>(
 export function resolveSqliteTranscriptArchiveDirectory(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "ownerStorePath" | "path">,
 ): string {
-  // Pinning the native database must not move artifacts away from its configured selector.
   const storePath =
     scope.ownerStorePath ?? resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
   return resolveSessionArtifactDirectory(storePath);
 }
 
-/** Validate prepared write identity without resolving or reopening its physical target. */
 export function assertSqliteTranscriptWriteIdentity<
   T extends Pick<SessionTranscriptWriteScope, "sessionId" | "sessionKey">,
 >(scope: T): asserts scope is T & { sessionId: string; sessionKey: string } {
@@ -318,7 +311,6 @@ export function resolveSqliteTranscriptScope(
   };
 }
 
-/** Exact locators can reserve their FIFO before worker-owned schema-owner discovery. */
 export function resolveSqliteWriteAdmissionScope(
   scope: SqliteScopeInput & { sessionKey: string },
 ): (ResolvedSqliteReadScope & { path: string; shared?: boolean }) | undefined {
@@ -327,12 +319,9 @@ export function resolveSqliteWriteAdmissionScope(
   const target: ResolvedSqliteStoreTarget | undefined = effectiveStorePath
     ? (explicitIncognito ?? resolveUnsuffixedSqliteTargetFromSessionStorePath(effectiveStorePath))
     : undefined;
-  // Custom logical stores may select a persisted suffix; do not reserve the wrong file.
   if (target && !target.agentId && !target.shared) {
     return undefined;
   }
-  // This names only the physical queue, not schema authority. Worker preparation
-  // supplies the actual logical and database owners before reading or committing.
   const agentId = effectiveAgentId ?? target?.agentId ?? normalizeAgentId(scope.defaultAgentId);
   return {
     agentId,
@@ -348,13 +337,11 @@ export function captureSqliteSessionWriteEnvironment(source = process.env): Node
   if (isStateRuntimeSchemaReadyAtPath(resolveOpenClawStateSqlitePath(env))) {
     return env;
   }
-  // Shared-state initialization can substitute arbitrary variables in authored store paths.
   const initializationEnv = cloneEnvWithPlatformSemantics(source);
   initializationEnv.OPENCLAW_STATE_DIR = env.OPENCLAW_STATE_DIR;
   return initializationEnv;
 }
 
-/** Canonical writers must enter their existing FIFO before the first asynchronous yield. */
 export function withPreparedSqliteScope<T>(
   scope: SqliteScopeInput & { sessionKey: string },
   run: (resolved: ResolvedSqliteScope, sharedWriteReserved: boolean) => T | Promise<T>,
@@ -387,13 +374,11 @@ export function withPreparedSqliteScope<T>(
       signal,
     );
   }
-  // Shared and custom locators need worker-owned discovery; the resolved writer owns admission.
   return prepareSqliteScopeTarget(captured, signal).then((prepared) =>
     run(resolveSqliteScope(captured, undefined, prepared), false),
   );
 }
 
-/** Pin the environment and database locator before lifecycle work yields. */
 export function captureLifecycleDatabaseScope<T extends ResolvedSqliteReadScope>(
   scope: T,
 ): T & { env: NodeJS.ProcessEnv; path: string } {
@@ -406,7 +391,6 @@ export function captureLifecycleDatabaseScope<T extends ResolvedSqliteReadScope>
   };
 }
 
-/** Legacy identity string retained only for transcript artifact metadata and plugin contracts. */
 export function formatLegacySqliteSessionMarkerForScope(scope: ResolvedTranscriptScope): string {
   return formatSqliteSessionFileMarker({
     agentId: scope.agentId,

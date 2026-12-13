@@ -206,7 +206,6 @@ export default definePluginEntry({
         optional: true,
       },
     );
-    // The docked Board agent needs these without a tools.allow entry.
     api.registerTool(
       {
         contextVersion: 2,

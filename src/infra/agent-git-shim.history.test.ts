@@ -49,7 +49,6 @@ async function historyFixture(
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";
   if (options.rename) {
-    // A former use of the final name is outside the active file's ancestry.
     const old = "folder/second renamed.txt";
     input += `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1699999998 +0000\ndata 7\nhistory\nM 100644 inline ${old}\ndata 9\nold file\n\ncommit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1699999999 +0000\ndata 7\nhistory\nD ${old}\n\n`;
   }
@@ -133,7 +132,6 @@ async function historyFixture(
     "-am",
     "origin advanced",
   ]);
-  // Keep the oracle at the reader's revision while origin advertises a newer main.
   const oracle = path.join(root, "oracle");
   git(origin, ["worktree", "add", "--detach", oracle, seedHead]);
   let sequence = 0;
@@ -253,7 +251,6 @@ it.skipIf(process.platform === "win32")(
         const wanted = await requests();
         expect(new Set(wanted).size).toBe(wanted.length);
       }
-      // A failed explicit batch must not fall through to per-object lazy fetches.
       const bin = path.join(root, "failed-batch");
       await fs.mkdir(bin);
       const fetchLog = path.join(root, "failed-fetch.log");
@@ -329,7 +326,6 @@ it.skipIf(process.platform === "win32")(
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toBe(git(origin, args));
       }
-      // A closure beyond the discovery budget is still usable when already local.
       const hydrated = await reader();
       const objects = git(hydrated.base, [
         "rev-list",
