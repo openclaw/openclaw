@@ -61,12 +61,15 @@ describe("models-config merge", () => {
     [{ api: "openai-completions" }, undefined, configuredCompat],
     [{ models: [] }, "meta", catalogCompat],
   ])("keeps metadata with its route owner: %j", (overrides, family, compat) => {
-    const catalog = provider({ models: [model({ family: "meta", compat: catalogCompat })] });
+    const catalog = provider({
+      models: [model({ family: "meta", compat: catalogCompat, catalogReasoningEfforts: true })],
+    });
     const merged = merge.mergeProviderModels(
       catalog,
       provider({ models: [model({ compat: configuredCompat })], ...overrides }),
     );
     expect([merged.models[0]?.family, merged.models[0]?.compat]).toEqual([family, compat]);
+    expect(merged.models[0]?.catalogReasoningEfforts).toBe(family ? true : undefined);
     if (overrides.models) {
       expect(merged.models).toEqual(catalog.models);
     }

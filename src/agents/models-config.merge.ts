@@ -210,7 +210,7 @@ export function mergeProviderModels(
     return Object.assign(
       {},
       implicitMetadata,
-      ...(implicitCatalogReasoningEfforts && !configDeclaresEfforts
+      ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
         ? [{ catalogReasoningEfforts: true }]
         : []),
       explicitModel,
