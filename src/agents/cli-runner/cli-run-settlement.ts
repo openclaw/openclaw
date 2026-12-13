@@ -1,5 +1,4 @@
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -17,7 +16,6 @@ import {
   type AuthProfileStore,
 } from "../auth-profiles.js";
 import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
-import { appendCliResultPart } from "../cli-output-results.js";
 import {
   shouldClearFailedCliSessionBinding,
   shouldClearInterruptedCliSessionBinding,
@@ -488,16 +486,6 @@ export function buildCliDeliveredFailure(params: {
   };
 }
 
-function hasDeliveryDirectives(text: string): boolean {
-  const parsed = parseReplyDirectives(text);
-  return Boolean(
-    parsed.mediaUrls?.length ||
-    parsed.mediaFailures?.length ||
-    parsed.audioAsVoice ||
-    parsed.replyToTag,
-  );
-}
-
 export function buildCliRunResult(params: {
   context: PreparedCliRunContext;
   output: CliOutput;
@@ -542,26 +530,15 @@ export function buildCliRunResult(params: {
   const rawText = output.rawText ?? output.text;
   const rawFinalText = output.rawFinalText;
   const { sourceReplyMirror } = preparedReply;
-  const finalAssistantVisibleText = preparedReply.finalMessageText ?? preparedReply.text;
-  const parts = preparedReply.textParts ?? [preparedReply.text];
-  const deliveryParts =
-    runParams.cronAnnouncement &&
-    output.preservedToolSplit &&
-    !output.toolMediaUrls?.length &&
-    preparedReply.finalMessageText &&
-    filterAgentRunTerminalPayloadsForPresentation({
-      payloads: [{ text: preparedReply.finalMessageText }],
-    })?.length &&
-    !hasDeliveryDirectives(parts.at(-1) ?? "")
-      ? appendCliResultPart(parts.slice(0, -1), preparedReply.finalMessageText).textParts
-      : parts;
+  const text = preparedReply.text;
+  const finalAssistantVisibleText = preparedReply.finalMessageText ?? text;
   const payloads =
     sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
-        : preparedReply.text
-          ? deliveryParts.flatMap((partText, assistantMessageIndex) =>
+        : text
+          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
               !partText
                 ? []
                 : assistantTranscriptOwned || output.textParts

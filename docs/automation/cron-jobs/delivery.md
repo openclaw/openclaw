@@ -111,14 +111,9 @@ A cron job can use the `message` tool with its agent’s own Telegram bots, shar
 
 This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
 
-For text-only Claude CLI announcements, OpenClaw uses the visible final message
-after a tool call when it matches Claude's result. This omits earlier text in
-that part of the reply, even if it contains the answer and Claude ends with
-“Done.” Put the full answer in the final message. Channels that prefer final
-text announce only that message. Other channels keep earlier completed answers
-in order and send an exact repeat of the previous answer only once. Silence and
-structured media delivery keep their existing rules. Ordinary chat and
-`openclaw agent exec` keep the earlier text.
+For Claude CLI runs, text-only announcements on channels that prefer the final
+answer use that final message, not earlier progress narration. Silence and
+structured-media delivery keep their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 

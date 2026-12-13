@@ -441,9 +441,7 @@ it.each<
     finishFrames(parser, init("session-stream"), ...frames);
     expectOutput(parser, "session-stream", {
       text: expectedText,
-      ...(expectedRawFinalText === undefined
-        ? {}
-        : { rawFinalText: expectedRawFinalText, preservedToolSplit: true }),
+      ...(expectedRawFinalText === undefined ? {} : { rawFinalText: expectedRawFinalText }),
     });
     if (checkDelta === true) {
       expect(deltas).toEqual([

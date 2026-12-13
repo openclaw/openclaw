@@ -472,7 +472,6 @@ export function createCronPromptExecutor(
                   sessionFile: params.runSessionKey,
                   storePath: params.cronSession.storePath,
                   persistAssistantTranscript: true,
-                  cronAnnouncement: params.deliveryRequested,
                   modelProvider: providerOverride,
                   cyberAccessProgram,
                   requesterModel: { provider: providerOverride, model: modelOverride },

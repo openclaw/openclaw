@@ -414,7 +414,6 @@ describe("Gateway owner lease", () => {
       try {
         if (ambiguous) {
           const now = Date.now();
-          // The damaged unique index admits a fresh rival beside the dead table row.
           damaged
             .prepare(
               `INSERT INTO state_leases
@@ -533,7 +532,6 @@ describe("Gateway owner lease", () => {
       await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
       const pathname = openOpenClawStateDatabase({ env: state.env }).path;
       await closeOpenClawStateDatabaseAsync();
-      // Existing-file startup inspects a private snapshot rather than certifying the live file.
       renameSync(pathname, `${pathname}.seed`);
       fs.copyFileSync(`${pathname}.seed`, pathname);
       await runStartupConfigPreflight({ gateway: true });
@@ -778,7 +776,6 @@ describe("Gateway owner lease", () => {
         [],
       );
       const held = cached ? openOpenClawStateDatabase({ env }) : undefined;
-      // A restart whose startup outlived its stop budget still serves reads into final release.
       const read =
         cached === "borrowed" && held ? borrowOpenClawStateDatabaseForAsyncRead(held.path) : null;
       if (!cached) {

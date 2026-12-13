@@ -253,24 +253,6 @@ it.each(["required", "result-required", "optional"] as const)(
   },
 );
 
-it("keeps the image selected before a tool call when the final result matches", () => {
-  const context = replyContext("optional");
-  context.params.cronAnnouncement = true;
-  const selected = "/tmp/selected.png";
-  const result = testRunResult({
-    context,
-    output: {
-      text: `![Chart](${selected})\n\nThree orders are due today.`,
-      rawFinalText: "Three orders are due today.",
-      preservedToolSplit: true,
-      toolMediaUrls: [selected, "/tmp/alternate.png"],
-    },
-  });
-  expect(result.payloads).toEqual([
-    { text: "Three orders are due today.", mediaUrl: selected, mediaUrls: [selected] },
-  ]);
-});
-
 it.each([
   ["result-required", undefined, true],
   ["optional", undefined, false],

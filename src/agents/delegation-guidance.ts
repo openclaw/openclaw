@@ -68,7 +68,6 @@ export function buildSubagentPromptGuidance(params: {
     sessionsCreateToolName: availableTools.has("sessions_create")
       ? params.resolveToolName("sessions_create")
       : undefined,
-    // suggest_task is run-granted: the granting turn lists it, so the cached prompt omits it.
   });
   const sessionsSpawnHint = hasSessionsSpawn
     ? "Execute work directly by default; delegate bounded independent work via `sessions_spawn`. Keep dependent steps with one owner."
@@ -81,7 +80,6 @@ export function buildDelegationGuidanceSection(params: {
   isMinimal: boolean;
   hiddenDelegationTool: string;
   hasVisibleSessionSpawn: boolean;
-  /** Worker-placed `sessions_spawn` has no hidden children: every child is visible, and its brief is `task`. */
   workerPlacement?: boolean;
   hasSessionsYield: boolean;
   inTurnCollectionGuidance?: string;

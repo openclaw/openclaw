@@ -196,3 +196,35 @@ it("prefers typed failure signals over denial-token fallback", () => {
 it("preserves explicit payload timeoutSeconds even when it equals the agent default", () => {
   expect(resolveCronRunTimeoutOverrideMs(300)).toBe(300_000);
 });
+
+it.each([
+  "[[tts:text]]Three orders are due today.[[/tts:text]]",
+  "[[tts]]Three orders are due today.[[/tts]]",
+  "MEDIA:https://example.com/orders.png",
+])("keeps %s for delivery before a preferred final message", (directive) => {
+  const payloads = [{ text: `${directive}\n\nDone.` }];
+  expect(resolveCronPayloadOutcome(finalOutput(payloads, "Done.")).deliveryPayloads).toEqual(
+    payloads,
+  );
+});
+
+it("preserves an earlier speech payload without copying it onto the final message", () => {
+  const payloads = [{ text: "[[tts:Three orders are due today.]]" }, { text: "Done." }];
+  expect(resolveCronPayloadOutcome(finalOutput(payloads, "Done.")).deliveryPayloads).toEqual(
+    payloads,
+  );
+});
+
+it.each([
+  ["Reading back.", "Three orders are due today."],
+  ["`[[tts:example]]`", "Done."],
+  ["Reading back.", "[[tts:Three orders are due today.]]"],
+])("only shortens plain progress on routes that prefer final text (%s)", (before, final) => {
+  const payloads = [{ text: `${before}\n\n${final}` }];
+  expect(resolveCronPayloadOutcome(finalOutput(payloads, final)).deliveryPayloads).toEqual([
+    { text: final },
+  ]);
+  expect(
+    resolveCronPayloadOutcome({ payloads, finalAssistantVisibleText: final }).deliveryPayloads,
+  ).toEqual(payloads);
+});

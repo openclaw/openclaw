@@ -13,6 +13,8 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
@@ -107,6 +109,28 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
     (payload.interactive?.blocks?.length ?? 0) > 0 ||
     Object.keys(payload.channelData ?? {}).length > 0
   );
+}
+
+function wouldDiscardDeliveryDirective(payloads: DeliveryPayload[], finalText: string): boolean {
+  return payloads.some(({ text }, index) => {
+    if (!text) {
+      return false;
+    }
+    // Cron selects text before the delivery and speech owners parse raw directives.
+    const omitted =
+      index === payloads.length - 1 && text.endsWith(finalText)
+        ? text.slice(0, -finalText.length)
+        : text;
+    if (!omitted) {
+      return false;
+    }
+    const parsed = parseReplyDirectives(omitted);
+    return Boolean(
+      parsed.mediaUrls?.length ||
+      parsed.mediaFailures?.length ||
+      extractTtsDirectiveFacts(omitted).facts,
+    );
+  });
 }
 
 function payloadHasNonTextDeliveryContent(payload: DeliveryPayload): boolean {
@@ -224,7 +248,8 @@ export function resolveCronPayloadOutcome(params: {
     (params.preferFinalAssistantVisibleText === true || hasRecoveredToolWarning) &&
     normalizedFinalAssistantVisibleText !== undefined &&
     !hasFatalStructuredErrorPayload &&
-    !hasStructuredDeliveryPayloads;
+    !hasStructuredDeliveryPayloads &&
+    !wouldDiscardDeliveryDirective(selectedDeliveryPayloads, normalizedFinalAssistantVisibleText);
   const summary = shouldUseFinalAssistantVisibleText
     ? (pickSummaryFromOutput(normalizedFinalAssistantVisibleText) ?? fallbackSummary)
     : fallbackSummary;

@@ -47,7 +47,6 @@ export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timest
 export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
-  preservedToolSplit?: true;
   textParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;

@@ -1,4 +1,3 @@
-// Tests that an unactionable lock timeout names the lock file the operator must inspect.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -13,11 +12,6 @@ const fixtureRootTracker = createSuiteTempRootTracker({
   prefix: "openclaw-gateway-lock-unactionable-",
 });
 
-/**
- * Deterministic deadline control: `now` and `sleep` are the pair acquireGatewayLock
- * already takes, so the poll loop advances virtual time instead of waiting. It starts
- * from the real clock so staleness checks against real lock files stay meaningful.
- */
 function createDeadlineClock() {
   let currentMs = Date.now();
   return {
@@ -128,17 +122,12 @@ describe("Gateway lock timeout diagnostics", () => {
 
   it("names the process owner sidecar when a held owner cannot be verified", async () => {
     const { env, lockDir, stateDir, ownerLockPath, stateLockPath } = await makeCase();
-    // Primary-only holder: the process owner sidecar, without the compatibility
-    // projection that a fully acquired Gateway lock publishes beside it. This is
-    // the lifecycle that made the diagnostic name a `gateway.state.lock` nothing
-    // ever wrote, so the assertion below pins the sidecar that really blocked.
     const holder = acquireGatewayStateOwner({
       databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
     });
     expect(await pathExists(stateLockPath)).toBe(false);
 
     try {
-      // withLegacyMigrationStateLock budgets: 250 ms to win, poll every 25 ms.
       const attempt = attemptLock({ env, lockDir });
       await expect(attempt).rejects.toThrow(ownerLockPath);
     } finally {
@@ -153,8 +142,6 @@ describe("Gateway lock timeout diagnostics", () => {
       const { env, lockDir, configPath, stateDir } = fixture;
       const lockPath = fixture[lockKey];
       await fs.mkdir(lockDir, { recursive: true });
-      // Keep the primary sidecar free so it cannot mask either historical lock.
-      // A live but unverifiable recorded owner must remain unreclaimed.
       await fs.writeFile(
         lockPath,
         JSON.stringify({
@@ -170,15 +157,8 @@ describe("Gateway lock timeout diagnostics", () => {
   );
 
   it("names the process owner sidecar when the failure never reached contention", async () => {
-    // A failure that is not a GatewayStateOwnerContentionError never gets a lock
-    // file attributed to it by the retry loop, so the message used to end at
-    // "failed to acquire gateway state ownership" with nothing for the operator
-    // to go and look at. Ownership lives in the process owner sidecar, so name it.
     const { env, lockDir, ownerLockPath } = await makeCase();
     await fs.mkdir(lockDir, { recursive: true });
-    // A regular file where the owner lock directory belongs: creating it fails
-    // with a filesystem error, which is not a contention error, so the loop
-    // cannot name a path itself.
     await fs.mkdir(path.dirname(path.dirname(ownerLockPath)), { recursive: true });
     await fs.writeFile(path.dirname(ownerLockPath), "not a directory", "utf8");
 
@@ -189,8 +169,6 @@ describe("Gateway lock timeout diagnostics", () => {
   it("names the state lock file left by a Gateway in another PID namespace", async () => {
     const { env, lockDir, stateLockPath, configPath, stateDir } = await makeCase();
     await fs.mkdir(lockDir, { recursive: true });
-    // A containerized Gateway sharing this state dir records its own namespace,
-    // so the strict payload check refuses it before any owner contention.
     await fs.writeFile(
       stateLockPath,
       JSON.stringify({

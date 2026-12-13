@@ -11,10 +11,6 @@ import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withTestRunAdmission } from "./admitted-run-context.test-support.js";
 import {
-  claudeBlockStart,
-  claudeBlockStop,
-  claudeMessageStart,
-  claudeMessageStop,
   claudeStopHookFeedback,
   claudeStreamEvent,
   claudeTextDelta,
@@ -55,7 +51,7 @@ const result = (sessionId: string, text: string) => ({
   session_id: sessionId,
 });
 
-async function createSession(name: string, cronAnnouncement?: boolean) {
+async function createSession(name: string) {
   setRuntimeConfigSnapshot({});
   const root = dirs.make();
   const target = {
@@ -89,10 +85,6 @@ async function createSession(name: string, cronAnnouncement?: boolean) {
       storePath: target.storePath,
       persistAssistantTranscript: true,
       abortSignal: abort.signal,
-      ...(cronAnnouncement !== undefined && {
-        cronAnnouncement,
-        terminalReplyExpectation: "optional",
-      }),
     });
     Object.assign(context.preparedBackend.backend, {
       command: process.execPath,
@@ -110,10 +102,9 @@ async function createSession(name: string, cronAnnouncement?: boolean) {
       }
     });
     try {
-      return await withTestRunAdmission(context.params, async (admitted) => {
+      await withTestRunAdmission(context.params, async (admitted) => {
         context.params.admittedRunContext = admitted;
-        const operation = runPreparedCliAgent(context);
-        return mode === "exit" ? await operation : await operation.catch(() => undefined);
+        await runPreparedCliAgent(context).catch(() => undefined);
       });
     } finally {
       unsubscribe();
@@ -201,98 +192,3 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
   await session.run([init("native-a"), reply("native-a", "a-1", "Hello", true)], "hang", "Hello");
   expect(await session.history()).toEqual([{ text: "Hello", stop: "aborted" }]);
 });
-
-const answer = "Three orders are due today.";
-const ack = "HEARTBEAT_OK";
-const repeatedAck = "HEARTBEAT_OK HEARTBEAT_OK";
-const note = "Reading back.";
-const attachment = "MEDIA:https://example.test/report.png";
-const detail = "Two are already packed.";
-const multiline = "Orders\nThree are due.";
-const fullAnswer = detail + "\n\n" + answer;
-
-it.each([
-  ["projected repeat", note, answer, true, [answer], answer],
-  ["multiline repeat", note, multiline, true, [multiline], multiline],
-  ["shared prefix", note, answer, true, ["Three", answer], "Three"],
-  ["interactive repeat", note, answer, false, [answer, note + "\n\n" + answer], answer],
-  ["repeated continuation", detail, answer, true, [fullAnswer], fullAnswer],
-  ["continuation", note, answer, true, [detail, answer], detail],
-  ["empty continuation", note, "", true, [detail, note + "\n\n" + answer], detail],
-  ["interactive continuation", note, answer, false, [detail, note + "\n\n" + answer], detail],
-  ["hidden acknowledgement", answer, ack, true, [answer + "\n\n" + ack]],
-  [
-    "hidden continuation",
-    answer,
-    repeatedAck,
-    true,
-    [detail, answer + "\n\n" + repeatedAck],
-    detail,
-  ],
-  ["mixed acknowledgement", note, ack + " " + answer, true, [ack + " " + answer]],
-  ["visible closer in announcement", answer, "Done.", true, ["Done."]],
-  ["visible closer without announcement", answer, "Done.", false, [answer + "\n\nDone."]],
-  ["announcement", note, answer, true, [answer]],
-  ["authored attachment", attachment, answer, true, [attachment + "\n\n" + answer]],
-  ["missing native passage", note, answer, true, [answer]],
-  ["quiet chat", detail, answer, false, [fullAnswer]],
-  ["empty result", note, "", true, [note + "\n\n" + answer]],
-  ["silence", note, "NO_REPLY", true, []],
-] as const)(
-  "selects Claude tool-split delivery for %s",
-  async (name, first, terminal, finalOnly, expected, earlier?: string) => {
-    const session = await createSession(name.replaceAll(" ", "-"), finalOnly);
-    const final = terminal || answer;
-    const tool = { type: "tool_use", id: "toolu-1", name: "Read", input: {} };
-    const records = [
-      init("native-a"),
-      ...(earlier ? [{ ...result("native-a", earlier), openclaw_interim_result: true }] : []),
-      claudeMessageStart("message-step"),
-      claudeBlockStart({ type: "text", text: "" }, 0),
-      claudeTextDelta(first, 0),
-      claudeBlockStop(0),
-      ...(name === "missing native passage" ? [] : [reply("native-a", "step", first)]),
-      claudeBlockStart(tool, 1),
-      claudeBlockStop(1),
-      {
-        type: "assistant",
-        session_id: "native-a",
-        uuid: "step-tool",
-        message: { id: "message-step", role: "assistant", content: [tool] },
-      },
-      claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
-      claudeMessageStop(),
-      {
-        type: "user",
-        session_id: "native-a",
-        message: {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: "toolu-1", content: "ok" }],
-        },
-      },
-      claudeMessageStart("message-a-3"),
-      claudeBlockStart({ type: "text", text: "" }, 0),
-      claudeTextDelta(final, 0),
-      claudeBlockStop(0),
-      reply("native-a", "a-3", final),
-      claudeMessageStop(),
-      result("native-a", terminal),
-    ];
-    const run = await session.run(records);
-    expect(run?.meta.error).toBeUndefined();
-    expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(expected);
-    if (earlier) {
-      const { getReplyPayloadMetadata } = await import("../auto-reply/reply-payload.js");
-      expect(
-        run?.payloads?.map((payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex),
-      ).toEqual(expected.map((_, index) => index));
-    }
-    expect(run?.meta.finalAssistantVisibleText).toBe(expected.length ? final : undefined);
-    if (name === "missing native passage") {
-      expect(await loadCliSessionHistoryMessages({ sessionTarget: session.target })).toMatchObject([
-        { content: [{ text: first }], endTurn: false, excludeFromContext: true },
-        { content: [{ text: answer }] },
-      ]);
-    }
-  },
-);

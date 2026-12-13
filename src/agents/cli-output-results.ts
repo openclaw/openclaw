@@ -71,21 +71,16 @@ export function withCliRawFinalText(output: CliOutput, finalMessageText: string)
   return current;
 }
 
-export function appendCliResultPart(previousParts: string[], nextText: string) {
-  const completedText = nextText === previousParts.at(-1) ? "" : nextText;
-  const textParts = completedText ? [...previousParts, completedText] : previousParts;
-  return { textParts, completedText };
-}
-
 export function appendCliResultText(previous: CliOutput | null, nextText: string) {
   const previousText = previous?.text.trim() ?? "";
   const previousParts = previous?.textParts ?? (previousText ? [previousText] : []);
-  const { textParts, completedText } = appendCliResultPart(previousParts, nextText);
+  const completedText = nextText === previousParts.at(-1) ? "" : nextText;
   const text = completedText
     ? previousText
       ? `${previousText}\n${completedText}`
       : completedText
     : previousText;
+  const textParts = completedText ? [...previousParts, completedText] : previousParts;
   return { text, textParts, completedText };
 }
 
