@@ -576,7 +576,6 @@ describe("operator model policy on plugin completions", () => {
       const run = (model: string, source = authority) =>
         work.track(() => asOperator(source, () => llm.complete({ ...request("direct"), model })));
       const first = run("model-a");
-      // Vitest's manual mock loader shares import callstacks; overlap provider work after import.
       const second = waitForWork(firstStarted.promise, first).then(() => run("model-b"));
       try {
         await waitForWork(started.promise, Promise.all([first, second]));
