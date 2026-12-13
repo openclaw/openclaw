@@ -40,6 +40,7 @@ export function fixture(world: {
   missingTools?: string[];
   canWrite?: boolean;
   canAdmin?: boolean;
+  effectiveTools?: unknown;
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
 }) {
@@ -82,6 +83,8 @@ export function fixture(world: {
         };
       case "agents.files.list":
         return { files: [{ name: "MEMORY.md", missing: false, size: 8192 }] };
+      case "tools.effective":
+        return world.effectiveTools ?? { groups: [] };
       case "cron.run":
         return { ok: true, enqueued: true, runId: "run-1" };
       // A declarative add answers `{ created, job }`; an update answers the job.
