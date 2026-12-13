@@ -27,7 +27,6 @@ describe("applyMistralModelCompat", () => {
         id,
         compat: {
           supportsStore: true,
-          supportsReasoningEffort: false,
           maxTokensField: "max_completion_tokens" as const,
         },
       });
@@ -48,9 +47,80 @@ describe("applyMistralModelCompat", () => {
     },
   );
 
+  it("preserves an explicit effort opt-out on a newly bundled hosted model", () => {
+    expect(
+      applyMistralModelCompat({
+        id: "zai-glm-5-4",
+        compat: { supportsReasoningEffort: false },
+      }).compat,
+    ).toEqual({ ...transportCompat, supportsReasoningEffort: false });
+  });
+
+  it.each(["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"])(
+    "maps %s only to supported Large 4 reasoning efforts",
+    (id) => {
+      expect(applyMistralModelCompat({ id })).toEqual({
+        id,
+        compat: {
+          ...transportCompat,
+          supportsReasoningEffort: true,
+          reasoningEffortMap: {
+            off: "low",
+            minimal: "low",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "high",
+            adaptive: "high",
+            max: "high",
+          },
+        },
+      });
+    },
+  );
+
+  it.each(["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-4"])(
+    "maps %s to low, high or max",
+    (id) => {
+      expect(applyMistralModelCompat({ id })).toMatchObject({
+        compat: {
+          supportsReasoningEffort: true,
+          reasoningEffortMap: {
+            off: "low",
+            minimal: "low",
+            low: "low",
+            medium: "high",
+            high: "high",
+            adaptive: "high",
+            xhigh: "max",
+            max: "max",
+          },
+        },
+      });
+    },
+  );
+
+  it("maps DeepSeek Flash to the efforts accepted by Mistral", () => {
+    expect(applyMistralModelCompat({ id: "deepseek-v4-1-flash-1017" })).toMatchObject({
+      compat: {
+        supportsReasoningEffort: true,
+        reasoningEffortMap: {
+          off: "none",
+          minimal: "low",
+          low: "low",
+          medium: "high",
+          high: "high",
+          adaptive: "high",
+          xhigh: "xhigh",
+          max: "max",
+        },
+      },
+    });
+  });
+
   it("overrides explicit compat values that would trigger 422s", () => {
     const normalized = applyMistralModelCompat({
-      id: "mistral-large-latest",
+      id: "mistral-large-2512",
       compat: {
         supportsStore: true,
         supportsReasoningEffort: true,
