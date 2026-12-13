@@ -1186,7 +1186,7 @@ extension OpenClawSnapshotUITests {
         app.buttons["Rename…"].tap()
         app.alerts.buttons["Cancel"].tap()
 
-        // The keyboard is still up. Sending /new opens the new chat page, with no options sheet.
+        // The keyboard is still up.
         let identity = app.buttons["chat-agent-identity"]
         XCTAssertTrue(identity.exists)
         input.typeText("/new")
