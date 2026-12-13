@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -112,7 +114,7 @@ it.each([
     const leaseId = claimOpenClawAgentDatabaseLease(params);
     state.db
       .prepare(
-        "UPDATE agent_database_leases SET owner_start_time = NULL, opened_at = ? WHERE lease_id = ?",
+        "UPDATE agent_database_leases SET owner_start_time = NULL, provenance = NULL, opened_at = ? WHERE lease_id = ?",
       )
       .run(openedAt, leaseId);
     vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader").mockReturnValue(() => {
@@ -125,6 +127,60 @@ it.each([
     const repair = () => assertNoOpenClawAgentDatabaseLeases("main", { env: params.env });
     if (reclaimed) {
       await expect(inspect()).resolves.toBeUndefined();
+      expect(repair).not.toThrow();
+    } else {
+      await expect(inspect()).rejects.toThrow("database is still open");
+      expect(repair).toThrow("database is still open");
+    }
+    expectRows(
+      state.db,
+      "SELECT lease_id FROM agent_database_leases",
+      reclaimed ? [] : [{ lease_id: leaseId }],
+    );
+  },
+);
+
+it.each([
+  ["previous boot with reused PID and start time", "previous", true, true],
+  ["same boot", "current", true, false],
+  ["unreadable boot", "previous", false, false],
+  ["another host or PID namespace with a locally dead PID", "foreign", true, false],
+  ["legacy opaque provenance", "legacy", true, false],
+] as const)(
+  "checks maintenance admission and cleanup for %s",
+  async (_, origin, readable, reclaimed) => {
+    const { params, state } = createLeaseOwner();
+    const leaseId = claimOpenClawAgentDatabaseLease(params);
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const identity = "2026-11-28T23:08:05.0000000Z";
+    const scope = hash(`${hostname()}\0win32`);
+    const storedScope = origin === "foreign" ? hash("other namespace") : scope;
+    const storedBoot = hash(origin === "current" ? identity : "previous boot");
+    const stored =
+      origin === "legacy"
+        ? `process-v1:${hash("opaque legacy identity")}`
+        : `process-v2:${storedScope}:${storedBoot}:${hash("database identity")}`;
+    // Keep the real live PID and its exact start time: only the boot differs.
+    state.db
+      .prepare("UPDATE agent_database_leases SET provenance = ? WHERE lease_id = ?")
+      .run(stored, leaseId);
+    vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader").mockReturnValue(() => {
+      if (!readable) {
+        throw new Error("OS boot identity unavailable");
+      }
+      return { platform: "win32", identity };
+    });
+    if (origin === "foreign") {
+      state.db
+        .prepare("UPDATE agent_database_leases SET owner_pid = -1 WHERE lease_id = ?")
+        .run(leaseId);
+    }
+    const inspect = () => assertNoOpenClawAgentDatabaseLeasesReadOnly({ env: params.env });
+    const repair = () => assertNoOpenClawAgentDatabaseLeases("main", { env: params.env });
+    if (reclaimed) {
+      await expect(inspect()).resolves.toBeUndefined();
+      // Read-only admission must not delete the record itself.
+      expectRows(state.db, "SELECT lease_id FROM agent_database_leases", [{ lease_id: leaseId }]);
       expect(repair).not.toThrow();
     } else {
       await expect(inspect()).rejects.toThrow("database is still open");
