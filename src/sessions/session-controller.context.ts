@@ -1,3 +1,4 @@
+import { registerReplyTurnStore, runWithTurnObjectOwner } from "../infra/turn-object-census.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import type {
   ReplyOperation,
@@ -18,17 +19,15 @@ import { targetFrom, type SessionTarget } from "./session-controller.target.js";
 export function withSessionControllerOwner<T>(operation: ReplyOperation, run: () => T): T {
   assertSessionControllerOperation(operation);
   const current = ownerContext.getStore();
-  return runWithAsyncStore(
-    ownerContext,
-    {
-      sourceInput: current?.sourceInput,
-      operation,
-      claim: current?.claim,
-      effects: current?.effects ?? new Set(),
-      mutations: current?.mutations ?? new Set(),
-    },
-    run,
-  );
+  const store = {
+    sourceInput: current?.sourceInput,
+    operation,
+    claim: current?.claim,
+    effects: current?.effects ?? new Set(),
+    mutations: current?.mutations ?? new Set(),
+  };
+  registerReplyTurnStore(operation, store);
+  return runWithTurnObjectOwner(operation, () => runWithAsyncStore(ownerContext, store, run));
 }
 export function getCurrentSessionControllerOwner(): ReplyOperation | undefined {
   return ownerContext.getStore()?.operation;
@@ -50,17 +49,20 @@ export function withSessionControllerClaim<T>(
     throw new Error("Mailbox claim is no longer current");
   }
   const current = ownerContext.getStore();
-  return runWithAsyncStore(
-    ownerContext,
-    {
-      sourceInput: current?.sourceInput,
-      operation: claim.operation,
-      claim,
-      effects: current?.effects ?? new Set(),
-      mutations: current?.mutations ?? new Set(),
-    },
-    run,
-  );
+  const store = {
+    sourceInput: current?.sourceInput,
+    operation: claim.operation,
+    claim,
+    effects: current?.effects ?? new Set(),
+    mutations: current?.mutations ?? new Set(),
+  };
+  if (claim.operation) {
+    registerReplyTurnStore(claim.operation, store);
+    return runWithTurnObjectOwner(claim.operation, () =>
+      runWithAsyncStore(ownerContext, store, run),
+    );
+  }
+  return runWithAsyncStore(ownerContext, store, run);
 }
 /** True when the input is claimed by the turn executing in this async context. */
 export function isCurrentSessionControllerTurnInput(input: SessionControllerInput): boolean {

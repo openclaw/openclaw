@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { toErrorObject } from "../../infra/errors.js";
+import { runWithTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -381,6 +382,17 @@ export class AcpSessionManager {
    * A same-session caller's turn is inherited; any other caller waits in the target's mailbox.
    */
   async runTurn(input: AcpRunTurnInput): Promise<void> {
+    return await runWithTurnObjectCensus(
+      "acp",
+      input.provenance === "human" ? "chat" : input.provenance === "agent" ? "subagent" : "other",
+      input,
+      () => this.runTurnOwned(input),
+      () => "ok",
+      input.signal,
+    );
+  }
+
+  private async runTurnOwned(input: AcpRunTurnInput): Promise<void> {
     const target = resolveAcpSessionTarget(input);
     const { storePath, storeSessionKey } = resolveSessionStorePathForAcp({
       cfg: input.cfg,
