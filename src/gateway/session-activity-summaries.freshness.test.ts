@@ -115,6 +115,19 @@ it.each([{ sizes: [] }, { sizes: [128] }, { sizes: [70, 70] }])(
   },
 );
 
+it("keeps standalone progress without a provider item ID", async () => {
+  const content = [
+    {
+      type: "text",
+      text: "Checking the workspace.",
+      textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+    },
+  ];
+  await append([transcriptMessage("progress", null, { role: "assistant", content })]);
+  await ensure();
+  expectPrompt(1, "", ["assistant: Checking the workspace."]);
+});
+
 it("bounds progress text once per transcript entry", async () => {
   const content = ["A", "B"].map((id) => ({
     type: "text",

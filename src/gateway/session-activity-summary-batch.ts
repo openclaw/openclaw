@@ -9,6 +9,7 @@ import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-su
 import {
   extractAssistantTextForPhase,
   isAssistantTextContentBlockType,
+  readAssistantTextBlocksForPhase,
 } from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { sanitizeAssistantPhasedContentBlocks } from "./chat-display-projection.commentary.js";
@@ -41,6 +42,16 @@ function activityMessage({ event, seq }: Row): Record<string, unknown> | undefin
     Array.isArray(message.content) &&
     extractAssistantTextForPhase(message, { phase: "final_answer" })
     ? { ...message, content: sanitizeAssistantPhasedContentBlocks(message.content) }
+    : message;
+}
+
+function standaloneProgress(message: Record<string, unknown>) {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) {
+    return message;
+  }
+  const progress = readAssistantTextBlocksForPhase(message, "commentary");
+  return progress.length && progress.length === message.content.length
+    ? { ...message, phase: undefined, content: progress.map(({ text }) => text).join("\n") }
     : message;
 }
 
@@ -144,7 +155,7 @@ export function selectActivitySummaryBatch(params: {
       current.unshift(prompt);
     }
   }
-  const visible = projectRecoveredChatMessages(current, display).messages;
+  const visible = projectRecoveredChatMessages(current.map(standaloneProgress), display).messages;
   const entries = new Map<number, { role: string; answer?: string; progress: string[] }>();
   for (const message of visible) {
     const seq = readChatHistoryMessageSeq(message);
