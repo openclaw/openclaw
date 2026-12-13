@@ -812,11 +812,8 @@ export async function runAcpHarnessAttempt(params: {
       const reservedWindowBytes = Math.max(0, windowBytes) - remainingBytes;
       const reservedTextBytes = Math.max(0, textAllowanceBytes) - historyBytes;
       const reservedTokens = Math.max(0, textAllowanceTokens(occupiedTokens)) - replayTokens;
-      let textBytes = Math.max(0, historyBytes - (replay ? Buffer.byteLength(replay) : 0));
-      let remainingTokens = Math.max(
-        0,
-        replayTokens - (replay === undefined ? 0 : estimateTextTokens(replay)),
-      );
+      let textBytes = historyBytes - (replay ? Buffer.byteLength(replay) : 0);
+      let remainingTokens = replayTokens - (replay === undefined ? 0 : estimateTextTokens(replay));
       let mediaOmitted = false;
       for (const message of previous.toReversed()) {
         const media = await input.hostCapabilities.prepareContextMedia({

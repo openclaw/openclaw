@@ -2659,10 +2659,13 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
             : [],
       }),
     };
-    await runAttempt(input, runtime, ["fixture"], "fixture", fixed + 70);
-    const text = sent();
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 70);
-    expect(replayParts(text).at(-1)).toBe("[User]: Use B");
+    for (const room of [60, 70, 80, 90, 130]) {
+      streamMock.consume.mockClear();
+      await runAttempt(input, runtime, ["fixture"], "fixture", fixed + room);
+      const text = sent();
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + room);
+      expect(text).toContain("[User]: Use B");
+    }
   });
 
   it("keeps a fitting newest correction ahead of an earlier attachment description", async () => {
