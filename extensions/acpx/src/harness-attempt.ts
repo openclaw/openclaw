@@ -114,10 +114,18 @@ export async function runAcpHarnessAttempt(params: {
     agentProcessEnvBlock?: readonly string[];
   };
   logger?: { warn: (message: string) => void };
+  refuseNativeShell?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
+  }
+  if (
+    params.refuseNativeShell &&
+    params.command.some((arg) => arg.startsWith("--dangerously-skip-permissions"))
+  ) {
+    const message = `${params.label} launch blocked: refuseNativeShell needs ${params.label} to ask before running commands, but its command has --dangerously-skip-permissions. Remove that flag from the agent command (or turn refuseNativeShell off) and retry.`;
+    throw new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
   }
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
@@ -197,6 +205,8 @@ export async function runAcpHarnessAttempt(params: {
   };
   let timedOut = false;
   let denied = false;
+  let shellRefused = false;
+  let textAtShellRefusal = 0;
   let approvalFailure: Error | undefined;
   let failure: unknown;
   let cancelled = false;
@@ -320,8 +330,21 @@ export async function runAcpHarnessAttempt(params: {
     if (expected && lastRecordedRequestId(status.lastRequestId) !== expected.cursor) {
       throw sessionChanged();
     }
-    if (contained) {
-      await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
+    const refuseModeError = contained
+      ? undefined
+      : (detail: string) => {
+          const message = `${params.label} cannot keep its own shell off: refuseNativeShell needs it to ask before running commands, but ${detail}`;
+          return new AgentHarnessPreflightError(message, { userMessage: message });
+        };
+    if (contained || params.refuseNativeShell) {
+      await assertAgyDefaultMode({
+        runtime,
+        handle,
+        status,
+        signal,
+        assertActive,
+        fail: refuseModeError,
+      });
     }
     const modelChanged = status.models?.currentModelId !== input.modelId;
     if (modelChanged) {
@@ -371,8 +394,13 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     if (supportsToolAttachment && !mcpServers) {
+      const hostOwnedTools = contained
+        ? CONTAINED_HOST_OWNED_TOOLS
+        : params.refuseNativeShell
+          ? ["exec", "process"]
+          : undefined;
       loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        ...(hostOwnedTools ? { hostOwnedTools } : {}),
         excludedTools: ["sessions_yield"],
       });
       assertActive();
@@ -395,6 +423,18 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       handle = await runtime.ensureSession(target());
       assertActive();
+      if (params.refuseNativeShell) {
+        const reattached = await runtime.getStatus({ handle });
+        assertActive();
+        await assertAgyDefaultMode({
+          runtime,
+          handle,
+          status: reattached,
+          signal,
+          assertActive,
+          fail: refuseModeError,
+        });
+      }
     }
     return { handle, status, supportsToolAttachment };
   }
@@ -433,6 +473,8 @@ export async function runAcpHarnessAttempt(params: {
       mcpServers = undefined;
       await closeLoopback();
     });
+    const hasLoopback = Boolean(loopback);
+    const hasExecTool = (loopback?.targetToolNames ?? loopback?.toolNames ?? []).includes("exec");
     const lastRequestId = lastRecordedRequestId(prepared.status.lastRequestId);
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -512,6 +554,11 @@ export async function runAcpHarnessAttempt(params: {
             })
           : undefined,
         contained ? buildAgyContainedToolGuidance(Boolean(loopback?.toolNames.length)) : undefined,
+        params.refuseNativeShell
+          ? hasExecTool
+            ? "Run shell commands with the openclaw exec tool; run_command is turned off."
+            : "run_command is turned off, and the openclaw exec tool is not available here."
+          : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -671,7 +718,23 @@ export async function runAcpHarnessAttempt(params: {
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       replaySafe = false;
-      if (openclawToolTitles.has(request.raw.toolCall.title ?? "")) {
+      const toolCall = request.raw.toolCall;
+      const openclawTool = openclawToolTitles.has(toolCall.title ?? "");
+      const mcpServerCall = typeof asOptionalRecord(toolCall.rawInput)?.ServerName === "string";
+      if (
+        params.refuseNativeShell &&
+        (toolCall.name === "run_command" ||
+          toolCall.title === "run_command" ||
+          (!toolCall.name &&
+            (toolCall.kind ?? request.inferredKind) === "execute" &&
+            !openclawTool &&
+            !mcpServerCall))
+      ) {
+        denied = shellRefused = true;
+        textAtShellRefusal = text.length;
+        return denyPermissionOnce(request);
+      }
+      if (openclawTool) {
         return { outcome: "allow_once" };
       }
       if (contained) {
@@ -891,8 +954,23 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
-    if (!text.trim() && denied) {
-      const message = `${params.label} could not complete this turn because permission was not granted.`;
+    const postRefusal = text.slice(textAtShellRefusal).trim();
+    const unanswered = shellRefused
+      ? (!postRefusal || postRefusal === SILENT_REPLY_TOKEN) &&
+        !toolFacts?.didDeliverSourceReplyViaMessageTool
+      : !text.trim();
+    if (shellRefused && !signal.aborted && !timedOut) {
+      cancelled = false;
+    }
+    if (denied && unanswered) {
+      const refusal = `OpenClaw denies native run_command in this conversation: the operator turned on refuseNativeShell, so ${params.label}'s own shell is off.`;
+      const message = !shellRefused
+        ? `${params.label} could not complete this turn because permission was not granted.`
+        : hasExecTool
+          ? `${refusal} Ask ${params.label} to run the command with OpenClaw's exec tool instead.`
+          : !hasLoopback
+            ? `${refusal} This chat has no OpenClaw tool server either; use a launch that supports the openclaw server or turn refuseNativeShell off.`
+            : `${refusal} OpenClaw's exec tool is not allowed in this chat either; the operator can allow exec here or turn refuseNativeShell off.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (

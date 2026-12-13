@@ -437,6 +437,7 @@ export function createAcpAgentHarness(params: {
             }
           : {}),
         logger: params.api.logger,
+        ...(config?.refuseNativeShell ? { refuseNativeShell: true } : {}),
       });
     },
     async compact(input: AgentHarnessCompactParams<2>) {

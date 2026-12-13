@@ -227,6 +227,7 @@ export function resolveAcpxPluginConfig(params: {
       normalized.nonInteractivePermissions ?? DEFAULT_NON_INTERACTIVE_POLICY,
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
+    refuseNativeShell: normalized.refuseNativeShell === true,
     timeoutSeconds: normalized.timeoutSeconds,
     agentProcessEnvAllow: normalized.agentProcessEnvAllow,
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,

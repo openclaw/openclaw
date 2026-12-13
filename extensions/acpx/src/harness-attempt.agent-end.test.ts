@@ -200,6 +200,7 @@ async function runAttempt(
   runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
   agent = "fixture",
+  extra: { refuseNativeShell?: boolean } = {},
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
@@ -210,6 +211,7 @@ async function runAttempt(
       label: "Fixture ACP",
       command,
       generationSignal: new AbortController().signal,
+      ...extra,
     }),
   );
 }
@@ -478,6 +480,27 @@ function toolsRuntime() {
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
     })),
+  });
+}
+
+function modeRuntime(modes: string[]) {
+  const mode = (currentValue = "default") => ({
+    configOptions: [
+      {
+        id: "mode",
+        category: "mode",
+        type: "select",
+        currentValue,
+        options: [{ value: "default" }, { value: "auto" }],
+      },
+    ],
+  });
+  return Object.assign(toolsRuntime(), {
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+      details: mode(modes[0]),
+    })),
+    setConfigOption: vi.fn(async () => mode(modes[1])),
   });
 }
 
@@ -890,6 +913,124 @@ it("allows OpenClaw tool permission requests and keeps native ones behind approv
   expect(input.hostCapabilities.requestApproval).toHaveBeenCalledWith(
     expect.objectContaining({ toolCallId: "bash" }),
   );
+});
+
+it("refuses Antigravity's own shell and serves OpenClaw exec with refuseNativeShell", async () => {
+  const outcomes: unknown[] = [];
+  let turnText = "";
+  let answer = "Ran it with exec.";
+  const calls = [
+    { name: "run_command", title: "run_command", kind: "execute" },
+    { title: "run_command", kind: "execute" },
+    { title: "rm notes.md" },
+    { name: "call_mcp_tool", title: "call_mcp_tool", kind: "execute" },
+  ];
+  streamMock.consume.mockImplementation(
+    async (params: {
+      onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      turn: {
+        text: string;
+        onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown>;
+      };
+    }) => {
+      turnText = params.turn.text;
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Let me check." });
+      for (const [index, call] of calls.entries()) {
+        outcomes.push(
+          await params.turn.onPermissionRequest(
+            {
+              inferredKind: "execute",
+              raw: {
+                toolCall: { toolCallId: `t${index}`, ...call, rawInput: {} },
+                options: [
+                  { optionId: "once", kind: "allow_once", name: "Allow once" },
+                  { optionId: "reject", kind: "reject_once", name: "Reject" },
+                ],
+              },
+            },
+            { signal: new AbortController().signal },
+          ),
+        );
+      }
+      if (answer) {
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: answer });
+      }
+      return {
+        sawOutput: false,
+        terminalStatus: answer && answer !== "NO_REPLY" ? "completed" : "cancelled",
+      };
+    },
+  );
+  toolsMock.open.mockResolvedValue({
+    ...loopback(),
+    toolNames: ["tool_search", "dispatch_action", "message"],
+    targetToolNames: ["exec", "message"],
+  });
+  const runRefused = (input = withTools(makeInput({ permissionMode: "full" }))) =>
+    runAttempt(input, modeRuntime(["default"]), ["fixture"], "fixture", {
+      refuseNativeShell: true,
+    });
+  const input = withTools(makeInput({ permissionMode: "full" }));
+  const result = await runRefused(input);
+  expect(outcomes).toEqual([
+    { outcome: "selected", optionId: "reject" },
+    { outcome: "selected", optionId: "reject" },
+    { outcome: "selected", optionId: "reject" },
+    { outcome: "allow_once" },
+  ]);
+  expect(input.hostCapabilities.requestApproval).not.toHaveBeenCalled();
+  expect(toolsMock.open).toHaveBeenCalledWith(
+    expect.objectContaining({ hostOwnedTools: ["exec", "process"] }),
+  );
+  expect(turnText).toContain("Run shell commands with the openclaw exec tool");
+  expect(result.terminal.kind).not.toBe("failed");
+  answer = "NO_REPLY";
+  const refusal =
+    "OpenClaw denies native run_command in this conversation: the operator turned on refuseNativeShell, so Fixture ACP's own shell is off.";
+  const unanswered = await runRefused();
+  assert.ok(unanswered.terminal.kind === "failed");
+  expect(unanswered.terminal.error).toMatchObject({
+    userMessage: `${refusal} Ask Fixture ACP to run the command with OpenClaw's exec tool instead.`,
+  });
+  toolsMock.close.mockResolvedValueOnce({ didDeliverSourceReplyViaMessageTool: true });
+  expect((await runRefused()).terminal.kind).toBe("ok");
+  toolsMock.open.mockResolvedValue(loopback());
+  const noExec = await runRefused();
+  assert.ok(noExec.terminal.kind === "failed");
+  expect(noExec.terminal.error).toMatchObject({
+    userMessage: `${refusal} OpenClaw's exec tool is not allowed in this chat either; the operator can allow exec here or turn refuseNativeShell off.`,
+  });
+  await expect(
+    runAttempt(
+      makeInput(),
+      undefined,
+      ["agy", "--dangerously-skip-permissions=true", "acp"],
+      "fixture",
+      {
+        refuseNativeShell: true,
+      },
+    ),
+  ).rejects.toMatchObject({
+    scope: "harness",
+    userMessage:
+      "Fixture ACP launch blocked: refuseNativeShell needs Fixture ACP to ask before running commands, but its command has --dangerously-skip-permissions. Remove that flag from the agent command (or turn refuseNativeShell off) and retry.",
+  });
+});
+
+it("fails before the prompt when refuseNativeShell cannot hold agy in default mode", async () => {
+  const runtime = modeRuntime(["auto", "auto"]);
+  const result = await runAttempt(withTools(makeInput()), runtime, ["fixture"], "fixture", {
+    refuseNativeShell: true,
+  });
+  expect(runtime.setConfigOption).toHaveBeenCalledWith(
+    expect.objectContaining({ key: "mode", value: "default" }),
+  );
+  assert.ok(result.terminal.kind === "failed");
+  expect(result.terminal.error).toMatchObject({
+    userMessage:
+      'Fixture ACP cannot keep its own shell off: refuseNativeShell needs it to ask before running commands, but it stayed in permission mode "auto" instead of "default".',
+  });
+  expect(streamMock.consume).not.toHaveBeenCalled();
 });
 
 it("reports the message tool's delivery facts in the attempt result", async () => {
@@ -1477,26 +1618,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     },
   };
 
-  function containedRuntime(modes: string[]) {
-    const mode = (currentValue = "default") => ({
-      configOptions: [
-        {
-          id: "mode",
-          category: "mode",
-          type: "select",
-          currentValue,
-          options: [{ value: "default" }, { value: "auto" }],
-        },
-      ],
-    });
-    return Object.assign(toolsRuntime(), {
-      getStatus: vi.fn(async () => ({
-        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
-        details: mode(modes[0]),
-      })),
-      setConfigOption: vi.fn(async () => mode(modes[1])),
-    });
-  }
+  const containedRuntime = modeRuntime;
 
   async function runContained(input: AgentHarnessAttemptParamsV2, runtime: CompleteAcpRuntime) {
     return await runInHarnessToolAuthorityForTest(withTools(input), "acpx", async (prepared) =>

@@ -331,6 +331,29 @@ server when OpenClaw offers one. The turn's instructions tell Antigravity that
 its built-in tools are disabled and ask it to use `openclaw` tools or answer
 without tools; a built-in call it still makes is denied.
 
+Set `plugins.entries.acpx.config.refuseNativeShell` to `true` to stop native
+Antigravity chats from using Antigravity's built-in shell tool (`run_command`).
+acpx refuses the permission requests Antigravity sends for that tool, and the
+`openclaw` server also offers `exec` and `process`, with an instruction to use
+them, so commands follow OpenClaw's exec policy. When Antigravity ends a turn
+without an answer after a refused `run_command`, the chat says the operator
+turned Antigravity's own shell off and to ask for OpenClaw's `exec` instead; a
+turn that recovers (for example by running the command with `exec`) finishes
+normally. When the turn's tool policy has no `exec`, or the agent gets no
+`openclaw` server, the chat has neither shell, and the refusal says so: allow
+`exec` there or turn the setting off. Other MCP servers you configure keep
+working, including any that run commands. Commands through `exec` follow
+OpenClaw's exec settings for the agent: Antigravity's own permission settings,
+`agentProcessEnvAllow` and `agentProcessEnvBlock` don't apply to them. The
+setting doesn't apply to `/acp spawn` sessions or other native ACP agents. It
+relies on Antigravity asking before `run_command`: a chat whose Antigravity
+command has `--dangerously-skip-permissions` fails to start (remove the flag or
+turn the setting off), and launches that skip permission prompts through a
+wrapper script or saved Antigravity settings/hooks (such as
+`toolPermission: "always-proceed"` or `permissions.allow` rules) bypass this
+check (subagents Antigravity starts itself are likewise not isolated); use a
+restricted tool policy for full containment.
+
 ## Required config
 
 Core ACP baseline:

@@ -277,6 +277,7 @@ export async function assertAgyDefaultMode(params: {
   status: AcpRuntimeStatus;
   signal: AbortSignal;
   assertActive: () => void;
+  fail?: (detail: string) => Error;
 }): Promise<void> {
   const mode = readAcpSelectOption(params.status.details?.configOptions, "mode");
   if (mode?.currentValue === "default") {
@@ -294,7 +295,7 @@ export async function assertAgyDefaultMode(params: {
   params.assertActive();
   const applied = readAcpSelectOption(accepted?.configOptions, "mode");
   if (applied?.currentValue !== "default") {
-    throw containmentError(
+    throw (params.fail ?? containmentError)(
       `it stayed in permission mode "${applied?.currentValue ?? mode?.currentValue ?? "unknown"}" instead of "default".`,
     );
   }
