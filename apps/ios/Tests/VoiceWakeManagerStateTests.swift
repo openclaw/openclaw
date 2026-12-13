@@ -140,6 +140,31 @@ private actor VoiceWakeCommandBarrier {
         #expect(manager.lastTriggeredCommand == "hello")
     }
 
+    @Test @MainActor func `partial results without timings dispatch the command after a pause`() async {
+        let manager = VoiceWakeManager._test_withoutRestartDelays()
+        defer { manager.stop() }
+        manager.triggerWords = ["openclaw"]
+        manager.isEnabled = true
+        manager.isListening = true
+        let delivery = XCTestExpectation(description: "command delivered")
+        var deliveries: [String] = []
+        manager.configure { command in
+            deliveries.append(command)
+            delivery.fulfill()
+        }
+
+        let transcript = "OpenClaw what time is it"
+        manager._test_handleRecognitionCallback(
+            transcript: transcript,
+            segments: transcript.split(separator: " ").map {
+                WakeWordSegment(text: String($0), start: 0, duration: 0)
+            },
+            errorText: nil)
+
+        #expect(await XCTWaiter.fulfillment(of: [delivery], timeout: 5) == .completed)
+        #expect(deliveries == ["what time is it"])
+    }
+
     @Test @MainActor func `failed Voice Wake delivery replaces the triggered status`() async throws {
         let appModel = NodeAppModel()
         let manager = appModel.voiceWake
