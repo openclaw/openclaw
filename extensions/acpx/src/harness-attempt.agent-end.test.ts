@@ -1043,8 +1043,6 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
         }),
     );
 
-    // The attempt arms its deadline before async bootstrap; inject the clock and
-    // only advance it once the consumer has attached its abort listener.
     vi.useFakeTimers();
     try {
       const attempt = runAttempt(makeInput({ timeoutMs: 30 }));
