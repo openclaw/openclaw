@@ -341,7 +341,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     .toBe("Fresh stdout line.");
   await waitForOutputAdmission();
   await settleViewport();
-  await expect.poll(() => publishedPositionSettled).toBe(true);
+  await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await pane.updateComplete;
   const detail = expectDefined(
     pane.querySelector(".chat-tool-term__out code"),
