@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
+  getReplyPayloadMetadata,
   retainSilentFinalPayloads,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
@@ -20,6 +21,7 @@ import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { isFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
@@ -423,14 +425,29 @@ async function completeEmbeddedRun(
   const terminalAborted = isEmbeddedRunTerminalAbort(terminalOutcome);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(terminalOutcome);
   const terminalFailed = classifyAgentRunTerminalOutcome(terminalOutcome) === "failure";
+  const { promptError } = projectAgentRunAttemptTerminal(input.attempt.terminal);
   const terminalFailure =
-    projectAgentRunAttemptTerminal(input.attempt.terminal).promptError ??
-    terminalOutcome.error ??
-    input.incompleteTurnText ??
-    MISSING_REPLY_NOTICE_TEXT;
+    promptError ?? terminalOutcome.error ?? input.incompleteTurnText ?? MISSING_REPLY_NOTICE_TEXT;
   const storageFailureText = renderStorageFailureSummary(
     classifyGatewayStorageFailure(terminalFailure),
   );
+  const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
+    ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
+    .find(Boolean);
+  const errorReason =
+    storageFailureText ||
+    terminalAborted ||
+    terminalTimedOut ||
+    input.prepared.failureSignal ||
+    input.prepared.terminalToolFailure
+      ? undefined
+      : (resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider) ??
+        providerFailure?.reason);
+  const errorRateLimitResetAt =
+    errorReason === "rate_limit"
+      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
+        providerFailure?.rateLimitResetAt)
+      : undefined;
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
   const error =
@@ -441,6 +458,10 @@ async function completeEmbeddedRun(
           code:
             extractErrorCode(terminalFailure) ??
             resolveCurrentAttemptAssistant(input.attempt)?.errorCode,
+          ...(errorReason ? { reason: errorReason } : {}),
+          ...(errorRateLimitResetAt !== undefined && Number.isFinite(errorRateLimitResetAt)
+            ? { rateLimitResetAt: errorRateLimitResetAt }
+            : {}),
           fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
           terminalPresentation: input.terminalToolPresentation !== undefined,
         }

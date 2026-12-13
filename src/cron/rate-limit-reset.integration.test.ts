@@ -159,6 +159,9 @@ it.each(["session-target", "isolated"] as const)(
           expect(requests, result.error).toBe(1);
           expect(result.rateLimitResetAt).toBeGreaterThanOrEqual(startedAt + RESET_SECONDS * 1000);
           expect(result.rateLimitResetAt).toBeLessThanOrEqual(Date.now() + RESET_SECONDS * 1000);
+          if (path === "isolated") {
+            expect(result.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+          }
         } finally {
           await resetPreparedModelRuntimeSnapshotsForTest();
           await provider.close();
