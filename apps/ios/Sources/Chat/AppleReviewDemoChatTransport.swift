@@ -1051,12 +1051,14 @@ actor LocalFixtureChatStore {
         if let toolOverrides = patch.toolOverrides {
             self.toolOverrides = toolOverrides
         }
+        let isNoEffortLayoutModel = ScreenshotFixtureMode.composerModelLayout &&
+            self.modelID.split(separator: "/").last == "nova-extended"
         return OpenClawChatModelPatchResult(
             key: key,
             modelProvider: self.selectedModelProvider,
             model: self.modelID,
             thinkingLevel: self.thinkingLevel,
-            thinkingLevels: Self.thinkingLevels,
+            thinkingLevels: isNoEffortLayoutModel ? [.init(id: "off", label: "Off")] : Self.thinkingLevels,
             fastMode: self.fastMode,
             effectiveFastMode: self.fastMode,
             verboseLevel: self.verboseLevel,

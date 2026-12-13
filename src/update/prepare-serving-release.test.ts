@@ -400,7 +400,10 @@ describe("preparing the selected Git release", () => {
         json: true,
         storedChannel: "dev",
       });
-      expect((await listUpdateRunsAsync())[0]?.reason).toBe("downgrade-confirmation-required");
+      expect((await listUpdateRunsAsync())[0]).toMatchObject({
+        reason: "downgrade-confirmation-required",
+        before: { version: targetVersion },
+      });
       expect(await readTrial()).toBeNull();
     } finally {
       process.exitCode = previousExit;
@@ -700,7 +703,11 @@ describe("preparing the selected Git release", () => {
         expect(channelWrite).not.toHaveBeenCalled();
       }
       expect(allocate).not.toHaveBeenCalled();
-      expect((await getUpdateRunAsync(lockedRunId))?.reason).toBe(
+      const record = await getUpdateRunAsync(lockedRunId);
+      if (scenario === "unreadable") {
+        expect(record?.before.version).toBeNull();
+      }
+      expect(record?.reason).toBe(
         scenario === "late answer" || scenario === "slow channel write"
           ? "timeout"
           : "downgrade-confirmation-required",

@@ -6,6 +6,7 @@ import {
   awaitGateBeforeSettlement as awaitGate,
   createDeferred,
 } from "../../../test/helpers/promise.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../../infra/turn-object-census.js";
 import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { getActiveAcpTurnCount, listActiveAcpSessionsForOwner } from "./active-turns.js";
@@ -247,6 +248,17 @@ describe("AcpSessionManager", () => {
           ...baseCfg,
           agents: { defaults: { timeoutSeconds: 1 } },
         } satisfies OpenClawConfig;
+        enableTurnObjectCensus();
+        const countAbortedAttempts = () =>
+          readTurnObjectCensus()
+            .filter(
+              (row) =>
+                row.kind === "attempt_context" &&
+                row.harness === "acp" &&
+                row.outcome === "aborted",
+            )
+            .reduce((total, row) => total + row.created, 0);
+        const abortedBefore = countAbortedAttempts();
         const first = f.run("first", "r1", { cfg });
         void first.catch(() => undefined);
         await firstTurnStarted.promise;
@@ -258,6 +270,7 @@ describe("AcpSessionManager", () => {
           code: "ACP_TURN_FAILED",
           message: "ACP turn timed out after 1s.",
         });
+        expect(countAbortedAttempts()).toBe(abortedBefore + 1);
         await expect(second).resolves.toBeUndefined();
         expect(f.runtimeState.ensureSession).toHaveBeenCalledTimes(1);
         expect(f.runtimeState.runTurn).toHaveBeenCalledTimes(2);
