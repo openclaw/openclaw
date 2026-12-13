@@ -3,7 +3,12 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  DatabaseSearchCapabilityUnavailableError,
+  encodeMemoryEmbedding,
+  INVALID_PROJECT_ANNOTATION_KEY,
+  loadSqliteVecExtension,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { recordMemoryEntryOrigins } from "../memory-entry-origins.js";
@@ -13,7 +18,9 @@ import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import {
   createManagerIndexFixture,
   holdMemoryTestOperation as hold,
+  memoryIndexFixtureWriter,
 } from "./manager-index.test-support.js";
+import { insertKeywordFixture } from "./manager-search.test-support.js";
 
 const memoryWarnings = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (original) => {
@@ -123,6 +130,35 @@ describe("memory index", () => {
     serving(manager).syncPublishedIndexInBackground({ reason: "search" });
   const writeMemory = (name: string, content: string) =>
     fs.writeFile(path.join(fixture.paths.memory, name), content);
+  function insertSessionCandidates(
+    database: DatabaseSync,
+    params: {
+      count: number;
+      prefix: string;
+      text: string;
+      embedding?: Uint8Array;
+      insertVector?: ReturnType<DatabaseSync["prepare"]>;
+      pathForIndex?: (index: number) => string;
+    },
+  ) {
+    const embedding = params.embedding;
+    const updateEmbedding = embedding
+      ? database.prepare("UPDATE memory_index_chunks SET embedding = ? WHERE id = ?")
+      : undefined;
+    for (let index = 0; index < params.count; index += 1) {
+      const id = `${params.prefix}-${index}`;
+      insertKeywordFixture(database, {
+        id,
+        path: params.pathForIndex?.(index) ?? `sessions/main/${params.prefix}-${index}.jsonl`,
+        source: "sessions",
+        text: params.text,
+      });
+      if (embedding && updateEmbedding) {
+        updateEmbedding.run(embedding, id);
+      }
+      params.insertVector?.run(id, "[0,0,0,1]");
+    }
+  }
 
   it("propagates CLI capability failures before retrying bootstrap", async () => {
     const manager = await getFreshManager(createCfg({}), "cli");
@@ -465,6 +501,360 @@ describe("memory index", () => {
       sources: ["sessions"],
     });
     expect(trustedResults[0]?.source).toBe("sessions");
+  });
+
+  it("protects a memory candidate before a saturated mixed-source cutoff", async () => {
+    const manager = await syncedKeyword({ sources: ["memory", "sessions"], sessionMemory: true });
+    const database = memoryIndexFixtureWriter(manager);
+    const marker = "mixed source cutoff canary";
+    insertSessionCandidates(database, { count: 200, prefix: "session-crowding", text: marker });
+    insertKeywordFixture(database, {
+      id: "memory-crowding-survivor",
+      path: "memory/crowding-survivor.md",
+      text: `${marker} ${"filler ".repeat(200)}`,
+    });
+
+    await expect(manager.search(marker, { maxResults: 1, minScore: 0 })).resolves.toEqual([
+      expect.objectContaining({
+        path: "memory/crowding-survivor.md",
+        source: "memory",
+      }),
+    ]);
+
+    database
+      .prepare("UPDATE memory_index_sources SET mtime = ? WHERE source = 'sessions'")
+      .run(Date.now());
+    await expect(manager.search(marker, { maxResults: 1, minScore: 0 })).resolves.toEqual([
+      expect.objectContaining({ source: "sessions" }),
+    ]);
+    const dominantSessions = await manager.search(marker, { maxResults: 200, minScore: 0 });
+    expect(dominantSessions).toHaveLength(200);
+    expect(dominantSessions.every((entry) => entry.source === "sessions")).toBe(true);
+  });
+
+  it("protects a source after body and path candidates overflow their shared cutoff", async () => {
+    const manager = await syncedKeyword({ sources: ["memory", "sessions"], sessionMemory: true });
+    const database = memoryIndexFixtureWriter(manager);
+    const marker = "combined branch cutoff canary";
+    insertSessionCandidates(database, {
+      count: 120,
+      prefix: "combined-body",
+      text: marker,
+    });
+    insertSessionCandidates(database, {
+      count: 120,
+      prefix: "combined-path",
+      text: "unrelated body",
+      pathForIndex: (index) => `sessions/main/${marker} ${String(index).padStart(3, "0")}.md`,
+    });
+    insertKeywordFixture(database, {
+      id: "combined-branch-memory-survivor",
+      path: "memory/combined-branch-survivor.md",
+      text: `${marker} ${"filler ".repeat(200)}`,
+    });
+    using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+
+    const results = await manager.search(marker, { maxResults: 1, minScore: 0 });
+
+    expect(results).toEqual([
+      expect.objectContaining({
+        path: "memory/combined-branch-survivor.md",
+        source: "memory",
+      }),
+    ]);
+    expect(keywordSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: "strict AND", sessionText: "alpha beta", expectedSource: "sessions" },
+    { name: "relaxed fallback", sessionText: "alpha", expectedSource: "memory" },
+  ])(
+    "keeps a protected keyword lane in the global $name mode",
+    async ({ sessionText, expectedSource }) => {
+      const manager = await syncedKeyword({ sources: ["memory", "sessions"], sessionMemory: true });
+      const database = memoryIndexFixtureWriter(manager);
+      insertSessionCandidates(database, {
+        count: 200,
+        prefix: `keyword-mode-${expectedSource}`,
+        text: sessionText,
+      });
+      insertKeywordFixture(database, {
+        id: `keyword-mode-memory-${expectedSource}`,
+        path: `memory/keyword-mode-${expectedSource}.md`,
+        text: "alpha",
+      });
+      using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+
+      const results = await manager.search("alpha beta", { maxResults: 1, minScore: 0 });
+
+      expect(results).toEqual([expect.objectContaining({ source: expectedSource })]);
+      expect(keywordSearch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    { name: "fallback", vectorEnabled: false },
+    { name: "native KNN", vectorEnabled: true },
+  ])(
+    "protects a semantic memory candidate before a saturated $name cutoff",
+    async ({ vectorEnabled }) => {
+      const manager = await syncedManager({
+        sources: ["memory", "sessions"],
+        sessionMemory: true,
+        minScore: 0,
+        vectorEnabled,
+      });
+      const database = memoryIndexFixtureWriter(manager);
+      const embedding = encodeMemoryEmbedding([0, 0, 0, 1]);
+      if (vectorEnabled) {
+        const loaded = await loadSqliteVecExtension({ db: database });
+        expect(loaded.ok, loaded.error).toBe(true);
+      }
+      const insertVector = vectorEnabled
+        ? database.prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)")
+        : undefined;
+      insertSessionCandidates(database, {
+        count: 200,
+        prefix: "semantic-session-crowding",
+        text: "unrelated body",
+        embedding,
+        insertVector,
+      });
+      insertKeywordFixture(database, {
+        id: "semantic-memory-crowding-survivor",
+        path: "memory/semantic-crowding-survivor.md",
+      });
+      database
+        .prepare("UPDATE memory_index_chunks SET embedding = ? WHERE id = ?")
+        .run(embedding, "semantic-memory-crowding-survivor");
+      insertVector?.run("semantic-memory-crowding-survivor", "[0,0,0,1]");
+      if (vectorEnabled) {
+        expect(manager.status().vector?.storeAvailable).toBe(true);
+      }
+      const embeddingCalls = providerFixture.embedQueryCalls;
+      using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+      using fallbackSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryVectorFallback");
+      const fields = manager as unknown as {
+        searchVector: (...args: unknown[]) => Promise<unknown>;
+      };
+      using vectorSearch = vi.spyOn(fields, "searchVector");
+
+      await expect(manager.search("audio", { maxResults: 1, minScore: 0 })).resolves.toEqual([
+        expect.objectContaining({
+          path: "memory/semantic-crowding-survivor.md",
+          source: "memory",
+        }),
+      ]);
+      expect(providerFixture.embedQueryCalls).toBe(embeddingCalls + 1);
+      expect(keywordSearch).toHaveBeenCalledOnce();
+      expect(vectorSearch).toHaveBeenCalledTimes(2);
+      expect(fallbackSearch).toHaveBeenCalledTimes(vectorEnabled ? 0 : 2);
+    },
+  );
+
+  it("bounds one protected probe per saturated retrieval modality", async () => {
+    const manager = await syncedManager({
+      sources: ["memory", "sessions"],
+      sessionMemory: true,
+      minScore: 0,
+      vectorEnabled: false,
+    });
+    const database = memoryIndexFixtureWriter(manager);
+    const embedding = encodeMemoryEmbedding([0, 0, 0, 1]);
+    insertSessionCandidates(database, {
+      count: 200,
+      prefix: "dual-lane-session",
+      text: "audio",
+      embedding,
+    });
+    insertKeywordFixture(database, {
+      id: "dual-lane-memory-survivor",
+      path: "memory/dual-lane-survivor.md",
+      text: "audio",
+    });
+    database
+      .prepare("UPDATE memory_index_chunks SET embedding = ? WHERE id = ?")
+      .run(embedding, "dual-lane-memory-survivor");
+    const embeddingCalls = providerFixture.embedQueryCalls;
+    using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+    const fields = manager as unknown as {
+      searchVector: (...args: unknown[]) => Promise<unknown>;
+    };
+    using vectorSearch = vi.spyOn(fields, "searchVector");
+
+    await expect(manager.search("audio", { maxResults: 1, minScore: 0 })).resolves.toEqual([
+      expect.objectContaining({ source: "memory" }),
+    ]);
+    expect(providerFixture.embedQueryCalls).toBe(embeddingCalls + 1);
+    expect(keywordSearch).toHaveBeenCalledTimes(2);
+    expect(vectorSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one completed lexical partial while a protected lane settles", async () => {
+    const manager = await syncedManager({
+      sources: ["memory", "sessions"],
+      sessionMemory: true,
+      minScore: 0,
+      vectorEnabled: false,
+    });
+    const database = memoryIndexFixtureWriter(manager);
+    const marker = "partial source cutoff canary";
+    insertSessionCandidates(database, { count: 200, prefix: "partial-session", text: marker });
+    insertKeywordFixture(database, {
+      id: "partial-memory-survivor",
+      path: "memory/partial-survivor.md",
+      text: marker,
+    });
+    const partials: Array<Awaited<ReturnType<typeof manager.search>> | null> = [];
+    const embedding = hold(() => undefined);
+    providerFixture.beforeEmbedQuery = embedding.run;
+    const search = manager.search(marker, {
+      maxResults: 1,
+      minScore: 0,
+      onPartialResults: (partial) => partials.push(partial),
+    });
+    try {
+      await embedding.entered;
+      expect(partials).toEqual([[expect.objectContaining({ source: "memory" })]]);
+      embedding.release();
+      expect(await search).toEqual([expect.objectContaining({ source: "memory" })]);
+      expect(partials).toEqual([[expect.objectContaining({ source: "memory" })]]);
+    } finally {
+      providerFixture.beforeEmbedQuery = null;
+      embedding.release();
+      await search.catch(() => undefined);
+    }
+  });
+
+  it("replaces an empty invalid global partial with a valid protected-lane partial", async () => {
+    const manager = await syncedManager({
+      sources: ["memory", "sessions"],
+      sessionMemory: true,
+      minScore: 0,
+      vectorEnabled: false,
+    });
+    const database = memoryIndexFixtureWriter(manager);
+    const marker = "validated partial source canary";
+    insertSessionCandidates(database, {
+      count: 199,
+      prefix: "validated-partial-session",
+      text: marker,
+    });
+    insertKeywordFixture(database, {
+      id: "invalid-global-memory-partial",
+      path: "memory/invalid-global-partial.md",
+      text: marker,
+    });
+    database
+      .prepare(
+        "INSERT INTO memory_index_chunk_recall_metadata (chunk_id, project_key) VALUES (?, ?)",
+      )
+      .run("invalid-global-memory-partial", INVALID_PROJECT_ANNOTATION_KEY);
+    insertKeywordFixture(database, {
+      id: "valid-lane-memory-partial",
+      path: "memory/valid-lane-partial.md",
+      text: `${marker} ${"filler ".repeat(200)}`,
+    });
+    const partials: Array<Awaited<ReturnType<typeof manager.search>> | null> = [];
+    const embedding = hold(() => undefined);
+    providerFixture.beforeEmbedQuery = embedding.run;
+    const search = manager.search(marker, {
+      maxResults: 1,
+      minScore: 0,
+      onPartialResults: (partial) => partials.push(partial),
+    });
+    try {
+      await embedding.entered;
+      expect(partials).toEqual([
+        [expect.objectContaining({ path: "memory/valid-lane-partial.md" })],
+      ]);
+      embedding.release();
+      expect(await search).toEqual([
+        expect.objectContaining({ path: "memory/valid-lane-partial.md" }),
+      ]);
+      expect(partials).toHaveLength(1);
+    } finally {
+      providerFixture.beforeEmbedQuery = null;
+      embedding.release();
+      await search.catch(() => undefined);
+    }
+  });
+
+  it("keeps protected exact-body evidence behind a saturated exact path", async () => {
+    const manager = await syncedKeyword({ sources: ["memory", "sessions"], sessionMemory: true });
+    const database = memoryIndexFixtureWriter(manager);
+    insertSessionCandidates(database, {
+      count: 200,
+      prefix: "exact-body-session",
+      text: "foo.md session body",
+      pathForIndex: () => "sessions/main/foo.md",
+    });
+    insertKeywordFixture(database, {
+      id: "exact-body-memory",
+      path: "memory/foo.md",
+      text: "foo.md protected memory body evidence",
+    });
+    using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+
+    const results = await manager.search("foo.md", { maxResults: 1, minScore: 0 });
+
+    expect(results).toEqual([
+      expect.objectContaining({
+        path: "memory/foo.md",
+        snippet: expect.stringContaining("protected memory body evidence"),
+      }),
+    ]);
+    expect(results[0]?.textScore).toBeGreaterThan(0);
+    expect(keywordSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not treat independent path-only headroom as body saturation", async () => {
+    const manager = await syncedKeyword({ sources: ["memory", "sessions"], sessionMemory: true });
+    const database = memoryIndexFixtureWriter(manager);
+    insertSessionCandidates(database, {
+      count: 200,
+      prefix: "path-only",
+      text: "unrelated body",
+      pathForIndex: (index) => `sessions/main/path-only-${index}/foo.md`,
+    });
+    using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+
+    await manager.search("foo.md", { maxResults: 1, minScore: 0 });
+
+    expect(keywordSearch).toHaveBeenCalledOnce();
+  });
+
+  it("protects a memory filename behind a saturated non-exact path cutoff", async () => {
+    const manager = await syncedKeyword({ sources: ["memory", "sessions"], sessionMemory: true });
+    const database = memoryIndexFixtureWriter(manager);
+    insertSessionCandidates(database, {
+      count: 200,
+      prefix: "filename-crowding",
+      text: "unrelated body",
+      pathForIndex: (index) => `a/filename crowding ${String(index).padStart(3, "0")}.md`,
+    });
+    insertKeywordFixture(database, {
+      id: "filename-memory-survivor",
+      path: "z/filename crowding 999.md",
+      text: "unrelated body",
+    });
+    database
+      .prepare(
+        "INSERT INTO memory_index_chunk_recall_metadata (chunk_id, project_key) VALUES (?, ?)",
+      )
+      .run("filename-memory-survivor", "filename-project");
+    using keywordSearch = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryKeywordSearch");
+
+    const results = await manager.search("filename crowding", {
+      maxResults: 1,
+      minScore: 0,
+      activeProjectKeys: ["filename-project"],
+    });
+
+    expect(results).toEqual([
+      expect.objectContaining({ path: "z/filename crowding 999.md", source: "memory" }),
+    ]);
+    expect(keywordSearch).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])(

@@ -12,6 +12,7 @@ export type MemoryKeywordWorkerQuery = {
     sourceFilter: MemorySourceFilter;
     boostFallbackRanking?: boolean;
     matchAny?: boolean;
+    fallback?: "disabled";
   };
   path: {
     pathFtsTable: string;
@@ -52,6 +53,6 @@ export type MemoryKeywordWorkerResult = {
   kind: "keyword";
   indexState?: MemoryRetrievalIndexState;
   recallData?: MemoryRecallData;
-  body: QueryResult<BodyKeywordSearchResult[]>;
+  body: QueryResult<BodyKeywordSearchResult[]> & { usedFallback?: boolean };
   path: QueryResult<PathKeywordSearchResult[]>;
 };

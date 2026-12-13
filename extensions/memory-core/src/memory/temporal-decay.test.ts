@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { createMemoryCoreTestHarness } from "../test-helpers.js";
-import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
+import { applyTemporalDecayToHybridResults, resolveTemporalQueryIntent } from "./temporal-decay.js";
 
 const DAY_MS = 86_400_000;
 const NOW_MS = Date.UTC(2026, 1, 10);
@@ -58,3 +58,59 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["What happened with the Vault DNS retarget?", "historical"],
+  ["Why did the old gateway cutover fail?", "historical"],
+  ["When did we first install the embedding service?", "historical"],
+  ["What did the 2026-08-15 note record?", "historical"],
+  ["What was the historical prototype before its current deployment?", "historical"],
+  ["Which machine currently hosts it rather than the old placement?", "current"],
+  ["What is the current cutover plan?", "current"],
+  ["What is the current 2026 production route?", "current"],
+  ["Did we configure the current production route?", "current"],
+  ["How old is the current machine?", "current"],
+  ["What is the latest production route?", "current"],
+  ["Find the incident response checklist", "unspecified"],
+  ["Who owned production on 2024-05-12?", "historical"],
+  ["Show the deployment notes from last week", "historical"],
+  ["Who owned production during the incident?", "historical"],
+  ["What happened during the outage?", "historical"],
+  ["What should we do during the outage?", "unspecified"],
+  ["What should we do during the 2027 migration?", "unspecified"],
+  ["Which checks must pass during the migration?", "unspecified"],
+  ["How do I import historical data?", "unspecified"],
+  ["Which alerts should I watch during the rollout today?", "current"],
+  ["Which alerts should I watch during the 2026 rollout today?", "current"],
+  ["What should I check before deploying?", "unspecified"],
+  ["What should I check first before deploying?", "unspecified"],
+  ["RFC 1918 address allocation", "unspecified"],
+  ["What are the latest shell history settings?", "current"],
+  ["How do I enable history expansion in Bash?", "unspecified"],
+  ["Previous page keyboard shortcut", "unspecified"],
+  ["Explain cognitive sovereignty", "unspecified"],
+] as const)("classifies explicit temporal intent in %j", (query, expected) => {
+  expect(resolveTemporalQueryIntent(query)).toBe(expected);
+});
+
+it("bounds synchronous temporal classification for oversized search text", () => {
+  const oversized = "lookup ".repeat(700);
+
+  expect(resolveTemporalQueryIntent(`${oversized}what happened?`)).toBe("unspecified");
+  expect(resolveTemporalQueryIntent(`what happened? ${oversized}`)).toBe("historical");
+});
+
+it("disables now-relative decay only for explicit historical queries", async () => {
+  const results = [{ path: "memory/2026-01-11.md", score: 1, source: "memory" }];
+  const rank = async (temporalQueryIntent: "current" | "historical" | "unspecified") =>
+    await applyTemporalDecayToHybridResults({
+      results,
+      temporalDecay: { enabled: true, halfLifeDays: 30 },
+      temporalQueryIntent,
+      nowMs: NOW_MS,
+    });
+
+  expect((await rank("historical"))[0]?.score).toBe(1);
+  expect((await rank("current"))[0]?.score).toBeCloseTo(0.5, 5);
+  expect((await rank("unspecified"))[0]?.score).toBeCloseTo(0.5, 5);
+});

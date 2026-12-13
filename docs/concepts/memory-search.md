@@ -189,6 +189,13 @@ Importance is scored once when an entry is written by a memory workflow that
 already has a model in the loop. Missing importance is neutral, so existing
 indexes keep their previous relevance signal. Dated daily notes decay with a
 30-day half-life; curated files such as `MEMORY.md` and `USER.md` are evergreen.
+Queries with explicit historical language such as “what happened,” “when did,”
+“last week,” or “who owned production during the incident” disable the
+now-relative decay for that search. Current-state, procedural, and temporally
+unspecified queries retain the normal recency policy. A year or the word
+“historical” inside a procedural question is not enough to disable recency
+without retrospective framing. This is a deterministic ranking rule and does
+not rewrite the query sent to keyword or embedding retrieval.
 This follows the relevance, recency, and importance result in
 [Generative Agents (arXiv:2304.03442)](https://arxiv.org/abs/2304.03442) without
 adding a query-time model call.
@@ -211,6 +218,18 @@ semantic-only matches still need to meet the configured minimum score.
 Hybrid ranking also scores retrieved keyword candidates from their stored
 embeddings when they fall outside the top vector candidates. This keeps a
 strong keyword answer eligible when many similar notes fill the vector window.
+
+When one search is authorized for both memory files and session transcripts,
+the builtin engine first uses its global relevance lane. If that lane saturates
+its candidate limit and one source contributes fewer than 40 candidates, it
+adds one bounded probe for that underrepresented source in each active
+retrieval modality (keyword and/or vector). Exact-path headroom remains a
+separate identifier-recall contract. Unsaturated searches perform no extra
+source probe. The engine deduplicates the bounded union before the shared
+ranking and MMR passes. This protects a relevant memory file from being lost at
+the first top-K cutoff when a large transcript corpus dominates raw retrieval;
+it does not reserve final result slots. Every returned hit can still come from
+one source when those hits rank best.
 
 <a id="deterministic-trigger-recall" />
 
@@ -268,6 +287,11 @@ With the default 30-day half-life, a note from last month scores at 50% of its
 original weight, while retaining its pre-decay eligibility. `MEMORY.md`, `USER.md`, and undated files under `memory/`
 remain evergreen. Dated `YYYY-MM-DD.md` and `YYYY-MM-DD-<slug>.md` files decay
 at any depth, including session-memory notes and nested dreaming reports.
+
+Explicit historical questions disable this now-relative multiplier so indexed
+evidence is not buried merely because the event is old. Explicit current-state
+questions and queries without a clear temporal cue keep the configured
+half-life. This changes ordering, not eligibility or source authorization.
 
 Session transcript hits use the source activity timestamp captured during
 indexing. Retained transcript archives use their indexed file modification

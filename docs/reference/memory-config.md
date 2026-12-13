@@ -596,12 +596,21 @@ configured limit, including `corpus=memory` and `corpus=sessions`. Wiki and
 combined searches (`corpus=wiki` or `corpus=all`) keep their separate default
 of 10 results. An explicit tool `maxResults` overrides the applicable default.
 
-Hybrid retrieval remains enabled. The builtin engine always applies a fixed
-30-day recency half-life to dated daily notes and a fixed importance
-multiplier after hybrid relevance, then applies MMR diversity ordering with a
-fixed lambda of `0.7`. `MEMORY.md`, `USER.md`, and other evergreen memory files
-do not decay. Nullable importance is neutral, so no migration or new tuning
-key is required for existing indexes.
+Hybrid retrieval remains enabled. The builtin engine normally applies a fixed
+30-day recency half-life to dated daily notes and a fixed importance multiplier
+after hybrid relevance, then applies MMR diversity ordering with a fixed lambda
+of `0.7`. Explicit historical questions disable the now-relative decay for
+that search; current-state and temporally unspecified questions retain it.
+`MEMORY.md`, `USER.md`, and other evergreen memory files do not decay. Nullable
+importance is neutral, so no migration or new tuning key is required for
+existing indexes.
+
+When a mixed memory-and-session global pool reaches its candidate limit, an
+underrepresented source with fewer than 40 candidates receives one bounded
+additional probe in each active retrieval modality before shared ranking.
+Exact-path headroom remains independent. Unsaturated searches perform no extra
+probe. This candidate protection is not an output quota; relevance, recency,
+importance, project affinity, and MMR still decide the final order.
 
 Strong trigger matches on promoted, trusted entries can inject up to three
 compact memories on eligible interactive turns. Today, root `MEMORY.md` and

@@ -50,6 +50,18 @@ describe("memory source temporal ranking", () => {
       expect(results[1]?.score).toBeLessThan(0.35);
       expect(results[1]?.snippet).toContain("Alpha cobalt orchid.");
       expect(results[1]).not.toHaveProperty("eligibilityScore");
+      const decayedDated = results.find((entry) => entry.path === dated);
+
+      const historical = await manager.search("What happened with alpha cobalt orchid?", {
+        maxResults: 3,
+        minScore: 0,
+      });
+      const historicalDated = historical.find((entry) => entry.path === dated);
+      const historicalEvergreen = historical.find((entry) => entry.path === "memory/evergreen.md");
+      expect(decayedDated).toBeDefined();
+      expect(historicalDated).toBeDefined();
+      expect(historicalEvergreen).toBeDefined();
+      expect(historicalDated?.score).toBeGreaterThan(decayedDated?.score ?? 1);
     },
   );
 

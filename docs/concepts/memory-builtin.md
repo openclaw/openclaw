@@ -153,8 +153,9 @@ per-agent database. OpenClaw does not create `USER.md` automatically.
 
 Each chunk can carry nullable importance and trigger metadata. Null values are
 neutral, so older indexes remain usable. Search combines hybrid relevance,
-recency decay, and importance before applying MMR diversity; trigger recall
-only injects curated or promoted-trusted entries.
+query-aware recency, and importance before applying MMR diversity. Explicit
+historical questions disable now-relative decay; trigger recall only injects
+curated or promoted-trusted entries.
 
 Each indexed chunk also has database-owned provenance: origin class (`owner`,
 `agent`, `untrusted`, or `system`), session kind, observation time, and an
