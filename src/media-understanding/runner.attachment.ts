@@ -1,5 +1,6 @@
 import { ok } from "@openclaw/normalization-core/result";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
+import { formatModelDecisionLabel } from "../../packages/media-understanding-common/src/format.js";
 import type {
   MediaAttachment,
   MediaAttachmentDisposition,
@@ -21,14 +22,10 @@ import type { ResolvedMediaModelEntry } from "./resolve.js";
 import { buildModelDecision, runCliEntry, runProviderEntry } from "./runner.entries.js";
 
 function describeModelDecision(decision: MediaUnderstandingModelDecision): string {
-  const provider = decision.provider?.trim() || decision.type;
-  const model = decision.model?.trim();
-  return model && model !== provider ? `${provider}/${model}` : provider;
+  return formatModelDecisionLabel(decision) ?? decision.type;
 }
 
-/** Names the failure by category only: error text can carry CLI arguments and transcript output. */
 function describeFailureCategory(error: unknown): string {
-  // A configured profile with no stored credentials throws a plain Error with this fixed lead.
   if (
     isProviderAuthError(error) ||
     (error instanceof Error && error.message.startsWith("No credentials found for profile"))
@@ -37,14 +34,13 @@ function describeFailureCategory(error: unknown): string {
   }
   const disposition = failedAttachmentDisposition(error);
   if (disposition.kind === "failed" && disposition.status !== undefined) {
-    return `HTTP ${disposition.status}${disposition.code ? ` ${disposition.code}` : ""}`;
+    return `HTTP ${disposition.status}`;
   }
   const exitCode =
     typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
   return typeof exitCode === "number" ? `exit ${exitCode}` : "failed";
 }
 
-/** A later entry that succeeds hides earlier failures from the default log, so name them at warn. */
 function warnEarlierFailures(
   capability: string,
   chosen: MediaUnderstandingModelDecision,
