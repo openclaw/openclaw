@@ -502,7 +502,7 @@ struct ChatProTab: View {
                             viewModel.startNewChatDraft(agentID: agentID)
                         })) {
                             ForEach(agents, id: \.id) { agent in
-                                Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                AgentMenuLabel(agent: agent)
                                     .font(OpenClawType.body)
                                     .tag(agent.id)
                             }
