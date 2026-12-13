@@ -77,7 +77,7 @@ const GATEWAY_WORK_ADMISSION_RETRY_AFTER_MS = 1_000;
 const GATEWAY_WORK_ADMISSION_CLOSE_CODE = 1013;
 export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerParams) {
   const remoteIngress = getRemoteControlUiIngressContext(params.upgradeReq);
-  let waitingForPairing = false;
+  let waitingForPairing: false | "cursor" | "resolution" = false;
   const {
     socket,
     ingressAttribution,
@@ -131,7 +131,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     : clientIp && !isLoopbackAddress(clientIp)
       ? clientIp
       : undefined;
-  // A tunnel device's address is synthetic: it names no host to SSH-verify or trust by range.
   const reportedClientIpSource =
     ingressAttribution.kind === "openclaw-id-tunnel"
       ? "none"
@@ -168,8 +167,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     authRateLimiter,
   } = browserSecurity;
   const runDetachedConnectWork = (run: () => Promise<void>, onError: (error: unknown) => void) => {
-    // Connect-triggered mutations outlive hello-ok. Give each tail its own
-    // root lease so suspension cannot report ready while one is still active.
     void params.connectionWork
       .track(() =>
         runWithGatewayIndependentRootWorkAdmission(run, "ws:preauth", params.connectionWork.signal),
@@ -225,8 +222,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     let rejectionWrite: Promise<void> | undefined;
     let connectPhase: string | undefined;
     let connectFailureCause: string | undefined;
-    // Connect phases share cleanup ownership; the outer catch must release
-    // any claim installed before a later phase fails.
     const pendingNodePairingCleanup: { value?: NodePairingCleanupClaim } = {};
     const broadcastNodePairingResult = (result: RequestNodePairingResult) => {
       const context = buildRequestContext();
@@ -272,8 +267,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       }
 
       if (!client) {
-        // Handshake must be a normal request:
-        // { type:"req", method:"connect", params: ConnectParams }.
         const isRequestFrame = validateRequestFrame(parsed);
         if (
           !isRequestFrame ||
@@ -353,7 +346,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           const sendStartedAt = performance.now();
           let bytes: number;
           try {
-            // Hello carries device tokens; compressed length must not leak them.
             bytes = await sendFrame(response, true);
           } catch (error) {
             diagnostics?.response("unavailable");
@@ -449,7 +441,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             connectPhase = phase;
           },
           onPairingWait: () => {
-            waitingForPairing = true;
+            waitingForPairing = "cursor";
             params.clearHandshakeTimer();
           },
           isWebchatConnect,
@@ -637,9 +629,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         connect.params.role !== "node" &&
         !claimsWorkerConnectionIdentity(connect.params)
       ) {
-        // Suspension fences work, not authenticated owner recovery. Operators
-        // can reconnect through suspension and its drain; node and worker connects
-        // would attach presence/registry state, so they stay refused.
         await handleMessage(data);
         return;
       }
@@ -647,8 +636,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         await rejectConnectForClosedAdmission(connect.id);
         return;
       }
-      // Malformed pre-auth frames still use the established validation and
-      // close path; only a validated connect can cross into mutable work.
       await handleMessage(data);
       return;
     }
@@ -660,8 +647,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
   };
 
   const dispatchIncomingMessage = (data: GatewayConnectionFrame, onSettled?: () => void) => {
-    // Capture receipt before any await: older requests keep their admitted lifetime,
-    // while shutdown frames may only settle an exact pending node owner.
     const admission = params.connectionWork.isClosing ? "continuation" : undefined;
     if (admission && getClient()?.connect.role !== "node") {
       onSettled?.();
@@ -702,12 +687,29 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
     if (waitingForPairing) {
-      close(1008, "pairing approval pending; reconnect to request again");
+      if (waitingForPairing === "cursor" && !rejectOversizedPreauthFrame(data)) {
+        let frame: unknown;
+        try {
+          frame = JSON.parse(rawDataToString(data));
+        } catch {
+          frame = undefined;
+        }
+        if (
+          validateRequestFrame(frame) &&
+          frame.method === "sessions.messages.subscribe" &&
+          typeof asOptionalObjectRecord(asOptionalObjectRecord(frame.params)?.initialHistory)
+            ?.cursor === "string"
+        ) {
+          waitingForPairing = "resolution";
+          return;
+        }
+      }
+      if (!isClosed()) {
+        close(1008, "pairing approval pending; reconnect to request again");
+      }
       return;
     }
     if (queuedHandshakeFrames) {
-      // Keep the preauth cap authoritative for pipelined frames until this
-      // connection actually owns an admitted client.
       if (rejectOversizedPreauthFrame(data)) {
         queuedHandshakeFrames.length = 0;
         return;
@@ -730,8 +732,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
 
-    // Reserve the first handshake only. Hello delivery retires pre-auth limits and
-    // replays queued frames; the final settlement callback remains a failure-path drain.
     queuedHandshakeFrames = [];
     dispatchIncomingMessage(data, flushQueuedHandshakeFrames);
   };

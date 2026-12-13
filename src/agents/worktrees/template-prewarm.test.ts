@@ -89,7 +89,6 @@ async function sandboxFixture() {
   await git(f.repo, "commit", "-m", "sandbox dependency inputs");
   await git(f.repo, "push", "origin", "main");
   const sandbox = resolveSandboxConfigForAgent(f.config, "main");
-  // Synthetic guest identity and install output; Git, projection, state and template owners are real.
   vi.spyOn(dependencies, "resolveSandboxDependencyTemplateIdentity").mockResolvedValue({
     key: "synthetic-guest-image",
     image: "synthetic-image",
@@ -145,7 +144,6 @@ it.each([false, true])(
     await f.pass();
     const template = vi.mocked(f.backend.cloneTemplate).mock.lastCall![1];
     expect(await git(template, "rev-parse", "HEAD")).toBe(next);
-    // Stale stat data must not let ready-generation validation rewrite its index.
     await fs.utimes(path.join(template, "README.md"), 1, 1);
     const index = path.resolve(template, await git(template, "rev-parse", "--git-path", "index"));
     const indexBefore = await fs.readFile(index);
@@ -221,7 +219,6 @@ it.each([false, true])(
     expect(clone).toHaveBeenCalledTimes(1);
     expect(phases).toContain("worktree.sandbox");
     expect(phases.some((name) => name.endsWith(".snapshot"))).toBe(false);
-    // Neither background publication nor a retained sandbox row renews create eligibility.
     discovered.length = 0;
     f.tick(24 * 60 * 60_000);
     await f.pass();
@@ -239,8 +236,6 @@ it.for(["managed", "sandbox"] as const)(
     await git(f.repo, "remote", "remove", "origin");
     const first = await f.createSession("first");
     const base = await git(first.workspaceDir, "rev-parse", "HEAD");
-    // Observe local advances while the idle owner is listening, without skewing
-    // the lease worker's real clock to expire the repository's fetch cooldown.
     const pass = () =>
       prewarmLocalWorkspaceTemplates({
         getConfig: () => f.config,
@@ -254,7 +249,6 @@ it.for(["managed", "sandbox"] as const)(
       await fs.writeFile(path.join(f.repo, "README.md"), contents);
       await git(f.repo, "commit", "-am", contents);
     };
-    // Publish A without preparing this session's private projection.
     await pass();
     await advance("B\n");
     await pass();
@@ -263,7 +257,6 @@ it.for(["managed", "sandbox"] as const)(
     const release = createDeferred();
     const clone = vi.mocked(f.backend.cloneTemplate).getMockImplementation()!;
     vi.mocked(f.backend.cloneTemplate).mockImplementation(async (...args) => {
-      // Sandbox generations live beside projections; managed generations beside worktrees.
       const sandbox = args[0].includes("worktree-projections");
       if (args[2].idleIoPriority && sandbox === (kind === "sandbox")) {
         entered.resolve();
@@ -333,7 +326,6 @@ it("joins the background generation when a create arrives during its build", asy
     await release.promise;
     await clone(...args);
   });
-  // Keep the real implementation; observe the reader miss while publication is held.
   const attempted = createDeferred();
   const retain = registry.retainTemplateReaderAsync;
   const pass = f.pass();
@@ -457,8 +449,6 @@ it.skipIf(process.platform === "win32").each(["foreground", "idle"] as const)(
     }
     const cached = await git(f.repo, "rev-parse", "refs/remotes/origin/main");
     await f.advance("remote advance\n");
-    // A push refreshes the local tracking ref. Restore the stale ref so the real
-    // default-base owner must attempt the advertised newer commit.
     await git(f.repo, "update-ref", "refs/remotes/origin/main", cached);
     const uploadPack = path.join(f.root, "slow-upload-pack");
     await fs.writeFile(uploadPack, '#!/bin/sh\nsleep 1\nexec git-upload-pack "$@"\n', {
@@ -467,8 +457,6 @@ it.skipIf(process.platform === "win32").each(["foreground", "idle"] as const)(
     await git(f.repo, "config", "remote.origin.uploadpack", uploadPack);
     const runCommand = processExec.runCommandWithTimeout;
     const fetchTimeouts: number[] = [];
-    // Keep the real isolated Git transport and process-tree cleanup; shorten only
-    // its test deadline so this regression does not wait for the 60-second budget.
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
       if (argv.includes("fetch")) {
         fetchTimeouts.push(typeof options === "number" ? options : (options.timeoutMs ?? 120_000));

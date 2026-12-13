@@ -71,7 +71,6 @@ function reserve(
       storeScope: scope.storePath ?? storePath,
       sessionKey,
       agentId: scope.agentId ?? "main",
-      // Unrelated requester keys must not alias the same physical session.
       incarnation: `requester-session:${sessionKey}`,
     }),
   });
@@ -136,7 +135,6 @@ it.each(["default", "custom", "memory"] as const)(
         expect(input.target?.storeScope).toBe(layout === "memory" ? physicalStore : logicalStore);
         expect(hasInput(entry)).toBe(true);
         const target = expectDefined(input.target, "Requester reservation target");
-        // A later binding can change the mailbox observation, but not this source's store.
         bindSessionControllerEntryTarget(
           input.mailbox.owner,
           captureSessionTarget({ ...target, physicalStorePath: physicalStore + ".other" }),

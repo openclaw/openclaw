@@ -814,7 +814,6 @@ describe("worker placement restart recovery", () => {
         record: false,
         stagedResultRef: priorConflictRef,
       });
-      // Crash after unchanged acceptance, before conflict settlement or source teardown.
       await placementStore.updateWorkspaceBaseManifest({
         claim,
         manifestRef: prior.baseManifestRef,

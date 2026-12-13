@@ -2,7 +2,6 @@ import * as sessionLifecycle from "./session-controller.lifecycle.js";
 import * as rpc from "./session-controller.rpc-sources.js";
 import * as storage from "./session-controller.storage.js";
 
-/** Holds real effect validation for boundary race fixtures; no production test API. */
 export async function runExclusiveSessionLifecycle<T>(params: {
   scope: string;
   identities: Iterable<string | undefined>;
@@ -26,7 +25,6 @@ export async function runExclusiveSessionLifecycle<T>(params: {
   return result.value;
 }
 
-/** Rebinds a fixture through controller-owned target and operation identity. */
 export function setRpcSourceIdentityForTest(
   source: rpc.RpcSourceRef,
   { sessionKey, agentId, sessionId }: Partial<rpc.RpcSourceIdentity>,
@@ -55,7 +53,6 @@ export function setRpcSourceIdentityForTest(
   }
 }
 
-/** Drops test-owned controller singletons after their operations have been completed. */
 export function resetSessionControllerStateForTest(): void {
   storage.rpcSourcesByRunId.clear();
   storage.sessionControllers.clear();
@@ -63,7 +60,6 @@ export function resetSessionControllerStateForTest(): void {
   storage.sessionControllerEntriesByStore.clear();
 }
 
-// Bind the fixture's protocol ID before using the controller's registration owner.
 function registerFixtureRpcSource(runId: string, source: rpc.RpcSourceRef): void {
   if (source.input.protocolRunId !== undefined && source.input.protocolRunId !== runId) {
     throw new Error("Fixture RPC source protocol ID does not match its index key");
@@ -86,7 +82,6 @@ function rpcSnapshot(): Map<string, rpc.RpcSourceRef> {
   );
 }
 
-// The production registry owns correlation; fixtures expose only unambiguous IDs.
 export const rpcSourceTesting = {
   get size() {
     return storage.rpcSourcesByRunId.size;

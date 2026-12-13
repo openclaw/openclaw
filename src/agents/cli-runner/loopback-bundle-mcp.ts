@@ -22,19 +22,12 @@ import type { RunCliAgentParams } from "./types.js";
 
 type CliCapabilityProfile = Awaited<ReturnType<typeof resolveCliNativeMcpPolicy>>;
 
-/** Run-owned configured MCP tools served through the OpenClaw loopback bridge. */
 export type CliLoopbackBundleMcp = {
   tools: readonly AnyAgentTool[];
-  /** Transfers disposal to the prepared run's cleanup chain. */
   takeCleanup: () => () => Promise<void>;
   [Symbol.asyncDispose]: () => Promise<void>;
 };
 
-/**
- * Local Claude and exclusive CLI runs use one Gateway-owned configured MCP
- * catalog. Materialize its tools for the bridge, which enforces each turn's
- * policy on call independently of the CLI's native tool selection.
- */
 export async function prepareCliLoopbackBundleMcp(params: {
   run: RunCliAgentParams;
   storeAdmission?: object;
@@ -100,7 +93,6 @@ export async function prepareCliLoopbackBundleMcp(params: {
       sessionKey: run.sessionKey,
       agentId: params.agentId,
       agentDir: params.agentDir,
-      // Shared servers only; requester-scoped servers follow below.
       requesterSenderId: undefined,
       agentAccountId: run.agentAccountId,
       messageChannel: run.messageChannel ?? run.messageProvider,
@@ -110,10 +102,6 @@ export async function prepareCliLoopbackBundleMcp(params: {
       agentId: params.agentId,
     });
     try {
-      // The listed catalog must not depend on which turn asks for it, so
-      // requester-scoped tools come from the session's advertised catalog.
-      // Calls bind to this turn's verified sender; a senderless turn
-      // (completion, automation, child run) gets an explicit refusal.
       requesterScoped = await materializeRequesterScopedMcpToolsForHarnessRunCore({
         storeAdmission: params.storeAdmission,
         workspaceDir: params.workspaceDir,
@@ -146,8 +134,6 @@ export async function prepareCliLoopbackBundleMcp(params: {
         `requester-scoped MCP servers stay listed but refuse calls on this turn because it has no verified sender: ${refusedServers.toSorted().join(", ")}`,
       );
     }
-    // Claude received server instructions over its native connection; keep
-    // them with the bridged tools so the loopback can serve them.
     const servers = {
       ...getAdvertisedScopedMcpCatalog(run.sessionId)?.servers,
       ...acquisition.runtime.peekCatalog()?.servers,
@@ -163,7 +149,6 @@ export async function prepareCliLoopbackBundleMcp(params: {
     return undefined;
   }
   if (materialized.restrictAppTools) {
-    // MCP app views outlive one call; bind them to this run's complete policy now.
     materialized.restrictAppTools(
       applyFinalEffectiveToolPolicy({
         bundledTools: applyEmbeddedAttemptToolsAllow(

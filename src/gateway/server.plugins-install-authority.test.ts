@@ -28,7 +28,6 @@ const observation = vi.hoisted(() => ({
   settled: (_error?: unknown) => {},
 }));
 
-// Hold existing async owner hooks; all installation, auth, storage, and activation remain real.
 vi.mock("../plugins/management-mutations.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/management-mutations.js")>();
   return {
@@ -120,7 +119,6 @@ describe("gateway plugin install authority", () => {
     try {
       server = await startGatewayServerCore(port, { controlUiEnabled: false });
       await server.startupSettled;
-      // Post-ready registry maintenance owns the lease that plugin installs refuse to wait for.
       await maintenanceSettled.promise;
     } finally {
       observer.mockRestore();
@@ -158,7 +156,6 @@ describe("gateway plugin install authority", () => {
         deviceIdentity: null,
         scopes: ["operator.admin"],
         ...options,
-        // Each connection presents only its declared credential, never a cached fallback.
         hostDeps: {
           loadDeviceAuthToken: () => null,
           storeDeviceAuthToken: () => {},
@@ -217,7 +214,6 @@ describe("gateway plugin install authority", () => {
       await requester.client.stopAndWait();
       const config = structuredClone(getRuntimeConfig());
       for (const token of ["shared-token-replacement", OLD_TOKEN]) {
-        // External config publication exercises the managed reload's own client iterator.
         await state.writeConfig({
           ...config,
           gateway: { ...config.gateway, auth: { mode: "token", token } },
@@ -277,7 +273,6 @@ describe("gateway plugin install authority", () => {
       };
       observation.settled = (error) => finished.resolve({ error });
       const request = device.client.request("plugins.install", { source: "local", path: source });
-      // A disconnected socket loses its reply; the started install still settles.
       const reply = request.then(
         (result) => ({ result }),
         (error: unknown) => ({ error }),
@@ -293,7 +288,6 @@ describe("gateway plugin install authority", () => {
         );
         if (action === "disconnect") {
           await device.client.stopAndWait();
-          // A fresh connection remains possible without treating ordinary disconnect as revocation.
           await device.reconnect();
         }
         release.resolve();

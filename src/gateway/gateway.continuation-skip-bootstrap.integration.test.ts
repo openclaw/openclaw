@@ -20,8 +20,6 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-// Registered in gatewayDatabaseWorkerTestFiles: only that project's forked pool gives this Gateway a
-// host SQLite broker. One Gateway for the file, no handler or transport mocks.
 it("continuation-skip keeps the pinned workspace prompt without re-injecting it on the next turn", async ({
   signal,
 }) => {
@@ -59,7 +57,6 @@ it("continuation-skip keeps the pinned workspace prompt without re-injecting it 
       `http://127.0.0.1:${address.port}/v1`,
       "continuation-proof",
     );
-    // No BOOTSTRAP.md: bootstrapMode "none" must still record the completion marker.
     await fs.writeFile(
       path.join(state.workspaceDir, "AGENTS.md"),
       `# Continuation proof workspace\n\nSentinel ${sentinel}\n`,
@@ -140,7 +137,6 @@ it("continuation-skip keeps the pinned workspace prompt without re-injecting it 
       const continuation = await turn("And now the sentinel again?");
       const [initialSystemPrompt, ...appendedContext] = continuation.input;
       expect(initialSystemPrompt).toMatchObject({ role: "system" });
-      // The initial prompt stays pinned; continuation-skip only withholds fresh injection.
       expect(JSON.stringify(initialSystemPrompt)).toContain(sentinel);
       expect(initialSystemPrompt).toEqual(first.input[0]);
       expect(JSON.stringify(appendedContext)).not.toContain(sentinel);

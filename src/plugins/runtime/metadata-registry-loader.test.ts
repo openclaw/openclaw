@@ -105,7 +105,6 @@ describe("loadPluginMetadataRegistrySnapshot", () => {
     loadPluginMetadataRegistrySnapshot({ config, logger, workspaceDir: "/workspace" });
 
     const { env } = expectLoadOptions({ workspaceDir: "/workspace", logger });
-    // Preserve the env subset check without handing its values to the matcher.
     expect(
       env !== undefined && Object.entries(process.env).every(([key, value]) => env[key] === value),
     ).toBe(true);

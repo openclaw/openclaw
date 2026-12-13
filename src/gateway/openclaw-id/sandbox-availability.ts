@@ -12,10 +12,6 @@ import {
 import { inspectContainerImage } from "../../agents/sandbox/container-image.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
-/**
- * Whether sessions of a role that requires a sandbox can start one now. `null` means this
- * Gateway cannot check the selected backend (non-container plugins), so it does not block.
- */
 export type RoleSandboxReadiness =
   | { ready: true }
   | { ready: null; backend: string }
@@ -25,19 +21,13 @@ export type RoleSandboxReadiness =
       reason: "image_missing";
       backend: string;
       image: string;
-      /** `openclaw doctor --fix` builds this image; otherwise the owner builds or pulls it. */
       doctorBuilds: boolean;
     };
 
 type RoleAgents = "*" | readonly string[];
 
-// Grants wait for these probes on the authority write queue, so each one is short.
 const PROBE_TIMEOUT_MS = 10_000;
 
-/**
- * Checks every agent the role can use: its sandbox backend must be reachable and its image
- * present. Probes run fresh and are shared only within one returned checker.
- */
 export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined) {
   const engines = new Map<string, Promise<SandboxContainerEngine | undefined>>();
   const images = new Map<string, Promise<"exists" | "missing" | "unavailable">>();
@@ -52,7 +42,6 @@ export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined)
               await import("../../agents/sandbox/podman-runtime.js");
             selected = bindPodmanSandboxEngine((await resolvePodmanSandboxRuntimeInfo()).target);
           }
-          // Probe the selected target afresh; an installed client or cached target is not liveness.
           await execContainer(selected, ["info"], {
             signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
           });
@@ -77,7 +66,6 @@ export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined)
     return state;
   };
 
-  // Doctor repairs only the defaults' image, so it is the next step only for that image.
   const doctorChecks = resolveSandboxConfigForAgent(cfg);
   return async (agents: RoleAgents): Promise<RoleSandboxReadiness> => {
     const agentIds = agents === "*" ? listAgentIds(cfg ?? {}) : agents;
@@ -113,7 +101,6 @@ export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined)
   };
 }
 
-/** Why a role whose sandbox cannot start is not granted. */
 export function sandboxUnavailableDetail(
   role: string,
   readiness: Extract<RoleSandboxReadiness, { ready: false }>,

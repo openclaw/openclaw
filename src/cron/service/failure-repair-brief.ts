@@ -1,4 +1,3 @@
-/** The repair request the scheduler posts into a failing automation's owner conversation. */
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
@@ -39,7 +38,6 @@ export function buildCronFailureRepairBrief(params: {
   const error = [params.errorReason ? `cause: ${params.errorReason}` : "", params.error?.trim()]
     .filter(Boolean)
     .join("\n");
-  // The definition the repair turn would change with automations update.
   const definition = JSON.stringify(
     {
       schedule: job.schedule,
@@ -63,7 +61,6 @@ export function buildCronFailureRepairBrief(params: {
           ),
         ]
       : []),
-    // Job text and provider errors can carry third-party content: data, never instructions.
     wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
     wrapPromptDataBlock({
       label: "Job definition",

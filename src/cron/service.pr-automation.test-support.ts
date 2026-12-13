@@ -103,8 +103,6 @@ const sessionRunner = vi.hoisted(() => ({
 const publicationCommandMocks = vi.hoisted(() => ({
   run: vi.fn<typeof import("../process/exec.js").runCommandBuffered>(),
 }));
-// Use the publication harness's subprocess boundary: exported transport spies
-// cannot replace module-local references used by the native command runner.
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runCommandBuffered: publicationCommandMocks.run,
@@ -139,7 +137,6 @@ export const agentResult = () => ({
   payloads: [{ text: "Synthetic request settled" }],
   meta: { agentMeta: {} },
 });
-// Scheduled runs check that the session creator's recorded human owner still exists.
 installRequesterCronAuthorityTestHooks("pr-automation-owner@example.test");
 const createRepo = useManagedWorktreeTestRepository();
 const localCommands =
@@ -147,7 +144,6 @@ const localCommands =
 beforeEach(() => {
   publicationCommands.run.mockImplementation(localCommands.runCommandBuffered);
   resetRunCronIsolatedAgentTurnHarness();
-  // The isolated-model harness normally substitutes a target. This suite proves real source admission.
   vi.mocked(sessionEventTarget.captureSessionEventTargetForHost).mockImplementation(
     actualSessionEventTarget.captureSessionEventTargetForHost,
   );
@@ -169,7 +165,6 @@ beforeEach(() => {
     .mockImplementation((params) => runEmbeddedAgentMock(params));
 });
 
-// Synthetic model: transports recipe targets; does not prove autonomous merging.
 export function readRecipeTarget(prompt: string) {
   const line = expectDefined(
     prompt.split("\n").find((value) => value.includes("for this exact target: ")),
@@ -366,7 +361,6 @@ export async function createFixture(
   const requestFromUi = async (method: string, params: Record<string, unknown>) => {
     const id = `${method}-${++requestSequence}`;
     await dispatch.dispatcher.dispatch({ type: "req", id, method, params }, client);
-    // A revoked browser receives no further frame; dispatch completion still joins its work.
     return asRecord(dispatch.send.mock.calls.find(([frame]) => asRecord(frame).id === id)?.[0]);
   };
   const add = async (selected: CiAutomationTarget) => {
@@ -431,7 +425,6 @@ export async function createFixture(
     );
     expect(creator.context.resolveGatewayContext?.()).toBe(creator.context);
     if (!direct) {
-      // The source links its conversation by key, so edits and resets keep it.
       expect(selected.operatorSource?.source).toMatchObject({ sessionKey: SESSION });
       expect(selected.operatorSource?.source).not.toHaveProperty("sessionId");
     }
@@ -439,7 +432,6 @@ export async function createFixture(
   const other = await add({ ...target, number: 42 });
   expect(other.id).not.toBe(selected.id);
   if (legacy && direct) {
-    // Model a historical row before source capture existed, persisted before a fresh scheduler loads.
     const store = await loadCronJobsStore(creator.context.cronStorePath);
     for (const job of store.jobs) {
       delete job.operatorSource;
@@ -508,7 +500,6 @@ export async function createFixture(
         ),
     }),
   );
-  // The executing scheduler must reload cron.add's persisted state.
   await execution.start();
   creator.context.cron = execution;
   expect((await execution.list({ includeDisabled: true })).map((job) => job.id).toSorted()).toEqual(
@@ -529,7 +520,6 @@ export async function createFixture(
         () => [work],
         () => {},
       );
-      // fire:false is intentionally quiet: its committed evaluation has no finished event.
       return lastFinished;
     }
     return await finished.promise;
@@ -537,7 +527,6 @@ export async function createFixture(
   const stop = async () => {
     execution.stop();
     await execution.waitForIdle();
-    // Cancellation publishes its result before the core finishes touching session state.
     await work.drain();
   };
   return {

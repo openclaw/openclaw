@@ -182,7 +182,6 @@ describe("session-owned spill reads", () => {
     expect(await resolveOwnSpillFile(owner, file)).toBeUndefined();
   });
 
-  // A footer names the file for later turns; a Gateway restart must not make it unreadable.
   it("still admits a spill after the process forgets everything in memory", async () => {
     const owner = freshOwner();
     const file = await spill(owner);
@@ -198,8 +197,6 @@ describe("session-owned spill reads", () => {
     );
   });
 
-  // Another local user can learn the folder name once it exists; a link swapped in for it must not
-  // admit files elsewhere that the Gateway user can read.
   it("denies files behind a spill folder replaced by a link", async () => {
     const owner = freshOwner();
     const file = await spill(owner);

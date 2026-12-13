@@ -148,7 +148,6 @@ describe("managed template rejection diagnostics", () => {
         expect(message).toContain("database is locked");
         expect(message).not.toContain("synthetic private Git output");
       }
-      // A failed reader release still leaves the registered checkout in place.
       expect(await git(destination, "rev-parse", "HEAD")).toBe(
         await git(repo, "rev-parse", "HEAD"),
       );
@@ -167,8 +166,6 @@ describe("managed template rejection diagnostics", () => {
       }
       await git(repo, "add", ".");
       await git(repo, "commit", "-m", "ignore template fixture");
-      // The older commit has identical files, so HEAD validation cannot be
-      // replaced by comparing the tree or accepting a clean inventory alone.
       await git(repo, "commit", "--allow-empty", "-m", "new template base");
       if (change === "worktree-config" || sparse) {
         await git(repo, "config", "extensions.worktreeConfig", "true");

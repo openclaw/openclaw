@@ -1,4 +1,3 @@
-/** Builds plugin lookup tables keyed by manifest ids, channels, providers, and commands. */
 import type { GatewayStartupPluginPlan } from "./gateway-startup-plugin-contracts.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "./gateway-startup-plugin-loader.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";

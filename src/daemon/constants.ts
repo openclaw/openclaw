@@ -1,6 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
-// Default service labels (canonical + legacy compatibility)
 export const GATEWAY_LAUNCH_AGENT_LABEL = "ai.openclaw.gateway";
 const GATEWAY_SYSTEMD_SERVICE_NAME = "openclaw-gateway";
 const GATEWAY_WINDOWS_TASK_NAME = "OpenClaw Gateway";
@@ -36,7 +35,6 @@ export const LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES: string[] = ["clawdbot-gateway
 
 function normalizeGatewayProfile(profile?: string): string | null {
   const trimmed = profile?.trim();
-  // The default profile keeps the historical unqualified service names.
   return trimmed && normalizeLowercaseStringOrEmpty(trimmed) !== "default" ? trimmed : null;
 }
 
@@ -54,24 +52,13 @@ export function resolveGatewaySystemdServiceName(profile?: string): string {
   return `${GATEWAY_SYSTEMD_SERVICE_NAME}${resolveGatewayProfileSuffix(profile)}`;
 }
 
-/**
- * Service-name candidates for a profile, preferred order.
- *
- * Current installs use `openclaw-gateway[-profile]`. Older multi-agent hosts
- * used `openclaw-<profile>` (no "gateway" segment). Doctor/runtime resolution
- * must try both for the same profile before scanning unrelated units.
- */
 export function resolveGatewaySystemdServiceNameCandidates(profile?: string): string[] {
   const canonical = resolveGatewaySystemdServiceName(profile);
   const suffix = resolveGatewayProfileSuffix(profile);
   if (!suffix) {
-    // Default profile: openclaw-gateway is current; bare openclaw is a known
-    // legacy system-unit name (parallel to openclaw-<profile> for named agents).
-    // Custom names are matched separately against their effective installation identity.
     return [canonical, "openclaw"];
   }
   const legacy = `openclaw${suffix}`;
-  // Never adopt the default node or another profile's canonical Gateway.
   return legacy === NODE_SYSTEMD_SERVICE_NAME ||
     legacy === GATEWAY_SYSTEMD_SERVICE_NAME ||
     legacy.startsWith(`${GATEWAY_SYSTEMD_SERVICE_NAME}-`)
@@ -85,7 +72,6 @@ export function resolveGatewayWindowsTaskName(profile?: string): string {
 }
 
 export function normalizeWindowsTaskIdentity(value: string): string {
-  // Root prefixes and casing do not change task identity; nested folders do.
   return value.replace(/^\\+/, "").toLowerCase();
 }
 
@@ -148,7 +134,6 @@ export function isNodeLaunchAgentLabel(label: string): boolean {
   return label === NODE_LAUNCH_AGENT_LABEL || label.startsWith(`${NODE_LAUNCH_AGENT_LABEL}.`);
 }
 
-/** Durable exec jobs are registry-owned and transient; service repair never inspects them. */
 export const DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX = "ai.openclaw.durable-proc.";
 
 export function resolveNodeSystemdServiceName(profile?: string): string {
@@ -171,7 +156,6 @@ export function resolveNodeServiceIdentityEnvironment(
     OPENCLAW_WINDOWS_TASK_NAME: resolveNodeWindowsTaskName(profile),
     OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: "1",
     OPENCLAW_TASK_SCRIPT_NAME: NODE_WINDOWS_TASK_SCRIPT_NAME,
-    // launchd writes every node's supervisor logs to one ~/Library/Logs/openclaw.
     OPENCLAW_LOG_PREFIX: `node${resolveGatewayProfileSuffix(profile)}`,
     OPENCLAW_SERVICE_MARKER: NODE_SERVICE_MARKER,
     OPENCLAW_SERVICE_KIND: NODE_SERVICE_KIND,

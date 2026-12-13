@@ -250,7 +250,6 @@ describe("transcripts read actions", () => {
       await store.appendUtteranceForSession(session, { text });
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const { db } = openOpenClawStateDatabase({ env });
-      // A pending SELECT would prevent the provider's committed write from checkpointing.
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       return { ok: true, value: undefined };
     });
