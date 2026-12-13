@@ -313,10 +313,22 @@ function fitLaunchDescriptor(
   if (originalBytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
     return { kind: "launch", plan: originalPlan };
   }
-  let initialMessages =
-    fitWorkerReplayImages(messages, (candidate) =>
-      candidate === messages ? originalBytes : measure(build(candidate)),
-    ) ?? messages;
+  let fittedPlan: WorkerLaunchPlan | undefined;
+  fitWorkerReplayImages(messages, (candidate) => {
+    if (candidate === messages) {
+      return originalBytes;
+    }
+    const plan = build(candidate);
+    const bytes = measure(plan);
+    if (bytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
+      fittedPlan = plan;
+    }
+    return bytes;
+  });
+  if (fittedPlan) {
+    return { kind: "launch", plan: fittedPlan };
+  }
+  let initialMessages = messages;
   while (true) {
     const plan = build(initialMessages);
     const bytes = measure(plan);
