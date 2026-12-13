@@ -295,13 +295,17 @@ struct ChatMarkdownTableView: View {
         // smaller than the surrounding prose at every Dynamic Type setting.
         let base = self.typography.proseFont
         let font = isHeader ? base.weight(.semibold) : base
-        var inlineFonts = self.typography.inlineFonts(base: base)
-        return ChatMarkdownInlineChips.text(
-            ChatMarkdownInlineChips.inlineMarkdown(text),
-            fileLabels: self.fileLabels,
-            font: font,
-            environment: self.environment,
-            inlineFonts: &inlineFonts)
+        let attributed = ChatMarkdownInlineChips.inlineMarkdown(text)
+        return ChatMarkdownInlineChips.text({ favicon in
+            var inlineFonts = self.typography.inlineFonts(base: base)
+            return ChatMarkdownInlineChips.text(
+                attributed,
+                fileLabels: self.fileLabels,
+                font: font,
+                environment: self.environment,
+                inlineFonts: &inlineFonts,
+                favicon: favicon)
+        }, withFavicons: self.fileLabels != nil && attributed.runs[\.link].contains { $0.0 != nil })
             .font(font)
             .foregroundStyle(OpenClawChatTheme.assistantText)
             #if os(iOS)

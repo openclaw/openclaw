@@ -147,13 +147,10 @@ export function hasSessionControllerQueuedTurn(
   scope: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
-  defer?: (input: SessionControllerInput) => boolean,
+  isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
   return hasQueuedInput(scope, identities, agentId, (input) => {
-    if (defer?.(input)) {
-      return false;
-    }
-    if (input.source) {
+    if (input.source || isTurn?.(input)) {
       return true;
     }
     return input.taskTurnKind ? input.taskTurnKind !== "direct" : !input.resolvingControl;

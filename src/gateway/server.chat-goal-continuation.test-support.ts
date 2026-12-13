@@ -139,7 +139,6 @@ export function registerGoalAutomaticContinuationCases(
       }
       if (turn === finishAt) {
         await createUpdateGoalTool({
-          runId: params.runId,
           agentSessionKey: scope().sessionKey,
           config: { session: { store: scope().storePath } },
           inputProvenance: params.inputProvenance,
