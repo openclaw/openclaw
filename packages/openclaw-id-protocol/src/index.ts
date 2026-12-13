@@ -1,4 +1,3 @@
-// OpenClaw ID remote access protocol (v1-draft). See docs/README.md.
 export * from "./version.js";
 export * from "./bytes.js";
 export * from "./jcs.js";

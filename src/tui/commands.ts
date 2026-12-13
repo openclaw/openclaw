@@ -62,7 +62,6 @@ function createLevelCompletion(
       }));
 }
 
-/** Keep TUI help and no-argument usage aligned with actual directive completions. */
 export function formatTuiLevelCommandUsage(command: "verbose" | "reasoning"): string {
   const levels = command === "verbose" ? VERBOSE_LEVELS : REASONING_LEVELS;
   return `/${command} <${levels.join("|")}>`;

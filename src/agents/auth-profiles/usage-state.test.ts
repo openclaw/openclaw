@@ -105,7 +105,6 @@ it("names the first account reset only when every admitted account has its own",
   const resets = (stats: Stats, ids = [work, anthropic]) =>
     getStoredRateLimitReset(makeStore({ [anthropic]: limited(last), [work]: stats }), ids, sonnet)
       .rateLimitAccounts;
-  // Selection order puts the earlier reset first; ordinals follow profile IDs instead.
   expect(resets(limited(soon))).toEqual({
     earliest: { account: 2, at: soon },
     latest: { account: 1, at: last },

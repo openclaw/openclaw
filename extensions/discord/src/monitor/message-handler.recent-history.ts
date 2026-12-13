@@ -25,7 +25,6 @@ type HistoryMessage = APIMessage & {
   member?: Pick<APIGuildMember, "roles" | "nick">;
 };
 
-/** Fetch a physical recent window, never walking older pages to refill filtered rows. */
 export async function recoverDiscordChannelHistory(params: {
   ctx: DiscordMessagePreflightContext;
   sessionStartedAt?: number;
@@ -41,8 +40,6 @@ export async function recoverDiscordChannelHistory(params: {
   if (ctx.canonicalMessageId) {
     excludedIds.add(ctx.canonicalMessageId);
   }
-  // Batch originals already appear in the current body; budget their physical rows without
-  // allowing policy exclusions to turn this into an unbounded search for matching senders.
   let remaining = ctx.historyLimit + excludedIds.size - 1;
   let before = ctx.message.id;
   const triggerTimestamp = parseDateStringTimestampMs(ctx.message.timestamp);
@@ -151,8 +148,6 @@ export async function recoverDiscordChannelHistory(params: {
         });
         const mediaIds = resolveDiscordHistoryMediaIds(message);
         const cached = cachedMedia.get(row.id);
-        // Native identity validates only the disposable media projection. Never copy cached
-        // text, sender policy, or media whose attachment/sticker set changed after an edit.
         const media =
           mediaIds.length > 0 &&
           cached?.mediaIds?.length === mediaIds.length &&

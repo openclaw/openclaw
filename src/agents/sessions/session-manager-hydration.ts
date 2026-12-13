@@ -41,11 +41,6 @@ function isPreparedCheckpoint(event: unknown, entryId: string): event is Compact
   return metadata?.itemId === entryId;
 }
 
-/**
- * Host-side hydration through the transcript reader. This module reaches the reader runtime and
- * cold-storage restoration. The reader worker constructs SessionManagerCore directly and must
- * never import this module: its private build would re-emit the host graph as its own chunks.
- */
 export class SessionManagerHydration extends SessionManagerCore {
   private fullReload?: {
     revision: number;
@@ -125,7 +120,6 @@ export class SessionManagerHydration extends SessionManagerCore {
     return { entry: event, messages };
   }
 
-  /** Prepare off-thread and publish the entire view only while this manager is unchanged. */
   async setSessionTargetAsync(
     target: SessionTranscriptRuntimeTarget,
     signal?: AbortSignal,
@@ -240,7 +234,6 @@ export class SessionManagerHydration extends SessionManagerCore {
       : Promise.resolve(false);
   }
 
-  /** Reload an existing view without changing the runtime working directory. */
   async reloadPersistedTranscriptAsync(signal?: AbortSignal): Promise<void> {
     if (!this.persistenceTarget) {
       return;

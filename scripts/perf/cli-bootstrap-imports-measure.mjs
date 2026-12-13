@@ -1,12 +1,3 @@
-/**
- * Linux: node scripts/perf/cli-bootstrap-imports-measure.mjs --base <full-sha> --pairs 5
- * Build qaRuntime first. Runs the complete production guard in fresh processes,
- * against one unchanged build, alternating baseline/candidate. Only the guard
- * source differs; its import closure and installed dependencies must match.
- * Cold/warm refer to separate Node compile-cache states, not storage caches.
- * GNU time includes the guard's worker children. Counts are a separate untimed
- * traversal of the actual worker bundles; no Gateway or whole-CI claim.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

@@ -18,7 +18,6 @@ const runtimeVersion = (() => {
 })();
 const runtimeAtLeast = (version: string) =>
   (compareValidSemver(runtimeVersion, version) ?? -1) >= 0;
-// The read-only rule mirrors optimize's all-table mask, which SQLite 3.46 introduced.
 const optimizeAllTables = runtimeAtLeast("3.46.0");
 
 afterEach(() => {
@@ -31,22 +30,18 @@ const fill = (table: string, from: number, to: number) => `
   WITH RECURSIVE n(v) AS (VALUES(${from}) UNION ALL SELECT v + 1 FROM n WHERE v < ${to})
   INSERT INTO ${table} SELECT v, printf('%0200d', v) FROM n;`;
 
-/** SQLite's own answer, from a writable copy: would optimize analyze a table that changes stat1? */
 function sqliteWouldRefresh(pathname: string): boolean {
   const copy = `${pathname}.${Math.random().toString(36).slice(2)}.oracle`;
   fs.copyFileSync(pathname, copy);
   using database = openNodeSqliteDatabase(copy);
-  // The first ANALYZE creates sqlite_stat1 even when it records no rows.
   const readStat = () =>
     database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'").get()
       ? JSON.stringify(database.prepare("SELECT * FROM sqlite_stat1").all())
       : "absent";
   const before = readStat();
-  // Debug mode lists each ANALYZE without running it; a writable connection may hold a write.
   const planned = (
     database.prepare("PRAGMA optimize=0x10003").all() as Array<{ optimize: string }>
   ).map(({ optimize }) => /"main"\."(\w+)"$/u.exec(optimize)?.[1]);
-  // Reanalyzing a table with rows rewrites its stat1 rows even when the values match.
   const reanalyzesRows = planned.some(
     (table) => table === undefined || Boolean(database.prepare(`SELECT 1 FROM "${table}"`).get()),
   );
@@ -84,7 +79,6 @@ describe("SQLite planner maintenance", () => {
       database.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 'samples_value'").get(),
     ).toEqual({ stat: "32 1" });
     expect(database.prepare("PRAGMA analysis_limit").get()?.analysis_limit).toBe(1000);
-    // That line analyzes every table, so its read-only answer is always work.
     expect(sqlitePlannerStatisticsNeedRefresh(database)).toBe(true);
   });
 
@@ -103,7 +97,6 @@ describe("SQLite planner maintenance", () => {
     expect(readStatistics()).toBe("32 1");
     expect(database.prepare("PRAGMA analysis_limit").get()?.analysis_limit).toBe(1000);
 
-    // A usable estimate need not be exact. Unconditional ANALYZE would replace it.
     database.exec("UPDATE sqlite_stat1 SET stat = '40 1'; ANALYZE sqlite_schema;");
     refreshSqlitePlannerStatistics(database);
     expect(readStatistics()).toBe("40 1");
@@ -153,7 +146,6 @@ describe("SQLite planner maintenance", () => {
       observe("refreshed after delete", REFRESH);
       observe("emptied table with statistics", "DELETE FROM plain;");
       observe("refreshed empty", REFRESH);
-      // Bounded analysis records a different count per index; SQLite keeps the last one.
       observe(
         "differing full-index estimates",
         `CREATE TABLE pair (id INTEGER PRIMARY KEY, a TEXT NOT NULL, b TEXT NOT NULL);
@@ -175,7 +167,6 @@ describe("SQLite planner maintenance", () => {
        DELETE FROM single;`,
       );
       observe("refreshed after single delete", REFRESH);
-      // An empty table keeps its old statistics; optimize skips it even with an unanalyzed index.
       observe(
         "new index on an emptied analyzed table",
         `CREATE TABLE lone (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
@@ -184,8 +175,6 @@ describe("SQLite planner maintenance", () => {
        DELETE FROM lone;
        CREATE INDEX lone_value ON lone(value);`,
       );
-      // Two short-row leaves under a one-cell root: the estimate counts the root's two
-      // children, so a recorded count of 15 sits just outside optimize's 10x band.
       observe(
         "small fanout near the threshold",
         `CREATE TABLE fan (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
@@ -202,12 +191,10 @@ describe("SQLite planner maintenance", () => {
         observations.map(({ step, sqlite }) => ({ step, readOnly: sqlite })),
       );
       if (runtimeAtLeast("3.51.0")) {
-        // This estimator counts interior children, which puts the fixture past the band.
         expect(
           observations.find(({ step }) => step === "small fanout near the threshold"),
         ).toMatchObject({ sqlite: true });
       }
-      // The fixture reaches both answers, so agreement is not vacuous.
       expect(new Set(observations.map(({ sqlite }) => sqlite))).toEqual(new Set([true, false]));
     },
   );

@@ -163,7 +163,6 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
       if (request.headers.get("mcp-param-id") !== "extended") {
         return handler.fetch(request, options);
       }
-      // Send the field on the wire before either SDK can strip it.
       const { id } = (await request.json()) as { id: number };
       return Response.json({
         jsonrpc: "2.0",
@@ -225,7 +224,6 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     "deferred",
     "deferred/pending",
   ]);
-  // Three local conversion failures must still let the sibling tool reach the server.
   for (let attempt = 0; attempt < 3; attempt++) {
     await expect(runtime.callTool("fixture", "change", { id: "extended" })).rejects.toMatchObject({
       code: "MCP_SDK_RESULT_UNREPRESENTABLE",

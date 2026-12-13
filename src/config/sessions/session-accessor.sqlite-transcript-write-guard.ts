@@ -19,8 +19,6 @@ import {
 import type { InternalSessionEntry } from "./types.js";
 
 export function assertNonMessageTranscriptEvent(event: TranscriptEvent): void {
-  // Message records require parent-link, idempotency, and redaction handling
-  // from appendTranscriptMessage; raw event writes would bypass those invariants.
   if (isRecord(event) && "type" in event && event.type === "message") {
     throw new Error(
       "appendTranscriptEvent cannot write message transcript records; use appendTranscriptMessage instead.",

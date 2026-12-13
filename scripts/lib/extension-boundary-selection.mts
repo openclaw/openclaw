@@ -22,7 +22,6 @@ function fullSelection(extensionIds: string[], reason: string): Selection {
   };
 }
 
-// Greedy direct public-SDK coverage: 98 + 16 + 5 distinct entries across these packages.
 const SMOKE_PACKAGES = ["telegram", "codex", "slack"];
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 
@@ -43,7 +42,6 @@ function publicEntries(rootDir: string, base?: string) {
   );
 }
 
-/** PR scope intentionally omits transitive declaration consumers; hourly checks them all. */
 export function selectAffectedBoundaryPackages(
   rootDir: string,
   extensionIds: string[],
@@ -114,7 +112,6 @@ export function selectAffectedBoundaryPackages(
         continue;
       }
       const source = readFileSync(resolve(rootDir, file), "utf8");
-      // Escapes can hide a matching specifier; otherwise only parse possible consumers.
       if (!source.includes("\\") && !changedSpecifiers.some((entry) => source.includes(entry))) {
         continue;
       }
@@ -182,8 +179,6 @@ export function resolveExtensionBoundarySelection(
     );
   }
   try {
-    // Depth-one checkouts hide parent edges from revision walks. The raw merge
-    // header still authenticates the pinned first parent without deepening HEAD.
     const headers = git(["cat-file", "-p", "HEAD"]).split("\n\n", 1)[0]!;
     const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gmu)].map((match) => match[1]);
     const base =

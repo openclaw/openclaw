@@ -130,7 +130,6 @@ describe("A2A terminal recovery", () => {
       const tasks = Array.from({ length: 501 }, (_, index) =>
         first.create("ctx", "alice", `${index}`),
       );
-      // Reverse creation order while every finish shares one millisecond.
       for (const task of tasks.toReversed()) {
         await first.complete(task.id, task.id);
       }
@@ -182,7 +181,6 @@ describe("A2A terminal recovery", () => {
   it("never overwrites a possibly committed result after losing the write acknowledgement", async () => {
     const durable = createTerminalStoreFixture();
     const register = vi.spyOn(durable, "register").mockImplementation(async (...args) => {
-      // Simulate the worker committing and losing only its acknowledgement.
       const [key, value] = args;
       durable.rows.set(key, { key, value: structuredClone(value), createdAt: Date.now() });
       throw new Error("acknowledgement lost");

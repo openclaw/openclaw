@@ -16,7 +16,6 @@ import { PluginInstance } from "./plugin-instance.js";
 import { resolvePluginPreparationExecArgv } from "./plugin-preparation-exec-argv.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 
-/** Exercise actual runtime flags, worker creation, publication, and frozen module loading. */
 async function runPluginSnapshotWorkerOptionsRegression(home: string) {
   const rootDir = path.join(fs.realpathSync(home), "plugin");
   const stateDir = path.join(home, "state");

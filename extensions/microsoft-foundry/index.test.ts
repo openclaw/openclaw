@@ -513,7 +513,6 @@ describe("microsoft-foundry plugin", () => {
       const tenant = (index: number) => `boundary-${runtimeAuthTestTenantId}-${index}`;
       const prepareForTenant = prepareForTenants("boundary");
       execFileMock.mockResolvedValue(tokenResponse("synthetic-seed-token"));
-      // Fill through the provider without launching a process for each cached account.
       for (let index = 0; index <= foundryTokenCacheMaxEntries; index++) {
         await prepareForTenant(index);
       }
@@ -585,7 +584,6 @@ describe("microsoft-foundry plugin", () => {
         "recovered-token",
       ]);
     } finally {
-      // Broken dedupe can consume the recovery response in the first pair.
       failed.release();
       recovery.release();
       await settled;

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OpenClawKit
 import OSLog
 
@@ -195,19 +196,18 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func waitForSlashCommandLoadIfNeeded() async {
-        guard transport.supportsSlashCommandCatalog else { return }
-        if !hasLoadedSlashCommands, !isLoadingSlashCommands {
-            await self.loadSlashCommands(force: false)
-            return
-        }
-        while isLoadingSlashCommands {
-            do {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            } catch {
-                return
+    private func waitForSendPreparation(while pending: () -> Bool) async -> Bool {
+        while !Task.isCancelled, pending() {
+            let (changes, signal) = AsyncStream<Void>.makeStream()
+            withObservationTracking {
+                _ = pending()
+            } onChange: {
+                signal.finish()
             }
+            var iterator = changes.makeAsyncIterator()
+            _ = await iterator.next()
         }
+        return !Task.isCancelled
     }
 
     private func validateSlashCommandDraftForSend(trimmed: String, hasAttachments: Bool) async -> Bool {
@@ -219,7 +219,8 @@ extension OpenClawChatViewModel {
             return false
         }
 
-        await self.waitForSlashCommandLoadIfNeeded()
+        await self.loadSlashCommands(force: false)
+        guard await self.waitForSendPreparation(while: { self.isLoadingSlashCommands }) else { return false }
 
         if hasLoadedSlashCommands,
            Self.knownSlashCommandPrefix(in: trimmed[...], commands: slashCommands) != nil,
@@ -464,13 +465,9 @@ extension OpenClawChatViewModel {
     private func stagedSendDraft(_ captured: SendDraft) async -> SendDraft? {
         guard !captured.preparationIDs.isEmpty else { return captured }
         let ids = Set(captured.preparationIDs)
-        while self.preparingAttachments.contains(where: { ids.contains($0.id) && $0.failure == nil }) {
-            do {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            } catch {
-                return nil
-            }
-        }
+        guard await self.waitForSendPreparation(while: {
+            self.preparingAttachments.contains { ids.contains($0.id) && $0.failure == nil }
+        }) else { return nil }
         let staged = captured.preparationIDs.compactMap { id in self.attachments.first { $0.id == id } }
         guard self.isCurrentSession(captured.session), staged.count == ids.count else { return nil }
         var draft = captured
@@ -754,15 +751,17 @@ extension OpenClawChatViewModel {
         pendingLocalUserEchoMessageIDsByRunID[runId] = userMessageID
         runMessageScopesByRunID[runId] = currentRunMessageScope()
 
-        // The composer emptied at the tap without touching the stored draft; with nothing typed since, the
-        // cleared composer is now an edit to save.
-        if !draft.isImageComment, input.isEmpty, composerRevision(for: sessionKey) == draft.composerRevision {
-            self.noteComposerInputChanged()
+        // A recalled message borrowed the editor. Bring back its working draft before waiting for the
+        // response. Only a regular send turns the empty editor into an edit to save.
+        if !draft.isImageComment, input.isEmpty, visibleComposerKey == draft.composerSessionKey,
+           composerRevision(for: sessionKey) == draft.composerRevision
+        {
+            if !self.cancelInputRecall() { self.noteComposerInputChanged() }
         }
         let sentAttachmentIDs = Set(draft.attachments.map(\.id))
         attachments.removeAll { sentAttachmentIDs.contains($0.id) }
         self.settleOptimisticSend(draft)
-        // A live send has no outbox insert to clear its draft, so write the cleared composer now.
+        // A live send has no outbox insert to clear its draft, so save the resulting composer now.
         if !draft.isImageComment { self.flushComposerDraftText() }
 
         return LiveSendAttempt(
@@ -959,8 +958,12 @@ extension OpenClawChatViewModel {
     }
 
     private func restoreDraftAfterLiveSendFailure(_ attempt: LiveSendAttempt) {
-        if input.isEmpty {
-            input = attempt.draft.input
+        let rejected = attempt.draft.input
+        if !rejected.isEmpty {
+            _ = self.cancelInputRecall()
+            if !self.input.utf8.elementsEqual(rejected.utf8) {
+                self.input = OpenClawChatComposerDraft.appending(self.input, to: rejected)
+            }
         }
         if !attempt.encodedAttachments.isEmpty {
             let currentAttachmentIDs = Set(attachments.map(\.id))

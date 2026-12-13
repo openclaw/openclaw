@@ -699,7 +699,6 @@ describe("follow-up delivery channel boundary", () => {
     slack.threading = {
       resolveReplyTransport: ({ threadId, replyToId, replyToIsExplicit }) => {
         const inheritedThread = threadId == null ? undefined : String(threadId);
-        // First-mode can clear replyToId; Slack still falls back to the inherited thread.
         return {
           threadId: null,
           replyToId:

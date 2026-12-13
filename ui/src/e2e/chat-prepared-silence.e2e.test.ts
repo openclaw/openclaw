@@ -45,7 +45,6 @@ suite.define(() => {
         const runId = requireString(requireRecord(send.params).idempotencyKey, "run id");
         await stop.waitFor({ state: "visible" });
         await gateway.emitChatFinal({ runId, text: "NO_REPLY" });
-        // Mock dispatch can finish before the lazy live-event runtime applies the final.
         await expect.poll(() => literal.count()).toBe(2);
         await stop.waitFor({ state: "hidden" });
         if (proofDir) {

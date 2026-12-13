@@ -45,7 +45,6 @@ export function assertCronHumanOwner(job: RecordedJobOwner): void {
   requireExistingOwner(ownerId);
 }
 
-/** Standalone schedulers can start an occurrence before a Gateway retains the profile catalog. */
 export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Promise<void> {
   if (!job.ownerProfileId || isUserProfileCatalogReady()) {
     assertCronHumanOwner(job);
@@ -57,7 +56,6 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-/** A label cannot authorize a script copy; it can only reject a mismatched authenticated source. */
 export function isCronScriptClonerSource(
   job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
   source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
@@ -71,7 +69,6 @@ export function isCronScriptClonerSource(
   );
 }
 
-/** Audit provenance stays immutable; execution follows the current human owner. */
 export function cronExecutionActor(
   job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
 ): SessionCreatedActor | undefined {
@@ -80,7 +77,6 @@ export function cronExecutionActor(
     : job.createdActor;
 }
 
-/** Model runs must not borrow a retained session's previous owner's credentials. */
 export function resolveCronOwnerTransferRecoveryError(
   job: Pick<
     CronStoredJob,
@@ -103,7 +99,6 @@ export function resolveCronOwnerTransferRecoveryError(
   return undefined;
 }
 
-/** A transferred model or fallback must not explicitly select the former owner's account. */
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {
   delete job.inferenceBinding;
   delete job.systemEventAccount;
@@ -120,7 +115,6 @@ export function clearCronOwnerAccountPins(job: CronStoredJob): void {
   }
 }
 
-/** Remove the previous person's access without changing when the job is scheduled. */
 export function retireTransferredCronAuthority(job: CronStoredJob): void {
   job.ownerTransferPending = true;
   delete job.useTransferredOwnerAccount;
@@ -129,5 +123,4 @@ export function retireTransferredCronAuthority(job: CronStoredJob): void {
   delete job.runtimeAuthority;
   job.runtimeAuthorityRecoveryRequired = true;
   delete job.toolsAllowProvenance;
-  // Keep restrict-only sandbox and exec pins: losing them would broaden execution.
 }

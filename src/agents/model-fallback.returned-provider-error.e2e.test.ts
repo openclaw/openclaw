@@ -1,5 +1,3 @@
-// A candidate whose run returns (rather than throws) a provider failure after partial
-// text has not answered; the next candidate may, unless that would repeat or redeliver.
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
@@ -30,7 +28,6 @@ vi.mock("./models-config.js", () => ({
 
 let runEmbeddedEntryFallback: ReturnType<typeof createEmbeddedFallbackEntryRunner>;
 
-// Dynamic imports load the real owners only after the transport mocks are installed.
 beforeAll(async () => {
   fallbackMocks.install();
   runEmbeddedEntryFallback = createEmbeddedFallbackEntryRunner({
@@ -79,7 +76,6 @@ async function runCommand(
 
 const PARTIAL_TEXT = "Working on it";
 
-// Visible partial text, then a provider error no failover rule classifies (#212905, #201443).
 function partialThenUnclassifiedError(params: EmbeddedAttemptParams) {
   return makeEmbeddedRunnerAttempt({
     assistantTexts: [PARTIAL_TEXT],
@@ -170,8 +166,6 @@ it("keeps the failed candidate's reply when no fallback model is configured", as
 
   const { run } = await runCommand("partial-no-fallback", { fallbacksOverride: [] });
 
-  // Main returns the candidate's own result here (no error payload in this fixture);
-  // the user still gets a visible reply instead of a thrown failure.
   expect(providedBy()).toEqual(["openai"]);
   const texts = payloadTexts(run);
   expect(texts.length).toBeGreaterThan(0);

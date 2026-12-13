@@ -278,7 +278,6 @@ it.each(["session.members.setAccess", "session.members.remove"] as const)(
         },
       );
       const context = sessionSharingTestContext(vi.fn(), cfg);
-      // A placement owner without its process transport cannot confirm termination.
       Object.assign(context, {
         workerSessionPlacementService: {
           listAsync: async () => [],

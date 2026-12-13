@@ -147,7 +147,6 @@ it.each([
     readCommand.refusal = refusal;
     marker("company-gateway");
     const reported: SystemdServiceAccountMismatch[] = [];
-    // Custom names are considered only for the default installation of this account.
     const env = { HOME: os.userInfo().homedir };
 
     await expect(

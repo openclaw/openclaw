@@ -77,7 +77,6 @@ import {
   buildWaitingStatusPayload,
 } from "./waiting-status.js";
 
-/** Resolves one final queued delivery action without performing transport I/O. */
 export async function resolveFollowupDeliveryDecision(params: {
   turn: AdmittedFollowupTurn;
   execution: AgentTurnExecutionResult;
@@ -140,8 +139,6 @@ export async function resolveFollowupDeliveryDecision(params: {
     hasRepliedRef: opts?.hasRepliedRef,
   });
   if (execution.outcome.kind === "aborted") {
-    // The one recovery run for a stalled turn stalled too: the notice is the last resort.
-    // Like the dispatch-owned notice it replaces, it bypasses message-tool-only suppression.
     if (
       turn.queued.stalledTurnRecovery === true &&
       isReplyOperationStalledBeforeOutput(turn.operation)
@@ -251,8 +248,6 @@ export async function resolveFollowupDeliveryDecision(params: {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
-  // A terminal payload can confirm an earlier progress send as its final answer.
-  // Explicit delivery custody and unfinished/failed turns remain authoritative.
   const canCompleteFromMessagingToolDuplicate =
     result.sourceReplyDeliveryState === undefined &&
     (resolveExplicitFinalSourceReplyDeliveryEvidence(result) === undefined ||
@@ -313,8 +308,6 @@ export async function resolveFollowupDeliveryDecision(params: {
   const hasTerminalPayload = payloads.some(
     (payload) =>
       isReplyPayloadTerminalContent(payload) &&
-      // Private terminal content is not an empty result. Source visibility is
-      // enforced below; genuine failures and yield acknowledgments still win.
       ((!terminalRunFailed && !pendingContinuation) ||
         sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only" ||
         getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
@@ -331,8 +324,6 @@ export async function resolveFollowupDeliveryDecision(params: {
       !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
     yielded: result.meta?.yielded === true,
     yieldAcknowledgment: result.meta?.yieldAcknowledgment,
-    // Child spawns are side effects, not user-visible messages. They must not
-    // suppress the explicit waiting reply for the parent turn.
     hasVisibleMessageDelivery:
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
@@ -454,8 +445,6 @@ export async function deliverFollowupDecision(params: {
       retrySourceDisposition?.kind === "deliver"
         ? retrySourceDisposition.deliver.createSourceRetry?.()
         : undefined;
-    // A sanctioned stranded-final retry is a new input, not replay of the
-    // consumed source or its already-released controller claim.
     const retryRun = {
       ...decision.run,
       controllerInput: undefined,
@@ -489,7 +478,6 @@ export async function deliverFollowupDecision(params: {
   } else {
     payloads = decision.payloads;
   }
-  // Neither progress blocks nor a failed retry's notice went through terminal preparation.
   if (params.kind === "block" || decision.kind === "retry-source-delivery") {
     payloads = resolveFollowupDeliveryPayloads({
       ...resolveFollowupPayloadContext(turn),
@@ -577,7 +565,6 @@ export async function deliverFollowupDecision(params: {
   const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
     resolveFollowupReplyOrigin(turn.queued);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
-  // Queued sends follow the chat by key; a deleted chat drops them.
   const sessionGeneration: ChatRef | undefined =
     turn.session.kind === "session" && turn.session.storePath && turn.session.current()
       ? chatRef({
@@ -614,8 +601,6 @@ export async function deliverFollowupDecision(params: {
             ? "origin"
             : "dispatcher";
     if (route === "origin") {
-      // Retain every collected source's policy: an explicit request must not be
-      // silenced by a passive message sharing the same follow-up batch.
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
         correlation.shouldSuppressReply ? [correlation.shouldSuppressReply(payload)] : [],
       );
@@ -638,7 +623,6 @@ export async function deliverFollowupDecision(params: {
       }
     }
     await typing.signalTextDelta(payload.text);
-    // The stalled recovery owner delivers its terminal notice after the operation aborts.
     if (
       turn.queued.stalledTurnRecovery !== true ||
       !isReplyOperationStalledBeforeOutput(turn.operation)
@@ -717,8 +701,6 @@ export async function deliverFollowupDecision(params: {
       }
     }
   }
-  // A delivered supplement cannot settle missing terminal content, while a
-  // delivered terminal reply does settle failures of later supplements.
   const terminalFailure = crossChannelFailures.some(isReplyPayloadTerminalContent);
   if (
     (terminalFailure || (crossChannelFailures.length > 0 && !deliveredCrossChannelOrigin)) &&
