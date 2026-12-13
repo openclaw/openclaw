@@ -10,12 +10,25 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
+const MISSING_CATALOG_TARGET_PROVENANCE = Object.freeze({});
 type ToolExecutionRefusal = Readonly<{
   kind: "gated" | "blocked";
   reason: string;
   pureGate?: true;
 }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
+
+export function markToolSearchCatalogTargetMissing<T extends object>(value: T): T {
+  return attachInternalToolResultProvenance(value, MISSING_CATALOG_TARGET_PROVENANCE);
+}
+
+export function isToolSearchCatalogTargetMissing(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    getInternalToolResultProvenance(value) === MISSING_CATALOG_TARGET_PROVENANCE
+  );
+}
 
 export function markToolExecutionRefused<T extends object>(
   result: T,

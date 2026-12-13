@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { stripOpenClawMcpToolPrefix, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  isToolSearchDiscoveryName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 
 it("stripOpenClawMcpToolPrefix strips only the loopback transport prefix", () => {
   expect(stripOpenClawMcpToolPrefix("mcp__openclaw__memory_search")).toBe("memory_search");
@@ -7,6 +11,17 @@ it("stripOpenClawMcpToolPrefix strips only the loopback transport prefix", () =>
   expect(stripOpenClawMcpToolPrefix("memory_search")).toBe("memory_search");
   expect(stripOpenClawMcpToolPrefix("mcp__other__tool")).toBe("mcp__other__tool");
   expect(stripOpenClawMcpToolPrefix("mcp_other_tool")).toBe("mcp_other_tool");
+});
+
+it("isToolSearchDiscoveryName matches only OpenClaw Tool Search discovery tools", () => {
+  expect(isToolSearchDiscoveryName("tool_search")).toBe(true);
+  expect(isToolSearchDiscoveryName(" TOOL_DESCRIBE ")).toBe(true);
+  expect(isToolSearchDiscoveryName("mcp__openclaw__tool_search")).toBe(true);
+  expect(isToolSearchDiscoveryName("mcp_openclaw_tool_describe")).toBe(true);
+  expect(isToolSearchDiscoveryName("dispatch_action")).toBe(false);
+  expect(isToolSearchDiscoveryName("exec")).toBe(false);
+  expect(isToolSearchDiscoveryName("mcp__other__tool_search")).toBe(false);
+  expect(isToolSearchDiscoveryName(undefined)).toBe(false);
 });
 
 describe("Tool Search display input", () => {

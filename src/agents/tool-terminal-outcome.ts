@@ -9,10 +9,15 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  isToolSearchDiscoveryName,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
+  isToolSearchCatalogTargetMissing,
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
@@ -131,6 +136,9 @@ export function createToolTerminalObserver(
           : {}),
         ...(observation.meta ? { meta: observation.meta } : {}),
         ...observation.failure,
+        ...(isDispatch && isToolSearchCatalogTargetMissing(observation.result)
+          ? { unknownTool: true as const }
+          : {}),
         ...(conflictMessage ? { error: conflictMessage } : {}),
         ...(conflicted
           ? {
@@ -153,7 +161,7 @@ export function createToolTerminalObserver(
       !preservesFailure &&
       lastToolError &&
       (lastToolError.unknownTool
-        ? executionStarted
+        ? executionStarted && !isToolSearchDiscoveryName(observation.toolName)
         : isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)

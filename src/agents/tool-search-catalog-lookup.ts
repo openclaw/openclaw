@@ -1,3 +1,4 @@
+import { markToolSearchCatalogTargetMissing } from "./tool-effect-receipt.js";
 import { visibleCatalogEntries } from "./tool-search-catalog.js";
 import type { CatalogVisibilityOptions } from "./tool-search-protocol.js";
 import { formatUnknownToolIdError, type ToolLookupErrorOptions } from "./tool-search-recovery.js";
@@ -23,11 +24,13 @@ export function findToolSearchCatalogEntry(
   }
   const namedEntry = namedEntries[0];
   if (!namedEntry) {
-    throw new ToolInputError(
-      formatUnknownToolIdError(
-        needle,
-        entries,
-        match === "exact-id" ? { ...options, exactIdOnly: true } : options,
+    throw markToolSearchCatalogTargetMissing(
+      new ToolInputError(
+        formatUnknownToolIdError(
+          needle,
+          entries,
+          match === "exact-id" ? { ...options, exactIdOnly: true } : options,
+        ),
       ),
     );
   }

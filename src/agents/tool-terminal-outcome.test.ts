@@ -18,12 +18,13 @@ import {
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
+import { fakeTool } from "./test-helpers/fake-tool.js";
 import { inferToolMetaFromArgsCore } from "./tool-display.js";
 import { registerHeadlessToolSearchCatalog } from "./tool-search-catalog.js";
 import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
 import { createToolSearchCatalogRef, createToolSearchTools } from "./tool-search.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
-import { jsonResult } from "./tools/common.js";
+import { jsonResult, ToolInputError } from "./tools/common.js";
 
 const steeringModel = { ...toolSearchTestModel, api: "openai-responses" as const };
 
@@ -322,55 +323,133 @@ describe("tool terminal outcome observer", () => {
     }
   });
 
-  it.each([
-    { name: "recovers", recovered: true },
-    { name: "never recovers", recovered: false },
-  ])("keeps a scheduled run whose model calls a missing tool and $name", async ({ recovered }) => {
-    const execute = vi.fn(async () => ({
-      content: [{ type: "text" as const, text: "51" }],
-      details: {},
-    }));
-    const { emit, subscription } = createSubscribedSessionHarness({ runId: "missing-tool" });
-    const turns = [
-      [makeToolCall("call-missing", "cream_exec", { command: "cat state.json" })],
-      ...(recovered ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
-      [{ type: "text" as const, text: "NO_REPLY" }],
-    ];
-    const agent = new Agent({
-      initialState: {
-        model: steeringModel,
-        tools: [
-          {
-            name: "exec",
-            label: "exec",
-            description: "Runs a command.",
-            parameters: Type.Object({ command: Type.String() }),
-            execute,
-          },
-        ],
-      },
-      streamFn: () => responseStream(turns.shift() ?? []),
-    });
-    const unsubscribe = agent.subscribe(emit);
-    try {
-      await agent.prompt("Run the scheduled scan.");
-      await subscription.waitForPendingEvents();
-      expect(execute).toHaveBeenCalledTimes(recovered ? 1 : 0);
-      const payloads = buildPayloads({
-        isCronTrigger: true,
-        assistantTexts: subscription.assistantTexts,
-        lastAssistant: subscription.getCurrentAttemptAssistant(),
-        lastToolError: subscription.getLastToolError(),
-      });
-      expect(payloads.map((payload) => payload.text)).toEqual(
-        recovered ? [] : ["⚠️ Cream Exec blocked"],
-      );
-      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(!recovered);
-    } finally {
-      unsubscribe();
-      subscription.unsubscribe();
-    }
+  const missingTopLevelCall = makeToolCall("call-missing", "cream_exec", {
+    command: "cat state.json",
   });
+  const missingDispatchCall = makeToolCall("call-missing", "dispatch_action", {
+    id: "openclaw",
+    args: {},
+  });
+  const failingCatalogCall = makeToolCall("call-failed", "dispatch_action", {
+    id: "sessions_spawn",
+    args: {},
+  });
+  const emptySearchCall = makeToolCall("call-search", "tool_search", {
+    query: "nonexistent123xyz",
+  });
+  const describeCatalogCall = makeToolCall("call-describe", "tool_describe", {
+    id: "sessions_spawn",
+  });
+  const fallbackExecCall = makeToolCall("call-exec", "exec", { command: "cat state.json" });
+
+  it.each([
+    {
+      name: "recovers a missing top-level tool via exec",
+      steps: [missingTopLevelCall, fallbackExecCall],
+      expectedExecCalls: 1,
+      expectedSpawnCalls: 0,
+      warnings: [],
+    },
+    {
+      name: "keeps a missing top-level tool failure after empty tool_search",
+      steps: [missingTopLevelCall, emptySearchCall],
+      expectedExecCalls: 0,
+      expectedSpawnCalls: 0,
+      warnings: ["⚠️ Cream Exec blocked"],
+    },
+    {
+      name: "keeps a missing top-level tool failure",
+      steps: [missingTopLevelCall],
+      expectedExecCalls: 0,
+      expectedSpawnCalls: 0,
+      warnings: ["⚠️ Cream Exec blocked"],
+    },
+    {
+      name: "recovers a missing dispatch target after empty tool_search and exec",
+      steps: [missingDispatchCall, emptySearchCall, fallbackExecCall],
+      expectedExecCalls: 1,
+      expectedSpawnCalls: 0,
+      warnings: [],
+    },
+    {
+      name: "keeps a missing dispatch target failure after empty tool_search alone",
+      steps: [missingDispatchCall, emptySearchCall],
+      expectedExecCalls: 0,
+      expectedSpawnCalls: 0,
+      warnings: ["⚠️ OpenClaw failed"],
+    },
+    {
+      name: "keeps a missing dispatch target failure after tool_describe alone",
+      steps: [missingDispatchCall, describeCatalogCall],
+      expectedExecCalls: 0,
+      expectedSpawnCalls: 0,
+      warnings: ["⚠️ OpenClaw failed"],
+    },
+    {
+      name: "keeps a missing dispatch target failure",
+      steps: [missingDispatchCall],
+      expectedExecCalls: 0,
+      expectedSpawnCalls: 0,
+      warnings: ["⚠️ OpenClaw failed"],
+    },
+    {
+      name: "keeps a real catalog target failure with a lookalike error after exec succeeds",
+      steps: [failingCatalogCall, fallbackExecCall],
+      expectedExecCalls: 1,
+      expectedSpawnCalls: 1,
+      warnings: ["⚠️ Sub-agent failed"],
+    },
+  ])(
+    "scheduled NO_REPLY run $name",
+    async ({ steps, expectedExecCalls, expectedSpawnCalls, warnings }) => {
+      const catalogRef = createToolSearchCatalogRef();
+      const spawn = fakeTool("sessions_spawn", "Starts a session.");
+      vi.mocked(spawn.execute).mockRejectedValue(new ToolInputError("Unknown tool id: openclaw."));
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [spawn] });
+      const execute = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "51" }],
+        details: {},
+      }));
+      const { emit, subscription } = createSubscribedSessionHarness({ runId: "missing-tool" });
+      const turns = [...steps.map((step) => [step]), [{ type: "text" as const, text: "NO_REPLY" }]];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: [
+            ...createToolSearchTools({ catalogRef }),
+            {
+              name: "exec",
+              label: "exec",
+              description: "Runs a command.",
+              parameters: Type.Object({ command: Type.String() }),
+              execute,
+            },
+          ],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Run the scheduled scan.");
+        await subscription.waitForPendingEvents();
+        expect(spawn.execute).toHaveBeenCalledTimes(expectedSpawnCalls);
+        expect(execute).toHaveBeenCalledTimes(expectedExecCalls);
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        expect(payloads.map((payload) => payload.text)).toEqual(warnings);
+        expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(
+          warnings.length > 0,
+        );
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
 
   it.each([
     { firstOutcome: "success", error: undefined, warnings: [] },

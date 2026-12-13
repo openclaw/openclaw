@@ -2,12 +2,21 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const TOOL_CALL_DISPLAY_NAMES = new Set(["dispatch_action", "tool_call"]);
+const TOOL_SEARCH_DISCOVERY_NAMES = new Set(["tool_search", "tool_describe"]);
 
 const OPENCLAW_MCP_TOOL_PREFIX = "mcp__openclaw__";
 const GEMINI_OPENCLAW_MCP_TOOL_PREFIX = "mcp_openclaw_";
 
 export function isToolCallDispatcherName(name: string | undefined): boolean {
   return TOOL_CALL_DISPLAY_NAMES.has(
+    stripOpenClawMcpToolPrefix(name ?? "")
+      .trim()
+      .toLowerCase(),
+  );
+}
+
+export function isToolSearchDiscoveryName(name: string | undefined): boolean {
+  return TOOL_SEARCH_DISCOVERY_NAMES.has(
     stripOpenClawMcpToolPrefix(name ?? "")
       .trim()
       .toLowerCase(),
