@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  resolveCompactionThreshold,
-  resolvePromptCachePrewarmRefusal,
-} from "@openclaw/ai/internal/shared";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
