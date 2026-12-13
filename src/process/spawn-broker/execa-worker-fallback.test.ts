@@ -58,7 +58,7 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())(
             (error: unknown) => error,
           );
           expect(failure).toBeInstanceOf(Error);
-          const message = String((failure as Error).message);
+          const message = (failure as Error).message;
           expect(message).toContain(long);
           expect(message).toContain(`/tmp fallback failed: Error: ${code}`);
           expect(message).toContain("Set TMPDIR to a shorter directory");
