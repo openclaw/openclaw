@@ -123,7 +123,11 @@ export function acquireLinuxChildSubreaper() {
           try {
             process.kill(pid, signal);
           } catch (error) {
-            if (!hasErrnoCode(error, "ESRCH")) {
+            // A subreaper adopts every orphaned descendant, including one that
+            // changed uid (sudo, a setuid helper, a sandbox that drops
+            // privileges). Signalling it answers EPERM. Like ESRCH, that is not
+            // a cleanup failure: the loop keeps waiting for the child to exit.
+            if (!hasErrnoCode(error, "ESRCH") && !hasErrnoCode(error, "EPERM")) {
               throw error;
             }
           }
