@@ -1,5 +1,3 @@
-// Synthetic only. Run with --root <disposable directory>; defaults reproduce a 35 GiB store.
-// --gib 0.125 --sessions 32 --workspace-files 0 --stop-mib 1 --pairs 1 is the CI-sized proof.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -189,7 +187,6 @@ try {
             break;
           }
         }
-        // Wait for filesystem progress from the actual native copy, without replacing its backend.
         await setImmediate();
       }
       const ready = { parent, location, copiedBytes: fs.statSync(location).size };
@@ -209,12 +206,10 @@ try {
       }
       child.kill("SIGKILL");
       await closed;
-      // SIGSTOP delivery can lag the observed write; count the final stopped payload.
       ready.copiedBytes = fs.statSync(ready.location).size;
       if (ready.copiedBytes >= fs.statSync(source).size) {
         throw new Error("Creator completed the copy before SIGKILL");
       }
-      // Model the next eligible sweep after the creator and failed probes stop changing metadata.
       age(ready.parent);
       const journalLeft = fs.existsSync(
         path.join(path.dirname(ready.location), "owner.sqlite-journal"),

@@ -4,7 +4,6 @@ import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roste
 import type { LegacyConfigMigrationContext } from "../config/legacy.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Give runtime fixtures the canonical roster that Doctor supplies before admission. */
 export function createCanonicalAgentConfigFixture(
   config: unknown = {},
   options: Pick<LegacyConfigMigrationContext, "env" | "homedir"> = {},

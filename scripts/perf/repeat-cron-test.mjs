@@ -3,7 +3,6 @@ import { open, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-// Run through the repository wrapper so each sample has fresh Gateway/test state.
 const [outputDirectory, count = "20"] = process.argv.slice(2);
 const samples = Number(count);
 if (!outputDirectory || !Number.isSafeInteger(samples) || samples < 1) {

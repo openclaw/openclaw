@@ -1,9 +1,7 @@
-// Loads fixture suites from disk for parametrized tests.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 
-/** Creates a temp fixture root with deterministic per-case subdirectories. */
 export function createFixtureSuite(rootPrefix: string) {
   let fixtureRoot = "";
   let fixtureCount = 0;

@@ -211,7 +211,6 @@ suite.define(() => {
       await expect.poll(() => response(aborts()[0]?.id)).toMatchObject(ack);
       await stop.waitFor({ state: "detached" });
 
-      // Stop acknowledges cancellation before the producer's deferred partial is persisted.
       await vi.waitFor(
         async () => {
           const abortedHistory = await readHistory();
@@ -234,7 +233,6 @@ suite.define(() => {
       await stop.waitFor({ state: "visible" });
       await followUpTurn.append(followUpReply);
       await followUpTurn.finish();
-      // Final text hands off from the live stream to persisted history at settlement.
       await stop.waitFor({ state: "detached" });
       await vi.waitFor(
         async () => {
