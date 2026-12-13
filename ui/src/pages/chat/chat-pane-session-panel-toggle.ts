@@ -72,7 +72,6 @@ function canOpenLinkReader(owner: ActivePanelOwner | null, url: string | undefin
   );
 }
 
-/** Owns shell-to-pane panel intent handoff for the active chat presentation. */
 export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOptions): () => void {
   function deletePending(slot: SessionPanelToggleSlot): void {
     const requests = new Map(options.pending.requests);
@@ -175,7 +174,6 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
     }
     if (slot === "terminal") {
       const intent = terminalToggleIntent(event, resolveChatAgentId(owner.state));
-      // A new pane can hold the tag before its lazy sidebar bridge upgrades it.
       const embeddedTerminalMounted = owner.sidebarRegion?.activateTerminalHost?.() ?? false;
       if (intent) {
         void terminalIntentQueue.queue(intent, {
@@ -267,7 +265,6 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       });
   }
 
-  // Deliver buffered shell intents in order after the lazy panel commits.
   function flush(): void {
     const owner = options.current();
     if (!owner) {
@@ -306,8 +303,6 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       if (owner) {
         const layout = owner.state.sidebarLayout;
         const next = closeSlot(layout, "terminal");
-        // Moving the terminal leaves the desktop panel open, even when its
-        // last tab becomes the launcher. Mobile keeps its existing dismissal.
         if (owner.sidebarRegion?.presentation !== "mobile") {
           next.open = layout.open;
         }

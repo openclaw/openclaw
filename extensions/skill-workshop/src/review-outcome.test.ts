@@ -12,9 +12,6 @@ import {
 import { setWorkshopRuntime } from "./runtime.js";
 import { workshopPluginConfig } from "./test-support.js";
 
-// The plugin owns what the notice says and how undo reverts; the host's postSessionNotice owns
-// generation fencing, channel delivery, the transcript row and the system event. Those are pinned
-// in src/plugins/runtime/runtime-session-notice.e2e.test.ts.
 const mocks = vi.hoisted(() => ({
   postSessionNotice: vi.fn(),
   enqueueSystemEvent: vi.fn(() => true),
@@ -158,7 +155,6 @@ describe("postWorkshopChangeNotice", () => {
         data: noticeData(true),
       },
       idempotencyKey: `skill-workshop-notice:${runId}`,
-      // Slack never gets a channel message.
       deliver: { skipChannels: ["slack"] },
     });
     expect(request.systemEvent).toContain("skill_workshop action=restore name=budget version=v1;");
@@ -174,7 +170,6 @@ describe("postWorkshopChangeNotice", () => {
       text: expect.stringContaining("💾 Learned: updated `budget`"),
       data: noticeData(true),
     });
-    // The creation is kept over the later edit, so undo archives the created skill.
     expect(request.systemEvent).toContain('skill_workshop action=archive name=notes reason="undo"');
   });
 

@@ -72,7 +72,6 @@ export function resolveCapabilityAgentOption(
 export function providerHasGenericConfig(params: {
   cfg: OpenClawConfig;
   providerId: string;
-  /** Omit only for aggregate/global callers that intentionally exclude agent auth stores. */
   agentId?: string;
   envVars?: string[];
 }): boolean {

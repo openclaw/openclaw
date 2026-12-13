@@ -217,7 +217,6 @@ describe("running installation replacement", () => {
     const counts: Record<string, number> = {};
     const restore: Array<() => void> = [];
     try {
-      // Linux exposes unsupported methods such as lchmodSync as undefined.
       for (const key of Object.keys(syncFs).filter(
         (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
       )) {
@@ -346,7 +345,6 @@ describe("running installation replacement", () => {
   });
 
   it("leaves a replaced installation to the update run that holds it", async () => {
-    // The handoff worker resolves the same coordination store from TMPDIR.
     vi.stubEnv("TMPDIR", directories.make("openclaw-update-lease-"));
     const [{ createManagedHandoffLeaseStore }, { resolveUpdateInstallRoot }] = await Promise.all([
       import("../infra/update-managed-service-handoff-lease.js"),

@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 
-// Exercise the native host graph used by loaded plugins, rather than a transformed copy.
 const requireHost = createRequire(import.meta.url);
 const { createEmbeddedRunHandle } = requireHost(
   "../agents/embedded-agent-runner/runs.test-support.ts",

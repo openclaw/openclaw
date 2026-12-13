@@ -208,13 +208,14 @@ openclaw-plugin-settings-groups {
 .plugin-editor__nav {
   position: sticky;
   top: 16px;
-  width: 170px;
-  flex: none;
+  flex: 0 0 170px;
   display: grid;
   gap: 4px;
   margin-top: 28px;
 }
 .plugin-editor__nav a {
+  flex: none;
+  overflow-wrap: anywhere;
   color: var(--muted);
   padding: 8px 10px;
   border-radius: var(--radius-sm);
@@ -235,11 +236,7 @@ openclaw-plugin-settings-groups {
   }
   .plugin-editor__nav {
     position: static;
-    width: auto;
     display: flex;
     overflow-x: auto;
-  }
-  .plugin-editor__nav a {
-    flex: none;
   }
 }

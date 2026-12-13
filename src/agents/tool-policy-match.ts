@@ -2,10 +2,6 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
-/**
- * Runtime matcher for sandbox tool policies. Deny patterns always win, then
- * an empty allow list means "allow everything not denied".
- */
 import {
   createToolExecutionMatcher,
   expandToolGroups,
@@ -33,12 +29,10 @@ function compileToolPolicyPatterns(patterns: string[] | undefined) {
   return compiled;
 }
 
-/** Exclude a server before discovery only when every tool in its namespace is denied. */
 export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
   const denials = toolDenylist?.map(normalizeToolPolicyName) ?? [];
   const denyAll = denials.includes("bundle-mcp") || denials.includes("group:plugins");
   const namespaces = compileGlobPatterns({
-    // A matched prefix covers arbitrary tool suffixes only with a trailing wildcard.
     raw: denials.filter((pattern) => pattern.endsWith("*")),
     normalize: normalizeToolPolicyName,
   });
@@ -50,7 +44,6 @@ export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
     );
 }
 
-/** Snapshot one synchronous filtering operation; execution checks must prepare current policy. */
 export function createToolPolicyMatcher(
   policy?: SandboxToolPolicy,
   writeAllowsApplyPatch = true,
@@ -76,7 +69,6 @@ export function createToolPolicyMatcher(
   const allow = compileToolPolicyPatterns(policy.allow);
   return (name: string) => {
     const normalized = normalizeToolPolicyName(name);
-    // Shipped wildcard policies (for example tool_*) also govern the renamed dispatcher.
     const legacyDispatcher = normalized === "dispatch_action";
     if (
       matchesAnyGlobPattern(normalized, deny) ||
@@ -93,8 +85,6 @@ export function createToolPolicyMatcher(
     ) {
       return true;
     }
-    // Code Mode shipped whole skill reads under the ordinary read grant.
-    // The separately named tool keeps that grant; explicit denials still win.
     if (
       normalized === "skills_read" &&
       matchesAnyGlobPattern("read", allow) &&
@@ -102,8 +92,6 @@ export function createToolPolicyMatcher(
     ) {
       return true;
     }
-    // Runtime policy historically treats `write` as covering `apply_patch`.
-    // Construction planning can disable that compatibility to avoid selecting a shell factory.
     if (
       writeAllowsApplyPatch &&
       normalized === "apply_patch" &&
@@ -120,7 +108,6 @@ export function isToolAllowedByPolicyName(name: string, policy?: SandboxToolPoli
   return createToolPolicyMatcher(policy)(name);
 }
 
-/** Runtime caps deny empty lists and preserve every independently merged restriction. */
 export function createRuntimeToolMatcher(
   toolsAllow?: readonly string[],
   writeAllowsApplyPatch = true,

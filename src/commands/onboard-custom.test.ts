@@ -1,4 +1,3 @@
-// Onboard custom tests cover custom provider prompts and API-key credential handling.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -25,7 +24,6 @@ vi.mock("../plugins/current-plugin-metadata-snapshot.js", async (importOriginal)
   };
 });
 
-// Keep host credentials outside the prompt flow while using the real credential helper.
 vi.mock("../agents/model-auth-env.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/model-auth-env.js")>()),
   resolveEnvApiKey: () => null,

@@ -24,7 +24,6 @@ export type NodeJoinOptions = {
   allCommands?: boolean;
 };
 
-/** Enrollment switches targets only after admission; stronger facts for the saved claw are retained. */
 export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Promise<void> {
   const link = parseNodeJoinLink(linkText);
   if (!link) {
@@ -37,7 +36,6 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
     throw new Error("Labs OpenClaw ID node transport currently requires Unix sockets");
   }
   const saved = await loadNodeHostConfig();
-  // An explicit flag wins over the origin the owner's link carries, then the saved deployment.
   const discovery =
     opts.discoveryUrl ?? link.discovery_url ?? saved?.gateway?.openclawId?.discoveryUrl;
   if (!discovery) {
@@ -59,8 +57,6 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
   const fallbackDisplayName = await getMachineDisplayName();
   const displayName = opts.displayName?.trim() || saved?.displayName || fallbackDisplayName;
   await ensureNodeHostStateReady();
-  // Use the real prepared manifest, not a guessed command list. Passing it to the runner
-  // keeps the first connection identical to the surface the owner compared and approved.
   const preparedRuntime = await prepareNodeHostRuntime({
     config: cfg,
     env: process.env,
@@ -84,7 +80,6 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
               refreshNodeHostOpenClawIdTarget({
                 nodeId: saved.nodeId,
                 expected: previous,
-                // Retain trust without switching routing before enrollment succeeds.
                 target: { ...next, discoveryUrl: previous.discoveryUrl },
               }),
           }

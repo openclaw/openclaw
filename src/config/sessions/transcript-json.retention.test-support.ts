@@ -30,14 +30,12 @@ function append(index: number) {
     Object.freeze(entry);
   }
   const normalized = normalizeTranscriptJsonValue(entry, "");
-  // Mirror the append's worker handoff without keeping its serialized copy alive.
   JSON.stringify(normalized);
   return normalized as typeof entry;
 }
 
 assert.equal(typeof global.gc, "function", "retention probe requires --expose-gc");
 const gc = global.gc!;
-// V8 already owns short strings; their frozen containers need no replacement either.
 const shortFields = Object.freeze({ role: "toolResult", text: "🦞\ud800", id: "123456789012" });
 assert.equal(normalizeTranscriptJsonValue(shortFields, ""), shortFields);
 normalizeTranscriptJsonValue({ message: { content: [{ type: "text", text: "warm" }] } }, "");
@@ -67,7 +65,6 @@ assert.ok(
   `small persisted payloads retained ${externalBytes} external bytes from discarded tool output`,
 );
 
-// Inspect contents only after measuring: assertions must not flatten the donor-backed strings.
 for (const entry of retained) {
   const block = entry.message.content[0]!;
   assert.equal(block.text, "A".repeat(2048));
@@ -76,12 +73,10 @@ for (const entry of retained) {
   assert.equal(entry.message.details.short, "A".repeat(12));
   assert.equal(entry.message.details.boundary, "A".repeat(13));
   assert.equal(entry.message.details.shortCons, "A".repeat(12));
-  // A later preparation keeps the already-owned payload instead of cloning its graph again.
   assert.equal(normalizeTranscriptJsonValue(entry.message, ""), entry.message);
   assert.equal(normalizeTranscriptJsonValue(entry, ""), entry);
 }
 
-// A live payload should not need a process-lifetime admission entry per descendant.
 const wide = { message: { values: Array.from({ length: 65_536 }, () => ({})) } };
 gc();
 gc();

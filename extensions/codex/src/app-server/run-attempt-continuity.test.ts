@@ -99,7 +99,6 @@ it("retains a protected parent through private completion and owner reentry", as
       );
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
       const result = await run;
-      // Reports count the OpenClaw base pinned at creation ahead of the developer carrier.
       expect(creationBase).toContain("## Codex Runtime");
       const expected = `${creationBase}\n\n${instructions.replace("Native model-owned policy", creationPolicy)}`;
       expect(recorded).toHaveProperty("systemPrompt", expected);

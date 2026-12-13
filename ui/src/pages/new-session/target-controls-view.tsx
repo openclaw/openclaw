@@ -181,8 +181,6 @@ export function NewSessionPlaceControls(props: {
       whereState,
       projectState,
       projectLabelPending,
-      // The mobile tray stacks above the composer. Reserve the possible
-      // checkout row while the default workspace's Git status is still unknown.
       checkoutPending:
         projectLabelPending && !nativeTerminal && !place.hostedEnvironment && place.canWrite(),
     };

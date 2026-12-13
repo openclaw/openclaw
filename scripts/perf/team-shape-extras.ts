@@ -60,7 +60,6 @@ function retainedRun(index: number, options: TeamShapeExtrasOptions): SubagentRu
   const childCount = options.sessions.length - rootCount;
   const childOffset = index % childCount;
   const child = options.sessions[rootCount + childOffset]!;
-  // Keep collector fan-out on the same bounded parents the stress writer updates.
   const collector = options.teamStress && options.settledRuns;
   // Collector parents stay unarchived: the Gateway archives the subagents of archived
   // parents at startup (#218096), which would change the seeded shape. At the default
@@ -71,7 +70,6 @@ function retainedRun(index: number, options: TeamShapeExtrasOptions): SubagentRu
   );
   const parent = options.sessions[childOffset % (collector ? collectorParents : rootCount)]!;
   const runId = `team-shape-run-${index}`;
-  // Collector retention is derived from completion time, not the stored archive deadline.
   const slotMs = collector
     ? Math.max(
         1,
@@ -188,7 +186,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
     await fs.mkdir(repoRoot, { recursive: true });
     await git("init", "--initial-branch=main");
     if (options.githubOptionsConnected) {
-      // The registry fingerprint includes the origin; set it before registration.
       await git("remote", "add", "origin", "https://github.com/openclaw-fixture/soak.git");
     }
     await fs.writeFile(path.join(repoRoot, "README.md"), `# Synthetic project ${index}\n`);
@@ -243,7 +240,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
         "-m",
         "test: seed large synthetic inventory",
       );
-      // Move the base without materializing a second large checkout in the detached origin.
       await git("branch", "--force", "main", branch);
       await waitForTeamShapeWriteBudget();
     }
@@ -278,7 +274,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
       }
     }
     if (options.worktreeLocalOrigin) {
-      // Keep the advertised default branch separate from the managed local refs.
       const origin = path.join(options.stateDir, "fixture-remotes", `${projectId}.git`);
       await fs.mkdir(path.dirname(origin), { recursive: true });
       await git("clone", "--bare", "--local", repoRoot, origin);
@@ -321,7 +316,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
   return projectWorktrees;
 }
 
-/** Offline generation only: the caller owns a new state directory and binds its environment. */
 export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
   const started = performance.now();
   const agentId = options.agentId ?? "main";
@@ -424,8 +418,6 @@ export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
       writeSubagentRunValuesInDatabase(database, runs, []);
     });
   }
-  // Startup deliberately cancels this previous epoch's pending approvals. The
-  // fixture exercises the real recovery backlog without granting live authority.
   for (let index = 0; index < options.approvals; index++) {
     const session = options.sessions[index % options.sessions.length]!;
     const result = insertOperatorApprovalInDatabase({

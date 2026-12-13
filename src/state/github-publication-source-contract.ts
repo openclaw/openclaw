@@ -5,7 +5,6 @@ import type {
   GitHubPublicationSessionFacts,
 } from "./github-publication-source.types.js";
 
-/** Memory metadata is supplied by its live host owner; durable sources stay worker-owned. */
 export type GitHubPublicationSourceRead = { selector: GitHubPublicationSourceSelector } & (
   | {
       destination: SqliteSourceFenceIdentity;

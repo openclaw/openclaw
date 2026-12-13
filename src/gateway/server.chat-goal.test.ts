@@ -117,7 +117,6 @@ beforeEach(async () => {
     context,
   });
   bindSessionRowProjection(context, () => projection);
-  // Keep reply admission and its cleanup real; only the embedded model execution is mocked.
   gatewayReplyMock.mockImplementation(getReplyFromConfig);
   dispatchInboundMessageMock.mockReset();
   runEmbeddedAgent.mockReset();
@@ -361,8 +360,6 @@ describe("Goal chat admission and continuation", () => {
     const request = freshGoalStart("/stop", sessionId);
     const placements = createWorkerSessionPlacementStore();
     context.workerSessionPlacementService = placements;
-    // The provisional run ID is not the new Goal incarnation. Its worker placement
-    // must not make the fresh local session ineligible for durable admission.
     const provisionalPlacement = await placements.startDispatch({
       agentId: "main",
       sessionKey,

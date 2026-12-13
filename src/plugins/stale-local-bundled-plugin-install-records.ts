@@ -1,4 +1,3 @@
-// Detects stale local bundled plugin install records.
 import path from "node:path";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUserPath } from "../utils.js";
@@ -7,7 +6,6 @@ import { normalizeBundledLookupPath } from "./bundled-load-path-aliases.js";
 import { resolveBundledPluginSources, type BundledPluginSource } from "./bundled-sources.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 
-/** Stale install record that points at old compiled bundled plugin output. */
 export type StaleLocalBundledPluginInstallRecord = {
   pluginId: string;
   record: PluginInstallRecord;
@@ -29,7 +27,6 @@ function primaryInstallRecordPath(record: PluginInstallRecord): string | null {
   return null;
 }
 
-/** Lists path install records that still point at stale compiled bundled plugin output. */
 export function listStaleLocalBundledPluginInstallRecords(params: {
   installRecords: Record<string, PluginInstallRecord>;
   workspaceDir?: string;

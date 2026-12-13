@@ -73,7 +73,6 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   } else if (kindRaw) {
     next.kind = kindRaw;
   }
-  // Preserve authored prompt bytes; blank input still fails the shared schema validation.
   if (typeof next.message === "string" && !next.message.trim()) {
     next.message = "";
   }
@@ -84,7 +83,6 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     next.script = next.script.trim();
   }
   for (const field of ["model", "thinking"] as const) {
-    // Model/thinking nulls clear stored overrides.
     if (field in next && next[field] !== null) {
       const value = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next[field]);
       if (value !== undefined) {

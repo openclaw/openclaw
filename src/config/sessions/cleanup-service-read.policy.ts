@@ -3,7 +3,6 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
 
-/** Missing transcript cleanup cannot retire protected or still-initializing sessions. */
 export function shouldPreserveSessionCleanupEntry(
   sessionKey: string,
   entry: SessionEntry,

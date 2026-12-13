@@ -68,8 +68,6 @@ export class GoogleLiveToolOwner {
     if (!name || !callId || this.seenCallIds.has(callId)) {
       return;
     }
-    // Google exposes no replay window. Eviction could re-execute a very late
-    // duplicate, so the session fails closed when lifetime ownership is full.
     if (this.seenCallIds.size >= GOOGLE_LIVE_MAX_TOOL_CALL_IDS) {
       this.options.failConnection("Google Live tool-call session limit exceeded");
       return;

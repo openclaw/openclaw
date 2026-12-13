@@ -134,7 +134,6 @@ export async function getSessionGoal(
 ): Promise<SessionGoalSnapshot> {
   const now = nowMs(options.now);
   if (options.persist === false) {
-    // Status rendering should not write incidental budget/baseline adoption unless callers opt in.
     return withSessionEntryReadOnlyInWorker(
       { sessionKey: options.sessionKey, storePath: options.storePath },
       () => {},

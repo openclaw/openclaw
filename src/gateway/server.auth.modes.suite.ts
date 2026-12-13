@@ -1,5 +1,3 @@
-// Auth modes suite covers password, token, none, Tailscale, and control-UI
-// origin behavior across gateway WebSocket authentication modes.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
@@ -191,8 +189,6 @@ export function registerAuthModesSuite(): void {
     ])("rejects $mode mode before startup when its credential is empty", async (testCase) => {
       const previous = process.env[testCase.envKey];
       delete process.env[testCase.envKey];
-      // Use an explicit empty override so suite-level credentials cannot satisfy
-      // the mode under test before runtime validation runs.
       const auth =
         testCase.mode === "token"
           ? { mode: "token" as const, token: "", allowTailscale: false }
@@ -276,7 +272,6 @@ export function registerAuthModesSuite(): void {
     beforeEach(() => {
       testState.gatewayAuth = tailscaleAuth;
       testState.gatewayControlUi = { allowedOrigins: [tailscaleOrigin] };
-      // The shared-server reset published defaults before this suite restored its policy.
       setRuntimeConfigSnapshot(loadGatewayTestConfig());
       testTailscaleWhois.value = { login: "peter", name: "Peter" };
     });

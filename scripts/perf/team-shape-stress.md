@@ -28,6 +28,7 @@ rebasing source invalidates previously built artifacts.
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
   --base /path/to/base --candidate /path/to/candidate \
   --output "$PWD/.local/team-stress-comparison" \
+  --operator-token-auth --skip-foreground-fanout-check \
   --minutes 10 --pairs 2
 ```
 
@@ -110,8 +111,8 @@ After each workload, tracked foreground and committed-injection events settle
 before continuous receipts check delivery across all clients. Unrelated background
 metadata and cron events do not reset that workload's one-second quiet window.
 Primary turns require both message and session-change
-events; native subagent parents and children retain per-event delivery parity,
-including child events published before the spawn response. Committed injections
+events. The harness checks native subagent parent and child events against each
+client's subscription, including child events published before the spawn response. Committed injections
 must arrive exactly once on every client. The existing bounded drain also waits
 for these receipts: an acknowledged write can still have publication queued.
 Timed counts of unrelated background
@@ -220,6 +221,7 @@ For a setup check only:
 ```sh
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
   --candidate "$PWD" --output "$PWD/.local/team-stress-smoke" \
+  --operator-token-auth --skip-foreground-fanout-check \
   --smoke-seconds 30 --warmup-ms 0 --sessions 108 --transcript-mib 1 --mode timing
 ```
 
@@ -331,8 +333,9 @@ and host with `--sre-targets`. Pass its `campaign.json` as `--sre-baseline` to
 every faulted run. A faulted run fails a latency target when its p99 exceeds
 max(2 x S0 p99, S0 p99 + 25 ms). The 25 ms floor is the Gateway's
 `LOAD_DEGRADATION_DELAY_COEVIDENCE_MS`; the factor 2 is provisional until an
-A/A control (`--aa-pairs`) measures run-to-run noise. Without `--sre-baseline`
-the run is the baseline and its latency rows say BASELINE.
+A/A control (`--aa-pairs`) measures run-to-run noise. A no-fault S0 run without
+`--sre-baseline` reports BASELINE for relative latency. The harness rejects older
+S0 reports that lack compatible evidence. Record a fresh S0 instead.
 
 | id  | target                                                                                                                              | source of the line                                                                    |
 | --- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -347,6 +350,15 @@ T2 covers the whole measured window, not each minute. Probes run in every run
 with this option, faulted or not, so they are part of the steady state. Run S0 on
 a quiet host: a slow S0 loosens every relative limit.
 
+To record a no-fault S0 for one build:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
+  --candidate /path/to/built-main --output "$PWD/.local/sre-s0" \
+  --operator-token-auth --skip-foreground-fanout-check \
+  --mode timing --sre-targets
+```
+
 A refused-call storm adds N connections that lack the scope the named methods
 need. Each connection sends each method, waits for the answer, sleeps the
 interval and repeats until the window ends, like a client that retries a
@@ -360,12 +372,6 @@ are not workload failures. If any storm call gets a different answer than a
 missing-scope FORBIDDEN, the run reports INVALID FAULT instead of judging the
 targets.
 
-```bash
-node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
-  --candidate /path/to/built-main --output "$PWD/.local/sre-storm" \
-  --mode timing --sre-targets --refused-call-storm-preset workboard-forbidden
-```
-
 `--operator-token-auth` runs the Gateway with token auth and sends the token in
 every harness connect, so harness operators are authenticated. Since #215545
 every direct Gateway requester must retain an operator recovery snapshot for an
@@ -375,11 +381,12 @@ this automation." and the run ends before measurement. Use the option the same
 way on every arm. `--no-stress-cron` remains as a last resort: it skips the
 synthetic cron job and so removes part of the workload.
 
-`--skip-foreground-fanout-check` skips only the check that every client received
-the same foreground `session.message` and `sessions.changed` events. Since #219243
-a client without message bodies (`roster-message-bodies-optional`, the one
-non-exact client) skips some tool receipts while a run is active, so that check
-fails on current main. All other delivery checks stay on. Use it on every arm.
+`--skip-foreground-fanout-check` allows a missing foreground receipt only when
+the harness verifies that a non-exact roster subscriber could omit that optional
+message body (`roster-message-bodies-optional`). Exact subscribers and clients
+that request full bodies must still receive every required event. All other
+receipt checks stay on, including exactly-once delivery of committed `chat.inject`
+messages to every client. Use the same setting on every arm.
 
 Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
 fills the Gateway's main heap with retained ballast to 80 % of its limit (the

@@ -1,4 +1,3 @@
-/** Formatting, retry, and idempotency policy for direct cron delivery. */
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -28,10 +27,6 @@ import type {
   SuccessfulCronDeliveryTarget,
 } from "./delivery-dispatch-types.js";
 
-/**
- * Returns the conversation key when a successful persistent-session run notified its own
- * conversation. Outbound skips that producer conversation, so the run records it itself.
- */
 export function deliveredToPersistentExecution(
   params: Pick<
     DispatchCronDeliveryParams,
@@ -60,7 +55,6 @@ export function deliveredToPersistentExecution(
     : undefined;
 }
 
-/** Carry the implicit source's generation through outbound custody and recovery. */
 export function resolveDirectCronDeliveryGeneration(
   params: Pick<
     DispatchCronDeliveryParams,
@@ -115,15 +109,12 @@ const subagentFollowupRuntimeLoader = createLazyImportLoader(
   () => import("./subagent-followup.runtime.js"),
 );
 
-/** Descendant-run outcome that decides which text cron delivery finalizes. */
 type DescendantSubagentFollowup = {
-  /** Descendant reply that replaces the interim cron text; undefined keeps the original. */
   finalReply: string | undefined;
   finalDisposition?: "visible" | "silent" | "empty";
   hasUnsettledDescendants: boolean;
 };
 
-/** Resolves whether descendant subagent output should replace the interim cron text. */
 export async function resolveDescendantSubagentFollowup(params: {
   sessionKey: string;
   runStartedAt: number;
@@ -160,7 +151,6 @@ export async function resolveDescendantSubagentFollowup(params: {
       ),
     };
   }
-  // A settled child replaces absent parent output or a recorded handoff, not a finished synthesis.
   const completedDescendantReply = shouldCheckCompletedDescendants
     ? await followupRuntime?.readDescendantSubagentFallbackReply({
         sessionKey: params.sessionKey,
@@ -184,7 +174,6 @@ export async function resolveDescendantSubagentFollowup(params: {
         runStartedAt: params.runStartedAt,
       });
     }
-    // Apply only once every descendant settled; a live run still owns the turn.
     return {
       finalReply: finalReply && !hasUnsettledDescendants ? finalReply : undefined,
       hasUnsettledDescendants,
@@ -268,8 +257,6 @@ export function buildDirectCronDeliveryIdempotencyKey(params: {
   runStartedAt: number;
   delivery: Pick<SuccessfulCronDeliveryTarget, "channel" | "to" | "accountId" | "threadId">;
 }): string {
-  // Include route identity, not just the cron execution id, because one run can
-  // target different channels/accounts/threads across retry and fallback paths.
   const executionId = createCronExecutionId(params.jobId, params.runStartedAt);
   const threadId =
     params.delivery.threadId == null || params.delivery.threadId === ""
@@ -277,15 +264,12 @@ export function buildDirectCronDeliveryIdempotencyKey(params: {
       : (stringifyRouteThreadId(params.delivery.threadId) ?? "");
   const accountId = params.delivery.accountId?.trim() ?? "";
   const normalizedTo = normalizeDeliveryTarget(params.delivery.channel, params.delivery.to);
-  // Escape route fields independently so colon-bearing identities cannot
-  // collide while ordinary shipped channel and target keys stay unchanged.
   const routeIdentity = [params.delivery.channel, accountId, normalizedTo, threadId]
     .map(encodeURIComponent)
     .join(":");
   return `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${executionId}:${routeIdentity}`;
 }
 
-/** Receipts own recipient delivery; projections never stand in for custody. */
 export async function readDirectCronDeliveryReceipt(
   id: string,
   queueName: string,
@@ -294,7 +278,6 @@ export async function readDirectCronDeliveryReceipt(
   return await inspectDeliveryQueueReceipt(queueName, id, false, context);
 }
 
-/** Wait only for an active recipient owner, never for crashed ambiguous sends. */
 export async function waitForCompletedDirectCronDelivery(params: {
   id: string;
   queueName: string;
@@ -302,7 +285,6 @@ export async function waitForCompletedDirectCronDelivery(params: {
   signal?: AbortSignal;
 }): Promise<Awaited<ReturnType<typeof inspectDeliveryQueueReceipt>> | undefined> {
   const context = params.context ?? captureDeliveryQueueStateContext();
-  // SQLite producer leases fence cross-process sends for at most 30 seconds.
   for (let attempt = 0; attempt < 120; attempt += 1) {
     params.signal?.throwIfAborted();
     const receipt = await inspectDeliveryQueueReceipt(params.queueName, params.id, true, context);

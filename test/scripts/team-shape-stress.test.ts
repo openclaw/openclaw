@@ -4,18 +4,231 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { createTeamStressFanoutReceipts } from "../../scripts/perf/team-shape-stress-receipts.ts";
+import { teamShapeStressUnarchivedRootCount } from "../../scripts/perf/team-shape-sessions.ts";
+import {
+  startSreFaultModes,
+  usabilityMeasurementsForRun,
+} from "../../scripts/perf/team-shape-sre.ts";
+import {
+  createTeamStressFanoutReceipts,
+  parseStressSpawnReceipt,
+} from "../../scripts/perf/team-shape-stress-receipts.ts";
 import {
   compareStressRuns,
   summarizeStressRun,
   type StressRun,
 } from "../../scripts/perf/team-shape-stress-report.ts";
-import { parseStressOptions } from "../../scripts/perf/team-shape-stress.ts";
+import { parseStressOptions, selectSreBaseline } from "../../scripts/perf/team-shape-stress.ts";
+import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const executeFile = promisify(execFile);
+
+it("preserves separately rounded dashboard and explicit fixture cohorts", () => {
+  expect([20, 27, 54, 100, 10_800].map(teamShapeStressUnarchivedRootCount)).toEqual([
+    0, 1, 3, 4, 600,
+  ]);
+});
+
+it("extracts only accepted child IDs and never puts rejected receipt bytes in diagnostics", () => {
+  const ids = { runId: "1", childSessionKey: "agent:main:subagent:test" };
+  const value = { ...ids, status: "accepted", context: "isolated", completionTarget: "parent" };
+  for (const receipt of [value, { status: "completed", value }]) {
+    expect(parseStressSpawnReceipt(JSON.stringify(receipt))).toEqual(ids);
+  }
+  for (const text of ['{"private-sentinel":', '{"status":"private-sentinel"}']) {
+    expect(() => parseStressSpawnReceipt(text)).toThrow(
+      /^stress subagent spawn did not return an accepted native child$/,
+    );
+  }
+});
+
+it("allows a proven optional tool omission, but no loss for exact or full-body viewers", () => {
+  const receipt = {
+    sessionKey: "parent",
+    messageId: "1",
+    session: { hasActiveRun: true },
+    message: { role: "toolResult", toolName: "read", isError: false },
+  };
+  function check(
+    clients: number[],
+    payload: Record<string, unknown> = receipt,
+    event = "session.message",
+  ) {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => i === 2,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const index of clients) receipts.observe(index, event, payload);
+    receipts.assertComplete();
+  }
+  expect(() => check([0, 1])).not.toThrow();
+  for (const clients of [
+    [0, 2],
+    [1, 2],
+    [0, 1, 2, 2],
+  ]) {
+    expect(() => check(clients)).toThrow("incomplete foreground fanout");
+  }
+  for (const payload of [
+    { ...receipt, session: {} },
+    { ...receipt, message: { ...receipt.message, isError: true } },
+    { ...receipt, message: { ...receipt.message, toolName: "sessions_spawn" } },
+    { ...receipt, message: { role: "user" } },
+  ]) {
+    expect(() => check([0, 1], payload)).toThrow("incomplete foreground fanout");
+  }
+  expect(() => check([0, 1], receipt, "sessions.changed")).toThrow("incomplete foreground fanout");
+});
+
+it("accounts for a call already issued when submissions stop", async () => {
+  const issued = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<{ type: "res"; id: string; ok: boolean }>();
+  let calls = 0;
+  const recorder = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: {
+      preset: null,
+      baseConnections: 1,
+      multiplier: 1,
+      connections: 1,
+      methods: ["synthetic"],
+      intervalMs: 1,
+      scopes: [],
+    },
+    createClient: () => ({
+      waitOpen: async () => {},
+      close: () => {},
+      request: async (method) => {
+        if (method === "connect") {
+          return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+        }
+        calls++;
+        issued.resolve();
+        return reply.promise;
+      },
+    }),
+  });
+  await issued.promise;
+  const stopping = recorder.stop();
+  reply.resolve({ type: "res", id: "fixture", ok: true });
+  await stopping;
+  expect(calls).toBe(1);
+  expect((await recorder.summarize(0)).storm).toMatchObject({ calls: 1, valid: false });
+});
+
+it("never awards passing latency for failed probes or a Stop without positive idle evidence", () => {
+  const resultDir = temporary.make("team-report-probes-");
+  const run: StressRun = {
+    resultDir,
+    side: "candidate",
+    pair: 1,
+    mode: "timing",
+    smoke: true,
+    durationMs: 1000,
+    metrics: { eventLoopP99Ms: 2, mainThreadCpuPercent: 5 },
+    rpc: {
+      "chat.send": { count: 1, p50Ms: 3, p95Ms: 3, p99Ms: 3, maxMs: 3 },
+    },
+    gc: {},
+    stalls: { count: 0, totalMs: 0, maxMs: 0 },
+    rpcMinutes: [],
+    nativeOldGenerationSamples: [],
+    memoryScope: "synthetic",
+    workerHeaps: undefined,
+  };
+  const roots = { samples: [{ elapsedMs: 1, count: 0 }], quiesce: { afterMs: 60_000, count: 0 } };
+  const good = (code: string) => ({ count: 2, p99Ms: 2, codes: { [code]: 2 } });
+  const save = (health: unknown, stop: unknown) =>
+    fs.writeFileSync(
+      path.join(resultDir, "sre-faults.json"),
+      JSON.stringify({
+        format: "openclaw-team-sre-faults-v1",
+        startedAtEpochMs: 1,
+        stoppedAtEpochMs: 1001,
+        probes: { byMethod: { health, "chat.abort": stop }, rootRequests: roots },
+      }),
+    );
+  expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
+  save(good("OK"), good("IDLE"));
+  const baseline = usabilityMeasurementsForRun(run);
+  expect(baseline.invalidFault).toBeUndefined();
+  expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  for (const requested of [
+    { stormRequested: true, preloadRequested: false },
+    { stormRequested: false, preloadRequested: true },
+  ]) {
+    expect(usabilityMeasurementsForRun(run, requested).invalidFault).toBeTruthy();
+  }
+  for (const [health, stop] of [
+    [{ ...good("OK"), codes: { OK: 1, TRANSPORT: 1 } }, good("IDLE")],
+    [good("OK"), good("OK")],
+  ]) {
+    save(health, stop);
+    const measurements = usabilityMeasurementsForRun(run);
+    expect(measurements.invalidFault).toBeTruthy();
+    expect(judgeUsabilityTargets(measurements, baseline).map((row) => row.verdict)).not.toContain(
+      "PASS",
+    );
+  }
+});
+
+it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns", () => {
+  const hash = "a".repeat(64);
+  const build = {
+    entrySha256: hash,
+    buildInfo: {
+      commit: "b".repeat(40),
+      buildId: "synthetic",
+      builtAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+  const arm = { mode: "timing", pair: 1, side: "candidate", control: false } as const;
+  const options = {
+    ...parseStressOptions(["--output", "/unused", "--sre-targets", "--now", "1"]),
+    gatewayPreload: null,
+    refusedCallStorm: null,
+  };
+  const current = {
+    options,
+    node: "synthetic",
+    hostFingerprint: hash,
+    builds: { candidate: build },
+    toolingSourceSha256: {
+      "team-shape-stress.ts": hash,
+      "team-shape-stress-fixture.ts": hash,
+      "transcript-broadcast-measure.ts": hash,
+    },
+  };
+  const m = {
+    health: { count: 1, p99Ms: 2 },
+    stop: { count: 1, p99Ms: 3 },
+    eventLoop: { p99Ms: 4, busyPercent: 5, scope: "fixture" },
+  };
+  const source = {
+    ...current,
+    format: "openclaw-team-stress-v1",
+    runs: [{ ...arm, durationMs: 600_000, smoke: false }],
+    usabilityMeasurements: {
+      "allocation-1-candidate": { ...m, stop: { count: 1, p99Ms: 100 } },
+      "timing-1-candidate": m,
+    },
+  };
+  expect(selectSreBaseline(source, current, arm)).toMatchObject(m);
+  for (const invalid of [
+    { ...source, hostFingerprint: undefined },
+    { ...source, builds: { candidate: { ...build, entrySha256: "c".repeat(64) } } },
+    { ...source, options: { ...options, refusedCallStorm: {} } },
+    { ...source, options: { ...options, clients: options.clients + 1 } },
+    { ...source, runs: [{ ...source.runs[0], mode: "allocation" }] },
+    { ...source, runs: [...source.runs, ...source.runs] },
+  ]) {
+    expect(() => selectSreBaseline(invalid, current, arm)).toThrow("--sre-baseline");
+  }
+});
 
 it("drains workload receipts despite background metadata, retaining late child and injection delivery", () => {
   let now = 0;

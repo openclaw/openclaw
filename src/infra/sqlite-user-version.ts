@@ -34,7 +34,6 @@ export function readSqliteUserVersion(db: DatabaseSync): number {
 
 export function readSqliteWriterAppVersion(database: EngineConnection): string | undefined {
   try {
-    // Schema inspection stays independent of Kysely's runtime graph so even native startup can refuse.
     const row = executeWithCachedStatement(
       database,
       "SELECT app_version FROM schema_meta WHERE meta_key = 'primary' LIMIT 1",
@@ -56,10 +55,6 @@ export function writeSqliteUserVersion(db: DatabaseSync, version: number): void 
   db.exec(`PRAGMA user_version = ${version}`);
 }
 
-/**
- * Name the refusing build from immutable loaded metadata, plus its install root.
- * The path remains actionable when multiple installs share a version or build.
- */
 export function describeRunningOpenClawBuild(): string {
   const commit = resolveRuntimeServiceCommit();
   const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });

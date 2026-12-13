@@ -40,7 +40,6 @@ it.each(["active", "cancelled", "input cancelled"] as const)(
       input = coordinator.waitForInitialPlacement(placement!, inputController.signal);
       const settled = vi.fn();
       void input.then(settled, settled);
-      // The durable reader has already advanced while reserve refresh still owns setup.
       await placements.getAsync(request.sessionId);
       expect(settled).not.toHaveBeenCalled();
       if (outcome === "cancelled") {

@@ -44,15 +44,12 @@ function runServiceChildRelay(): void {
     }
     try {
       process.send?.(message, () => {});
-    } catch {
-      // Disconnect owns parent loss; failed reporting must not abandon anchor reaping.
-    }
+    } catch {}
   };
   const settleAnchorExit = () => {
     if (!anchorExit || !parentLineageReleased) {
       return;
     }
-    // Reaping the anchor and releasing its lineage completes this relay's work.
     process.exitCode = anchorExit.code === 0 || anchorExit.signal === "SIGKILL" ? 0 : 1;
     if (process.connected) {
       process.disconnect?.();
@@ -60,8 +57,6 @@ function runServiceChildRelay(): void {
   };
   const releaseParentLineage = async () => {
     if (subreaper) {
-      // Anchor death adopts even setsid/double-fork descendants into this
-      // dedicated owner. Only its retained kernel wait can certify extinction.
       while (!subreaper.drain("SIGKILL")) {
         await delay(10);
       }
@@ -90,8 +85,6 @@ function runServiceChildRelay(): void {
         }
         await delay(100);
       }
-      // These writers belong to the enclosing worker. They do not include this
-      // relay's own lineage, and close before the relay exits.
       for (const fd of parentLineageFds) {
         closeSync(fd);
       }
@@ -140,8 +133,6 @@ function runServiceChildRelay(): void {
       if (!generation || !anchor || start.generation !== generation) {
         return;
       }
-      // The anchor already gave up its group without signalling it. Released
-      // processes keep that group alive, so do not join its extinction here.
       for (const fd of parentLineageFds) {
         closeSync(fd);
       }
@@ -213,7 +204,6 @@ function runServiceChildRelay(): void {
         env.NODE_OPTIONS = stripNodeStartupHooks(env.NODE_OPTIONS);
       }
       if (start.nativeProcessOwner) {
-        // The admitted host owns this entry; portable relays have no embedded image inventory.
         delete env.BUN_BE_BUN;
       }
       anchor = childProcess.spawn(executable, resolveRuntimeWorkerArgv(anchorUrl, executable), {
@@ -242,12 +232,9 @@ function runServiceChildRelay(): void {
     }
     anchor.once("spawn", () => {
       closeSync(start.controlFd!);
-      // Only the anchor and command may retain the host's lineage writer.
       if (start.lineageFd !== undefined) {
         closeSync(start.lineageFd);
       }
-      // The anchor inherited these outputs. Close only the relay's duplicate writers
-      // so output EOF does not depend on either process giving up cleanup authority.
       if (process.versions.bun) {
         for (const fd of [1, 2]) {
           const output = createWriteStream("", { fd, autoClose: true });

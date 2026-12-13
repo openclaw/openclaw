@@ -403,7 +403,6 @@ it.each([
            SET job_definition_generation = ${retainedGrantGeneration}
            WHERE grant_id = (SELECT grant_id FROM operator_approval_standing_grants
                              WHERE minted_by_approval_id = 'historical-approval')`.run();
-    // A released writer recreates the row without the additive generation projections.
     const releasedColumns =
       "store_key, job_id, declaration_key, owner_agent_id, name, description, enabled, agent_id, payload_kind, job_json, state_json, runtime_updated_at_ms, schedule_identity, sort_order, updated_at";
     db.prepare(

@@ -25,7 +25,6 @@ export function prepareReconcileParams(
   params: SessionTranscriptReconcileParams,
 ): PreparedReconcileParams {
   const path = resolveOpenClawAgentSqlitePath(params);
-  // Deferred work retains the state owner selected before scheduling or admission.
   return {
     ...params,
     path,
@@ -33,7 +32,6 @@ export function prepareReconcileParams(
   };
 }
 
-/** Observe readiness without rebuilding or sweeping projections. */
 export async function readSessionTranscriptProjectionStatus(
   databaseOptions: PreparedReconcileParams,
   sessionId: string,
@@ -48,7 +46,6 @@ export async function readSessionTranscriptProjectionStatus(
       if (abortSignal?.aborted) {
         throw createAbortError("Operation aborted", { cause: abortSignal.reason });
       }
-      // Readiness is best effort during retirement; the close caller owns settlement.
       return false;
     }
     const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);

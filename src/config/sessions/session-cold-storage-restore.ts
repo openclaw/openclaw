@@ -6,7 +6,6 @@ import {
 } from "./session-cold-storage-worker.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-/** The cold marker owns reads until every bounded, independently admitted unit commits. */
 export async function restoreSessionColdTranscriptInWorker(
   plan: Extract<SessionColdMutationPlan, { kind: "cold-restore" }>,
   admit: (run: () => SessionColdMutationResult) => Promise<SessionColdMutationResult>,

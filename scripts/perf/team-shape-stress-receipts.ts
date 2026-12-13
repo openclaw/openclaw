@@ -1,13 +1,69 @@
-// Delivery checks run at drained workload checkpoints, independently of timing windows.
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+
+export function parseStressSpawnReceipt(text: string) {
+  const invalid = () => new Error("stress subagent spawn did not return an accepted native child");
+  let receipt: unknown;
+  try {
+    receipt = JSON.parse(text);
+  } catch {
+    throw invalid();
+  }
+  const accepted = isRecord(receipt) && receipt.status === "completed" ? receipt.value : receipt;
+  if (
+    !isRecord(accepted) ||
+    accepted.status !== "accepted" ||
+    accepted.context !== "isolated" ||
+    accepted.completionTarget !== "parent" ||
+    typeof accepted.runId !== "string" ||
+    typeof accepted.childSessionKey !== "string" ||
+    !accepted.childSessionKey.startsWith("agent:main:subagent:")
+  ) {
+    throw invalid();
+  }
+  return { runId: accepted.runId, childSessionKey: accepted.childSessionKey };
+}
+
+// Trust only a body-bearing observation. Missing or ambiguous projections keep strict parity.
+function isOptionalToolBody(event: string, payload: Record<string, unknown>) {
+  const message = payload.message;
+  if (
+    event !== "session.message" ||
+    typeof payload.messageId !== "string" ||
+    !isRecord(payload.session) ||
+    payload.session.incognito === true ||
+    !(payload.hasActiveRun === true || payload.session.hasActiveRun === true) ||
+    typeof payload.sessionKey !== "string" ||
+    payload.sessionKey.includes(":cron:") ||
+    !isRecord(message)
+  ) {
+    return false;
+  }
+  const receipt =
+    message.role === "toolResult"
+      ? message
+      : message.customType === "openclaw.nested-tool.v1"
+        ? message.details
+        : undefined;
+  return (
+    isRecord(receipt) &&
+    typeof receipt.toolName === "string" &&
+    receipt.toolName !== "agents_wait" &&
+    receipt.toolName !== "sessions_spawn" &&
+    receipt.isError === false &&
+    !receipt.subagentCompletions &&
+    !receipt.subagentCollectionErrors
+  );
+}
 export function createTeamStressFanoutReceipts(
   clientCount: number,
   injectionKeys: string[],
-  options: { skipForegroundFanout?: boolean } = {},
+  options: { optionalRosterClient?: (client: number) => boolean } = {},
 ) {
   const foregroundKeys = new Set<string>();
   const requiredEventKeys = new Set<string>();
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
+  const optionalToolBodies = new Map<string, number[]>();
   const injected = new Map<string, number[]>();
   const expectedInjections = new Set<string>();
   const foregroundEvents = new Set<string>();
@@ -31,10 +87,7 @@ export function createTeamStressFanoutReceipts(
   }
   return {
     trackForeground(keys: string[], requireEvents = true) {
-      // Start after all clients subscribe; setup can publish before that boundary.
       observingSessions = true;
-      // Native child events may precede acceptance. Give their already-recorded
-      // receipts the same settling window when the spawn names its session.
       lastWorkloadEventAt = performance.now();
       for (const key of keys) {
         foregroundKeys.add(key);
@@ -55,26 +108,24 @@ export function createTeamStressFanoutReceipts(
         lastWorkloadEventAt = performance.now();
       }
       if (observingSessions) {
-        // Native child publications can precede the spawn response naming the session.
         let receipts = sessionReceipts.get(sessionKey);
         if (!receipts) {
           receipts = new Map();
           sessionReceipts.set(sessionKey, receipts);
         }
         foregroundEvents.add(JSON.stringify([sessionKey, event]));
-        // These publisher-owned fields survive recipient-specific row/body projection.
-        record(
-          receipts,
-          JSON.stringify([
-            sessionKey,
-            event,
-            payload.messageId,
-            payload.reason,
-            payload.phase,
-            payload.ts,
-          ]),
-          client,
-        );
+        const identity = JSON.stringify([
+          sessionKey,
+          event,
+          payload.messageId,
+          payload.reason,
+          payload.phase,
+          payload.ts,
+        ]);
+        record(receipts, identity, client);
+        if (options.optionalRosterClient && isOptionalToolBody(event, payload)) {
+          record(optionalToolBodies, identity, client);
+        }
       }
       if (
         event === "session.message" &&
@@ -89,7 +140,6 @@ export function createTeamStressFanoutReceipts(
       }
     },
     expectInjection(sessionKey: string, messageId: string) {
-      // Publication can arrive before chat.inject returns its committed message ID.
       expectedInjections.add(messageKey(sessionKey, messageId));
       lastWorkloadEventAt = performance.now();
     },
@@ -108,10 +158,20 @@ export function createTeamStressFanoutReceipts(
           }
         }
       }
-      // Optional: since #219243, clients without message bodies skip some tool receipts.
-      for (const key of options.skipForegroundFanout ? [] : foregroundKeys) {
+      for (const key of foregroundKeys) {
         for (const [identity, counts] of sessionReceipts.get(key) ?? []) {
-          if (!counts[0] || counts.some((count) => count !== counts[0])) {
+          const required = counts.findIndex((_, client) => !options.optionalRosterClient?.(client));
+          const witness = Math.max(0, required);
+          const expected = counts[witness]!;
+          const optional = required < 0 ? 0 : (optionalToolBodies.get(identity)?.[witness] ?? 0);
+          if (
+            !expected ||
+            counts.some(
+              (count, client) =>
+                count > expected ||
+                count < expected - (options.optionalRosterClient?.(client) ? optional : 0),
+            )
+          ) {
             throw new Error(`incomplete foreground fanout ${identity}: ${JSON.stringify(counts)}`);
           }
         }
@@ -125,6 +185,7 @@ export function createTeamStressFanoutReceipts(
       foregroundKeys.clear();
       requiredEventKeys.clear();
       sessionReceipts.clear();
+      optionalToolBodies.clear();
       foregroundEvents.clear();
       injected.clear();
       expectedInjections.clear();

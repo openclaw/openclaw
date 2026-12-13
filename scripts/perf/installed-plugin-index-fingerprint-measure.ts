@@ -1,6 +1,3 @@
-// Catalog refresh owner microbenchmark: 40 plugins, native-admission overlays, 100 calls/batch.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/installed-plugin-index-fingerprint-measure.ts
-// [--allocation]. Run the same script on base/candidate; CPU and allocation passes are separate.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
