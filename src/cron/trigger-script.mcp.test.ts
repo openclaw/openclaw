@@ -112,6 +112,19 @@ it.each([
   }
 });
 
+it("refreshes condition tools when the same job acquires a source restriction", async () => {
+  const fixture = createMcpFixture();
+  const input = {
+    toolsAllow: ["sources__list_sources"],
+    toolsAllowExact: true as const,
+    script:
+      'return {fire:false,state:typeof MCP !== "undefined" && typeof MCP.sources?.listSources === "function"};',
+  };
+  expect(await fixture.evaluate(input)).toMatchObject({ kind: "evaluated", state: true });
+  expect(
+    await fixture.evaluate({ ...input, scribeReaders: { pluginId: "notes", skills: [] } }),
+  ).toMatchObject({ kind: "evaluated", state: false });
+});
 it.for([
   { caps: "a wildcard", toolsAllow: ["*"] },
   { caps: "no toolsAllow", toolsAllow: undefined },
