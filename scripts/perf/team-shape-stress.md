@@ -368,13 +368,13 @@ connections calling `workboard.boards.list` and `workboard.cards.list` with a
 `--refused-call-storm-multiplier N` multiplies the connection count. Explicit
 `--refused-call-storm-connections`, `-methods`, `-interval-ms` and `-scopes`
 can select only the already-audited read-only methods; unknown methods or grants are refused.
-The v1 sidecar contains aggregate method counts, not proof that each requested
-client participated. Multi-client observations are retained but not certified.
+The sidecar binds counts and observation windows to every requested connection and method.
+Missing participants, mismatched scope grants, and impossible count/timestamp combinations invalidate the replay.
 The reported request rate includes connection setup. Latencies use a bounded histogram;
 call counts and per-method coverage continue for the complete measurement window.
 Early cancellation or coverage gaps invalidate comparisons. Storm calls keep their own counts in `sre-faults.json` and
 are not workload failures. If any storm call gets a different answer than a
-missing-scope FORBIDDEN, the run reports INVALID FAULT instead of judging the
+FORBIDDEN for missing `operator.read`, the run reports INVALID FAULT instead of judging the
 targets.
 
 `--operator-token-auth` runs the Gateway with token auth and sends the token in
@@ -396,13 +396,15 @@ messages to every client. Use the same setting on every arm.
 Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
 fills the Gateway's main heap with retained ballast to 80 % of its limit (the
 product's own memory warning ratio) before startup, keeping 256 MiB for the
-young generation. It prints `SRE_HEAP_BALLAST {...}` with the reached ratio.
+young generation. Heaps too small to attain that pressure are rejected before startup.
+It prints `SRE_HEAP_BALLAST {...}` with the reached values.
 
 Fault mode root-pileup: `--gateway-preload scripts/perf/sre-root-leak-preload.mjs`
 opens one Gateway root work admission every 3 s from the start of the measured
 window and never releases it, so open roots grow by about 20 per minute (T5) and
 a later restart must drain or time out on them (T4). It is synthetic: it names no
-real holder. Counts go to `sre-root-leak.jsonl` in the run's output.
+real holder. The admission function is resolved before Gateway startup; only the
+timer starts at measurement. Counts and cutoff-bound timestamps go to `sre-preload.json`.
 
 Heap-limit requires `--memory-limit-mib N` on a Linux cgroup-v2 host with a
 working systemd user manager. Choose a budget that leaves at least twice that
@@ -425,9 +427,10 @@ proof, and direct preload invocation outside the managed campaign fails closed.
 This is resource containment for trusted benchmark launchers, not a sandbox
 against hostile same-user processes.
 
-Preload outputs are diagnostic only. The campaign report does not verify that a
-requested preload took effect, so it does not certify usability targets for
-those runs. Smoke, allocation and retention runs retain observations but issue no
+The built-in preloads write source-hash and window-bound effect evidence. The report
+checks attained heap pressure or root admissions through cutoff before permitting a
+comparison. Unknown custom preloads remain usable without SRE certification; SRE
+verdicts require a supported effect record. Smoke, allocation and retention runs retain observations but issue no
 timing verdict. Only untraced timing arms with workload timestamps covering the
 matched campaign duration can supply no-fault latency anchors.
 

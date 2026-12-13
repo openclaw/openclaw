@@ -45,7 +45,12 @@ function manager(delta: Partial<typeof fields> = {}) {
 beforeEach(() => {
   vi.stubEnv(
     "OPENCLAW_MANAGED_MEMORY_SCOPE",
-    JSON.stringify({ unit, maxBytes: 268435456, measurementPid: process.ppid }),
+    JSON.stringify({
+      unit,
+      maxBytes: 268435456,
+      measurementPid: process.ppid,
+      managerEnv: { XDG_RUNTIME_DIR: "/private/user-runtime" },
+    }),
   );
   vi.mocked(hasLinuxMemoryContainment).mockReturnValue(true);
   vi.mocked(readProcessCgroupV2Snapshot).mockReturnValue([
@@ -92,6 +97,13 @@ it.runIf(process.platform === "linux")(
   "accepts the externally owned scope without a PID-namespace census",
   () => {
     expect(() => requireDedicatedHeapBoundary()).not.toThrow();
+    expect(spawnSync).toHaveBeenCalledWith(
+      "systemctl",
+      expect.any(Array),
+      expect.objectContaining({
+        env: expect.objectContaining({ XDG_RUNTIME_DIR: "/private/user-runtime" }),
+      }),
+    );
     expect(readFileSync).not.toHaveBeenCalledWith(
       expect.stringContaining("cgroup.procs"),
       expect.anything(),

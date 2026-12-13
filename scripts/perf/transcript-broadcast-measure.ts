@@ -72,6 +72,7 @@ import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
+import { controlSrePreload, resolveSrePreload } from "./team-shape-preload.ts";
 import { resolveRefusedCallStormOptions, startSreFaultModes } from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
@@ -388,6 +389,8 @@ const gatewayPreload = values["gateway-preload"]
       sha256: createHash("sha256").update(readFileSync(values["gateway-preload"])).digest("hex"),
     }
   : undefined;
+const srePreload = resolveSrePreload(gatewayPreload?.path);
+const builtinSrePreload = srePreload && srePreload.mode !== "unverified";
 const postDoctorFixtureScript = values["post-doctor-fixture-script"]
   ? {
       path: realpathSync(path.resolve(values["post-doctor-fixture-script"])),
@@ -5702,11 +5705,13 @@ async function connectClient(index: number) {
   }
   return client;
 }
+const sreOwner = new AbortController();
 let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
     closing = true;
+    sreOwner.abort();
     await sreFaults?.dispose();
     for (const bridge of githubVolumeUi.values()) {
       bridge.stop();
@@ -5868,6 +5873,9 @@ try {
     "gateway",
     {
       ...(values["git-trace"] ? { GIT_TRACE2_EVENT: gitTraceDirectory } : {}),
+      ...(builtinSrePreload
+        ? { OPENCLAW_SRE_EVIDENCE_PATH: path.join(output, "sre-preload.json") }
+        : {}),
       ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
       ...(values["transport-counts"]
         ? { OPENCLAW_BENCH_TRANSPORT_COUNTS_PATH: path.join(output, "transport-counts.json") }
@@ -6838,6 +6846,20 @@ try {
     }
   }
   console.log("PHASE warmed");
+  sreFaults =
+    refusedCallStorm || values["usability-probes"]
+      ? await startSreFaultModes({
+          signal: sreOwner.signal,
+          createClient: () => createGatewayWsClient(clientConnection),
+          connectParams,
+          storm: refusedCallStorm,
+          probes: values["usability-probes"]
+            ? { intervalMs: 5_000, stopSessionKey: parentKey }
+            : undefined,
+          paramsFor: (method) =>
+            method === "workboard.cards.list" ? { sessionKey: parentKey } : {},
+        })
+      : undefined;
   if (values["start-file"]) {
     while (!existsSync(values["start-file"])) {
       assertGatewayAlive();
@@ -6880,20 +6902,8 @@ try {
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
-  sreFaults =
-    refusedCallStorm || values["usability-probes"]
-      ? await startSreFaultModes({
-          createClient: () => createGatewayWsClient(clientConnection),
-          connectParams,
-          storm: refusedCallStorm,
-          probes: values["usability-probes"]
-            ? { intervalMs: 5_000, stopSessionKey: parentKey }
-            : undefined,
-          paramsFor: (method) =>
-            method === "workboard.cards.list" ? { sessionKey: parentKey } : {},
-        })
-      : undefined;
   const measurementStartedAt = Date.now();
+  if (builtinSrePreload) await controlSrePreload(gateway, "start", { start: measurementStartedAt });
   sreFaults?.beginMeasurementWindow(measurementStartedAt);
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
@@ -8161,6 +8171,11 @@ try {
   const workloadCutoffAt = Date.now();
   const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
   const pendingSreStop = sreFaults?.stop(workloadCutoffAt);
+  if (builtinSrePreload)
+    await controlSrePreload(gateway, "stop", {
+      start: measurementStartedAt,
+      end: workloadCutoffAt,
+    });
   const wholeSoakResourcesAfter =
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
@@ -8225,6 +8240,7 @@ try {
     await controlTeamStressTelemetry(gateway, "stop");
   }
   await pendingSreStop;
+  sreFaults?.closeStormClients();
   if (sreFaults) {
     // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
     writeFileSync(

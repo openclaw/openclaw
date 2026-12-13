@@ -42,6 +42,15 @@ export function requireDedicatedHeapBoundary(): void {
       !hasLinuxMemoryContainment(receipt.maxBytes, {}, receipt.unit)
     )
       throw new Error("missing launcher scope");
+    const managerEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH };
+    if (!("managerEnv" in receipt) || !receipt.managerEnv || typeof receipt.managerEnv !== "object")
+      throw new Error("missing manager endpoint");
+    for (const key of ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] as const) {
+      const value: unknown = Reflect.get(receipt.managerEnv, key);
+      if (value !== undefined && typeof value !== "string")
+        throw new Error("invalid manager endpoint");
+      if (typeof value === "string") managerEnv[key] = value;
+    }
     const manager = spawnSync(
       "systemctl",
       [
@@ -59,7 +68,7 @@ export function requireDedicatedHeapBoundary(): void {
         encoding: "utf8",
         timeout: 5_000,
         killSignal: "SIGKILL",
-        env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: `/run/user/${process.getuid!()}` },
+        env: managerEnv,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

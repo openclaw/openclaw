@@ -48,18 +48,24 @@ function bodyProjectionHash(message: Record<string, unknown>) {
       content = isRecord(result) ? result.content : undefined;
     }
   }
-  const nonempty =
-    typeof content === "string"
-      ? content.length > 0
-      : Array.isArray(content) &&
-        content.some(
-          (block: unknown) =>
-            isRecord(block) &&
-            (block.type === "text"
-              ? typeof block.text === "string" && block.text.length > 0
-              : true),
-        );
-  return nonempty ? createHash("sha256").update(JSON.stringify(content)).digest("hex") : undefined;
+  const receipt =
+    message.customType === "openclaw.nested-tool.v1" ? nestedToolBody(message) : message;
+  return hasBodyContent(content)
+    ? createHash("sha256")
+        .update(
+          JSON.stringify([
+            message.role,
+            message.customType,
+            receipt?.toolName,
+            receipt?.toolCallId,
+            receipt?.isError,
+            receipt?.subagentCompletions ?? message.subagentCompletions,
+            receipt?.subagentCollectionErrors ?? message.subagentCollectionErrors,
+            content,
+          ]),
+        )
+        .digest("hex")
+    : undefined;
 }
 
 function nestedToolBody(message: Record<string, unknown>) {
@@ -276,8 +282,9 @@ export function createTeamStressFanoutReceipts(
             const requiredCounts = bodyCounts.filter(
               (_, i) =>
                 requiredBodyIdentities.has(identity) ||
-                !options.optionalRosterClient?.(i, key) ||
-                options.requiresBody?.(i, key),
+                (options.requiresBody
+                  ? options.requiresBody(i, key)
+                  : !options.optionalRosterClient?.(i, key)),
             );
             const witnessed = Math.max(...bodyCounts);
             if (requiredCounts.some((count) => count !== witnessed)) {

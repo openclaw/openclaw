@@ -24,6 +24,10 @@ if (
       unit: scope,
       maxBytes,
       launcherPid: process.pid,
+      managerEnv: {
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      },
     }),
   };
   delete env.OPENCLAW_MANAGED_NODE_OPTIONS;

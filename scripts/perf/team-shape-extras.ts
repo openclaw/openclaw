@@ -64,9 +64,10 @@ function retainedRun(index: number, options: TeamShapeExtrasOptions): SubagentRu
   // Collector parents stay unarchived: the Gateway archives the subagents of archived
   // parents at startup (#218096), which would change the seeded shape. At the default
   // 10,800 sessions this is the same 64 dashboards as before.
-  const collectorParents = Math.max(
-    1,
-    Math.min(64, rootCount, teamShapeStressUnarchivedRootCount(options.sessions.length)),
+  const collectorParents = Math.min(
+    64,
+    rootCount,
+    teamShapeStressUnarchivedRootCount(options.sessions.length),
   );
   const parent = options.sessions[childOffset % (collector ? collectorParents : rootCount)]!;
   const runId = `team-shape-run-${index}`;
@@ -317,6 +318,14 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
 }
 
 export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
+  if (
+    options.teamStress &&
+    options.settledRuns &&
+    options.retainedRuns > 0 &&
+    teamShapeStressUnarchivedRootCount(options.sessions.length) === 0
+  ) {
+    throw new Error("Collector fixtures require an unarchived root session");
+  }
   const started = performance.now();
   const agentId = options.agentId ?? "main";
   if (options.sessions.length === 0 && (options.retainedRuns > 0 || options.approvals > 0)) {

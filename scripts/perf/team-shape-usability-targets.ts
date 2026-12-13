@@ -185,7 +185,13 @@ export function judgeUsabilityTargets(
       (r.exitCode === null || Number.isInteger(r.exitCode)),
   );
   const late = restarts.filter(
-    (r) => r.deadlineReached || r.exitCode !== 0 || r.shutdownMs >= r.deadlineMs,
+    (r) =>
+      r.deadlineReached === true ||
+      (Number.isInteger(r.exitCode) && r.exitCode !== 0) ||
+      (Number.isFinite(r.shutdownMs) &&
+        Number.isFinite(r.deadlineMs) &&
+        r.deadlineMs > 0 &&
+        r.shutdownMs >= r.deadlineMs),
   );
   rows.push({
     id: "T4",
@@ -197,7 +203,9 @@ export function judgeUsabilityTargets(
         : `${restarts.length - late.length} of ${restarts.length} in time; slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms; shortest deadline ${Math.min(...restarts.map((r) => r.deadlineMs))} ms`,
     verdict: !restarts.length
       ? "NOT APPLICABLE"
-      : judged(restartEvidenceComplete ? late.length === 0 : undefined),
+      : late.length
+        ? "FAIL"
+        : judged(restartEvidenceComplete ? true : undefined),
   });
   const roots = m.rootRequests;
   const slope = roots ? rootSlopePerMinute(roots.samples) : undefined;

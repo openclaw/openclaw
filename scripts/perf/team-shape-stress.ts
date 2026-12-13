@@ -19,8 +19,14 @@ import { readProcessMachineIdentity } from "../../src/infra/current-machine-iden
 import { runManagedCommand } from "../lib/managed-child-process.mts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import {
+  resolveSrePreload,
+  preloadEvidenceProblem,
+  type SrePreload,
+} from "./team-shape-preload.ts";
+import {
   resolveRefusedCallStormOptions,
   stormEvidenceProblem,
+  probeEvidenceProblem,
   usabilityMeasurementsForRun,
   type RefusedCallStormOptions,
 } from "./team-shape-sre.ts";
@@ -301,6 +307,7 @@ export function selectSreBaseline(
       "team-shape-stress.ts",
       "team-shape-stress-fixture.ts",
       "transcript-broadcast-measure.ts",
+      "scripts/lib",
     ].some((name) => !sha256(current.toolingSourceSha256[name])) ||
     !Object.values(current.toolingSourceSha256).every(sha256) ||
     !isDeepStrictEqual(source.toolingSourceSha256, current.toolingSourceSha256)
@@ -437,10 +444,12 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
 export function comparisonProblem(
   run: Pick<StressRun, "resultDir" | "workloadWindow">,
   storm: RefusedCallStormOptions | undefined,
-  preload = false,
+  preload: SrePreload | undefined = undefined,
+  probes = false,
 ): string | undefined {
-  if (preload) return "requested preload effect not verified";
-  if (!storm) return undefined;
+  const preloadProblem = preloadEvidenceProblem(run, preload, probes);
+  if (preloadProblem) return preloadProblem;
+  if (!storm && !probes) return undefined;
   let evidence: unknown;
   try {
     evidence = JSON.parse(readFileSync(path.join(run.resultDir, "sre-faults.json"), "utf8"));
@@ -449,7 +458,10 @@ export function comparisonProblem(
   }
   if (!isRecord(evidence) || evidence.format !== "openclaw-team-sre-faults-v1")
     return "invalid fault evidence";
-  return stormEvidenceProblem(evidence.storm, storm, run.workloadWindow);
+  return (
+    (storm ? stormEvidenceProblem(evidence.storm, storm, run.workloadWindow) : undefined) ??
+    (probes ? probeEvidenceProblem(evidence.probes, run.workloadWindow) : undefined)
+  );
 }
 
 async function freePort(excluded: Set<number>) {
@@ -531,6 +543,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     console.log(JSON.stringify(summary));
     return;
   }
+  const preload = resolveSrePreload(options.gatewayPreload);
   if (options.sreBaseline && !options.sreTargets) {
     throw new Error("--sre-baseline requires --sre-targets");
   }
@@ -575,6 +588,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     options.now = baselineSource.options.now;
   }
   const machine = options.sreTargets ? readProcessMachineIdentity() : null;
+  const helperSourceSha256 = await stressBuildDigest(path.join(root, "scripts/lib"));
+  if (!helperSourceSha256)
+    throw new Error("Measurement helpers must be a self-contained source tree");
   const comparisonIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
@@ -590,34 +606,49 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           .update(`openclaw:team-stress:v1\0${process.arch}\0${machine}`)
           .digest("hex")
       : null,
-    toolingSourceSha256: Object.fromEntries(
-      [
-        "team-shape-stress.ts",
-        "team-shape-stress-fixture.ts",
-        "team-shape-fixture.ts",
-        "team-shape-sessions.ts",
-        "team-shape-extras.ts",
-        "team-shape-stress-report.ts",
-        "team-shape-stress-receipts.ts",
-        "team-shape-stress-loader.mjs",
-        "team-shape-stress-telemetry.ts",
-        "team-shape-sre.ts",
-        "team-shape-heap-containment.ts",
-        "sre-heap-ballast-preload.mjs",
-        "sre-root-leak-preload.mjs",
-        "../lib/managed-memory.mts",
-        "../lib/managed-memory-launcher.mts",
-        "team-shape-usability-targets.ts",
-        "transcript-broadcast-measure.ts",
-        "2312-oldgen-fixture.ts",
-        "2312-oldgen-preload.mjs",
-      ].map((name) => [
-        name,
-        createHash("sha256")
-          .update(readFileSync(path.join(root, "scripts/perf", name)))
-          .digest("hex"),
-      ]),
-    ),
+    toolingSourceSha256: {
+      "scripts/lib": helperSourceSha256,
+      ...Object.fromEntries(
+        [
+          "team-shape-stress.ts",
+          "team-shape-stress-fixture.ts",
+          "team-shape-fixture.ts",
+          "team-shape-sessions.ts",
+          "team-shape-extras.ts",
+          "team-shape-stress-report.ts",
+          "team-shape-stress-receipts.ts",
+          "team-shape-stress-loader.mjs",
+          "team-shape-stress-telemetry.ts",
+          "team-shape-sre.ts",
+          "team-shape-heap-containment.ts",
+          "team-shape-preload.ts",
+          "sre-preload-evidence.mjs",
+          "sre-heap-ballast-preload.mjs",
+          "sre-root-leak-preload.mjs",
+          "../lib/managed-memory.mts",
+          "../lib/managed-memory-launcher.mts",
+          "../lib/managed-memory-entrypoint.mts",
+          "../lib/managed-child-process.mts",
+          "../lib/process-memory.mts",
+          "../lib/gateway-ws-client.ts",
+          "../lib/gateway-bench-runtime.ts",
+          "../lib/gateway-bench-child.ts",
+          "../lib/gateway-bench-profile.ts",
+          "../lib/gateway-bench-diagnostics.ts",
+          "../lib/gateway-bench-profile-preload.ts",
+          "../lib/strict-integer-option.ts",
+          "team-shape-usability-targets.ts",
+          "transcript-broadcast-measure.ts",
+          "2312-oldgen-fixture.ts",
+          "2312-oldgen-preload.mjs",
+        ].map((name) => [
+          name,
+          createHash("sha256")
+            .update(readFileSync(path.join(root, "scripts/perf", name)))
+            .digest("hex"),
+        ]),
+      ),
+    },
     node: process.version,
     order: "serial counterbalanced AB/BA; no CPU affinity on macOS",
     runs,
@@ -789,7 +820,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         const issue = comparisonProblem(
           runs.at(-1)!,
           options.refusedCallStorm,
-          Boolean(options.gatewayPreload),
+          preload,
+          options.sreTargets,
         );
         if (issue) {
           comparisonIssues[runName] = issue;
@@ -807,7 +839,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         if (options.sreTargets) {
           measurements[runName] = usabilityMeasurementsForRun(runs.at(-1)!, {
             storm: options.refusedCallStorm,
-            preloadRequested: options.gatewayPreload !== undefined,
+            preload,
           });
           if (!options.smoke && mode === "timing") {
             targets[runName] = judgeUsabilityTargets(measurements[runName], baseline);

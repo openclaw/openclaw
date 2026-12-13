@@ -659,6 +659,8 @@ it("accounts for a call already issued when submissions stop", async () => {
   expect(closed).toBe(false);
   reply.resolve({ type: "res", id: "fixture", ok: true });
   await stopping;
+  expect(closed).toBe(false);
+  recorder.closeStormClients();
   expect(closed).toBe(true);
   expect(calls).toBe(1);
   expect((await recorder.summarize(0)).storm).toMatchObject({ calls: 1, valid: false });
@@ -698,8 +700,22 @@ it("never awards passing latency for failed probes or a Stop without positive id
           intervalMs: 500,
           window: run.workloadWindow,
           coverage: {
-            health: { first: 251, last: 751, completed: 753, longestGapMs: 500 },
-            "chat.abort": { first: 251, last: 751, completed: 753, longestGapMs: 500 },
+            health: {
+              first: 251,
+              last: 751,
+              completed: 753,
+              longestGapMs: 500,
+              calls: 2,
+              lastDurationMs: 2,
+            },
+            "chat.abort": {
+              first: 251,
+              last: 751,
+              completed: 753,
+              longestGapMs: 500,
+              calls: 2,
+              lastDurationMs: 2,
+            },
           },
           byMethod: { health, "chat.abort": stop },
           rootRequests: roots,
@@ -716,7 +732,14 @@ it("never awards passing latency for failed probes or a Stop without positive id
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
   const slow = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
   slow.probes.byMethod.health = { count: 1, p99Ms: 1000, codes: { OK: 1 } };
-  slow.probes.coverage.health = { first: 1, last: 1, completed: 1001, longestGapMs: 0 };
+  slow.probes.coverage.health = {
+    first: 1,
+    last: 1,
+    completed: 1001,
+    longestGapMs: 0,
+    calls: 1,
+    lastDurationMs: 1000,
+  };
   fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(slow));
   expect(
     judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find(
@@ -730,8 +753,8 @@ it("never awards passing latency for failed probes or a Stop without positive id
   });
   expect(mismatch.invalidFault).toContain("does not match the workload window");
   for (const health of [
-    { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 1 } },
-    { count: 2, p99Ms: 3, codes: { OK: 2, RPC_ERROR: 1 } },
+    { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 2 } },
+    { count: 1, p99Ms: 3, codes: { OK: 1, RPC_ERROR: 1 } },
   ]) {
     save(health, good("IDLE"));
     const outage = usabilityMeasurementsForRun(run);
@@ -740,7 +763,9 @@ it("never awards passing latency for failed probes or a Stop without positive id
     const rows = judgeUsabilityTargets(outage, baseline);
     expect(rows.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
     expect(rows.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
-    const invalidFault = usabilityMeasurementsForRun(run, { preloadRequested: true });
+    const invalidFault = usabilityMeasurementsForRun(run, {
+      preload: { mode: "unverified" as const, sha256: "a".repeat(64) },
+    });
     expect(invalidFault.invalidFault).toBeTruthy();
     expect(
       judgeUsabilityTargets(invalidFault, baseline).find((row) => row.id === "T3a")?.verdict,
@@ -748,7 +773,7 @@ it("never awards passing latency for failed probes or a Stop without positive id
   }
   for (const requested of [
     { storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden" }) },
-    { preloadRequested: true },
+    { preload: { mode: "unverified" as const, sha256: "a".repeat(64) } },
   ]) {
     expect(usabilityMeasurementsForRun(run, requested).invalidFault).toBeTruthy();
   }
@@ -767,30 +792,39 @@ it("never awards passing latency for failed probes or a Stop without positive id
 
 it("withholds comparative output for missing or mismatched fault evidence", () => {
   const resultDir = temporary.make("team-comparison-evidence-");
-  const run = { resultDir, workloadWindow: { start: 1, end: 1001 } };
+  const run = { resultDir, workloadWindow: { start: 1, end: 4001 } };
   const storm = resolveRefusedCallStormOptions({
     preset: "workboard-forbidden",
     connections: "1",
   })!;
   expect(comparisonProblem(run, undefined)).toBeUndefined();
-  expect(comparisonProblem(run, undefined, true)).toContain("not verified");
+  expect(
+    comparisonProblem(run, undefined, { mode: "unverified", sha256: "a".repeat(64) }, true),
+  ).toContain("not verified");
   expect(comparisonProblem(run, storm)).toBeTruthy();
+  const coverage = Object.fromEntries(
+    storm.methods.map((method) => [
+      method,
+      { first: 1, last: 2001, completed: 2003, longestGapMs: 1998, calls: 2, lastDurationMs: 2 },
+    ]),
+  );
   const valid = {
     ...storm,
     valid: true,
     window: run.workloadWindow,
     grantedScopes: storm.scopes,
-    calls: 2,
-    coverage: Object.fromEntries(
-      storm.methods.map((method) => [
-        method,
-        { first: 1, last: 1000, completed: 1001, longestGapMs: 0 },
-      ]),
-    ),
+    calls: 4,
+    coverage,
+    participants: [{ connection: 0, coverage }],
     byMethod: Object.fromEntries(
       storm.methods.map((method) => [
         method,
-        { count: 1, p99Ms: 2, codes: { FORBIDDEN: 1 }, messages: { "missing scope:": 1 } },
+        {
+          count: 2,
+          p99Ms: 2,
+          codes: { FORBIDDEN: 2 },
+          messages: { "missing scope: operator.read": 2 },
+        },
       ]),
     ),
   };
@@ -809,10 +843,28 @@ it("withholds comparative output for missing or mismatched fault evidence", () =
     { ...valid, window: undefined },
     { ...valid, window: { start: 0, end: 1 } },
     { ...valid, calls: 0 },
-    { ...valid, coverage: undefined },
+    { ...valid, participants: [] },
+    { ...valid, participants: [{ connection: 0, coverage: {} }] },
     {
       ...valid,
-      coverage: { [storm.methods[0]!]: { first: 1, last: 2, completed: 3, longestGapMs: 0 } },
+      participants: [
+        {
+          connection: 0,
+          coverage: Object.fromEntries(
+            storm.methods.map((method) => [
+              method,
+              {
+                first: 1,
+                last: 2001,
+                completed: 2003,
+                longestGapMs: 1998,
+                calls: 1,
+                lastDurationMs: 2,
+              },
+            ]),
+          ),
+        },
+      ],
     },
   ]) {
     save(evidence);
@@ -846,6 +898,7 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
       "team-shape-stress.ts": hash,
       "team-shape-stress-fixture.ts": hash,
       "transcript-broadcast-measure.ts": hash,
+      "scripts/lib": hash,
     },
   };
   const m = {

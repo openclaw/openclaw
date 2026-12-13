@@ -1,0 +1,119 @@
+import type { ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import type { StressRun } from "./team-shape-stress-report.ts";
+
+export type SrePreload = { mode: "heap-limit" | "root-pileup" | "unverified"; sha256: string };
+export function resolveSrePreload(file: string | undefined): SrePreload | undefined {
+  if (!file) return undefined;
+  const actual = realpathSync(file);
+  const mode =
+    actual === fileURLToPath(new URL("./sre-heap-ballast-preload.mjs", import.meta.url))
+      ? "heap-limit"
+      : actual === fileURLToPath(new URL("./sre-root-leak-preload.mjs", import.meta.url))
+        ? "root-pileup"
+        : "unverified";
+  return { mode, sha256: createHash("sha256").update(readFileSync(actual)).digest("hex") };
+}
+
+export async function controlSrePreload(
+  child: ChildProcess,
+  action: "start" | "stop",
+  window: { start: number; end?: number },
+) {
+  const id = randomUUID();
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      child.off("message", receive);
+      child.off("exit", exited);
+      child.off("error", finish);
+      if (error) reject(error);
+      else resolve();
+    };
+    const receive = (value: unknown) => {
+      if (!isRecord(value) || value.channel !== "team-shape-sre-preload" || value.id !== id) return;
+      finish(value.ok === true ? undefined : new Error("SRE preload control refused"));
+    };
+    const exited = () => finish(new Error("Gateway exited during SRE preload control"));
+    const timer = setTimeout(() => finish(new Error("SRE preload control timed out")), 10_000);
+    child.on("message", receive);
+    child.once("exit", exited);
+    child.once("error", finish);
+    child.send({ channel: "team-shape-sre-preload", id, action, ...window }, (error) => {
+      if (error) finish(error);
+    });
+  });
+}
+
+const count = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+export function preloadEvidenceProblem(
+  run: Pick<StressRun, "resultDir" | "workloadWindow">,
+  preload: SrePreload | undefined,
+  certifyUnknown: boolean,
+): string | undefined {
+  if (!preload) return undefined;
+  if (preload.mode === "unverified")
+    return certifyUnknown ? "custom preload effect not verified" : undefined;
+  let evidence: unknown;
+  try {
+    evidence = JSON.parse(readFileSync(path.join(run.resultDir, "sre-preload.json"), "utf8"));
+  } catch {
+    return "missing preload evidence";
+  }
+  const window = run.workloadWindow;
+  if (
+    !window ||
+    !count(window.start) ||
+    !count(window.end) ||
+    window.end <= window.start ||
+    !isRecord(evidence) ||
+    evidence.format !== "openclaw-team-sre-preload-v1" ||
+    evidence.mode !== preload.mode ||
+    evidence.sourceSha256 !== preload.sha256 ||
+    !count(evidence.initializedAt) ||
+    evidence.initializedAt > window.start ||
+    !isRecord(evidence.window) ||
+    evidence.window.start !== window.start ||
+    evidence.window.end !== window.end ||
+    !isRecord(evidence.effect)
+  )
+    return "preload evidence does not match the measured run";
+  const effect = evidence.effect;
+  if (preload.mode === "heap-limit") {
+    if (
+      !count(effect.heapSizeLimitBytes) ||
+      effect.heapSizeLimitBytes === 0 ||
+      !count(effect.usedHeapAfterBytes) ||
+      !count(effect.goalBytes) ||
+      effect.goalBytes !== Math.floor(effect.heapSizeLimitBytes * 0.8) ||
+      effect.goalBytes > effect.heapSizeLimitBytes - 256 * 1024 ** 2 ||
+      effect.usedHeapAfterBytes > effect.heapSizeLimitBytes ||
+      effect.usedHeapAfterBytes < effect.goalBytes - 2 * 1024 ** 2 ||
+      effect.usedHeapAfterBytes / effect.heapSizeLimitBytes < 0.79
+    )
+      return "heap preload did not reach the requested pressure";
+  } else if (
+    effect.everyMs !== 3000 ||
+    !count(effect.held) ||
+    effect.held === 0 ||
+    !count(effect.attempts) ||
+    !count(effect.refused) ||
+    effect.held + effect.refused !== effect.attempts ||
+    !count(effect.first) ||
+    !count(effect.last) ||
+    effect.first < window.start ||
+    effect.first - window.start > 6000 ||
+    effect.last < effect.first ||
+    (effect.attempts === 1 && effect.first !== effect.last) ||
+    effect.last - effect.first < (effect.attempts - 1) * 2999 - 2 ||
+    effect.last > window.end ||
+    window.end - effect.last > 6000
+  )
+    return "root preload did not record the requested admissions through cutoff";
+  return undefined;
+}

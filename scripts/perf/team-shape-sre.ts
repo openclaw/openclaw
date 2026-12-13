@@ -22,6 +22,7 @@ import { createHistogram, type RecordableHistogram } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { preloadEvidenceProblem, type SrePreload } from "./team-shape-preload.ts";
 import type { StressRun } from "./team-shape-stress-report.ts";
 import type { UsabilityMeasurements } from "./team-shape-usability-targets.ts";
 
@@ -199,6 +200,7 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
     const error = isRecord(response.error) ? response.error : undefined;
     return {
       durationMs: performance.now() - started,
+      completedAt: Date.now(),
       ok: response.ok === true,
       code:
         response.ok === true
@@ -209,14 +211,15 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
               ? "FORBIDDEN"
               : "ERROR",
       message:
-        typeof error?.message === "string" && error.message.startsWith("missing scope:")
-          ? "missing scope:"
+        error?.message === "missing scope: operator.read"
+          ? "missing scope: operator.read"
           : undefined,
       payload: response.payload,
     };
   } catch {
     return {
       durationMs: performance.now() - started,
+      completedAt: Date.now(),
       ok: false,
       code: "TRANSPORT",
       message: undefined,
@@ -226,13 +229,28 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
 }
 
 type ConnectParams = Record<string, unknown> & { scopes?: string[] };
-type Coverage = { first: number; last: number; completed: number; longestGapMs: number };
-function recordCoverage(coverage: Record<string, Coverage>, method: string, issuedAt: number) {
+type Coverage = {
+  first: number;
+  last: number;
+  completed: number;
+  longestGapMs: number;
+  calls: number;
+  lastDurationMs: number;
+};
+type Participation = { connection: number; coverage: Record<string, Coverage> };
+function recordCoverage(
+  coverage: Record<string, Coverage>,
+  method: string,
+  issuedAt: number,
+  result: { durationMs: number; completedAt: number },
+) {
   const observed = coverage[method];
   coverage[method] = {
     first: observed?.first ?? issuedAt,
     last: issuedAt,
-    completed: Date.now(),
+    completed: result.completedAt,
+    calls: (observed?.calls ?? 0) + 1,
+    lastDurationMs: result.durationMs,
     longestGapMs: Math.max(
       observed?.longestGapMs ?? 0,
       observed ? issuedAt - observed.completed : 0,
@@ -243,6 +261,13 @@ function coversWindow(span: unknown, intervalMs: number, window: { start: number
   const gap = Math.min(2 * intervalMs, Math.max(1, (window.end - window.start) / 2));
   return (
     isRecord(span) &&
+    isCount(span.calls) &&
+    span.calls > 0 &&
+    (span.calls !== 1 || span.first === span.last) &&
+    nonnegativeNumber(span.lastDurationMs) &&
+    isCount(span.completed) &&
+    isCount(span.last) &&
+    Math.abs(span.completed - span.last - span.lastDurationMs) <= 2 &&
     isCount(span.first) &&
     isCount(span.last) &&
     span.first >= window.start &&
@@ -261,14 +286,29 @@ async function connectClient(
   createClient: () => WsClient,
   connectParams: ConnectParams,
   running: () => boolean,
+  signal: AbortSignal,
   observeScopes?: (scopes: string[] | null) => void,
 ): Promise<WsClient> {
+  signal.throwIfAborted();
   const client = createClient();
-  await client.waitOpen();
+  const step = async <T>(operation: Promise<T>): Promise<T> => {
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new Error("SRE connection setup aborted"));
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      return await Promise.race([operation, cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  };
+  await step(client.waitOpen());
   if (!running()) {
     return client;
   }
-  const hello = await client.request("connect", connectParams, 60_000);
+  const hello = await step(client.request("connect", connectParams, 60_000));
   if (!hello.ok) {
     client.close();
     throw new Error("fault-mode connect refused");
@@ -290,6 +330,7 @@ export type SreFaultSummary = {
     window: { start: number; end: number } | null;
     grantedScopes: string[];
     coverage: Record<string, Coverage>;
+    participants: Participation[];
     /** True only when every storm call was answered with a missing-scope FORBIDDEN. */
     valid: boolean;
     invalidReason?: string;
@@ -299,10 +340,7 @@ export type SreFaultSummary = {
   };
   probes?: {
     window: { start: number; end: number } | null;
-    coverage: Record<
-      string,
-      { first: number; last: number; completed: number; longestGapMs: number }
-    >;
+    coverage: Record<string, Coverage>;
     intervalMs: number;
     byMethod: Record<string, ReturnType<typeof summarize>>;
     /** Set when a probe misbehaved; the run is then not judged. */
@@ -347,11 +385,13 @@ function readRootRequests(payload: unknown): number | null {
  */
 export async function startSreFaultModes(params: {
   createClient: () => WsClient;
+  signal?: AbortSignal;
   connectParams: ConnectParams;
   storm?: RefusedCallStormOptions;
   probes?: { intervalMs: number; stopSessionKey: string };
   paramsFor: (method: string, connectionIndex: number) => unknown;
 }) {
+  params.signal?.throwIfAborted();
   if (params.storm) requireTimerDelay(params.storm.intervalMs);
   if (params.probes) requireTimerDelay(params.probes.intervalMs);
   const startedAtEpochMs = Date.now();
@@ -393,6 +433,7 @@ export async function startSreFaultModes(params: {
     { once: true },
   );
   const stormCoverage: Record<string, Coverage> = {};
+  const participants: Participation[] = [];
   const disposal = new AbortController();
   let disposePromise: Promise<void> | undefined;
   let stopPromise: Promise<void> | undefined;
@@ -400,10 +441,7 @@ export async function startSreFaultModes(params: {
   let probeFailure: string | undefined;
   const probeStart = Promise.withResolvers<number>();
   let probeStartAt: number | undefined;
-  const coverage: Record<
-    string,
-    { first: number; last: number; completed: number; longestGapMs: number }
-  > = {};
+  const coverage: Record<string, Coverage> = {};
   const rootSamples: Array<{ elapsedMs: number; count: number | null }> = [];
   let rootObservationsAfterCutoff = 0;
   const readRoots = async (client: WsClient) => {
@@ -428,7 +466,7 @@ export async function startSreFaultModes(params: {
     result: Awaited<ReturnType<typeof timedRequest>>,
     issuedAt: number,
   ) => {
-    recordCoverage(coverage, method, issuedAt);
+    recordCoverage(coverage, method, issuedAt, result);
     const valid =
       result.ok &&
       (method === "chat.abort"
@@ -456,7 +494,23 @@ export async function startSreFaultModes(params: {
     }
   };
 
+  const onOwnerAbort = () => {
+    disposal.abort();
+    stopController.abort();
+    probeStart.resolve(Date.now());
+    for (const client of [...setupClients, ...clients]) closeClient(client);
+    if (probeClient) closeClient(probeClient);
+  };
+  stopController.signal.addEventListener(
+    "abort",
+    () => {
+      for (const client of setupClients) closeClient(client);
+    },
+    { once: true },
+  );
+  params.signal?.addEventListener("abort", onOwnerAbort, { once: true });
   try {
+    params.signal?.throwIfAborted();
     if (params.storm) {
       const storm = params.storm;
       requireReadOnlyObservation(storm.methods, storm.scopes);
@@ -477,19 +531,26 @@ export async function startSreFaultModes(params: {
       };
       // Connect in small batches: a connect burst is not the fault under test.
       for (let index = 0; index < storm.connections && running(); index += 8) {
-        const batch = await Promise.all(
-          Array.from({ length: Math.min(8, storm.connections - index) }, () =>
-            connectClient(
-              createSetupClient,
-              { ...params.connectParams, scopes: storm.scopes },
-              running,
-              observeScopes,
-            ),
+        const pending = Array.from({ length: Math.min(8, storm.connections - index) }, () =>
+          connectClient(
+            createSetupClient,
+            { ...params.connectParams, scopes: storm.scopes },
+            running,
+            stopController.signal,
+            observeScopes,
           ),
         );
-        clients.push(...batch);
+        try {
+          clients.push(...(await Promise.all(pending)));
+        } catch (error) {
+          stopController.abort();
+          await Promise.allSettled(pending);
+          throw error;
+        }
       }
       clients.forEach((client, connectionIndex) => {
+        const participant: Participation = { connection: connectionIndex, coverage: {} };
+        participants.push(participant);
         for (const method of storm.methods) {
           observeLoop(
             "storm",
@@ -510,13 +571,14 @@ export async function startSreFaultModes(params: {
                   invalidReason ??= "request unresolved at measurement cutoff";
                   break;
                 }
-                recordCoverage(stormCoverage, method, issuedAt);
+                recordCoverage(stormCoverage, method, issuedAt, result);
+                recordCoverage(participant.coverage, method, issuedAt, result);
                 recordCall(stormStats.get(method)!, result.durationMs, result.code, result.message);
                 if (
                   !invalidReason &&
                   (result.ok ||
                     result.code !== "FORBIDDEN" ||
-                    !result.message?.startsWith("missing scope:"))
+                    result.message !== "missing scope: operator.read")
                 ) {
                   invalidReason = "unexpected response to a measured request";
                   stopController.abort();
@@ -536,7 +598,12 @@ export async function startSreFaultModes(params: {
       for (const method of ["health", "chat.abort"]) {
         probeStats.set(method, newStats());
       }
-      probeClient = await connectClient(createSetupClient, params.connectParams, running);
+      probeClient = await connectClient(
+        createSetupClient,
+        params.connectParams,
+        running,
+        stopController.signal,
+      );
       const client = probeClient;
       // Open root requests once a minute; the first sample is the in-load floor.
       observeLoop(
@@ -578,11 +645,13 @@ export async function startSreFaultModes(params: {
         );
       }
     }
+    params.signal?.throwIfAborted();
   } catch (error) {
     stopController.abort();
     probeStart.resolve(Date.now());
     for (const client of setupClients) closeClient(client);
     await Promise.all(loops);
+    params.signal?.removeEventListener("abort", onOwnerAbort);
     throw error;
   }
   setupClients.clear();
@@ -601,12 +670,11 @@ export async function startSreFaultModes(params: {
         cutoffRequested = true;
         stopController.abort();
         probeStart.resolve(end);
-        try {
-          await Promise.all(loops);
-        } finally {
-          for (const client of clients) closeClient(client);
-        }
+        await Promise.all(loops);
       })());
+    },
+    closeStormClients() {
+      for (const client of clients) closeClient(client);
     },
     dispose(): Promise<void> {
       return (disposePromise ??= (async () => {
@@ -616,6 +684,7 @@ export async function startSreFaultModes(params: {
         for (const client of clients) closeClient(client);
         if (probeClient) closeClient(probeClient);
         await Promise.all(loops);
+        params.signal?.removeEventListener("abort", onOwnerAbort);
       })());
     },
     /**
@@ -653,23 +722,23 @@ export async function startSreFaultModes(params: {
         const covered =
           window &&
           window.end > window.start &&
-          params.storm.methods.every((method) =>
-            coversWindow(stormCoverage[method], params.storm!.intervalMs, window),
+          participants.length === params.storm.connections &&
+          participants.every((participant) =>
+            params.storm!.methods.every((method) =>
+              coversWindow(participant.coverage[method], params.storm!.intervalMs, window),
+            ),
           );
         const failure =
           invalidReason ??
           (!covered ? "storm observations do not cover measurement window" : undefined) ??
-          (missing
-            ? "missing completed method evidence"
-            : params.storm.connections !== 1
-              ? "per-connection participation not measured"
-              : undefined);
+          (missing ? "missing completed method evidence" : undefined);
         summary.storm = {
           ...params.storm,
           window:
             probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
           grantedScopes: stormGrantedScopes,
           coverage: stormCoverage,
+          participants,
           valid: !failure,
           ...(failure ? { invalidReason: failure } : {}),
           calls,
@@ -744,9 +813,7 @@ export function stormEvidenceProblem(
   requested: RefusedCallStormOptions | undefined,
   window: StressRun["workloadWindow"],
 ): string | undefined {
-  if (!isRecord(storm) || storm.valid !== true) {
-    return "missing or invalid storm evidence";
-  }
+  if (!isRecord(storm) || storm.valid !== true) return "missing or invalid storm evidence";
   if (!requested) return "unexpected storm evidence";
   for (const key of [
     "preset",
@@ -768,58 +835,107 @@ export function stormEvidenceProblem(
     !isRecord(storm.window) ||
     storm.window.start !== window.start ||
     storm.window.end !== window.end
-  ) {
+  )
     return "storm evidence does not match workload window";
-  }
-  // The v1 recorder has only aggregate counters. They cannot prove participation
-  // across multiple clients, even when the total happens to match the request.
-  if (storm.connections !== 1) return "per-connection participation not measured";
-  const { methods, byMethod, grantedScopes } = storm;
-  const stormCoverage = storm.coverage;
+  const { byMethod, grantedScopes, participants } = storm;
   if (
-    !isRecord(stormCoverage) ||
-    requested.methods.some(
-      (method) => !coversWindow(stormCoverage[method], requested.intervalMs, window),
-    )
-  ) {
-    return "storm observations do not cover measurement window";
-  }
-  if (
-    !Array.isArray(methods) ||
-    !methods.length ||
     !isRecord(byMethod) ||
-    methods.length !== Object.keys(byMethod).length ||
-    new Set(methods).size !== methods.length ||
+    Object.keys(byMethod).length !== requested.methods.length ||
     !Array.isArray(grantedScopes) ||
-    !grantedScopes.every((scope) => typeof scope === "string") ||
-    grantedScopes.some((scope) => !requested.scopes.includes(scope)) ||
+    grantedScopes.some((scope) => typeof scope !== "string" || !requested.scopes.includes(scope)) ||
     requested.scopes.some((scope) => !grantedScopes.includes(scope)) ||
-    grantedScopes.includes("operator.read") ||
-    grantedScopes.includes("operator.admin")
-  ) {
+    !Array.isArray(participants) ||
+    participants.length !== requested.connections
+  )
     return "malformed storm evidence";
+  const totals: Record<string, number> = Object.fromEntries(
+    requested.methods.map((method) => [method, 0]),
+  );
+  for (const [index, participant] of participants.entries()) {
+    if (
+      !isRecord(participant) ||
+      participant.connection !== index ||
+      !isRecord(participant.coverage) ||
+      Object.keys(participant.coverage).length !== requested.methods.length
+    )
+      return "missing per-connection participation";
+    for (const method of requested.methods) {
+      const span = participant.coverage[method];
+      if (
+        !coversWindow(span, requested.intervalMs, window) ||
+        !isRecord(span) ||
+        !isCount(span.calls) ||
+        !isCount(span.first) ||
+        !isCount(span.last) ||
+        span.last - span.first < (span.calls - 1) * Math.max(0, requested.intervalMs - 1) - 2
+      )
+        return "storm observations do not cover measurement window";
+      totals[method]! += span.calls;
+    }
   }
   let total = 0;
-  for (const method of methods) {
-    const entry =
-      typeof method === "string" && Object.hasOwn(byMethod, method) ? byMethod[method] : undefined;
+  for (const method of requested.methods) {
+    const entry = byMethod[method];
     const latency = measuredLatency(entry, "FORBIDDEN");
-    if (!latency || !isRecord(entry) || !isRecord(entry.messages)) {
-      return "missing storm refusal evidence";
-    }
-    let refusals = 0;
-    for (const [message, count] of Object.entries(entry.messages)) {
-      if (!message.startsWith("missing scope:") || !isCount(count) || !count) {
-        return "invalid storm refusal evidence";
-      }
-      refusals += count;
-    }
-    if (refusals !== latency.count) {
+    if (
+      !latency ||
+      !isRecord(entry) ||
+      !isRecord(entry.messages) ||
+      latency.count !== totals[method] ||
+      Object.keys(entry.messages).length !== 1 ||
+      entry.messages["missing scope: operator.read"] !== latency.count
+    )
       return "incomplete storm refusal evidence";
+    if (latency.count === 1) {
+      const only = participants[0];
+      const span = isRecord(only) && isRecord(only.coverage) ? only.coverage[method] : undefined;
+      if (
+        !isRecord(span) ||
+        !nonnegativeNumber(span.lastDurationMs) ||
+        Math.abs(span.lastDurationMs - latency.p99Ms) > Math.max(0.2, span.lastDurationMs * 0.002)
+      )
+        return "inconsistent single-call latency evidence";
     }
     total += latency.count;
   }
   return storm.calls === total ? undefined : "inconsistent storm call count";
+}
+
+export function probeEvidenceProblem(
+  probes: unknown,
+  window: StressRun["workloadWindow"],
+): string | undefined {
+  if (
+    !window ||
+    !isCount(window.start) ||
+    !isCount(window.end) ||
+    window.end <= window.start ||
+    !isRecord(probes) ||
+    !isRecord(probes.window) ||
+    probes.window.start !== window.start ||
+    probes.window.end !== window.end ||
+    !isRecord(probes.coverage) ||
+    !isRecord(probes.byMethod) ||
+    !isCount(probes.intervalMs) ||
+    probes.intervalMs < 1
+  )
+    return "probe evidence does not match the workload window";
+  if (probes.failure !== undefined) return "requested probe workload ended early or was invalid";
+  for (const method of ["health", "chat.abort"]) {
+    const span = probes.coverage[method];
+    const entry = probes.byMethod[method];
+    if (
+      !isRecord(span) ||
+      !coversWindow(span, probes.intervalMs, window) ||
+      !isRecord(entry) ||
+      !isRecord(entry.codes) ||
+      Object.values(entry.codes).some((count) => !isCount(count)) ||
+      Object.values(entry.codes).reduce<number>((sum, count) => sum + Number(count), 0) !==
+        span.calls
+    )
+      return "requested probes do not cover the workload window";
+  }
+  return undefined;
 }
 
 function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements["rootRequests"] {
@@ -862,7 +978,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
 /** Maps one stress run plus its sre-faults.json onto the shared judge's measurements. */
 export function usabilityMeasurementsForRun(
   run: StressRun,
-  requested: { storm?: RefusedCallStormOptions; preloadRequested?: boolean } = {},
+  requested: { storm?: RefusedCallStormOptions; preload?: SrePreload } = {},
 ): UsabilityMeasurements {
   const problems: string[] = [];
   if (run.mode !== "timing") problems.push("profiled measurement cannot anchor timing verdicts");
@@ -872,9 +988,8 @@ export function usabilityMeasurementsForRun(
   } catch {
     problems.push("missing, unreadable or malformed sre-faults.json");
   }
-  if (requested.preloadRequested) {
-    problems.push("requested preload effect not measured");
-  }
+  const preloadProblem = preloadEvidenceProblem(run, requested.preload, true);
+  if (preloadProblem) problems.push(preloadProblem);
   const summary =
     isRecord(faults) &&
     faults.format === "openclaw-team-sre-faults-v1" &&
@@ -903,31 +1018,25 @@ export function usabilityMeasurementsForRun(
     observedWindow?.start === window.start &&
     observedWindow.end === window.end;
   if (!bound) problems.push("probe evidence does not match the workload window");
-  const spansWindow = (method: string) => {
-    if (
-      !bound ||
-      !isRecord(probes) ||
-      !isRecord(probes.coverage) ||
-      !isCount(probes.intervalMs) ||
-      !probes.intervalMs
-    )
-      return false;
-    const span = probes.coverage[method];
-    // Allow one missed probe interval; a cluster of early readings is not a full-window sample.
-    const gap = Math.min(2 * probes.intervalMs, Math.max(1, (window.end - window.start) / 2));
+  const probeProblem = probeEvidenceProblem(probes, window);
+  if (probeProblem) problems.push(probeProblem);
+  const spansWindow = (method: string) =>
+    bound &&
+    isRecord(probes) &&
+    isRecord(probes.coverage) &&
+    isCount(probes.intervalMs) &&
+    coversWindow(probes.coverage[method], probes.intervalMs, window);
+  const observedInWindow = (method: string) => {
+    const span =
+      isRecord(probes) && isRecord(probes.coverage) ? probes.coverage[method] : undefined;
     return (
+      bound &&
       isRecord(span) &&
       isCount(span.first) &&
-      isCount(span.last) &&
       span.first >= window.start &&
-      span.last >= span.first &&
-      span.last <= window.end &&
-      isCount(span.completed) &&
-      span.completed >= span.last &&
-      span.first - window.start <= gap &&
-      window.end - span.completed <= gap &&
-      isCount(span.longestGapMs) &&
-      span.longestGapMs <= gap
+      span.first <= window.end &&
+      isCount(span.calls) &&
+      span.calls > 0
     );
   };
   const probeMethods: Record<string, unknown> =
@@ -936,8 +1045,12 @@ export function usabilityMeasurementsForRun(
   const observedStop = measuredLatency(probeMethods["chat.abort"], "IDLE");
   const health = spansWindow("health") ? observedHealth : undefined;
   const stop = spansWindow("chat.abort") ? observedStop : undefined;
-  const healthErrors = failedProbeCodes(probeMethods.health, "OK");
-  const stopErrors = failedProbeCodes(probeMethods["chat.abort"], "IDLE");
+  const healthErrors = observedInWindow("health")
+    ? failedProbeCodes(probeMethods.health, "OK")
+    : [];
+  const stopErrors = observedInWindow("chat.abort")
+    ? failedProbeCodes(probeMethods["chat.abort"], "IDLE")
+    : [];
   if (
     isRecord(probes) &&
     probes.failure !== undefined &&
