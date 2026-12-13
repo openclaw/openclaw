@@ -44,6 +44,7 @@ import {
   createSuccessfulProcessExit,
   supervisorSpawnMock,
 } from "./execute.test-support.js";
+import type { CliModelRequestPayload } from "./model-request-hook.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
@@ -336,8 +337,31 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     expect(inspect.mock.lastCall?.[0]).toMatchObject({ images: fresh?.forkInputImages });
     expect(modelRequest.mock.lastCall?.[0]).toMatchObject({ requestKind: "side_question" });
   }
+  await append("Design for Ada", (await saveMediaBuffer(png, "image/png")).id);
+  modelRequest.mockImplementationOnce(({ payload }: { payload: CliModelRequestPayload }) => ({
+    payload: {
+      ...payload,
+      prompt: payload.prompt.replace("Ada", "[redacted]"),
+      prependContext: payload.prependContext?.replace("Ada", "[redacted]"),
+    },
+  }));
+  await runPreparedCliAgent(await prepare());
+  const edited = sent.at(-1);
+  expect(
+    edited?.images?.map(({ data }) => data),
+    "caption-only edit keeps the selected PNG",
+  ).toEqual([png.toString("base64")]);
+  expect(edited?.prompt).toContain("Design for [redacted]");
+  expect(edited?.promptContext?.prependContext).not.toContain("Design for Ada");
+  expect(edited?.promptContext?.appendContext).toContain("Attached screenshots in order: 1.");
+  modelRequest.mockImplementationOnce(({ payload }: { payload: CliModelRequestPayload }) => ({
+    payload: { prompt: payload.prompt.replace("Ada", "[redacted]") },
+  }));
+  await runPreparedCliAgent(await prepare());
+  expect(sent.at(-1)?.prompt).toContain("Design for [redacted]");
+  expect(sent.at(-1)?.images?.length ?? 0).toBe(0);
   await append("x".repeat(300_000) + "Final row", saved.id);
-  expect((await prepare()).resumeContext).toContain("Final row");
+  expect((await prepare()).openClawHistoryPrompt).toContain("Final row");
   await recover();
   expect(sent.at(-1)?.promptContext?.appendContext).toContain(
     "Attached screenshots in order: none. Other numbered screenshots are unavailable.",

@@ -678,11 +678,17 @@ function renderCliPreservedTurns(
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
     : turns.slice(-MAX_CLI_SESSION_UNSEEN_TURNS);
+  const captionInHistory = freshOpening && Boolean(params.sessionManager);
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   let imageIndex = 0;
   const messages = included.map(({ entry, message, images }, index) => {
     const reference = copiedOpening && images?.length ? `[Image message ${index + 1}]` : undefined;
-    handoffEntries.set(entry, reference);
+    handoffEntries.set(
+      entry,
+      captionInHistory && reference && message.content !== IMAGE_ATTACHMENT_MARKER
+        ? `${message.content}\n${reference}`
+        : reference,
+    );
     return {
       ...message,
       ...(reference ? { reference } : {}),
@@ -722,14 +728,14 @@ function renderCliPreservedTurns(
         : undefined,
     context: !messages.length
       ? undefined
-      : freshOpening
-        ? renderFreshForkImages(
+      : captionInHistory
+        ? formatContextJsonBlock(
             label,
-            messages,
-            params.sessionManager ? params.maxHistoryChars : undefined,
-            Boolean(params.sessionManager),
+            messages.map(({ reference, images }) => ({ reference, images })),
           )
-        : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
+        : freshOpening
+          ? renderFreshForkImages(label, messages)
+          : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
   };
 }
 
@@ -944,9 +950,9 @@ export async function loadCliSessionPromptContext(
     const { entry } = selected;
     if (entry.type === "message") {
       const timestamp = Date.parse(entry.timestamp);
-      const reference = forkOpening && handoff?.entries.get(entry);
-      if (reference) {
-        historyMessages.push({ role: "user" as const, content: reference, timestamp });
+      const content = forkOpening && handoff?.entries.get(entry);
+      if (content) {
+        historyMessages.push({ role: "user" as const, content, timestamp });
         continue;
       }
       entry.message.timestamp = timestamp;
