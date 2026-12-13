@@ -880,7 +880,9 @@ A scheduled automation that targets such a conversation (`--session session:<key
 does not start. Its run history records "Bound automation worktree is missing,
 retired, or mismatched." This also applies when the checkout folder was deleted
 while the registry still lists it. Restore the workspace, then run the automation
-again.
+again. An automation created from that same conversation pauses instead; after
+restoring, re-enable it as described in
+[automation troubleshooting](/automation/cron-jobs/troubleshooting).
 
 The button uses the `worktrees.restore` operation. Administrators and the person
 who started the conversation see it; everyone else is asked to have an
