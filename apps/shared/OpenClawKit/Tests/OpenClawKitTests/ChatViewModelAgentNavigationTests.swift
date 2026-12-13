@@ -95,6 +95,10 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
         self.sentTargets.append(target)
     }
 
+    func abortRun(sessionKey: String, runId _: String) async throws {
+        await self.recordAbort(.init(sessionKey: sessionKey, agentID: nil))
+    }
+
     func recordAbort(_ target: OpenClawChatSessionTarget) async {
         self.abortTargets.append(target)
         await self.abortRequestsGate.arrive()
@@ -556,6 +560,26 @@ struct ChatViewModelAgentNavigationTests {
         #expect(await transport.abortTargets.allSatisfy {
             $0 == OpenClawChatSessionTarget(sessionKey: "global", agentID: "research")
         })
+    }
+
+    @Test func `reopening main by its agent key keeps a single Stop pending`() async {
+        let gate = AgentNavigationGate()
+        let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())], firstAbortGate: gate)
+        let fixture = AgentNavigationFixture(transport: transport)
+        defer { fixture.close() }
+        let vm = fixture.viewModel
+        vm.updateActiveSessionRunIDs(["same-run"])
+        vm.abort()
+        await gate.waitUntilStarted()
+
+        vm.switchSession(to: "agent:main:main")
+        await vm.bootstrapTask?.value
+        vm.updateActiveSessionRunIDs(["same-run"])
+        #expect(vm.isAborting)
+        vm.abort()
+        await gate.release()
+        await waitForObservedState { !vm.isAborting }
+        #expect(await transport.abortTargets.map(\.sessionKey) == ["main"])
     }
 
     @Test func `stopping a reply leaves Stop available for another agent`() async throws {
