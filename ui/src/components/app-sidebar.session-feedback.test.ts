@@ -125,6 +125,41 @@ async function useSidebarMode(
 }
 
 describe("sidebar session feedback", () => {
+  it("shows a categorized chat in Custom groups during a worker lookup failure", async () => {
+    const parent = "agent:main:project";
+    const child = "agent:main:dashboard:grouped";
+    const worker = "agent:main:subagent:review";
+    const harness = createSessionsHarness("main", [parent]);
+    harness.list.mockResolvedValue({ ...harness.result, hasMore: true, nextOffset: 1 });
+    const client = createTestGatewayClient((method) => {
+      if (method === "sessions.describe") {
+        throw new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Busy",
+          retryable: true,
+          retryAfterMs: 7_000,
+        });
+      }
+      return {};
+    });
+    const { sidebar } = await mountSidebar(createGateway(client), harness.sessions);
+    await selectFilter(sidebar, "status:all");
+    setSessionsGrouping(sidebar.sessionOrganizer, "category");
+    await sidebar.sessionData.refreshSidebarSessions();
+    harness.list.mockResolvedValue({
+      ...sessionsResult([
+        ...harness.result.sessions,
+        { key: child, kind: "direct", spawnedBy: worker, category: "Design" },
+      ]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    await vi.waitFor(() =>
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(child),
+    );
+  });
+
   it.each([false, true])(
     "waits for fresh continued membership when returning to an agent (pending=%s)",
     async (pendingAcrossDeparture) => {

@@ -149,6 +149,7 @@ function createFilteredSessionController(
   cleanups.unshift(() => controller.disconnect());
 
   return {
+    rows,
     notify,
     client,
     context,
@@ -228,6 +229,35 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("keeps the next chat reachable after a worker archive on an unfiltered Gateway", async () => {
+    vi.useFakeTimers();
+    const { controller, rows, publishSessionChanged } = createFilteredSessionController(
+      "active",
+      pageSize * 2 + 2,
+      true,
+    );
+    const worker = rows[pageSize]!;
+    worker.key = "agent:main:subagent:background";
+    const target = rows[pageSize * 2]!.key;
+    controller.connect();
+    await controller.refreshSidebarSessions();
+    await controller.loadMoreSidebarSessions();
+    if (controller.sessionsResult?.nextOffset === pageSize) {
+      await controller.loadMoreSidebarSessions();
+    }
+    expect(controller.sessionsResult?.nextOffset).toBe(pageSize * 2);
+    rows.splice(pageSize, 1);
+    publishSessionChanged({
+      reason: "patch",
+      sessionKey: worker.key,
+      session: { ...worker, archived: true, updatedAt: 10_000 },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await controller.loadMoreSidebarSessions();
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toContain(target);
+  });
+
   it("review continuation: keeps a new-agent canonical result separate before selection catches up", async () => {
     const { controller, context, list, selectAgent } = await readyController("active", 1, true);
     await controller.loadMoreSidebarSessions();
