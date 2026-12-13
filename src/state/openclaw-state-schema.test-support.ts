@@ -22,7 +22,6 @@ import { repairOpenClawStateDatabaseSchema } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { createSqliteSchemaShapeFromSql } from "./sqlite-schema-shape.test-support.js";
 
-/** Restore predecessor contracts without filling missing columns or changing unrelated row data. */
 export function restorePreTemplateStateIdentifiersForTest(database: EngineConnection): void {
   for (const [previous, current] of TEMPLATE_STATE_TABLE_RENAMES) {
     if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(current)) {
@@ -46,8 +45,6 @@ export function restorePreTemplateStateIdentifiersForTest(database: EngineConnec
       );
     }
   }
-  // ALTER quotes renamed columns and leaves successor CHECKs intact. Those are
-  // not admitted predecessor definitions and would select full Doctor repair.
   for (const table of [
     ...TEMPLATE_STATE_TABLE_RENAMES.map(([previous]) => previous),
     "agent_provenance",
@@ -130,12 +127,10 @@ export function restorePreTemplateStateIdentifiersForTest(database: EngineConnec
   }
 }
 
-/** Add credential tables only; explicit historical constructors own schema downgrades. */
 export function addPreCutoverClientCredentialTablesForTest(database: EngineConnection): void {
   database.exec(CLIENT_CREDENTIAL_LEGACY_TABLES_SQL);
 }
 
-/** Historical schema success paths retain the real owner and Doctor's fresh table backup. */
 export async function withStateMigrationBackupForTest<T>(
   options: OpenClawStateDatabaseOptions,
   operation: () => T,
@@ -148,7 +143,6 @@ export async function withStateMigrationBackupForTest<T>(
     assertDatabaseAccess: lease.assertDatabaseAccess,
   });
   try {
-    // Retain asynchronous work in the resource scope until process custody is released.
     return await resources.run(() =>
       runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, operation),
     );

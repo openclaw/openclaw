@@ -107,7 +107,6 @@ async function withExec(
 
 function startExec(backend: SandboxBackendHandle, command = "true") {
   const pending = prepare(backend, command);
-  // Observe failures immediately, including when an earlier assertion starts cleanup.
   void pending.catch(() => {});
   let finalization: Promise<void> | undefined;
   const finish = () =>
@@ -154,7 +153,6 @@ function createBridge(
 async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDir?: string) {
   const workspaceDir = await createWorkspace("remote-seed");
   await writeFiles(workspaceDir, { "seed.txt": "seed" });
-  // A successful get adopts the sandbox left by the previous gateway process.
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
     sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
   );
@@ -533,7 +531,6 @@ it("reserves both workspace keys while waiting without blocking independent work
       const canonicalPath = await canonicalize(...args);
       const admitted = admissions.get(args[0]);
       if (admitted) {
-        // Resume the test after the real caller's path continuation reserves its keys.
         queueMicrotask(() => admitted.resolve());
       }
       return canonicalPath;
@@ -563,14 +560,12 @@ it("reserves both workspace keys while waiting without blocking independent work
     await unrelated.finish();
     await held.finish();
     await waiting.pending;
-    // Repeated completed-token cleanup must not release the successor's lease.
     await finalize(first, firstExec.finalizeToken);
     expectRuntimeLookups(first, independent, second);
     await waiting.finish();
     await later.pending;
     expectRuntimeLookups(first, independent, second, third);
   } finally {
-    // Start every finalizer together: either historical admission order can otherwise deadlock.
     cleanupResults = await Promise.allSettled(cleanups.map((finish) => finish()));
     pathSpy.mockRestore();
   }
@@ -684,7 +679,6 @@ it("serializes initial seed publication across handles without serializing later
       args: expect.arrayContaining([expect.stringMatching(/\/seed\.txt$/), "/sandbox/"]),
     });
   } finally {
-    // An assertion or preparation failure must not leave work using a deleted workspace.
     releaseSeed.resolve();
     try {
       await held.finish();

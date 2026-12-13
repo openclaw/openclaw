@@ -837,6 +837,54 @@ describe("publish model catalog", () => {
     expect(() => parsePublishModelCatalogArgs([])).toThrow("provide --out");
   });
 
+  it.each([true, false])(
+    "keeps verified prices with conditions available: %s",
+    async (available) => {
+      const manifests = fixtureManifests();
+      const bundle = await assembleFixtureBundle(manifests);
+      const flat = { input: 1, output: 2 };
+      const model = (cost: unknown) => ({ id: "gpt-0", cost });
+      const tiers = [
+        { tier: { type: "context", size: 100 }, input: 1, output: 4 },
+        { tier: { type: "context", size: 200 }, input: 5, output: 2 },
+      ];
+      await enrichModelCatalogPricing({
+        bundle,
+        manifests,
+        loadSource: async (url) => {
+          if (url === MODELS_DEV_CATALOG_URL) {
+            return modelsDevCatalog({
+              openai: [model({ ...flat, tiers }), { id: "gpt-1", cost: flat }],
+            });
+          }
+          if (url === "https://models.opencode.ai/experimental/v2.0/api.json") {
+            if (!available) {
+              throw new Error("conditions unavailable");
+            }
+            const text = {
+              input: { overrides: [{ when: { context: { gt: 200 } } }] },
+              output: { overrides: [{ when: { context: { gte: 100 } } }] },
+            };
+            return modelsDevCatalog({ openai: [model({ text })] });
+          }
+          return { data: [] };
+        },
+      });
+      const models = bundle.providers.openai?.models;
+      expect(models?.[1]?.cost).toMatchObject(flat);
+      const pricing = models?.[0]?.cost;
+      if (available) {
+        expect(pricing?.tieredPricing?.map((tier) => tier.range)).toEqual([
+          [0, 100],
+          [100, 201],
+          [201],
+        ]);
+      } else {
+        expect(pricing).toBeUndefined();
+      }
+    },
+  );
+
   it("enriches catalog models and emits unmatched hosted pricing keys", async () => {
     const anthropic = fixtureProvider("claude", 100);
     anthropic.models[0] = { id: "claude-3-5-sonnet" };

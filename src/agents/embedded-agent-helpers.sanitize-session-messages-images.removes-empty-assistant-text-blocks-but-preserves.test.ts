@@ -110,8 +110,6 @@ it.each([false, true])("applies signature policy (images-only=%s)", async (image
   );
 });
 it("keeps encrypted tool reasoning in history under the OpenRouter Gemini policy", async () => {
-  // OpenRouter replays this as reasoning_details; stripping it rewrites the next run's request.
-  // Gemini tokens join a base64 ciphertext and a base64url segment with a dot.
   const encrypted = JSON.stringify({
     type: "reasoning.encrypted",
     data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",

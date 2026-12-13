@@ -6,9 +6,6 @@ import type { GatewayRequestHandlers } from "./types.js";
 export const nativeHookRelayHandlers: GatewayRequestHandlers = {
   "nativeHook.invoke": async ({ params, respond, client }) => {
     try {
-      // Relay invocations are one-shot bridges into a live native harness.
-      // Require the current generation so stale clients cannot post into a
-      // newly registered relay with the same id.
       const result = await invokeNativeHookRelay(
         {
           provider: params.provider,

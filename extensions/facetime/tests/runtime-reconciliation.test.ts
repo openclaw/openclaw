@@ -47,7 +47,6 @@ function observeDeletion() {
     void clearing.then(
       (applied) => {
         if (applied) {
-          // Let the runtime publish the completed clear before observing its status.
           queueMicrotask(deleted.resolve);
         }
       },

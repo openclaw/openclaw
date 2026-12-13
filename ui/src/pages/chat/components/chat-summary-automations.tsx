@@ -40,7 +40,6 @@ import {
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** Readiness is separate from rows so refresh errors retain their DOM and focus. */
 export function SessionAutomationRead(props: {
   inventory: SessionAutomationInventory;
   loading?: JSX.Element;
@@ -73,9 +72,7 @@ export type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
   inventory?: SessionAutomationInventory;
   cached?: ChatDetailsSnapshot["automations"];
   onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;
-  /** Reset local reveal/focus intent without retiring the logical inventory. */
   presentationIdentity?: object;
-  /** Supplied only by the native desktop Details composition. */
   desktop?: { expanded: boolean; onExpandedChange: (expanded: boolean) => void };
   onNavigate?: (jobId: string) => void;
 };
@@ -98,7 +95,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   const presented = createMemo(() => props.presented);
   const sessionKey = createMemo(() => props.sessionKey);
   const presentation = createMemo(() => props.presentationIdentity);
-  // Reopening or replacing the presentation resets only the local reveal count.
   const [shown, setShown] = createSignal(() => {
     presentation();
     presented();
@@ -108,7 +104,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   const formatSchedule = createSessionAutomationSchedule();
   const cached = () => readCachedSessionAutomations(inventory, props.gateway, props.cached);
   const pending = () => (cached() ? inventory.loading() : isPending(inventory.read));
-  // Closing the row DOM must not erase the bounded offline preview.
   const jobs = createMemo<DetailsAutomation[]>(() =>
     inventory.loaded()
       ? inventory
@@ -150,7 +145,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     const source = props.gateway;
     const first = jobs().length;
     const count = shown() + 10;
-    // Revealing retained rows needs no network request, even during a failed refresh.
     if (!hasCachedRows()) {
       if (unavailable() || !inventory.hasMore()) {
         return;
@@ -160,7 +154,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
         return;
       }
     }
-    // Cancel the old presentation before reading props held by an async frame.
     if (
       latest(() => props.presentationIdentity) !== presentationIdentity ||
       sessionKey() !== key ||
@@ -207,7 +200,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     ) {
       return;
     }
-    // Only move focus when the successful retry removed the focused control.
     if (focused) {
       onSettled(() => {
         const target = jobLinks.get(inventory.jobs()[0]?.id ?? "");
@@ -267,7 +259,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
           const search = () => `?${new URLSearchParams({ job: job().id })}`;
           const running = () => job().running;
           const state = () => job().state;
-          // Older cached snapshots lack nextRunAtMs; show no tooltip rather than guess.
           const nextRun = () => {
             const at = job().nextRunAtMs;
             return at === undefined ? undefined : sessionAutomationNextRun(at);

@@ -116,7 +116,6 @@ export async function monitorTwitchProvider(options: {
                 order: "before-sender",
               },
             },
-            // Canonical wildcard input keeps admission and participant evidence aligned.
             groupAllowFrom: allowFrom,
           });
       };

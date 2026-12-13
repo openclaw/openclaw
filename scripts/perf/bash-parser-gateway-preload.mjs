@@ -1,10 +1,3 @@
-// Isolated Gateway only: transcript-broadcast-measure.ts --scenario memory-soak
-// --diagnostics --stress-tools --stress-shell-words 6000
-// --gateway-preload scripts/perf/bash-parser-gateway-preload.mjs
-// Shell words add bounded no-op arguments before pwd; verified worktree output stays unchanged.
-// BASH_PARSER_MEMORY records first use, linear-heap growth, and whole-soak counters.
-// Use identical instrumentation on both arms. Untraced allocation counts cover V8's
-// main isolate, not native allocations; linear-memory capacity is not resident RSS.
 import { registerHooks } from "node:module";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import v8 from "node:v8";

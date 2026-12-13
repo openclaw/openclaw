@@ -55,10 +55,6 @@ const { listAccountIds, resolveDefaultAccountId: resolveDefaultTwitchAccountId }
 
 export { resolveDefaultTwitchAccountId };
 
-/**
- * Root credentials take precedence for the implicit default account; named
- * accounts only read their own account entry.
- */
 export function getAccountConfig(
   coreConfig: unknown,
   accountId: string,
@@ -130,7 +126,6 @@ export function resolveTwitchAccountContext(cfg: OpenClawConfig, accountId?: str
   };
 }
 
-/** Keep runtime and setup on the same normalized, account-scoped credential path. */
 function resolveTwitchAccount(
   cfg: OpenClawConfig,
   accountId?: string | null,
@@ -149,7 +144,6 @@ function resolveTwitchAccount(
       };
 }
 
-/** Share account selection and configured-state checks across both Twitch entrypoints. */
 export const twitchConfigAdapter = {
   listAccountIds,
   resolveAccount: resolveTwitchAccount,

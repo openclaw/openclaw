@@ -1,6 +1,5 @@
 function hasRedundantProviderPrefix(provider: string, model: string): boolean {
   const id = provider.toLowerCase();
-  // A native Ollama tag can itself start with the registry namespace "ollama/".
   return id !== "ollama" && model.toLowerCase().startsWith(`${id}/`);
 }
 
@@ -21,7 +20,6 @@ export function sameModelRoute(
   );
 }
 
-/** Join provider and model into the canonical provider/model key. */
 export function modelKey(provider: string, model: string): string {
   const providerId = provider.trim();
   const modelId = model.trim();

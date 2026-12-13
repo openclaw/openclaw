@@ -1,4 +1,3 @@
-// Remote-Gateway onboarding adapters keep inference detection and activation on the Gateway host.
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
@@ -48,8 +47,6 @@ function toSetupInferenceDetection(result: SystemAgentSetupDetectResult): SetupI
     ...result,
     candidates: result.candidates.map((candidate) => ({
       ...candidate,
-      // Gateway ordering is authoritative; the guided candidate shape no
-      // longer permits a second client-side recommendation signal.
       recommended: false,
     })),
     authOptions: result.authOptions ?? [],
@@ -64,12 +61,6 @@ function activationTimeoutMs(kind: ActivateSetupInferenceParams["kind"]): number
     : GATEWAY_SETUP_ACTIVATE_TIMEOUT_MS;
 }
 
-/**
- * Configure missing inference on the selected remote Gateway, then let that
- * Gateway's OpenClaw finish setup before handing off to its normal TUI.
- * The local config is routing input only; every setup mutation runs through
- * Gateway RPC.
- */
 export async function runRemoteGatewayInferenceOnboarding(
   target: RemoteGatewayInferenceTarget,
   runtime: RuntimeEnv = defaultRuntime,
@@ -100,8 +91,6 @@ export async function runRemoteGatewayInferenceOnboarding(
     await callGatewayCli<T>({
       ...params,
       config: boundConfig,
-      // Preserve configured SSH routing across RPCs; an explicitly selected
-      // listener must not acquire that route merely because its URL matches.
       ...(explicitAuth && !target.configuredRemote ? { url: target.gatewayUrl } : {}),
       ...(target.token ? { token: target.token } : {}),
       ...(target.password ? { password: target.password } : {}),
@@ -231,8 +220,6 @@ export async function runRemoteGatewayInferenceOnboarding(
               return;
             }
             const bootId = hello.server.bootId?.trim();
-            // Verification runs inference. Cancel at hello so an old healthy
-            // listener cannot bill another completion or satisfy the restart.
             if (!bootId || bootId === restartBootId) {
               restartWait.abort(bootId ? "unchanged-boot" : "missing-boot");
             }
@@ -290,16 +277,12 @@ export async function runRemoteGatewayInferenceOnboarding(
   await runGuidedOnboarding({}, runtime, {
     detect,
     activate,
-    // Setup applies on the remote gateway through its chat; the local
-    // custodian flow (question zero, local setup apply, local hatch) is wrong here.
     handoffMode: "chat",
     runSetupMemoryImportStep: async () => ({ status: "skipped", providers: [] }),
     runSystemAgentChat: async () => {
       const { createClackPrompter } = await import("../wizard/clack-prompter.js");
       const prompter = createClackPrompter();
       await prompter.intro("OpenClaw");
-      // One-shot RPCs have different connections. Preserve a signed device
-      // owner across chat replies even when loopback shared auth needs no device.
       const deviceIdentity = await resolveDeviceIdentityForGatewayCall();
       const sessionId = randomUUID();
       let reply = await request<SystemAgentChatResult>({
@@ -342,8 +325,6 @@ export async function runRemoteGatewayInferenceOnboarding(
         throw error;
       }
 
-      // Keep resolved credentials in-process; child argv is observable to
-      // other local users and must never carry the Gateway secret.
       const { runTui } = await import("../tui/tui.js");
       await runTui({
         config: boundConfig,

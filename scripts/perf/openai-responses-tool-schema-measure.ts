@@ -1,11 +1,3 @@
-/**
- * Measures warm Responses request construction with 109 published tools and 144 history rows.
- * node --import ./scripts/tsx.mjs scripts/perf/openai-responses-tool-schema-measure.ts
- * Use --baseline-source for the exact pre-change request owner and repeat each arm in
- * separate processes. Use --allocation and --clones in separate passes from CPU timing.
- * Accept fewer clones and lower allocation with identical request bytes, unchanged
- * writable-hook clones and no material CPU or p95 regression outside A/A variation.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";

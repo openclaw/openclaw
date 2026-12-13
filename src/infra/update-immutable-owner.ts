@@ -8,7 +8,6 @@ import {
 import type { ImmutableActivationOperation } from "./update-immutable-install-schema.js";
 import type { UpdateRecoveryFence } from "./update-run-recovery.js";
 
-/** All immutable writers share the native executor; its lease survives host reboot beside control. */
 export async function withImmutableUpdateOwner<T>(
   root: string,
   run: (assertCurrent: () => void, fence: UpdateRecoveryFence) => Promise<T>,
@@ -35,8 +34,6 @@ export async function withImmutableUpdateOwner<T>(
     }
     const { prepareManagedHandoffLeaseDatabase, captureManagedUpdateLeaseDatabaseIdentity } =
       await import("./update-managed-service-handoff-database.js");
-    // Bootstrap the existing lease owner's schema before pinning it. The public
-    // adoption record remains readable; only native executor metadata is private.
     if (!fs.existsSync(leasePath)) {
       (await prepareManagedHandoffLeaseDatabase(leasePath))(true, () => undefined);
     }

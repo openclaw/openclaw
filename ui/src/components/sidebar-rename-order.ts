@@ -12,13 +12,10 @@ export function createSidebarRenameScope() {
   };
 }
 
-// Pinned and catalog rows can render outside a sortable Sessions section.
 export const SidebarRenameScope = createContext<ReturnType<typeof createSidebarRenameScope> | null>(
   null,
 );
 
-/** Keep an editor connected, including its native composing range. Only order is held:
- * removed rows disappear, new rows join the list and retained rows use their latest facts. */
 export function orderWhileRenaming(
   current: readonly SidebarRecentSession[],
   previous: readonly SidebarRecentSession[] | undefined,

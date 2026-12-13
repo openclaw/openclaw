@@ -18,7 +18,6 @@ export function assignWeightedTestFiles(
     .toSorted((left, right) => right.weight - left.weight || left.file.localeCompare(right.file));
 
   for (const { file, weight } of weightedFiles) {
-    // Stable ties keep generated CI plans byte-identical across hosts and repeated runs.
     const target = shards.reduce((lightest, candidate) => {
       const delta =
         candidate.weight - lightest.weight || candidate.checkName.localeCompare(lightest.checkName);

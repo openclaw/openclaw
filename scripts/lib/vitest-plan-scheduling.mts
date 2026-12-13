@@ -14,7 +14,6 @@ export function resolveCiVitestPlanConcurrency(
   );
 }
 
-/** Callers return only after their child and cache lease have settled. */
 export async function runVitestPlans<T>(
   plans: readonly T[],
   options: {
@@ -41,8 +40,6 @@ export async function runVitestPlans<T>(
         end += 1;
       }
     }
-    // Drain the entire ordinary span before an exclusive plan, and that plan
-    // before admitting the next span. Lane identity stays stable across both.
     await Promise.all(
       Array.from(
         { length: Math.min(exclusive ? 1 : options.concurrency, end - first) },
@@ -64,7 +61,6 @@ export async function runVitestPlans<T>(
   }
 }
 
-/** Keep logical CI capacity when the physical runner has more CPUs. */
 export function resolveCiNodeTestResources(
   resources: { logicalCpuCount: number; totalMemoryBytes: number },
   cpuBudget: string | undefined,

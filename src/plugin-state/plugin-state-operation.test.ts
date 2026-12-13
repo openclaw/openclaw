@@ -81,8 +81,6 @@ it("deletes the captured keys together from host-owned stores without a plugin m
     await store.register("key", "delete");
     await store.register("neighbor", "keep");
   }
-  // Older repairable stores can exceed the 10,000-key read batch. The last key
-  // still belongs to this same write, even if later caller code edits the array.
   const keys = Array.from({ length: 10_001 }, (_, i) => `absent-${i}`);
   keys.push("key", "key");
   const write = first.deleteKeys(keys, { alsoFrom: second });
@@ -447,7 +445,6 @@ it("leaves the writer free during initial grants and preserves replacement revoc
   );
   expect(await core.lookup("key")).toBe("replacement");
 
-  // Replacement intentionally commits revocation before seeking its next grant.
   const offset = contention.observed.length;
   revokeAt = transactions + 2;
   await expect(

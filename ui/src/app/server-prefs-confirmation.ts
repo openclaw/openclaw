@@ -1,4 +1,3 @@
-// Confirmed snapshot operations run only in the existing async read/write reconciliation boundary.
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ServerUiPrefs } from "./server-prefs-state.ts";
@@ -32,8 +31,6 @@ export function publishConfirmedPrefs(
   scope: string,
   prefs: ServerUiPrefs,
 ): void {
-  // On rollback, older clients compare this baseline with the server before restoring
-  // browser-only sections. A missing baseline looks like a change and clears their layout.
   const previous = owner.confirmedPrefsFallback;
   const retiredSections =
     previous?.scope === scope && previous.raw

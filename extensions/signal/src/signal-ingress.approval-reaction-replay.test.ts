@@ -5,7 +5,6 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerSignalApprovalReactionTarget } from "./approval-reactions.js";
-// Real SQLite, monitor and handler; only Gateway approval resolution is mocked.
 import { startSignalIngressMonitor } from "./signal-ingress.js";
 
 const reactionStores = await vi.hoisted(() => import("./approval-reactions.test-support.js"));
@@ -104,7 +103,6 @@ it(
       });
       await monitor.waitForIdle();
 
-      // Retry backoff keeps the released row pending while we inspect it.
       expect(await queue.listClaims()).toHaveLength(1);
       expect(await queue.listPending({ limit: "all" })).toEqual([
         expect.objectContaining({ attempts: 1, lastError: expect.stringContaining("gateway 503") }),
@@ -128,7 +126,6 @@ it(
       expect(await queue.listPending({ limit: "all" })).toHaveLength(0);
       expect(await queue.listClaims()).toHaveLength(0);
 
-      // The completion tombstone prevents a third dispatch.
       await monitor.receive(reactionEvent);
       await monitor.waitForIdle();
       expect(resolveApproval).toHaveBeenCalledTimes(2);

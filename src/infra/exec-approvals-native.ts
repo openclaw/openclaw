@@ -19,7 +19,6 @@ export type NativeExecAuthorization = Omit<
   >;
 };
 
-/** The live native caller owns its bound argv/cwd and rechecks them immediately before spawn. */
 export async function commitNativeExecAuthorization(
   input: NativeExecAuthorization,
   assertCurrent: () => void,

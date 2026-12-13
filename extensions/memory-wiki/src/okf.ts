@@ -223,8 +223,6 @@ function rewriteOkfMarkdownLinks(params: {
     return { body: params.body, linkedPages: [] };
   }
   const destinations: Array<{ start: number; end: number; link: { url: string } }> = [];
-  // Observe source spans without replacing parser handlers. The referenced link receives
-  // its decoded URL before fromMarkdown returns, so escapes and entities resolve correctly.
   fromMarkdown(params.body, {
     mdastExtensions: [
       {
@@ -254,13 +252,9 @@ function rewriteOkfMarkdownLinks(params: {
       target.pagePath,
     );
     const suffix = link.url.match(/[?#].*$/s)?.[0] ?? "";
-    // URLs are decoded by the parser. Escape their Markdown delimiters/entities without
-    // changing percent escapes; otherwise a valid fragment can close the rewritten link.
     const replacement = `${relativeTarget}${suffix}`.replace(/[\\()<> &\t\r\n]/g, (char) =>
       /\s/u.test(char) ? encodeURIComponent(char) : `\\${char}`,
     );
-    // Destination spans are disjoint and in source order, including nested images.
-    // One pass preserves authored labels/titles without repeatedly copying the whole body.
     parts.push(params.body.slice(cursor, start), replacement);
     cursor = end;
   }
@@ -288,7 +282,6 @@ function renderOkfBodyWithHumanNotes(producerBody: string): string {
   const rendered = body + "\n\n" + notes;
   const notesOffset = body.length + 2;
   let closingFence = "";
-  // Unclosed producer fences are valid Markdown, but must not swallow the local editing area.
   forEachMarkdownCodeRange(rendered, (start, end) => {
     if (start <= notesOffset && notesOffset < end) {
       closingFence = /^ {0,3}(`{3,}|~{3,})/u.exec(rendered.slice(start))?.[1] ?? "";

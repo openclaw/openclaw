@@ -60,8 +60,6 @@ export function projectMatrixInboundRoute(
       kind: params.isDirectMessage ? "direct" : "channel",
       id: params.isDirectMessage ? params.senderId : params.roomId,
     },
-    // Matrix DMs are still sender-addressed first, but the room ID remains a
-    // useful fallback binding key for generic route matching.
     parentPeer: params.isDirectMessage
       ? {
           kind: "channel",
@@ -136,7 +134,6 @@ export function projectMatrixInboundRoute(
           lastRoutePolicy: "session" as const,
         };
 
-  // When no binding overrides the session key, isolate threads into their own sessions.
   if (!configuredBinding && !configuredSessionKey && params.threadId) {
     const threadKeys = resolveMatrixThreadSessionKeys({
       baseSessionKey: routeWithDmScope.sessionKey,

@@ -12,7 +12,6 @@ export type OpenInboundPolicy = {
   resolved?: true;
 };
 
-/** Resolve configured open scopes once, using the selected channel metadata's DM precedence. */
 export function listConfiguredOpenInboundPolicyPaths(
   cfg: OpenClawConfig,
   channels: readonly PluginPackageChannel[] = [],

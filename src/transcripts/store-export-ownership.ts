@@ -27,7 +27,6 @@ async function transcriptArtifactsMatchOwner(
 ): Promise<boolean> {
   const manifest = parseTranscriptExportManifest(owner.export_manifest_json);
   const pending = parseTranscriptPendingExports(owner.export_pending_json);
-  // Pending, altered, or symlinked artifacts must never establish aliased ownership.
   for (const { entry, canonicalName } of artifacts) {
     const artifactPath = path.join(sessionDir, entry.name);
     const stat = await fs.lstat(artifactPath);

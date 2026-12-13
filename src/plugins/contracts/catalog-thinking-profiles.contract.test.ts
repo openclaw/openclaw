@@ -10,8 +10,6 @@ import { prepareProviderManifestModelDefaults } from "../provider-manifest-defau
 import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
 
-// Rows that set compat.defaultThinkingLevel own their thinking profile; no provider hook runs.
-// Each expectation is the profile the deleted provider hook returned for that row.
 const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "deepseek/deepseek-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash": deepSeekV4(),
@@ -24,6 +22,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "mistral/mistral-medium-3-5": mistralReasoning(),
   "mistral/mistral-small-2603": mistralReasoning(),
   "mistral/mistral-small-latest": mistralReasoning(),
+  "openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
@@ -111,7 +113,6 @@ function readRowsOwningThinking(): ThinkingCatalogEntry[] {
     });
 }
 
-// Every provider gets a hook that returns a wrong profile; rows that own their profile skip it.
 function wrongHookRegistry(rows: readonly ThinkingCatalogEntry[]): ProviderThinkingRegistry {
   return {
     providers: [...new Set(rows.map((row) => row.provider))].map((id) => ({
@@ -155,9 +156,6 @@ it("sends a row without a default thinking level to its provider hook", () => {
   });
 });
 
-// Plugins that still resolve thinking in code. Each serves routes or runtimes its rows cannot
-// describe yet (rowless aggregator or cloud routes, unlisted releases, runtime-dependent ladders).
-// A new provider states its profile on its manifest rows instead; remove an entry when its hook goes.
 const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "amazon-bedrock",
   "anthropic",
@@ -185,8 +183,6 @@ const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "zai",
 ]);
 
-// A hook is registered on the provider, or exported from the plugin's policy artifact, which the
-// thinking resolver loads before plugin runtime.
 async function listPluginsWithThinkingHooks(): Promise<string[]> {
   const files = listGitTrackedFiles({ repoRoot, pathspecs: "extensions" }) ?? [];
   const withHooks: string[] = [];
