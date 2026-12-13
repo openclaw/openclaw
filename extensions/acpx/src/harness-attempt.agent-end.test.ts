@@ -2435,8 +2435,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     await runAttempt(input, runtime, ["fixture"], "fixture", 40_000);
     const text = sent();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
-    expect(text).toContain(excerptMark);
-    expect(text).not.toContain("F".repeat(50_000));
+    expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
+    expect(text).not.toContain("F".repeat(1_000));
     expect(text).toContain("NEWEST-TURN");
   });
 

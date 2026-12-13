@@ -711,9 +711,9 @@ export async function runAcpHarnessAttempt(params: {
         }
         const textByteRoom = Math.min(textBytes, remainingBytes - (imagesFit ? imageSize : 0));
         const textTokenRoom = remainingTokens - (imagesFit ? imageTokens : 0);
-        const textFits = (text: string) =>
-          Buffer.byteLength(text) + separatorBytes <= textByteRoom &&
-          estimateTextTokens(`${PART_SEPARATOR}${text}`) <= textTokenRoom;
+        const textFits = (candidate: string) =>
+          Buffer.byteLength(candidate) + separatorBytes <= textByteRoom &&
+          estimateTextTokens(`${PART_SEPARATOR}${candidate}`) <= textTokenRoom;
         let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
         if (media.text && mediaText && !textFits(mediaText)) {
           const sourceText = media.text;
