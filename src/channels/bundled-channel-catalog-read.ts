@@ -49,8 +49,6 @@ function readOfficialCatalogFileSync(): ChannelCatalogEntryLike[] {
       const entries = Array.isArray(payload.value.entries)
         ? payload.value.entries.filter((entry): entry is ChannelCatalogEntryLike => isRecord(entry))
         : [];
-      // The source catalog is available before dist/channel-catalog.json exists and carries
-      // promotion metadata for external channels. Keep it first so a stale local dist artifact
       // cannot hide current metadata; the generated dist catalog still contributes bundled rows.
       return [...bundledExternalEntries, ...entries];
     }

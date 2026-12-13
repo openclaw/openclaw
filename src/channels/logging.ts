@@ -1,6 +1,5 @@
 import { createDedupeCache } from "../infra/dedupe.js";
 
-// Bound process-local warning state; evicted conversations may log again.
 const inboundDropWarnings = createDedupeCache({ ttlMs: 0, maxSize: 512 });
 
 /**
@@ -14,9 +13,7 @@ export function logInboundDrop(params: {
   channel: string;
   reason: string;
   target?: string;
-  /** Deduplicate by channel, reason, and caller-owned account/conversation scope. */
   onceKey?: string;
-  /** Actionable operator guidance; never include message bodies or sender details. */
   hint?: string;
 }): void {
   if (
