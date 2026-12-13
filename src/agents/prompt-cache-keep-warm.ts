@@ -31,6 +31,7 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../sessions/compaction-attempt-receipt.js";
 import {
   isCompletionReportInputProvenance,
   isHostGeneratedInputProvenance,
@@ -77,6 +78,7 @@ import {
 } from "./session-maintenance/run.js";
 import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import {
+  CheckpointSummaryError,
   collectCheckpointMessages,
   runCheckpointCompaction,
   type CheckpointCompactionResult,
@@ -84,7 +86,9 @@ import {
 } from "./sessions/compaction/checkpoint.js";
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "./sessions/compaction/request-budget.js";
+import type { CompactionEntryUsage } from "./sessions/session-compaction-persistence.js";
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
+import { withSessionManagerWrite } from "./sessions/session-manager-write-admission.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
@@ -715,7 +719,14 @@ async function summarizeIdleSession(params: {
       };
     },
     signal,
-  }).catch((error: unknown) => {
+  }).catch(async (error: unknown) => {
+    if (error instanceof CheckpointSummaryError && error.summaryUsage) {
+      await recordIdleSummaryAttempts(source, {
+        provider: model.provider,
+        model: model.model,
+        ...error.summaryUsage,
+      });
+    }
     if (!failure && !signal.aborted) {
       log.warn(`Prompt cache idle summary failed: ${formatErrorMessage(error)}`);
     }
@@ -741,6 +752,20 @@ async function summarizeIdleSession(params: {
         }
       : {}),
   };
+}
+
+async function recordIdleSummaryAttempts(
+  source: NonNullable<Plan["source"]>,
+  receipt: CompactionEntryUsage,
+): Promise<void> {
+  try {
+    const manager = await SessionManager.openAsync(source);
+    await withSessionManagerWrite(manager, () =>
+      manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt),
+    );
+  } catch (error) {
+    log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
+  }
 }
 
 async function scheduleIdleMemoryFlush(

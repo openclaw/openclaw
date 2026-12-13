@@ -1479,6 +1479,13 @@ describe("keep-warm eligibility", () => {
     },
     { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
     {
+      name: "two unusable summary replies",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      unusable: true,
+    },
+    {
       name: "a large automation session",
       promptTokens: 160_000,
       pings: 2,
@@ -1866,7 +1873,7 @@ describe("keep-warm eligibility", () => {
                   durationMs: 1,
                   stopReason: "stop",
                   finalAssistantMessageRawText: params.cachedReply
-                    ? "retryHit" in row && summaryCall === 1
+                    ? "unusable" in row || ("retryHit" in row && summaryCall === 1)
                       ? "Missing sections"
                       : checkpointText({ Goal: "Answer the greeting." })
                     : "",
@@ -1902,7 +1909,11 @@ describe("keep-warm eligibility", () => {
               : "other",
         );
         expect(sent).toEqual(
-          row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
+          row.slot === "none"
+            ? []
+            : "retryHit" in row || "unusable" in row
+              ? ["summary", "summary"]
+              : [row.slot],
         );
         if (row.slot === "ping" && !("pending" in row)) {
           expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
@@ -2025,7 +2036,8 @@ describe("keep-warm eligibility", () => {
           !("late" in row && row.late === "queued") &&
           !("rewrite" in row) &&
           !("optOut" in row) &&
-          !("cancel" in row)
+          !("cancel" in row) &&
+          !("unusable" in row)
         ) {
           if ("retryHit" in row) {
             expect(held?.expiresAt).toBe(
@@ -2071,6 +2083,36 @@ describe("keep-warm eligibility", () => {
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
           }
+        }
+        if ("unusable" in row) {
+          const receipts = () =>
+            SessionManager.openAsync(target).then((manager) =>
+              manager
+                .getEntries()
+                .filter(
+                  (entry) =>
+                    entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
+                ),
+            );
+          const recorded = await receipts();
+          expect(recorded).toHaveLength(1);
+          expect(recorded[0]).toMatchObject({
+            data: {
+              provider: "openai",
+              model: "gpt-5.6",
+              usage: {
+                input: 20,
+                output: 10,
+                cacheRead: 2 * (row.promptTokens - 10),
+                cacheWrite: 0,
+                cost: { status: "unavailable" },
+              },
+            },
+          });
+          now.mockReturnValue(replyTs + 40 * 60_000);
+          await runPromptCacheKeepWarm(controller.signal);
+          expect(forkSpy).toHaveBeenCalledTimes(2);
+          expect(await receipts()).toHaveLength(1);
         }
         if ("rotate" in row) {
           if (!held) {
