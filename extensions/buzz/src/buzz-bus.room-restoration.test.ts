@@ -439,8 +439,8 @@ async function exhaustRosterRetries(
   vi.useRealTimers();
 }
 
-it.each(["delayed grant", "sender removal"] as const)(
-  "retires only the restored room after empty roster confirmations with a %s",
+it.each(["delayed grant", "sender removal", "newer live roster"] as const)(
+  "handles empty restore confirmations with a %s",
   async (scenario) => {
     const { roomId, senderPublicKey } = fixture;
     const unavailable = vi.fn<(error: Error) => void>();
@@ -476,6 +476,17 @@ it.each(["delayed grant", "sender removal"] as const)(
       memberChange("member_removed", 3);
       await bus.refreshDirectory();
       expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+    }
+    if (scenario === "newer live roster") {
+      publishBotRole(roomId, "bot", skipped.createdAt + 3);
+      removeStoredRoster(roomId);
+      unavailable.mockImplementation(delivered.reject);
+      snapshot.release();
+      await delivered.promise;
+      expect(messages).toEqual(["held until confirmed"]);
+      expect(fixture.hasSubscription(restored)).toBe(true);
+      expect(unavailable).not.toHaveBeenCalled();
+      return;
     }
     await exhaustRosterRetries(bus, snapshot);
     expect(fatal).toEqual([]);

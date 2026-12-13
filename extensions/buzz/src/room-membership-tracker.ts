@@ -68,6 +68,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   };
   type RestoringRoom = {
     phase: "confirming" | "replaying";
+    initial: BuzzRoomMembership;
     changes: Map<string, ExpectedMembership>;
     generation: number;
     since: number;
@@ -169,6 +170,11 @@ export async function createBuzzRoomMembershipTracker(params: {
       ).get(channelId);
     });
 
+  const newerRoster = (channelId: string, revision: BuzzRoomMembership | undefined) => {
+    const current = memberships.get(channelId);
+    return current && isNewerBuzzRevision(current, revision) ? current : undefined;
+  };
+
   const reconcileMembership = (membership: BuzzRoomMembership) => {
     const { roomId } = membership;
     const pending = pendingMemberships.get(roomId);
@@ -222,10 +228,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (state.generation !== generation) {
         continue;
       }
-      const current = memberships.get(channelId);
-      if (current && isNewerBuzzRevision(current, refreshed ?? initial)) {
-        refreshed = current;
-      }
+      refreshed = newerRoster(channelId, refreshed ?? initial) ?? refreshed;
       if (!refreshed) {
         continue;
       }
@@ -832,17 +835,18 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (refreshes.has(room) || (refreshed && generation !== changes.generation)) {
         continue;
       }
-      const current = memberships.get(channelId);
-      const newerRoster =
-        current && refreshed && isNewerBuzzRevision(current, refreshed) ? current : undefined;
-      if (!refreshed || (!restoring && newerRoster)) {
+      const newer = newerRoster(channelId, refreshed ?? restoring?.initial);
+      if (newer) {
+        refreshed = restoring ? newer : undefined;
+      }
+      if (!refreshed) {
         if (!(await waitForRetry(channelId, attempt++, limit))) {
           return;
         }
         continue;
       }
       if (restoring) {
-        reconcileMembership(newerRoster ?? refreshed);
+        reconcileMembership(refreshed);
         signal.throwIfAborted();
         const pending = pendingMemberships.get(channelId);
         if (pending && [...pending.values()].some((change) => change.present)) {
@@ -871,6 +875,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       signal.throwIfAborted();
       room.restoring = {
         phase: "confirming",
+        initial: refreshed,
         changes: new Map(pendingMemberships.get(channelId)),
         generation: 0,
         since: Math.max(
