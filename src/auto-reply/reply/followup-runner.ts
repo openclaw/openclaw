@@ -198,13 +198,15 @@ export function createFollowupRunner(
       );
     };
     let visibleReplySent = false;
+    let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
     let answerDelivered = false;
     const confirmAnswer = () => {
       answerDelivered = true;
     };
-    const onObservedReplyDelivery = async (answer = true) => {
+    const onObservedReplyDelivery = async (answer = true, terminal = answer) => {
+      terminalReplySent ||= terminal;
       answerDelivered ||= answer;
       if (visibleReplySent) {
         return;
@@ -224,7 +226,7 @@ export function createFollowupRunner(
         runId: turn.runId,
         runFollowup,
         kind,
-        onObservedReplyDelivery,
+        onObservedReplyDelivery: (answer) => onObservedReplyDelivery(answer, false),
       });
       deliveryPending ||= delivery.kind === "pending";
     };
@@ -615,7 +617,10 @@ export function createFollowupRunner(
         if (admittedTurn) {
           await settleQueuedFollowupPresentation(
             defaults.opts?.onQueuedFollowupSettled,
-            completion.kind,
+            completion.kind === "completed" && operation?.result?.kind === "failed"
+              ? "failed"
+              : completion.kind,
+            terminalReplySent,
           );
         }
       } finally {

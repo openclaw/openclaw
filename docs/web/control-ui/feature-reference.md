@@ -10,7 +10,7 @@ sidebarTitle: "Feature and RPC reference"
 
 Control UI capabilities grouped by area, each with the Gateway RPC methods behind it.
 
-Workboard sidebar entries offer pin/unpin and, with write access, confirmed board deletion (`workboard.boards.delete`) through right-click, **Shift+F10**, or the context-menu key.
+Workboard appears in the sidebar for operators with Gateway read access. Its entries offer pin/unpin and, with write access, confirmed board deletion (`workboard.boards.delete`) through right-click, **Shift+F10**, or the context-menu key.
 
 ## Feature and RPC reference
 
@@ -105,6 +105,7 @@ Workboard sidebar entries offer pin/unpin and, with write access, confirmed boar
     - Session rows and selected details show saved session names, including generated titles. Explicit renames take precedence. Unnamed sessions show their keys inline but not in tooltips. When you select multiple sessions, the filter shows how many you selected.
     - Overview charts and totals cover every session matching the active filters. The Sessions card pages 50 rows on the server; its shown count excludes the separate selected-session comparison. Comparisons remain visible when you change pages and refresh with the overview. Shift-click selects a range within the current page.
     - Changing pages, sorting, or filtering reuses a complete usage snapshot until session or usage data changes. Partial reports retry on the next read. If a request exceeds its time budget, the page shows the partial-result explanation even when no sessions were returned. Narrow the date range or select a session, then refresh.
+    - Submitting the same filter again reuses its pending or complete result. Use **Refresh** to request current data again.
     - Filter sessions with the provider, model, channel, or tool menus, or type case-insensitive `key:value` terms. Values within one category match as alternatives. Toggling a menu option preserves the other filters and their quoted text.
     - Selecting days narrows token and cost totals to those days within the active session filters. Daily charts and exports retain that session scope. Provider/model/tool queries select matching sessions, including all usage within each matched session.
     - Whole-session totals count each tool call, including repeated uses of the same tool in one assistant message. Drag the handles in a session’s usage timeline to inspect an interval; its counts use assistant invocations in the loaded conversation. Tool results do not add calls. Tool-only assistant messages remain visible in the loaded conversation.

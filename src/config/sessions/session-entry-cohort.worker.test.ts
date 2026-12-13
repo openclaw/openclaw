@@ -1,10 +1,15 @@
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
+import {
+  acquireReplyOperationSessionActor,
+  lifecycleAdmissionByOperation,
+} from "../../sessions/session-controller.state.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import * as readOnly from "../../state/openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -525,6 +530,72 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       commit.mockRestore();
       peer.close();
     }
+  });
+});
+
+it("reports each pending reply admission operation until it settles", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:release-diagnostic";
+    const scope = { agentId: "main", env: state.env, sessionKey };
+    const sessionId = "release-diagnostic";
+    replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
+    const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+    const operation = createTestReplyOperation({ sessionKey, sessionId });
+    const inspect = bindReplyAdmissionRelease({
+      operation,
+      sessionKey,
+      sessionId,
+      admission: undefined,
+      databaseClaim,
+    });
+    const actorGate = createDeferred();
+    const actorEntered = createDeferred();
+    const claimGate = createDeferred();
+    const claimEntered = createDeferred();
+    try {
+      const afterTransition = lifecycleAdmissionByOperation.get(operation)?.afterTransition;
+      if (!afterTransition || !("kind" in databaseClaim) || !databaseClaim.afterTransition) {
+        throw new Error("Expected an admitted reply handoff");
+      }
+      const transition = createDeferred<never>();
+      vi.spyOn(databaseClaim, "afterTransition").mockReturnValueOnce(transition.promise);
+      const pending = afterTransition({ current: { sessionId: "successor" } });
+      expect(inspect()).toBe("reply-session-handoff");
+      const failure = new Error("Synthetic handoff failure");
+      transition.reject(failure);
+      await expect(pending).rejects.toBe(failure);
+      expect(inspect()).toBeUndefined();
+
+      const actor = await acquireReplyOperationSessionActor(operation);
+      if (!actor) {
+        throw new Error("Expected an admitted reply actor");
+      }
+      const releaseActor = actor.release.bind(actor);
+      vi.spyOn(actor, "release").mockImplementationOnce(async () => {
+        actorEntered.resolve();
+        await actorGate.promise;
+        await releaseActor();
+      });
+      const releaseClaim = databaseClaim.release.bind(databaseClaim);
+      vi.spyOn(databaseClaim, "release").mockImplementationOnce(async () => {
+        claimEntered.resolve();
+        await claimGate.promise;
+        await releaseClaim();
+      });
+      expect(inspect()).toBeUndefined();
+      operation.complete();
+      await actorEntered.promise;
+      expect(inspect()).toBe("reply-actor-release");
+      actorGate.resolve();
+      await claimEntered.promise;
+      expect(inspect()).toBe("reply-database-release");
+    } finally {
+      actorGate.resolve();
+      claimGate.resolve();
+      operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
+    }
+    expect(inspect()).toBeUndefined();
   });
 });
 

@@ -498,6 +498,8 @@ export async function deliverFollowupDecision(params: {
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";
+  const observe = (payload: ReplyPayload) =>
+    onObservedReplyDelivery?.(kind !== "tool" && isAnswerPayload(payload));
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
@@ -554,8 +556,6 @@ export async function deliverFollowupDecision(params: {
   const crossChannelFailures: ReplyPayload[] = [];
   const queuedPayloads: ReplyPayload[] = [];
   let pending = false;
-  const observe = (payload: ReplyPayload) =>
-    onObservedReplyDelivery?.(kind !== "tool" && isAnswerPayload(payload));
   const dispatchPayload = async (payload: ReplyPayload) => {
     if (deliverQueuedBatch) {
       queuedPayloads.push(payload);
