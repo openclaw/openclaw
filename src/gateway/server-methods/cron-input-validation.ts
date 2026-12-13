@@ -350,7 +350,7 @@ export async function captureCronCreatorSession(
     scriptExecutionUnchanged?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
     /** Keep the saved job parent when its human edits from another conversation. */
-    executionParent?: CronStoredJob["owner"];
+    executionParent?: Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation">;
   },
   cfg: OpenClawConfig,
 ) {
@@ -364,6 +364,7 @@ export async function captureCronCreatorSession(
       job.payload.kind === "script" ||
       job.payload.kind === "command");
   const sessionKey =
+    caller.executionParent?.sourceConversation?.sessionKey ??
     caller.executionParent?.sessionKey ??
     callerScope?.sessionKey ??
     (hasConversationResult ? job.sessionKey : undefined);

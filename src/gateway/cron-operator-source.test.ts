@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
 import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
@@ -78,22 +79,53 @@ it.each([false, true])(
     });
     const read = vi.spyOn(context.cron, "getJob").mockReturnValue(job);
     try {
-      for (const fresh of [
-        undefined,
-        base.snapshot,
-        normalizeGatewayOperatorRecoverySnapshot({
-          ...snapshot,
-          participationCeiling: { ...ceiling, tools: ["*"], permission: "workspace" },
-        })!,
-      ]) {
+      for (const [fresh, allowsRead] of [
+        [undefined, true],
+        [base.snapshot, true],
+        [
+          normalizeGatewayOperatorRecoverySnapshot({
+            ...snapshot,
+            participationCeiling: { ...ceiling, tools: ["*"], permission: "workspace" },
+          })!,
+          true,
+        ],
+        [
+          normalizeGatewayOperatorRecoverySnapshot({
+            ...snapshot,
+            participationCeiling: { ...ceiling, tools: [] },
+          })!,
+          false,
+        ],
+      ] as const) {
         const control = retainCronControlSource({
           job,
-          patch: { enabled: true },
+          nextJob: { ...job, enabled: true },
           context,
           capture: { operatorSource: fresh ? { ...source, snapshot: fresh } : undefined },
         });
-        expect.soft(control.operatorSource?.snapshot.participationCeiling).toEqual(ceiling);
+        const retained = control.operatorSource?.snapshot.participationCeiling;
+        expect.soft(retained).toMatchObject({
+          kind: ceiling.kind,
+          profileId: ceiling.profileId,
+          sessionKey: ceiling.sessionKey,
+          permission: "read-only",
+          source: ceiling.source,
+        });
+        expect.soft(retained && participationAllowsTool(retained, "read")).toBe(allowsRead);
+        expect.soft(retained && participationAllowsTool(retained, "exec")).toBe(false);
       }
+      const unrelated = normalizeGatewayOperatorRecoverySnapshot({
+        ...snapshot,
+        participationCeiling: { ...ceiling, source: { ...ceiling.source, root: "/other" } },
+      })!;
+      expect(() =>
+        retainCronControlSource({
+          job,
+          nextJob: { ...job, enabled: true },
+          context,
+          capture: { operatorSource: { ...source, snapshot: unrelated } },
+        }),
+      ).toThrow("one original invitation");
     } finally {
       read.mockRestore();
     }

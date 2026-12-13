@@ -69,6 +69,7 @@ const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
 const accountId = "work";
 const cfg: OpenClawConfig = {
+  cron: { triggers: { enabled: true } },
   agents: { entries: { main: { model: "openai/gpt-4.1" } } },
   commands: { ownerAllowFrom: ["discord:owner-1", "telegram:owner-1", "slack:owner-1"] },
 };
@@ -166,6 +167,7 @@ function createFixture() {
   const storePath = path.join(expectDefined(stateDir, "test state"), "cron", "jobs.json");
   const service = createReadService({
     storePath,
+    cronConfig: cfg.cron,
     cronEnabled: false,
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
@@ -194,7 +196,11 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     ensureProfileForEmail("automation-author@example.test").id,
     { context, config: cfg },
   );
-  author.client.internal = { ...author.client.internal, operatorAccessAuthority: null };
+  author.client.internal = {
+    ...author.client.internal,
+    authenticatedControlUi: true,
+    operatorAccessAuthority: null,
+  };
   const { snapshot } = author;
   const job = await service.add(makeJob({ enabled: false, owner: undefined }), {
     operatorSource: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "run", snapshot },
@@ -318,6 +324,137 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     expect((await service.readJob(job.id))?.enabled).toBe(true);
   });
 });
+
+it.each(
+  (["empty", "different"] as const).flatMap((surface) =>
+    (
+      [
+        "resume",
+        "reschedule",
+        "metadata",
+        "resend-trigger",
+        "change-trigger",
+        "replace-tools",
+      ] as const
+    ).map((control) => ({ surface, control })),
+  ),
+)(
+  "applies $control to a sealed runtime envelope with a $surface current surface",
+  async ({ surface, control }) => {
+    const { service, context, makeJob } = createFixture();
+    const author = await recoveryFixture(
+      expectDefined(stateDir, "test state"),
+      ensureProfileForEmail("runtime-author@example.test").id,
+      { context, config: cfg },
+    );
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { apps: [{ id: "calendar" }] },
+    };
+    const replacement =
+      surface === "empty"
+        ? undefined
+        : {
+            ...runtimeAuthority,
+            payload: {
+              apps: [{ id: control === "replace-tools" ? "calendar-refreshed" : "mail" }],
+            },
+          };
+    const patch: CronJobPatch =
+      control === "resume"
+        ? { enabled: true }
+        : control === "reschedule"
+          ? { schedule: { kind: "every", everyMs: 7_200_000 } }
+          : control === "resend-trigger"
+            ? {
+                schedule: { kind: "every", everyMs: 7_200_000 },
+                trigger: { script: "return {fire:false};" },
+              }
+            : control === "change-trigger"
+              ? { trigger: { script: "return {fire:true};" } }
+              : control === "replace-tools"
+                ? { payload: { kind: "agentTurn", toolsAllow: ["calendar_search"] } }
+                : { description: "Timing control metadata" };
+    const changesAuthority = control === "change-trigger" || control === "replace-tools";
+    const job = await service.add(
+      makeJob({
+        enabled: false,
+        owner: { agentId: "main", sessionKey, accountId },
+        ...(control === "resend-trigger" || control === "change-trigger"
+          ? { trigger: { script: "return {fire:false};" } }
+          : {}),
+        payload: {
+          kind: "agentTurn",
+          message: "Use the saved app",
+          toolsAllow: ["calendar_search"],
+        },
+      }),
+      {
+        scheduledToolPolicy: accountPolicy,
+        captureRuntimeAuthority: () => runtimeAuthority,
+        operatorSource: {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: "author",
+          snapshot: author.snapshot,
+        },
+      },
+    );
+    await withAgentManagement(
+      async (identity, management, capability) => {
+        const client = createSyntheticPluginRuntimeClient({
+          operatorRunAuthority: createTestOperatorAuthority({
+            profileId: changesAuthority ? author.snapshot.profileId : "gateway-owner",
+            ...(changesAuthority ? { recoverySnapshot: author.snapshot } : {}),
+            scopes: ["operator.admin"],
+            channelOwner: { channelId: "discord", accountId, senderId: "owner-1" },
+          }),
+        });
+        client.internal = {
+          ...client.internal,
+          agentRuntimeIdentity: {
+            ...identity,
+            cronManagementGrant: management.mint("cron.update"),
+            cronToolsAllowCapture: "final-executable-surface",
+            cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+              capability,
+              undefined,
+              replacement,
+            ),
+          },
+        };
+        const response = await callCron(context, "cron.update", { id: job.id, patch }, { client });
+        const [ok, , error] = expectDefined(response.mock.calls[0], "control response");
+        expect(ok, error?.message).toBe(true);
+      },
+      { origin: { kind: "local" } },
+    );
+    const saved = expectDefined(await service.readJob(job.id), "saved control");
+    expect(saved).toMatchObject(patch);
+    expect(saved.runtimeAuthority).toEqual(changesAuthority ? replacement : runtimeAuthority);
+    if (!changesAuthority) {
+      expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
+    }
+    expect(saved.operatorSource?.executionRevision).toBe(
+      resolveCronOperatorExecutionRevision(saved),
+    );
+    if (control !== "resume") {
+      return;
+    }
+    await service.update(job.id, { enabled: false });
+    const captureRuntimeAuthority = vi.fn(() => replacement);
+    await service.update(job.id, { enabled: true }, { captureRuntimeAuthority });
+    expect(captureRuntimeAuthority).not.toHaveBeenCalled();
+    expect(await service.readJob(job.id)).toMatchObject({
+      enabled: true,
+      runtimeAuthority,
+      operatorSource: job.operatorSource,
+    });
+  },
+);
 
 it.each([
   "owner",

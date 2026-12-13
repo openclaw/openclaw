@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -6,16 +7,33 @@ import {
   participationAllowsTool,
   type BoundParticipationCeiling,
 } from "../agents/participation-ceiling.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { addSessionMember } from "../config/sessions/session-sharing-store.js";
-import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
+import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
+import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
+import { CronService } from "../cron/service.js";
+import { createNoopLogger } from "../cron/service.test-harness.js";
+import {
+  prepareUserProfileCatalog,
+  prepareUserProfileIdentity,
+} from "../state/user-profile-list.js";
+import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { restoreCronOperatorSource } from "./cron-operator-source.js";
+import { captureGatewayDeviceRevocation } from "./device-revocation.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
 import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import { withRecovery } from "./operator-run-recovery.test-support.js";
+import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
+import type { GatewayClient } from "./server-methods/types.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
+import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import { prepareSessionDelegatedOperatorAuthority } from "./session-delegated-operator-source.js";
 
 const bound: BoundParticipationCeiling = {
@@ -32,6 +50,246 @@ const bound: BoundParticipationCeiling = {
     root: "/invited",
   },
 };
+
+it("renews expired participant automation sign-in without widening or reviving its invitation", () =>
+  withRecovery(
+    async (fixture, stateDir, profile) => {
+      let config = fixture.context.getRuntimeConfig();
+      const context = fixture.context;
+      const generations = new SharedGatewaySessionGenerationState({
+        current: "participant-old",
+        required: null,
+      });
+      context.sharedGatewaySessionGenerationState = generations;
+      const creator = ensureProfileForEmail("participant-inviter@example.test");
+      await setCanonicalUserProfileRole(creator.id, "admin");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const target = {
+        ...fixture.target,
+        sessionKey: "agent:main:participant-renewal",
+        sessionId: "participant-renewal",
+      };
+      const entry = {
+        ...fixture.entry,
+        sessionId: target.sessionId,
+        parentSessionKey: undefined,
+        visibility: "shared" as const,
+        sessionRoot: "/invited",
+        createdActor: { type: "human" as const, source: "profile" as const, id: creator.id },
+      };
+      await replaceSessionEntry(target, entry);
+      await addSessionMember(target, {
+        identityId: profile.id,
+        addedBy: creator.id,
+        access: "send",
+      });
+      const ceiling: BoundParticipationCeiling = {
+        kind: "send",
+        profileId: profile.id,
+        sessionKey: target.sessionKey,
+        tools: ["read", "exec"],
+        permission: "workspace",
+        source: captureSessionParticipationSource(
+          target.sessionKey,
+          { agentId: "main", canonicalKey: target.sessionKey, entry },
+          "/invited",
+        ),
+      };
+      const snapshot = expectDefined(
+        normalizeGatewayOperatorRecoverySnapshot({
+          ...fixture.snapshot,
+          version: 2,
+          participationCeiling: ceiling,
+        }),
+        "participant source",
+      );
+      expect(snapshot.modelPolicy).toBeDefined();
+      const scheduler = createTestGatewayScheduler();
+      const cron = new CronService({
+        storePath: path.join(stateDir, "cron", "jobs.json"),
+        scheduler,
+        cronEnabled: false,
+        defaultAgentId: "main",
+        log: createNoopLogger(),
+        enqueueSystemEvent() {},
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+      });
+      context.cron = cron;
+      try {
+        const job = await cron.add(
+          {
+            name: "Participant work",
+            enabled: true,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            agentId: "main",
+            sessionTarget: `session:${target.sessionKey}`,
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "Keep invitation limits", toolsAllow: ["read"] },
+            delivery: { mode: "none" },
+            owner: { agentId: "main", sessionKey: target.sessionKey, accountId: "default" },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: profile.id },
+            scheduledToolPolicy: {
+              version: 1,
+              mode: "account",
+              ownerSessionKey: target.sessionKey,
+              ownerAccountId: "default",
+            },
+            operatorSource: {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "participant",
+              snapshot,
+            },
+          },
+        );
+        const restore = async () =>
+          restoreCronOperatorSource({
+            job: expectDefined(await cron.readJob(job.id), "saved work"),
+            context,
+            deliveryAttemptFence: null,
+            sourceGuard() {},
+          });
+        const initial = expectDefined(await restore(), "initial participant");
+        initial.release();
+        generations.publish({ current: "participant-current", required: "participant-current" });
+        await expect(restore()).rejects.toThrow();
+        const fresh = {
+          client: {
+            ...fixture.client,
+            connId: "participant-renewed",
+            sharedGatewaySessionGeneration: "participant-current",
+            internal: { ...fixture.client.internal },
+          },
+        };
+        const other = {
+          client: createOperatorClient({ profileId: creator.id, scopes: ["operator.admin"] }),
+        };
+        other.client.usesSharedGatewayAuth = true;
+        other.client.sharedGatewaySessionGeneration = "participant-current";
+        other.client.internal = { authenticatedOperator: true };
+        other.client.authPolicy = captureGatewayAuthPolicy(config, {
+          role: "operator",
+          authMethod: "token",
+        });
+        context.getRuntimeConfig = () => config;
+        const edit = async (client: GatewayClient) => {
+          client.internal = {
+            ...client.internal,
+            authenticatedControlUi: true,
+            operatorAccessAuthority: null,
+          };
+          const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+          try {
+            return await dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, patch: { description: "Refresh saved sign-in" } },
+              { client, context, hasCurrentClientAuthority: capture.isCurrent },
+            );
+          } finally {
+            capture.release();
+          }
+        };
+        await edit(other.client);
+        expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+        await edit(fresh.client);
+        let saved = expectDefined(await cron.readJob(job.id), "renewed work");
+        expect(saved.operatorSource?.source.snapshot.sharedGeneration).toBe("participant-current");
+        expect(saved.operatorSource?.source.snapshot.participationCeiling).toEqual(ceiling);
+        expect(saved.operatorSource?.source.snapshot.modelPolicy).toEqual(snapshot.modelPolicy);
+        const admitted = expectDefined(await restore(), "renewed participant");
+        const occurrence = await admitScheduledOccurrence({
+          cfg: config,
+          job: saved,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          expect(admitted.authority.grant.owner).toBe(false);
+          expect(
+            admitted.authority.modelPolicy?.allows({ provider: "openai", model: "gpt-4.1" }),
+          ).toBe(true);
+          expect(
+            admitted.authority.modelPolicy?.allows({ provider: "openai", model: "gpt-4.1-mini" }),
+          ).toBe(false);
+          const execution = await occurrence.mint({
+            cfg: config,
+            agentId: "main",
+            runId: "participant-renewal",
+            runSessionKey: target.sessionKey,
+            operatorAuthority: admitted.authority,
+          });
+          try {
+            expect(execution.result).toMatchObject({
+              status: "ready",
+              facts: { authority: { owner: false } },
+            });
+          } finally {
+            execution.release();
+          }
+        } finally {
+          occurrence.release();
+          admitted.release();
+        }
+        const narrowed = structuredClone(config);
+        narrowed.gateway!.roles!.definitions.invited!.sessions.invitedTools = ["read"];
+        narrowed.gateway!.roles!.definitions.invited!.sessions.invitedPermission = "read-only";
+        config = narrowed;
+        setRuntimeConfigSnapshot(config);
+        publishOperatorRoleConfigChange(context);
+        const restricted = expectDefined(await restore(), "narrowed participant");
+        try {
+          await edit({
+            ...fresh.client,
+            internal: { ...fresh.client.internal, operatorRunAuthority: restricted.authority },
+          });
+        } finally {
+          restricted.release();
+        }
+        saved = expectDefined(await cron.readJob(job.id), "narrowed saved work");
+        const retained = expectDefined(
+          saved.operatorSource?.source.snapshot.participationCeiling,
+          "retained invitation",
+        );
+        expect(retained.permission).toBe("read-only");
+        expect(participationAllowsTool(retained, "exec")).toBe(false);
+        await removeSessionMember(target, profile.id);
+        await expect(restore()).rejects.toThrow(/was not found/i);
+        expect((await cron.readJob(job.id))?.operatorSource).toEqual(saved.operatorSource);
+      } finally {
+        cron.stop();
+        await scheduler.stop();
+      }
+    },
+    {
+      sharedGeneration: "participant-old",
+      scopes: ["operator.cron", "operator.sessions.read"],
+      config: {
+        agents: { entries: { main: { model: "openai/gpt-4.1" } } },
+        gateway: {
+          roles: {
+            default: "invited",
+            definitions: {
+              invited: {
+                agents: ["main"],
+                scopes: ["operator.cron", "operator.sessions.read"],
+                modelPolicy: { allow: ["openai/gpt-4.1"] },
+                sessions: {
+                  others: "invited",
+                  maxInvitedAccess: "send",
+                  invitedTools: ["read", "exec"],
+                  invitedPermission: "workspace",
+                },
+              },
+              admin: { agents: "*", scopes: ["operator.admin"], sessions: { others: "write" } },
+            },
+          },
+        },
+      },
+    },
+  ));
 
 it("captures a principal-ingress participant with the same strict durable dialect", () =>
   withRecovery(async (fixture, _root, profile) => {
