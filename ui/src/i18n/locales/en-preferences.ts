@@ -21,6 +21,7 @@ const enPreferences = {
         adaptive: "Adaptive",
         max: "Max",
         ultra: "Ultra",
+        persistent: "Persistent",
       },
       fastModes: {
         auto: "Auto",
