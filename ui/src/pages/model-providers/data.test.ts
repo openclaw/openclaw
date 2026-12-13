@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import type {
   ModelAuthStatusProvider,
@@ -516,10 +517,11 @@ it("prefers the selected key’s presentation over the first model and first con
 
 it("keeps the auth label when the first model has no presentation", () => {
   const providerIcon = { source: "asset", url: "/provider-icon/later" } as const;
-  const [card] = build([provider("openai", { displayName: "Auth label" })], {
+  const cards = build([provider("openai", { displayName: "Auth label" })], {
     models: [model("first"), model("second", { providerName: "Later", providerIcon })],
     configProviders: [{ key: "openai", hasApiKey: false, providerName: "Config", providerIcon }],
   });
+  const card = expectDefined(cards[0], "Expected the OpenAI provider card");
   expect(card.displayName).toBe("Auth label");
   expect(card.providerIcon).toBeUndefined();
 });
