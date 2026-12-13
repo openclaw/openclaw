@@ -189,6 +189,10 @@ if (supervisorEntry) {
 await import(pathToFileURL(supervisorEntry ?? process.argv[1]).href);
 `;
 
+export function matchesLegacyGitLauncher(source: Buffer): boolean {
+  return source.equals(Buffer.from(LAUNCHER_SOURCE));
+}
+
 export async function writeGitReleaseLauncher(prefix: string): Promise<string> {
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   const current = await fs.readFile(launcher, "utf8").catch(() => null);

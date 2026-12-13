@@ -537,6 +537,37 @@ maintenance and reports `Stop the Gateway first (openclaw gateway stop --force)`
 Stop the Gateway for the same profile/state directory before retrying; `--force`
 is required when the command runs from a non-interactive shell.
 
+### Register a serving Git build after a deferred npm switch
+
+Use this only for a Linux user service that still runs a Git checkout's
+`dist/index.js` directly. An older npm-to-Git switch left a **pending, never
+started** trial and the release link still selects the previous global npm
+package. Do not start the old launcher. Ordinary repair and update commands do
+not transfer ownership.
+
+1. Verify a matched recovery point for the runtime, configuration, state and
+   database. Keep the direct service as the fallback. Exclude other starts and
+   updates for the maintenance window.
+2. Prepare a clean linked worktree of the same repository at
+   `<state>/git-install/releases/<release-id>/openclaw`. Use the commit that
+   built the running Gateway, not necessarily the checkout's current HEAD.
+   Supply the exact serving runtime and its dependencies, not a rebuild. Keep
+   the old trial and its worktree intact.
+3. With the direct service **running**, use a CLI containing this repair from
+   the same Git installation and profile, outside the service. Run
+   `openclaw update repair --register-serving-git <release-id>`. It checks the
+   service, local Gateway identity, release contents, schema preflight and
+   loader. Only when prompted, stop the direct service through its supervisor
+   in another terminal. Keep it stopped until the command exits.
+4. On success, verify the reported build and selected release before starting
+   the original service. The command does not convert the service, start a
+   trial, change the database schema, or restart the Gateway.
+
+If the command stops after moving the old launcher, keep the reported evidence
+directory and both worktrees. Inspect the registration before using the launcher.
+Recover service through the unchanged direct entry point. Do not copy the old
+trial back, run the deferred build, or restore an older database over newer writes.
+
 ### Recorded data risk
 
 An update records a data-at-risk mark (for example `rollback-state-unverified` or

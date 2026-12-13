@@ -130,6 +130,7 @@ export type UpdateFinalizeOptions = Pick<
 > & {
   /** Internal external-supervisor handshake; public repair always leaves this false. */
   deferCompletionCache?: boolean;
+  registerServingGit?: string;
 };
 
 export type UpdateWizardOptions = Pick<

@@ -190,3 +190,14 @@ it.each`
     expect(command).not.toHaveBeenCalled();
   }
 });
+
+it("routes the explicit serving Git release only to public repair", async () => {
+  await run("repair --register-serving-git recovered --json");
+  expect(mocks.finalize).toHaveBeenCalledWith(
+    expect.objectContaining({
+      registerServingGit: "recovered",
+      json: true,
+    }),
+  );
+  expect(mocks.update).not.toHaveBeenCalled();
+});

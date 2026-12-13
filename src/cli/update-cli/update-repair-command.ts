@@ -106,6 +106,36 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   });
   let activeRuns = listUpdateRuns({ active: true, limit: 100 }, options);
   const inheritedRunId = env[UPDATE_RUN_ID_ENV];
+  if (opts.registerServingGit !== undefined) {
+    if (
+      inheritedRunId ||
+      activeRuns.length ||
+      opts.channel ||
+      opts.acceptCapabilities ||
+      opts.fullIntegrityCheck ||
+      env[POST_CORE_UPDATE_ENV]
+    ) {
+      throw new Error(
+        "Run --register-serving-git alone, outside an update, after all updates finish.",
+      );
+    }
+    const { registerServingGit } = await import("../../update/register-serving-git.js");
+    const result = await registerServingGit({
+      invokingRoot: discoveredRoot,
+      releaseId: opts.registerServingGit,
+      env,
+      timeoutMs: timeoutMs ?? 300_000,
+      notify: (message) => defaultRuntime.error(message),
+    });
+    if (opts.json) {
+      defaultRuntime.writeJson(result);
+    } else {
+      defaultRuntime.log(
+        `Registered ${result.build}. Preserved the previous registration in ${result.evidence}. Service remains stopped.`,
+      );
+    }
+    return;
+  }
   let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
     // Settle independently: an unresolved sibling must not discard proven progress.

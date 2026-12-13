@@ -136,6 +136,12 @@ function registerPluginMaintenanceCommand(update: Command, boot = false) {
 
 function registerUpdateFinalizationCommand(update: Command, name: string, hidden: boolean) {
   const command = update.command(name, { hidden });
+  if (!hidden) {
+    command.option(
+      "--register-serving-git <release-id>",
+      "Repair a never-started legacy npm-to-Git switch using a verified serving release (Linux)",
+    );
+  }
   command
     .description("Reconcile abandoned updates or repair post-update doctor and plugin convergence")
     .option("--json", "Output result as JSON", false)
@@ -183,6 +189,9 @@ function registerUpdateFinalizationCommand(update: Command, name: string, hidden
           fullIntegrityCheck:
             Boolean(opts.fullIntegrityCheck) ||
             Boolean(inheritOptionFromParent<boolean>(actionCommand, "fullIntegrityCheck")),
+          ...(typeof opts.registerServingGit === "string"
+            ? { registerServingGit: opts.registerServingGit }
+            : {}),
           deferCompletionCache: hidden && process.env[POST_CORE_UPDATE_ENV]?.trim() === "1",
         });
       }),
