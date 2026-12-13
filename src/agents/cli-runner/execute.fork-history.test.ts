@@ -287,6 +287,32 @@ it.for([1, 2])(
   },
 );
 
+it.for([false, true])("keeps the latest correction on retry (compacted %s)", async (compacted) => {
+  const tail = "Use row 42.".padEnd(compacted ? 5_800 : 15_000, "y");
+  const retryCaptions = [
+    "Original".padEnd(compacted ? 7_000 : 61_000, "a"),
+    tail.padStart(compacted ? 13_000 : 80_000, "b"),
+  ].map((content, index) => {
+    const reference = `[Image message ${index + 1}]`;
+    return {
+      message: { role: "user" as const, content: reference },
+      caption: { role: "user", reference, content, images: [index + 1] },
+    };
+  });
+  const history = await prepareCliSessionHistoryInput({
+    messages: [
+      ...(compacted ? [{ role: "compactionSummary" as const, summary: "s".repeat(13_000) }] : []),
+      ...retryCaptions.map(({ message }) => message),
+    ],
+    retryCaptions,
+    prompt: "Review the screenshots.",
+    workspaceDir: ".",
+    maxHistoryChars: compacted ? 12_288 : 64_000,
+  });
+  expect(history?.openClawHistoryPrompt).toContain(tail + "\n[Image message 2]");
+  expect(history?.freshForkImageContext).toContain("Original");
+});
+
 const forkAt = it.for([
   "reply",
   "reply with caption",

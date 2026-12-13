@@ -209,26 +209,30 @@ export async function prepareCliSessionHistoryInput(
     const tailBudget = budget - truncationMarker.length - "\n".length;
     return `${truncationMarker}\n${keepTail(tailBudget)}`;
   };
+  const prefix = summaryRendered && tailRaw ? summaryRendered + "\n\n" : (summaryRendered ?? "");
+  const afterSummary = historyBudget - prefix.length;
+  const shortenSummary =
+    summaryRendered !== undefined &&
+    (summaryRendered.length >= historyBudget ||
+      (tailRaw.length > afterSummary && afterSummary <= truncationMarker.length + 1));
+  const tailBudget = shortenSummary ? Math.floor(historyBudget / 2) : afterSummary;
   const renderTruncatedSummaryWithTail = (renderedSummary: string): string => {
     if (historyBudget <= truncationMarker.length + "\n".length) {
       return tailRaw.length > 0
         ? keepTail(historyBudget)
         : truncateUtf16Safe(renderedSummary, historyBudget).trimEnd();
     }
-    const tailBudget =
-      tailRaw.length > 0 ? Math.min(tailRaw.length, Math.floor(historyBudget / 2)) : 0;
-    const separatorBudget = tailBudget > 0 ? 2 : 1;
+    const tailChars = Math.min(tailRaw.length, tailBudget);
+    const separatorBudget = tailChars > 0 ? 2 : 1;
     const summaryBudget = Math.max(
       0,
-      historyBudget - truncationMarker.length - separatorBudget - tailBudget,
+      historyBudget - truncationMarker.length - separatorBudget - tailChars,
     );
     const summaryTruncated = truncateUtf16Safe(renderedSummary, summaryBudget).trimEnd();
-    const tailTruncated = keepTail(tailBudget);
+    const tailTruncated = keepTail(tailChars);
     return [truncationMarker, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
   };
 
-  const prefix = summaryRendered && tailRaw ? summaryRendered + "\n\n" : (summaryRendered ?? "");
-  const tailBudget = historyBudget - prefix.length;
   let freshForkImageContext: string | undefined;
   if (retryCaptions?.length) {
     const captions = retryCaptions.map(({ caption }) => caption);
@@ -247,7 +251,8 @@ export async function prepareCliSessionHistoryInput(
         continue;
       }
       const size = tailRaw.length + caption.content.length + 1;
-      if (size > tailBudget && size - at + truncationMarker.length + 1 > tailBudget) {
+      const limit = oversized ? Math.floor(tailBudget / 2) : tailBudget;
+      if (size > limit && size - at + truncationMarker.length + 1 > limit) {
         oversized ??= { index: i, fromEnd: tailRaw.length - at };
         continue;
       }
@@ -279,11 +284,7 @@ export async function prepareCliSessionHistoryInput(
     );
   }
   let renderedHistory = prefix + tailRaw;
-  if (
-    summaryRendered &&
-    (summaryRendered.length >= historyBudget ||
-      (renderedHistory.length > historyBudget && tailBudget <= truncationMarker.length + 1))
-  ) {
+  if (shortenSummary) {
     renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
   } else if (tailRaw.length > tailBudget) {
     renderedHistory = prefix + renderTruncatedTail(tailBudget);
