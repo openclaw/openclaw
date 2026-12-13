@@ -4173,4 +4173,257 @@ describe("fold payment across the state and agent databases", () => {
     expect(parsed.reqTokens).toBe(BASE_TOKENS + 500);
     expect(parsed.reqReceipts).toBe(1);
   });
+
+  it("treats a recorded zero usage from the real terminal writer as authoritative (no hold on rewind, no charge on later 700 live usage)", async () => {
+    const { spawn } = await import("node:child_process");
+    const { closeOpenClawAgentDatabasesForTestAsync } =
+      await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { appendTranscriptMessage } =
+      await import("../../config/sessions/session-accessor.sqlite-transcript-write.js");
+    const { rewindSessionToMessage } =
+      await import("../../config/sessions/session-accessor.sqlite-message-cut.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { subagentTerminalTransition } =
+      await import("../../agents/subagents/completion/subagent-terminal-transition.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+    // Witness A: recorded zero + real rewindSessionToMessage.
+    const rewChild = "agent:main:subagent:r13-zero-rewind-child";
+    const rewReq = "agent:main:subagent:r13-zero-rewind-req";
+    const rewRun = "run-r13-zero-rewind";
+    const rewChildCohort = continuationFoldEventCohortId(rewChild, rewRun);
+    const rewReqCohort = continuationFoldRequesterCohortId(rewChild, rewRun);
+
+    // Witness B: recorded zero + NO rewind + later live usage of 700 on the same incarnation.
+    const sameChild = "agent:main:subagent:r13-zero-same-child";
+    const sameReq = "agent:main:subagent:r13-zero-same-req";
+    const sameRun = "run-r13-zero-same";
+    const sameChildCohort = continuationFoldEventCohortId(sameChild, sameRun);
+    const sameReqCohort = continuationFoldRequesterCohortId(sameChild, sameRun);
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: rewChild, storePath },
+      {
+        sessionId: "sess-r13-rew",
+        lifecycleRevision: "rev-r13-rew-1",
+        continuationChainId: "chain-r13-rew",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+        inputTokens: 0,
+        outputTokens: 0,
+      },
+    );
+    await appendTranscriptMessage(
+      { agentId: "main", sessionKey: rewChild, sessionId: "sess-r13-rew", storePath },
+      { eventId: "u1", parentId: null, message: { role: "user", content: "hi" } },
+    );
+    await appendTranscriptMessage(
+      { agentId: "main", sessionKey: rewChild, sessionId: "sess-r13-rew", storePath },
+      { eventId: "a1", parentId: "u1", message: { role: "assistant", content: "ok" } },
+    );
+    await appendTranscriptMessage(
+      { agentId: "main", sessionKey: rewChild, sessionId: "sess-r13-rew", storePath },
+      { eventId: "u2", parentId: "a1", message: { role: "user", content: "next" } },
+    );
+    await seedChild(rewReq);
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: sameChild, storePath },
+      {
+        sessionId: "sess-r13-same",
+        lifecycleRevision: "rev-r13-same-1",
+        continuationChainId: "chain-r13-same",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+        inputTokens: 0,
+        outputTokens: 0,
+      },
+    );
+    await seedChild(sameReq);
+
+    const completeOrdinary = (
+      runId: string,
+      childSessionKey: string,
+      requesterSessionKey: string,
+      sessionId: string,
+      chainId: string,
+      lifecycleRevision: string,
+    ) => {
+      const rec = createSubagentRegistrationRecord(
+        {
+          runId,
+          childSessionKey,
+          childAgentId: "main",
+          sessionEntry: { sessionId, lifecycleRevision, continuationChainId: chainId },
+          requesterSessionKey,
+          requesterDisplayKey: requesterSessionKey,
+          task: "[continuation:chain-hop:2] work",
+          cleanup: "keep",
+        },
+        {
+          now: Date.now() - 1_000,
+          generation: 1,
+          lifecycleGeneration: "gen-r13",
+          childAgentId: "main",
+        },
+      );
+      const now = Date.now();
+      return subagentTerminalTransition.complete(
+        {
+          options: {
+            getRuntimeConfig: () => ({}),
+            suppressAnnounceForSteerRestart: () => false,
+          },
+          newerGenerationOwnsSession: () => false,
+        } as never,
+        {
+          runId,
+          endedAt: now,
+          outcome: { status: "ok" },
+          reason: "subagent-complete",
+          triggerCleanup: true,
+          completionSnapshot: { resultText: "done", capturedAt: now },
+        },
+        rec,
+        { now, suppressSessionEffects: false, structuredOutput: undefined, capture: undefined },
+      );
+    };
+
+    const rewPlanned = completeOrdinary(
+      rewRun,
+      rewChild,
+      rewReq,
+      "sess-r13-rew",
+      "chain-r13-rew",
+      expectDefined(entry(rewChild)?.lifecycleRevision, "rew rev"),
+    );
+    const samePlanned = completeOrdinary(
+      sameRun,
+      sameChild,
+      sameReq,
+      "sess-r13-same",
+      "chain-r13-same",
+      expectDefined(entry(sameChild)?.lifecycleRevision, "same rev"),
+    );
+    expect(rewPlanned?.entry.completion?.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(samePlanned?.entry.completion?.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
+
+    // Real pre-insert SIGKILL on canonical state/openclaw.sqlite.
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+    const killScript = [
+      'import { DatabaseSync } from "node:sqlite";',
+      'import { resolveOpenClawStateSqlitePath } from "./src/state/openclaw-state-db.paths.js";',
+      'import { ensureContinuationCustodySchema } from "./src/auto-reply/continuation/custody/custody-store.worker.js";',
+      "const db = new DatabaseSync(resolveOpenClawStateSqlitePath());",
+      "ensureContinuationCustodySchema(db);",
+      `const r = db.prepare("SELECT cohort_id FROM continuation_fold_cohorts WHERE cohort_id IN (?, ?)").all(${JSON.stringify(rewChildCohort)}, ${JSON.stringify(sameChildCohort)});`,
+      'if (r.length !== 0) { throw new Error("expected empty lookup"); }',
+      'process.kill(process.pid, "SIGKILL");',
+    ].join("\n");
+    const args = process.versions.bun ? ["-e", killScript] : ["--import", "tsx", "-e", killScript];
+    const killed = spawn(process.execPath, args, {
+      cwd: process.cwd(),
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const exited = await new Promise<{ signal: NodeJS.Signals | null; err: string }>(
+      (resolve, reject) => {
+        let err = "";
+        const timer = setTimeout(() => {
+          killed.kill("SIGKILL");
+          reject(new Error(`r13 SIGKILL helper timed out: err=${err}`));
+        }, 45_000);
+        killed.stderr.on("data", (chunk: Buffer) => {
+          err += chunk.toString("utf8");
+        });
+        killed.on("exit", (_code, signal) => {
+          clearTimeout(timer);
+          resolve({ signal, err });
+        });
+      },
+    );
+    expect(exited.signal, exited.err).toBe("SIGKILL");
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+
+    // Witness A: real rewindSessionToMessage (rotates lifecycleRevision).
+    const rewResult = await rewindSessionToMessage({
+      agentId: "main",
+      sessionKey: rewChild,
+      storePath,
+      entryId: "u2",
+    });
+    expect(rewResult.status).toBe("created");
+
+    // Witness B: NO rewind, later live usage of 700 on the exact same incarnation.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: sameChild, storePath },
+      { inputTokens: 700, outputTokens: 0 },
+    );
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+
+    const rewUsage = expectDefined(rewPlanned?.entry.completion?.usage, "rew usage");
+    const sameUsage = expectDefined(samePlanned?.entry.completion?.usage, "same usage");
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: rewChild,
+      childRunId: rewRun,
+      childSessionIdentity: rewPlanned?.entry.childSessionIdentity,
+      childUsageTokens: rewUsage.inputTokens + rewUsage.outputTokens,
+      requesterSessionKey: rewReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: sameChild,
+      childRunId: sameRun,
+      childSessionIdentity: samePlanned?.entry.childSessionIdentity,
+      childUsageTokens: sameUsage.inputTokens + sameUsage.outputTokens,
+      requesterSessionKey: sameReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await restart();
+
+    const allCohorts = await listContinuationFoldCohorts({
+      states: ["unpaid", "paying", "held", "paid"],
+    });
+    const ids = new Set(allCohorts.map((c) => c.cohortId));
+
+    // Witness A (recorded zero + rewind): ZERO cohorts minted (no amount=1/amountUnknown hold), both stay 1,000.
+    expect(ids.has(rewChildCohort)).toBe(false);
+    expect(ids.has(rewReqCohort)).toBe(false);
+    expect(entry(rewChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(rewChild)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(entry(rewReq)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Witness B (recorded zero + later live 700 on same incarnation): ZERO cohorts minted, ZERO charge (stays 1,000, NEVER 1,700).
+    expect(ids.has(sameChildCohort)).toBe(false);
+    expect(ids.has(sameReqCohort)).toBe(false);
+    expect(entry(sameChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(sameChild)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(entry(sameReq)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(sameReq)?.continuationChainFoldReceipts ?? []).toEqual([]);
+  });
 });

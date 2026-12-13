@@ -153,9 +153,12 @@ export async function prepareSubagentContinuationAccounting(params: {
     const durableUsageTokens =
       typeof params.childUsageTokens === "number" &&
       Number.isSafeInteger(params.childUsageTokens) &&
-      params.childUsageTokens > 0
+      params.childUsageTokens >= 0
         ? params.childUsageTokens
         : undefined;
+    // A recorded durable zero (`childUsageTokens === 0`) is authoritative evidence of zero
+    // obligation: settle with no charge and never consult live counters or mint a hold.
+    const recordedZeroObligation = durableUsageTokens === 0;
     // Successor/rewound occupant usage is NEVER evidence of the original run's amount.
     const accumulatedChildTokens =
       durableUsageTokens ??
@@ -163,8 +166,10 @@ export async function prepareSubagentContinuationAccounting(params: {
         ? (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
           (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0)
         : 0);
-    const occupantMismatched = Boolean(expectedTarget) && !childEntryMatchesExpected;
+    const occupantMismatched =
+      !recordedZeroObligation && Boolean(expectedTarget) && !childEntryMatchesExpected;
     const missingBindingWithUsage =
+      !recordedZeroObligation &&
       !expectedTarget &&
       (durableUsageTokens !== undefined ||
         typeof childEntry?.inputTokens === "number" ||
