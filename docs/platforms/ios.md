@@ -359,6 +359,13 @@ the exact date, time, and time zone. Assistant replies show their recorded
 originating model when known; selecting another model does not change older
 replies. Streaming text, commentary, and tool activity do not gain these footers.
 
+## Files in chat
+
+Tap a file card to open the system preview. The card shows the file type and, when
+known, its size below the filename. You can share the file from the preview.
+If a download fails, tap **Try again** on the card. Removed or expired files show
+**Unavailable** instead.
+
 ## Sources in chat
 
 Completed answers show up to eight compact **Sources** cards for cited pages

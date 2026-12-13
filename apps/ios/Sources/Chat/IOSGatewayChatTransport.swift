@@ -836,6 +836,20 @@ ChatPRReaderTransport {
     {
         // A user's upload is not an artifact; history names it `media://inbound/<id>`. The transcript
         // reads its thumbnail; `.native` asks for the bytes as uploaded, for the viewer.
+        if kind == .file, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return try await self.sourceResourceLoader?.inboundMedia(
+                source,
+                kind: .file,
+                original: true,
+                compactThumbnail: false,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifNoneMatch: nil,
+                ifCurrentRoute: route)
+                .map(OpenClawChatLoadedMedia.data)
+        }
         if kind == .image, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
             guard let route = await gateway.currentRoute() else { return nil }
             let target = self.sessionTarget(for: sessionKey)

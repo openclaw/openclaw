@@ -1246,19 +1246,44 @@ private struct AttachmentRow: View {
     }
     #endif
 
+    @ViewBuilder private func fileRow(artifactID: String?) -> some View {
+        #if os(iOS)
+        let inbound = self.isUser ? OpenClawChatInboundMedia.canonicalSource(self.att.url) : nil
+        let source: ChatDocumentAttachment.Source? = if self.isUser, let bytes = self.att.content?.stringValue {
+            .inline(bytes)
+        } else {
+            (artifactID ?? inbound).map(ChatDocumentAttachment.Source.remote)
+        }
+        ChatDocumentAttachment(
+            name: self.att.fileName?.trimmedNonEmpty ?? self.attachmentLabel,
+            mimeType: self.att.mimeType ?? "",
+            sizeBytes: self.att.sizeBytes,
+            source: source,
+            resolverReady: self.gateway?.isResolverReady() == true,
+            load: { try await self.loadMedia($0, .file, nil) })
+            .id(artifactID ?? inbound ?? self.att.fileName)
+        #else
+        if let artifactID {
+            ChatFileAttachment(
+                artifactId: artifactID,
+                label: self.attachmentLabel,
+                fileName: self.att.fileName ?? self.attachmentLabel,
+                mimeType: self.att.mimeType ?? "",
+                resolverReady: self.gateway?.isResolverReady() == true,
+                load: { try await self.loadMedia($0, .file, nil) })
+        } else {
+            self.fallbackRow
+        }
+        #endif
+    }
+
     @ViewBuilder
     private var gatewayMedia: some View {
         if let artifactId = Self.fetchableArtifactId(self.att), let kind = self.att.mediaKind {
             let resolverReady = self.gateway?.isResolverReady() == true
             switch kind {
             case .file:
-                ChatFileAttachment(
-                    artifactId: artifactId,
-                    label: self.attachmentLabel,
-                    fileName: self.att.fileName ?? self.attachmentLabel,
-                    mimeType: self.att.mimeType ?? "",
-                    resolverReady: resolverReady,
-                    load: { try await self.loadMedia($0, .file, nil) })
+                self.fileRow(artifactID: artifactId)
             case .image:
                 ChatMediaImageAttachment(
                     artifactId: artifactId,
@@ -1295,6 +1320,8 @@ private struct AttachmentRow: View {
                     load: { try await self.loadMedia($0, .video, self.att.playback ?? .transcode) })
                 #endif
             }
+        } else if self.att.mediaKind == .file {
+            self.fileRow(artifactID: nil)
         } else {
             self.fallbackRow
         }
