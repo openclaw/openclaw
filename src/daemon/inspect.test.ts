@@ -506,8 +506,18 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
     `<plist><dict><key>Label</key><string>${backup}</string><key>Program</key><string>/usr/bin/true</string></dict></plist>`,
   );
   await write(path.join(userDir, "clawdbot.plist"), plist("org.example.clawdbot.current"));
+  const legacy = "/Users/openclaw/lib/node_modules/clawdbot/dist/entry.js";
+  const args = ["/usr/bin/other", "gateway", "run", "--config", "/Users/test/.clawdbot/other.json"];
+  await write(path.join(userDir, "other.plist"), plist("other", args));
+  await write(
+    path.join(userDir, "ai.clawdbot.gateway.plist"),
+    plist("ai.clawdbot.gateway", ["/usr/bin/node", legacy, "gateway"]),
+  );
   const { services } = await findExtraGatewayServices({ HOME: home });
-  expect(services).toMatchObject([{ label: "org.example.clawdbot.current", legacy: false }]);
+  expect(services).toMatchObject([
+    { label: "ai.clawdbot.gateway", legacy: true },
+    { label: "org.example.clawdbot.current", legacy: false },
+  ]);
 });
 
 it("includes user and global launchd Gateways without admitting Node or legacy jobs", async () => {

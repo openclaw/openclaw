@@ -32,7 +32,7 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+function resolveGatewayCommand(programArguments: string[]) {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
@@ -40,7 +40,7 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
     });
     const inner = command ? splitShellArgs(command) : null;
     if (!inner) {
-      return "unknown";
+      return undefined;
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
@@ -50,21 +50,30 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
   args = resolveCarrierCommandArgv(args) ?? args;
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
-    return "unknown";
+    return undefined;
   }
   const entryIndex = typeof position === "number" ? position : 0;
   const argv = ["node", ...args.slice(entryIndex)];
   if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
-    return "unknown";
+    return undefined;
   }
   const subcommand = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
     maxPositionals: 1,
     mode: "command-path",
   })?.[0];
-  if (subcommand === undefined || subcommand === "run") {
+  return { args, entryIndex, runsGateway: subcommand === undefined || subcommand === "run" };
+}
+
+function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+  const command = resolveGatewayCommand(programArguments);
+  if (!command) {
+    return "unknown";
+  }
+  if (command.runsGateway) {
     return "run";
   }
+  const { args, entryIndex } = command;
   const identity = classifyOpenClawArgv(args, { command: "gateway" });
   return identity.kind === "openclaw" && identity.entryIndex === entryIndex ? "maintenance" : "run";
 }
@@ -141,12 +150,17 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
   const programArguments =
     typeof plist.Program === "string" ? [plist.Program, ...args.slice(1)] : args;
   const layout = resolveGeneratedEnvWrapperLayout(programArguments);
-  const command = layout ? programArguments.slice(layout.commandStartIndex) : programArguments;
-  if (!hasGatewaySubcommandArg(command)) {
+  const command = resolveGatewayCommand(
+    layout ? programArguments.slice(layout.commandStartIndex) : programArguments,
+  );
+  if (!command?.runsGateway) {
     return null;
   }
-  const launchCommand = normalizeLowercaseStringOrEmpty(command.join("\n"));
-  return EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ?? null;
+  const entry = normalizeLowercaseStringOrEmpty(command.args[command.entryIndex]);
+  const launcher = path.posix.basename(entry.replace(/\/dist\/(?:entry|index)\.m?js$/u, ""));
+  return (
+    EXTRA_MARKERS.find((marker) => launcher === marker || launcher === `${marker}.mjs`) ?? null
+  );
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {
