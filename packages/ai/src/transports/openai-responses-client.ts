@@ -205,7 +205,7 @@ function createResponsesTransportExecutor(config: {
             persistent.requireCompletedReplyForWaiver(
               isCompactedDeadlineWaived(context)
                 ? (readCompletedReplyRequirements(request.input) ?? {
-                    boundaryUserOrdinal: -1,
+                    usersFromBoundaryToEnd: -1,
                     requirements: [],
                   })
                 : undefined,

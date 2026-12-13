@@ -835,11 +835,20 @@ export class PersistentResponsesTurn {
     const start = this.#transitionIndex;
     const tail = input.slice(start);
     if (this.#waiverSpec) {
+      const totalWireUsers = input.filter((item) => "role" in item && item.role === "user").length;
+      const resolvedBoundaryOrdinal =
+        this.#waiverSpec.usersFromBoundaryToEnd > 0
+          ? totalWireUsers - this.#waiverSpec.usersFromBoundaryToEnd
+          : -1;
       const turnSlice =
-        this.#transitionUserOrdinal >= this.#waiverSpec.boundaryUserOrdinal
-          ? findTurnSliceForUserOrdinal(input, this.#waiverSpec.boundaryUserOrdinal)
+        resolvedBoundaryOrdinal > 0 && this.#transitionUserOrdinal >= resolvedBoundaryOrdinal
+          ? findTurnSliceForUserOrdinal(input, resolvedBoundaryOrdinal)
           : undefined;
-      if (!turnSlice || !hasSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements)) {
+      if (
+        !turnSlice ||
+        turnSlice.some(isTimingItem) ||
+        !hasSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements)
+      ) {
         throw new Error(
           "Persistent lost the response chain. Check completed tool actions before starting another turn.",
         );

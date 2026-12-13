@@ -115,7 +115,7 @@ export type CompletedReplyRequirement = {
 };
 
 export type CompactionWaiverSpec = {
-  boundaryUserOrdinal: number;
+  usersFromBoundaryToEnd: number;
   requirements: CompletedReplyRequirement[];
 };
 
@@ -170,9 +170,11 @@ export function createWaivedReplyTracker(
       }
     },
     finalize(input: ResponseInput) {
-      if (eligibleReplyFingerprints.size > 0) {
+      const totalWireUsers = currentUserOrdinal + 1;
+      const usersFromBoundaryToEnd = totalWireUsers - boundaryUserOrdinal;
+      if (eligibleReplyFingerprints.size > 0 && usersFromBoundaryToEnd > 0) {
         completedReplyRequirementsByInput.set(input, {
-          boundaryUserOrdinal,
+          usersFromBoundaryToEnd,
           requirements: Array.from(eligibleReplyFingerprints, (fp) => ({
             fingerprint: fp,
             minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,

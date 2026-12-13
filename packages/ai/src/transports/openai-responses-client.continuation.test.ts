@@ -583,6 +583,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "completed fixed-effort reply with runtime-context carrier",
     "completed fixed-effort reply with operatorMessage prompt update",
     "completed fixed-effort reply with JSON round-trip onPayload",
+    "onPayload trims older summary user turn before completed fixed-effort reply",
     "earlier thinking-only length turn dropped during normalization",
     "earlier turn identical length reply intact with no hook",
     "subsequent timed Persistent turn with identical reply text",
@@ -844,6 +845,8 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "completed fixed-effort reply with runtime-context carrier" ||
           scenario === "completed fixed-effort reply with operatorMessage prompt update" ||
           scenario === "completed fixed-effort reply with JSON round-trip onPayload" ||
+          scenario ===
+            "onPayload trims older summary user turn before completed fixed-effort reply" ||
           scenario === "earlier thinking-only length turn dropped during normalization" ||
           scenario === "earlier turn identical length reply intact with no hook" ||
           scenario === "subsequent timed Persistent turn with identical reply text" ||
@@ -1050,6 +1053,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       }
     }
     sseState.outcomes.push(sdkUncitedCompletion("resp_fresh", "fresh persistent answer"));
+    let transformedInput: unknown[] | undefined;
     const stream = wrapStreamFnWithProviderPromptState({
       streamFn: createOpenAIResponsesTransportStreamFn(),
       state: {},
@@ -1168,11 +1172,17 @@ describe("native OpenAI Responses SSE continuation", () => {
                         "role" in item &&
                         item.role === "user" &&
                         "content" in item &&
-                        item.content === "switch back to persistent"
+                        Array.isArray(item.content) &&
+                        JSON.stringify(item).includes("switch back to persistent")
                       ) {
-                        (item as { content: unknown }).content = "[REDACTED]";
+                        for (const part of item.content) {
+                          if (part && typeof part === "object" && "text" in part) {
+                            (part as { text: string }).text = "[REDACTED]";
+                          }
+                        }
                       }
                     }
+                    transformedInput = input;
                     return target;
                   },
                 }
@@ -1247,8 +1257,7 @@ describe("native OpenAI Responses SSE continuation", () => {
               return JSON.parse(serialized);
             },
           }
-        : stripsFixedReply ||
-            scenario === "archived deadline restored when onPayload strips fixed-effort reply"
+        : scenario === "onPayload trims older summary user turn before completed fixed-effort reply"
           ? {
               onPayload: (payload: unknown) => {
                 if (!payload || typeof payload !== "object" || !("input" in payload)) {
@@ -1258,32 +1267,58 @@ describe("native OpenAI Responses SSE continuation", () => {
                 if (!Array.isArray(input)) {
                   return payload;
                 }
-                const fixedIndex =
-                  scenario ===
-                  "onPayload strips earlier stop reply with identical content to later length reply"
-                    ? input.findIndex(
-                        (item) =>
-                          item &&
-                          typeof item === "object" &&
-                          "role" in item &&
-                          item.role === "assistant" &&
-                          JSON.stringify(item).includes("Fixed reply."),
-                      )
-                    : input.findLastIndex(
-                        (item) =>
-                          item &&
-                          typeof item === "object" &&
-                          "role" in item &&
-                          item.role === "assistant" &&
-                          JSON.stringify(item).includes("Fixed reply."),
-                      );
                 return {
                   ...payload,
-                  input: fixedIndex >= 0 ? input.filter((_, idx) => idx !== fixedIndex) : input,
+                  input: input.filter(
+                    (item) =>
+                      !(
+                        item &&
+                        typeof item === "object" &&
+                        "role" in item &&
+                        item.role === "user" &&
+                        JSON.stringify(item).includes("summary")
+                      ),
+                  ),
                 };
               },
             }
-          : {}),
+          : stripsFixedReply ||
+              scenario === "archived deadline restored when onPayload strips fixed-effort reply"
+            ? {
+                onPayload: (payload: unknown) => {
+                  if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                    return payload;
+                  }
+                  const input = (payload as { input?: unknown }).input;
+                  if (!Array.isArray(input)) {
+                    return payload;
+                  }
+                  const fixedIndex =
+                    scenario ===
+                    "onPayload strips earlier stop reply with identical content to later length reply"
+                      ? input.findIndex(
+                          (item) =>
+                            item &&
+                            typeof item === "object" &&
+                            "role" in item &&
+                            item.role === "assistant" &&
+                            JSON.stringify(item).includes("Fixed reply."),
+                        )
+                      : input.findLastIndex(
+                          (item) =>
+                            item &&
+                            typeof item === "object" &&
+                            "role" in item &&
+                            item.role === "assistant" &&
+                            JSON.stringify(item).includes("Fixed reply."),
+                        );
+                  return {
+                    ...payload,
+                    input: fixedIndex >= 0 ? input.filter((_, idx) => idx !== fixedIndex) : input,
+                  };
+                },
+              }
+            : {}),
     };
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
@@ -1299,6 +1334,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       scenario !== "completed fixed-effort reply with runtime-context carrier" &&
       scenario !== "completed fixed-effort reply with operatorMessage prompt update" &&
       scenario !== "completed fixed-effort reply with JSON round-trip onPayload" &&
+      scenario !== "onPayload trims older summary user turn before completed fixed-effort reply" &&
       scenario !== "earlier thinking-only length turn dropped during normalization" &&
       scenario !== "earlier turn identical length reply intact with no hook" &&
       scenario !== "subsequent timed Persistent turn with identical reply text" &&
@@ -1338,12 +1374,33 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(input.some((item) => item.id === "rd_new")).toBe(true);
       return;
     }
+    if (
+      scenario === "onPayload trims older summary user turn before completed fixed-effort reply"
+    ) {
+      expect(JSON.stringify(input)).not.toContain("summary");
+    }
+    if (
+      scenario ===
+        "transformPayload redacts activation prompt to match earlier redacted user turn" ||
+      scenario ===
+        "transformPayload replacement body redacts activation prompt to match earlier redacted user turn"
+    ) {
+      expect(transformedInput?.slice(-2)).toMatchObject([
+        {
+          type: "configuration_update",
+          reasoning: { experimental: { persistent: { deadline: "24h" } } },
+        },
+        { role: "user", content: [{ type: "input_text", text: "[REDACTED]" }] },
+      ]);
+    }
     expect(input.slice(-2)).toMatchObject([
       {
         type: "configuration_update",
         reasoning: { experimental: { persistent: { deadline: "24h" } } },
       },
-      { role: "user" },
+      scenario === "transformPayload redacts activation prompt to match earlier redacted user turn"
+        ? { role: "user", content: [{ type: "input_text", text: "[REDACTED]" }] }
+        : { role: "user" },
     ]);
     expect(
       input.filter(
