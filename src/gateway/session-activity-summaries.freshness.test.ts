@@ -125,6 +125,21 @@ it("bounds progress text once per transcript entry", async () => {
   expectPrompt(1, "", [`assistant: ${"A".repeat(395)} … ${"B".repeat(400)}`]);
 });
 
+it("prefers the signed final answer when a message includes a tool call", async () => {
+  const content = [
+    { type: "text", text: "Checking availability." },
+    { type: "toolCall", id: "check", name: "check", arguments: {} },
+    {
+      type: "text",
+      text: "Booked.",
+      textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
+    },
+  ];
+  await append([transcriptMessage("answer", null, { role: "assistant", content })]);
+  await ensure();
+  expectPrompt(1, "", ["assistant: Booked."]);
+});
+
 it("keeps an unresolved run failure before a new user turn", async () => {
   await append([
     transcriptMessage("failed", null, { ...streamFailure, __openclaw: { runId: "failed-run" } }),

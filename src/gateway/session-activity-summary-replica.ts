@@ -37,11 +37,12 @@ export function readActivitySummaryBatchFromReplica(
     }
     messages.push(row);
   }
-  const isOversized = ({ event, serializedBytes }: (typeof messages)[number]) =>
-    serializedBytes > ACTIVITY_SUMMARY_MAX_BYTES &&
+  const isConversation = (event: unknown) =>
     isRecord(event) &&
     isRecord(event.message) &&
     (event.message.role === "user" || event.message.role === "assistant");
+  const isOversized = ({ event, serializedBytes }: (typeof messages)[number]) =>
+    serializedBytes > ACTIVITY_SUMMARY_MAX_BYTES && isConversation(event);
   const messageAt = (position: number) => {
     const row = messages[position];
     return !row || isOversized(row) ? undefined : { event: row.event, seq: position + 1 };
@@ -61,6 +62,20 @@ export function readActivitySummaryBatchFromReplica(
         ),
       messageById: (id) =>
         messageAt(messages.findIndex(({ event }) => isRecord(event) && event.id === id)),
+      *recoveryRows(start, end) {
+        let remaining = ACTIVITY_SUMMARY_MAX_BYTES;
+        for (let i = start; i < end; i++) {
+          const { event, serializedBytes } = messages[i]!;
+          if (!isConversation(event)) {
+            continue;
+          }
+          if (serializedBytes > remaining) {
+            break;
+          }
+          remaining -= serializedBytes;
+          yield { event, seq: i + 1 };
+        }
+      },
       readPage: (start, count, includeEarlier = false) => {
         const end = start + count;
         const hasOversizedMessages = messages

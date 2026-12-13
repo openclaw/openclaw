@@ -4,7 +4,10 @@ import { withCurrentProjectionSnapshot } from "../config/sessions/session-access
 import { resolveHistoryMessageSequence } from "../config/sessions/session-accessor.sqlite-history-projection.js";
 import { resolveWorkerVisibleHistoryProjection } from "../config/sessions/session-accessor.sqlite-history-projection.worker.js";
 import { readSessionTranscriptHistoryEventByIdFromProjection } from "../config/sessions/session-accessor.sqlite-history-query.js";
-import { resolveVisibleMessagePositions } from "../config/sessions/session-accessor.sqlite-reset-window.js";
+import {
+  readVisibleConversationPrefix,
+  resolveVisibleMessagePositions,
+} from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { isOnActivePathInProjection } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
 import {
   ACTIVITY_SUMMARY_MAX_BYTES,
@@ -24,6 +27,16 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
         offset: 0,
       });
       const visible = resolveVisibleMessagePositions(projection);
+      const historyRows = (rows: typeof snapshot.events) => {
+        if (!rows.length) {
+          return rows;
+        }
+        const history = resolveWorkerVisibleHistoryProjection(projection);
+        return rows.flatMap((row) => {
+          const seq = resolveHistoryMessageSequence(visible, history, row.seq - 1);
+          return seq === undefined ? [] : [{ ...row, seq }];
+        });
+      };
       const discovery = params.history?.sourceDiscovery;
       let sources: GatewaySessionStoreReadSources | undefined;
       projection.resolveVisibleHistory = resolveWorkerVisibleHistoryProjection;
@@ -44,6 +57,10 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
         },
         isOnActivePath: (entryId) => isOnActivePathInProjection(projection, entryId),
         subagentCoordination,
+        recoveryRows: (start, end) =>
+          historyRows(
+            readVisibleConversationPrefix(projection, start, end, ACTIVITY_SUMMARY_MAX_BYTES),
+          ),
         messageById: (id) =>
           readSessionTranscriptHistoryEventByIdFromProjection(projection, id, {
             currentOnly: true,
@@ -56,17 +73,7 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
             offset: snapshot.totalMessages - start - count,
             oversizedMessageCheck: { roles: ["user", "assistant"], includeEarlier },
           });
-          if (!page.events.length) {
-            return page;
-          }
-          const history = resolveWorkerVisibleHistoryProjection(projection);
-          return {
-            ...page,
-            events: page.events.flatMap((row) => {
-              const seq = resolveHistoryMessageSequence(visible, history, row.seq - 1);
-              return seq === undefined ? [] : [{ ...row, seq }];
-            }),
-          };
+          return { ...page, events: historyRows(page.events) };
         },
       });
     },

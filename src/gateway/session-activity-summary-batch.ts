@@ -6,8 +6,12 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
-import { isAssistantTextContentBlockType } from "../shared/chat-message-content.js";
+import {
+  extractAssistantTextForPhase,
+  isAssistantTextContentBlockType,
+} from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
+import { sanitizeAssistantPhasedContentBlocks } from "./chat-display-projection.commentary.js";
 import {
   createChatHistoryRecoveryProjection,
   projectChatDisplayMessages,
@@ -34,6 +38,7 @@ export function selectActivitySummaryBatch(params: {
   isOnActivePath: (entryId: string) => boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
   messageById: (id: string) => Row | undefined;
+  recoveryRows: (start: number, end: number) => Iterable<Row>;
   readPage: (
     start: number,
     count: number,
@@ -55,16 +60,12 @@ export function selectActivitySummaryBatch(params: {
     previous?.omittedContent &&
     (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
       params.readPage(covered, 0, true).hasOversizedMessages);
-  const readBatch = (start: number, end = snapshot.totalMessages) => {
-    let size = Math.min(64, end - start);
-    let page = params.readPage(start, size);
-    while (size > 1 && page.events.length < page.scannedMessages) {
-      size = Math.floor(size / 2);
-      page = params.readPage(start, size);
-    }
-    return page;
-  };
-  const page = readBatch(covered);
+  let batchSize = Math.min(64, snapshot.totalMessages - covered);
+  let page = params.readPage(covered, batchSize);
+  while (batchSize > 1 && page.events.length < page.scannedMessages) {
+    batchSize = Math.floor(batchSize / 2);
+    page = params.readPage(covered, batchSize);
+  }
   const display: ChatDisplayProjectionOptions = {
     includeCommentaryFallbacks: true,
     subagentCoordination: params.subagentCoordination,
@@ -89,33 +90,27 @@ export function selectActivitySummaryBatch(params: {
   };
   const recovery = createChatHistoryRecoveryProjection(display);
   recovery.append(page.events.flatMap(projectRow));
-  let next = covered + page.scannedMessages;
-  const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
-  let remaining = ACTIVITY_SUMMARY_MAX_BYTES;
-  lookahead: while (recovery.pending && next < end) {
-    const newer = readBatch(next, end);
-    if (!newer.scannedMessages || newer.hasOversizedMessages) {
-      break;
-    }
-    for (const row of newer.events) {
-      if (asOptionalRecord(asOptionalRecord(row.event)?.message)?.role === "toolResult") {
-        continue;
-      }
-      remaining -= Buffer.byteLength(JSON.stringify(row.event));
-      if (remaining < 0) {
-        break lookahead;
-      }
+  const next = covered + page.scannedMessages;
+  if (recovery.pending && next < snapshot.totalMessages) {
+    const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
+    for (const row of params.recoveryRows(next, end)) {
       recovery.append(projectRow(row));
       if (!recovery.pending) {
-        break lookahead;
+        break;
       }
     }
-    next += newer.scannedMessages;
   }
   const lastSeq = page.events.at(-1)?.seq ?? 0;
   const current = recovery
     .result()
-    .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq);
+    .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq)
+    .map((message) =>
+      message.role === "assistant" &&
+      Array.isArray(message.content) &&
+      extractAssistantTextForPhase(message, { phase: "final_answer" })
+        ? { ...message, content: sanitizeAssistantPhasedContentBlocks(message.content) }
+        : message,
+    );
   const visible = projectRecoveredChatMessages(current, display).messages;
   const entries = new Map<number, { role: string; answer?: string; progress: string[] }>();
   for (const message of visible) {
