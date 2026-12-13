@@ -278,78 +278,27 @@ function activePersistentRunStart(
   return { start, boundaryUserOrdinal };
 }
 
-function hasUnrecoverableCompactedReminder(
+function restoreDeadlineInSlice(
   messages: Context["messages"],
+  fromIndex: number,
+  toIndex: number,
   model: Model,
   route: ProviderReplayContext,
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
-): boolean {
-  const first = messages.find((message) => message.role === "assistant");
-  if (!first?.responseId) {
-    return false;
-  }
-  const replay = readResponsesInputReplayState(first);
-  const items = replayTimingItems(replay?.timing, route);
-  if (
-    !items ||
-    deadlineOf(items) ||
-    !items.some(
-      (entry) =>
-        isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "current_time_reminder",
-    )
-  ) {
-    return false;
-  }
-  const history = readHistory(first.responseId);
-  if (!history) {
-    return false;
-  }
-  for (const prior of history) {
-    if (
-      !prior.responseId ||
-      prior.model !== model.id ||
-      prior.provider !== model.provider ||
-      prior.api !== model.api
-    ) {
+):
+  | { status: "none" }
+  | { status: "restored"; messages: Context["messages"] }
+  | { status: "unrecoverable" } {
+  let firstIndex = -1;
+  for (let index = fromIndex; index < toIndex; index += 1) {
+    if (messages[index]?.role === "assistant") {
+      firstIndex = index;
       break;
     }
-    const archived = replayTimingItems(readResponsesInputReplayState(prior)?.timing, route);
-    if (!archived) {
-      break;
-    }
-    if (isRecord(deadlineOf(archived))) {
-      return false;
-    }
   }
-  return true;
-}
-
-export function restoreCompactedResponsesDeadline(
-  context: Context,
-  model: Model,
-  sessionId: string,
-  readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
-): Context {
-  const route = buildProviderReplayContext(model, { sessionId });
-  const { start, boundaryUserOrdinal } = activePersistentRunStart(context.messages, model, route);
-  const waivedPrior =
-    start > 0 &&
-    boundaryUserOrdinal > 0 &&
-    hasUnrecoverableCompactedReminder(context.messages.slice(0, start), model, route, readHistory);
-  const markWaived = (next: Context): Context => {
-    if (!waivedPrior) {
-      return next;
-    }
-    const marked = next === context ? { ...context } : next;
-    compactedDeadlineWaivedBoundaryOrdinal.set(marked, boundaryUserOrdinal);
-    return marked;
-  };
-  const firstIndex = context.messages.findIndex(
-    (message, index) => index >= start && message.role === "assistant",
-  );
-  const first = firstIndex >= 0 ? context.messages[firstIndex] : undefined;
+  const first = firstIndex >= 0 ? messages[firstIndex] : undefined;
   if (!first || first.role !== "assistant" || !first.responseId) {
-    return markWaived(context);
+    return { status: "none" };
   }
   const replay = readResponsesInputReplayState(first);
   const items = replayTimingItems(replay?.timing, route);
@@ -361,11 +310,11 @@ export function restoreCompactedResponsesDeadline(
         isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "current_time_reminder",
     )
   ) {
-    return markWaived(context);
+    return { status: "none" };
   }
   const history = readHistory(first.responseId);
   if (!history) {
-    return markWaived(context);
+    return { status: "none" };
   }
   for (const prior of history) {
     if (
@@ -395,14 +344,56 @@ export function restoreCompactedResponsesDeadline(
         ),
       ],
     };
-    const messages = context.messages.slice();
+    const nextMessages = messages.slice();
     const restored = { ...first, openclawResponsesInputReplay: { ...replay, timing } };
-    messages[firstIndex] = restored;
-    return markWaived({ ...context, messages });
+    nextMessages[firstIndex] = restored;
+    return { status: "restored", messages: nextMessages };
   }
-  throw new Error(
-    "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+  return { status: "unrecoverable" };
+}
+
+export function restoreCompactedResponsesDeadline(
+  context: Context,
+  model: Model,
+  sessionId: string,
+  readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
+): Context {
+  const route = buildProviderReplayContext(model, { sessionId });
+  const { start, boundaryUserOrdinal } = activePersistentRunStart(context.messages, model, route);
+  let messages = context.messages;
+  let waivedPrior = false;
+  if (start > 0 && boundaryUserOrdinal > 0) {
+    const priorResult = restoreDeadlineInSlice(messages, 0, start, model, route, readHistory);
+    if (priorResult.status === "restored") {
+      messages = priorResult.messages;
+    } else if (priorResult.status === "unrecoverable") {
+      waivedPrior = true;
+    }
+  }
+  const activeResult = restoreDeadlineInSlice(
+    messages,
+    start,
+    messages.length,
+    model,
+    route,
+    readHistory,
   );
+  if (activeResult.status === "unrecoverable") {
+    throw new Error(
+      "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+    );
+  }
+  if (activeResult.status === "restored") {
+    messages = activeResult.messages;
+  }
+  if (messages === context.messages && !waivedPrior) {
+    return context;
+  }
+  const next = messages === context.messages ? { ...context } : { ...context, messages };
+  if (waivedPrior) {
+    compactedDeadlineWaivedBoundaryOrdinal.set(next, boundaryUserOrdinal);
+  }
+  return next;
 }
 
 function restoreTiming(
