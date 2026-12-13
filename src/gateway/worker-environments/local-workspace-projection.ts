@@ -610,7 +610,7 @@ export async function resolveLocalWorkspaceOwner(params: {
     ) {
       throw new Error("Local sandbox managed workspace owner changed");
     }
-    const assertSessionCurrent = () => {
+    const assertSessionBinding = () => {
       if (!metadata) {
         assertActive();
         if (!retained?.isCurrent()) {
@@ -628,6 +628,19 @@ export async function resolveLocalWorkspaceOwner(params: {
         throw new Error("Local sandbox workspace changed. Start a new turn.");
       }
     };
+    let workspaceReleased = false;
+    let pendingReports = 0;
+    const releaseIfIdle = () => {
+      if (workspaceReleased && pendingReports === 0) {
+        release();
+      }
+    };
+    const assertSessionCurrent = () => {
+      if (workspaceReleased) {
+        throw new Error("Local sandbox workspace was released. Start a new turn.");
+      }
+      assertSessionBinding();
+    };
     const assertCurrent = () => {
       assertSessionCurrent();
       assertWorktreeCurrent();
@@ -643,7 +656,8 @@ export async function resolveLocalWorkspaceOwner(params: {
       },
     });
     const assertReportCurrent = () => {
-      assertCurrent();
+      assertSessionBinding();
+      assertWorktreeCurrent();
       if (!metadata && !source) {
         throw new Error("The session store for the workspace notice is unavailable.");
       }
@@ -671,10 +685,21 @@ export async function resolveLocalWorkspaceOwner(params: {
         predicates: [{ kind: "live-binding", record: worktree }],
       },
       env,
-      reportNote: metadata
-        ? (message, omissionId) => metadata.withStorage(() => reportNote(message, omissionId))
-        : reportNote,
-      [Symbol.dispose]: release,
+      async reportNote(message, omissionId) {
+        assertSessionCurrent();
+        pendingReports++;
+        try {
+          const write = () => reportNote(message, omissionId);
+          await (metadata ? metadata.withStorage(write) : write());
+        } finally {
+          pendingReports--;
+          releaseIfIdle();
+        }
+      },
+      [Symbol.dispose]() {
+        workspaceReleased = true;
+        releaseIfIdle();
+      },
     };
     if (entry.localWorkspaceHandoff) {
       phases.mark("attempt.setup.sandbox.workspace_selection.owner.handoff");

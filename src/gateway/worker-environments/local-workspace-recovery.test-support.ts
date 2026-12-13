@@ -377,6 +377,8 @@ export async function proveRecurrentWorkspaceOmission(
     await fs.writeFile(source, original);
     await withinTest(prepared!.checkpoint(), signal);
     expect(await readNotices()).toEqual(firstNotices);
+    using _ = { [Symbol.dispose]: prepared!.retain() };
+    prepared![Symbol.dispose]();
     await fs.truncate(source, oversizedBytes);
     await writeText(projection, "saved.txt", "second edit");
     using writer = vi.spyOn(writes, "runExclusiveSqliteSessionWrite");
