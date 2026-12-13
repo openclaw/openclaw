@@ -1,6 +1,7 @@
 import type {
   ModelChoice,
   ModelsListParams,
+  ModelsListResult,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { RuntimeAuthMaterialization } from "../../agents/auth-profiles/runtime-materializations.js";
 import type { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
