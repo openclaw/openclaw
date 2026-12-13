@@ -132,6 +132,8 @@ function isUnderRejectedTypeBranch(
   );
 }
 
+const UNION_ALTERNATIVE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/|$)/u;
+
 function isNonMatchingUnionBranchEntry(
   entry: DetailedJsonSchemaValidationError,
   rejectedBranchPaths: readonly RejectedTypeBranch[],
@@ -156,11 +158,18 @@ function isNonMatchingUnionBranchEntry(
   if (
     raw.keyword === "const" &&
     raw.params !== undefined &&
-    Object.hasOwn(raw.params, "allowedValue")
+    Object.hasOwn(raw.params, "allowedValue") &&
+    typeof raw.schemaPath === "string" &&
+    UNION_ALTERNATIVE_PATH.test(raw.schemaPath)
   ) {
     return true;
   }
-  if (raw.keyword === "enum" && Array.isArray(raw.params?.allowedValues)) {
+  if (
+    raw.keyword === "enum" &&
+    Array.isArray(raw.params?.allowedValues) &&
+    typeof raw.schemaPath === "string" &&
+    UNION_ALTERNATIVE_PATH.test(raw.schemaPath)
+  ) {
     return true;
   }
   return false;
