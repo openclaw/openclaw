@@ -666,6 +666,17 @@ process.exitCode = result.status ?? 1;
     expect(fs.lstatSync(modules, { throwIfNoEntry: false })).toBeUndefined();
   }, 30_000);
 
+  it("shows core config without loading omitted package sources", () => {
+    const { primary } = createLinkedCheckoutFixture();
+    fs.rmSync(path.join(primary, "packages"), { recursive: true, force: true });
+    write(primary, "tsconfig.core.json", JSON.stringify({ files: ["entry.ts"] }));
+    write(primary, "entry.ts", "export {};\n");
+    const result = runTsgoEntry(primary, ["-p", "tsconfig.core.json", "--showConfig"], {
+      env: { ...process.env, OPENCLAW_TYPECHECKER: "tsgo", OPENCLAW_CI_STATIC_EVIDENCE: "0" },
+    });
+    expect(result.stdout).toContain("entry.ts");
+  }, 30_000);
+
   it("visibly skips a missing sparse project through its own wrapper before creating dependencies or outputs", () => {
     const { root, git } = createLinkedCheckoutFixture();
     git(["config", "core.sparseCheckout", "true"]);

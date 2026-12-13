@@ -22,6 +22,7 @@ import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
 import { findRepoRoot } from "./lib/repo-root.mjs";
 import {
   getSparseTsgoGuardError,
+  isMetadataOnlyCommand,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
 import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
@@ -61,7 +62,9 @@ export async function prepareTsgoCommand(
   const root = findRepoRoot(cwd) ?? cwd;
   const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
   const coreProject =
-    project !== undefined && path.resolve(cwd, project) === path.join(root, "tsconfig.core.json");
+    !isMetadataOnlyCommand(args) &&
+    project !== undefined &&
+    path.resolve(cwd, project) === path.join(root, "tsconfig.core.json");
   // The memory reader imports packages/ sources that sparse checkouts can omit.
   const memoryCapacityBytes = coreProject
     ? (await import("./lib/process-memory.mts")).readProcessMemoryCapacity({}).capacityBytes
