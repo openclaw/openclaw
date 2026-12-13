@@ -203,9 +203,13 @@ export async function proveOversizedWorkspaceOmission(fixture: WorkspaceRecovery
   expect(await fileDigest(path.join(canonical, "exact-limit.bin"))).toBe(
     await fileDigest(eligible),
   );
-  const onlyFileNotice = await readNotice();
-  expect(onlyFileNotice.ok && onlyFileNotice.value?.content).toContain(artifactPath);
-  expect(onlyFileNotice.ok && onlyFileNotice.value?.content).toContain("64 MiB");
+  const expectNotice = (detail: string) =>
+    vi.waitFor(async () => {
+      const notice = await readNotice();
+      expect(notice.ok && notice.value?.content).toContain(artifactPath);
+      expect(notice.ok && notice.value?.content).toContain(detail);
+    });
+  await expectNotice("64 MiB");
   const quiescence = await import("../../agents/sandbox/local-workspace-quiescence.js");
   using pause = vi.spyOn(quiescence, "quiesceLocalWorkspace");
   using reused = await prepareSandbox();
@@ -260,9 +264,7 @@ export async function proveOversizedWorkspaceOmission(fixture: WorkspaceRecovery
   await expectText(canonical, "next.txt", "next command\n");
   expect(await fileDigest(source)).toBe(sourceHash);
   expect(await fileDigest(artifact)).toBe(originalHash);
-  const notice = await readNotice();
-  expect(notice.ok && notice.value?.content).toContain("source.txt");
-  expect(notice.ok && notice.value?.content).toContain(artifactPath);
+  await expectNotice("source.txt");
   await fs.writeFile(source, "small again\n");
   await fs.writeFile(artifact, "small artifact\n");
   await resumed!.checkpoint();
@@ -348,8 +350,11 @@ export async function proveRecurrentWorkspaceOmission(
   expect(reportNote).toHaveBeenCalledOnce();
   await expectText(fixture.canonical, "saved.txt", "saved");
   await first!.checkpoint();
-  const firstNotices = await readNotices();
-  expect(firstNotices).toMatchObject([{ content: expect.stringContaining("source.txt") }]);
+  const firstNotices = await vi.waitFor(async () => {
+    const notes = await readNotices();
+    expect(notes).toMatchObject([{ content: expect.stringContaining("source.txt") }]);
+    return notes;
+  });
   first![Symbol.dispose]();
   using prepared = await prepareSandbox();
   expect(await readNotices()).toEqual(firstNotices);
@@ -366,7 +371,6 @@ export async function proveRecurrentWorkspaceOmission(
     },
     "session.transcript.batch",
   );
-  let checkpoint: Promise<void> | undefined;
   try {
     await withinTest(entered.promise, signal);
     await withinTest(prepared!.checkpoint(), signal);
@@ -383,8 +387,7 @@ export async function proveRecurrentWorkspaceOmission(
       }
       return result;
     });
-    checkpoint = prepared!.checkpoint();
-    await withinTest(queued.promise, signal);
+    await withinTest(Promise.all([prepared!.checkpoint(), queued.promise]), signal);
     await withLocalWorkspaceStore(
       { worktreeId: fixture.owner.worktree.id, signal },
       async (store) => {
@@ -395,13 +398,10 @@ export async function proveRecurrentWorkspaceOmission(
   } finally {
     release.resolve();
     await holder;
-    await checkpoint;
   }
-  const recurrentNotices = await readNotices();
-  expect(recurrentNotices).toMatchObject([
-    ...firstNotices,
-    { content: expect.stringContaining("source.txt") },
-  ]);
+  await expect
+    .poll(readNotices)
+    .toMatchObject([...firstNotices, { content: expect.stringContaining("source.txt") }]);
 }
 
 export async function proveHostWorkspaceOmission(fixture: WorkspaceRecoveryFixture) {

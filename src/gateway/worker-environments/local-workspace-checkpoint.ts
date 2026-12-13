@@ -126,21 +126,32 @@ export async function withLocalWorkspaceCheckpointStore<T>(
     { ...owner, worktreeId: owner.worktree.id, signal },
     async (store) => ({ result: await run(store), omissions: store.omissions }),
   );
-  if (!omissions?.length || !owner.reportNote) {
-    return result;
-  }
-  const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
-  try {
-    await owner.reportNote(
-      `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
-        `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
-        files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
-      createHash("sha256").update(JSON.stringify(files)).digest("hex"),
-    );
-  } catch {
-    log.warn("Workspace changes were saved, but the skipped file notice could not be recorded.");
+  if (omissions?.length && owner.reportNote) {
+    void reportOmissions(owner.env ?? process.env, owner.reportNote, omissions).catch(() => {
+      log.warn("Workspace changes were saved, but the skipped file notice could not be recorded.");
+    });
   }
   return result;
+}
+
+async function reportOmissions(
+  env: NodeJS.ProcessEnv,
+  reportNote: NonNullable<LocalWorkspaceOwner["reportNote"]>,
+  omissions: NonNullable<LocalWorkspaceStore["omissions"]>,
+) {
+  await withWorktreeRunEnd(
+    env,
+    () => {
+      const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
+      return reportNote(
+        `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
+          `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
+          files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
+        createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+      );
+    },
+    { independent: true },
+  );
 }
 
 export type LocalWorkspaceSyncOptions = {
