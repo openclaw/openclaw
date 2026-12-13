@@ -342,7 +342,6 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     loadPluginLookUpTable.mockReset();
     resolveOpenClawPackageRootSync.mockReset();
     listGatewayMethods.mockReset();
-    onTestFinished(updateState.resetUpdateScheduleCacheForTest);
   });
   it.each(["macos-app", "desktop-app", "container-image", undefined] as const)(
     "advertises self-update only when the startup installation is OpenClaw-owned (%s)",

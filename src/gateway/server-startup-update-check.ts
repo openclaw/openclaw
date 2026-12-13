@@ -58,9 +58,9 @@ export function createDeferredGatewayUpdateCheck(params: {
       legacyConnIds.delete(connId);
     }
     const legacy = projectUpdateSchedule(payload.schedule);
-    const isHost = (c: GatewayClient) =>
-      Boolean(c.connId && detailedConnIds.has(c.connId)) &&
-      projectUpdateSchedule(payload.schedule, c.connect.caps) === payload.schedule;
+    const isHost = (client: GatewayClient) =>
+      Boolean(client.connId && detailedConnIds.has(client.connId)) &&
+      projectUpdateSchedule(payload.schedule, client.connect.caps) === payload.schedule;
     const hostIds = legacy === payload.schedule ? detailedConnIds : params.getClientConnIds(isHost);
     params.broadcastToConnIds(GATEWAY_EVENT_UPDATE_AVAILABLE, payload, hostIds, {
       dropIfSlow: true,

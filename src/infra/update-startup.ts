@@ -49,6 +49,7 @@ import { runCampaignUpdate, type AutoUpdateRunner } from "./update-startup-auto-
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
+  resolveHostSchedule,
   retireUpdateTarget,
   setUpdateAvailableCache,
   setUpdateScheduleCache,
@@ -411,19 +412,15 @@ async function runGatewayUpdateCheckOwned(
   const autoDisabledByEnv = isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE);
   if (cfg.update?.checkOnStart === false || autoDisabledByEnv) {
     const schedule = getUpdateSchedule();
-    const fixed = (k?: string) => k === "host" || k === "immutable";
-    const s = lifecycle.installStatus;
-    if (s && fixed(s.status.installKind)) {
-      const opt = { configChannel, currentVersion: VERSION, ...s.status };
-      const base = { channel: resolveEffectiveUpdateChannel(opt).channel, autoEnabled: false };
-      const next = withUpdateInstallStatus(base, s.status, false, s.installReceipt, s.root);
-      return retireUpdateTarget(next, updateCampaign, params);
+    const status = lifecycle.installStatus?.status;
+    if (status ? status.installKind === "host" : schedule?.install?.kind === "host") {
+      const owner = status ? status.installOwner : schedule?.install?.owner;
+      return retireUpdateTarget(resolveHostSchedule(configChannel, owner), updateCampaign, params);
     }
     const channel = configChannel ?? schedule?.channel ?? DEFAULT_PACKAGE_CHANNEL;
     const currentSchedule =
       schedule?.channel === channel ? schedule : { channel, autoEnabled: false };
-    const ext = fixed(schedule?.install?.kind) ? { install: schedule?.install } : {};
-    retireUpdateTarget({ ...currentSchedule, autoEnabled: false, ...ext }, updateCampaign, params);
+    retireUpdateTarget({ ...currentSchedule, autoEnabled: false }, updateCampaign, params);
     return;
   }
   const autoDisabledByExternalSupervisor = isGatewayExternallySupervised();

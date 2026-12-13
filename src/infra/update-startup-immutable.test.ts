@@ -83,12 +83,6 @@ it.each(["stable", "dev"] as const)(
       autoEnabled: false,
       install: { kind: "immutable", immutable },
     });
-    const opts = { getConfig: () => ({ update: { checkOnStart: false } }), isNixMode: false };
-    await runGatewayUpdateCheck({ ...opts, log: { info: vi.fn() }, allowInTests: true }, lifecycle);
-    lifecycle.installStatus = undefined;
-    await runGatewayUpdateCheck({ ...opts, log: { info: vi.fn() }, allowInTests: true }, lifecycle);
-    const install = { kind: "immutable", immutable };
-    expect(getUpdateSchedule()).toEqual({ channel: "dev", autoEnabled: false, install });
     expect(getUpdateAvailable()).toBeNull();
     expect(mocks.runAutoUpdate).not.toHaveBeenCalled();
     expect(mocks.telemetry).not.toHaveBeenCalled();

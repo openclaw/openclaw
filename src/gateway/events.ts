@@ -139,11 +139,11 @@ export function projectUpdateAvailable(
   };
 }
 
-export function projectUpdateSchedule(s?: UpdateScheduleState | null, caps?: string[] | null) {
-  if (s?.install?.kind !== "host" || caps?.includes(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL)) {
-    return s ?? undefined;
+export function projectUpdateSchedule(state?: UpdateScheduleState | null, caps?: string[] | null) {
+  if (state?.install?.kind !== "host" || caps?.includes(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL)) {
+    return state ?? undefined;
   }
-  const { install: _install, ...legacy } = s;
+  const { install: _install, ...legacy } = state;
   return legacy;
 }
 

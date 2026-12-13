@@ -10,6 +10,7 @@ import { resolveEffectiveUpdateChannel, type UpdateChannel } from "./update-chan
 import { checkUpdateStatus, type UpdateCheckResult } from "./update-check.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
+import { hostUpdateSchedule } from "./update-status-state.js";
 
 export async function resolveStartupInstallStatus(
   fetchRemoteGit: boolean,
@@ -195,9 +196,7 @@ export function withUpdateInstallStatus(
   root: string | null,
 ): UpdateScheduleState {
   if (update.installKind === "host") {
-    const { target: _target, campaign: _campaign, ...rest } = schedule;
-    const owner = update.installOwner;
-    return { ...rest, autoEnabled: false, install: { kind: "host", ...(owner ? { owner } : {}) } };
+    return hostUpdateSchedule(schedule, update.installOwner);
   }
   if (update.installKind === "immutable") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;

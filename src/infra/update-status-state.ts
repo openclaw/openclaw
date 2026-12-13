@@ -2,7 +2,10 @@ import type {
   UpdateAvailable,
   UpdateScheduleState,
 } from "../../packages/gateway-protocol/src/index.js";
+import { VERSION } from "../version.js";
+import type { InstallOwner } from "./install-owner.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
+import { normalizeUpdateChannel, resolveEffectiveUpdateChannel } from "./update-channels.js";
 
 export type { UpdateAvailable } from "../../packages/gateway-protocol/src/index.js";
 
@@ -16,9 +19,6 @@ export function getUpdateAvailable(): UpdateAvailable | null {
 export function getUpdateSchedule(): UpdateScheduleState | null {
   return updateScheduleCache;
 }
-export function resetUpdateScheduleCacheForTest() {
-  updateScheduleCache = null;
-}
 
 export function withoutUpdateCampaign(schedule: UpdateScheduleState): UpdateScheduleState {
   const { campaign: _campaign, ...rest } = schedule;
@@ -28,6 +28,22 @@ export function withoutUpdateCampaign(schedule: UpdateScheduleState): UpdateSche
 function withoutUpdateTarget(schedule: UpdateScheduleState): UpdateScheduleState {
   const { target: _target, campaign: _campaign, ...rest } = schedule;
   return rest;
+}
+
+export function hostUpdateSchedule(schedule: UpdateScheduleState, owner?: InstallOwner) {
+  const install = { kind: "host" as const, ...(owner ? { owner } : {}) };
+  return { ...withoutUpdateTarget(schedule), autoEnabled: false, install };
+}
+export function resolveHostSchedule(configured?: string | null, owner?: InstallOwner) {
+  const input = { configChannel: normalizeUpdateChannel(configured), currentVersion: VERSION };
+  const { channel } = resolveEffectiveUpdateChannel({ ...input, installKind: "host" });
+  return hostUpdateSchedule({ channel, autoEnabled: false }, owner);
+}
+export function syncHostUpdateSchedule(owner: InstallOwner | null, configured?: string) {
+  const next = owner ? resolveHostSchedule(configured, owner) : null;
+  if (next || updateScheduleCache?.install?.kind === "host") {
+    updateScheduleCache = next;
+  }
 }
 
 function sameUpdateAvailable(a: UpdateAvailable | null, b: UpdateAvailable | null): boolean {
