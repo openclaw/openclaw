@@ -53,6 +53,15 @@ const REFUSED_CALL_STORM_PRESETS: Record<
   },
 };
 
+// Only operations already audited for the built-in read-only scenario may be submitted.
+const allowedMethods = new Set(REFUSED_CALL_STORM_PRESETS["workboard-forbidden"]!.methods);
+const allowedGrants = new Set(REFUSED_CALL_STORM_PRESETS["workboard-forbidden"]!.scopes);
+function requireReadOnlyMethods(methods: readonly string[]) {
+  if (!methods.length || methods.some((method) => !allowedMethods.has(method))) {
+    throw new Error("refused-call observation requires an audited read-only method");
+  }
+}
+
 const splitList = (raw: string | undefined) =>
   (raw ?? "")
     .split(",")
@@ -109,6 +118,7 @@ export function resolveRefusedCallStormOptions(values: {
   if (!baseConnections || !methods.length || !scopes.length) {
     throw new Error("A refused-call storm needs connections, methods and scopes");
   }
+  requireReadOnlyMethods(methods);
   const connections = baseConnections * multiplier;
   if (connections > 2_000) {
     throw new Error("--refused-call-storm connections x multiplier must not exceed 2000");
@@ -205,7 +215,7 @@ async function connectClient(
   createClient: () => WsClient,
   connectParams: ConnectParams,
   running: () => boolean,
-  observeScopes?: (scopes: string[]) => void,
+  observeScopes?: (scopes: string[] | null) => void,
 ): Promise<WsClient> {
   const client = createClient();
   await client.waitOpen();
@@ -218,7 +228,10 @@ async function connectClient(
     throw new Error("fault-mode connect refused");
   }
   const auth = isRecord(hello.payload) && isRecord(hello.payload.auth) ? hello.payload.auth : {};
-  const scopes = Array.isArray(auth.scopes) ? auth.scopes.map(String) : [];
+  const scopes =
+    Array.isArray(auth.scopes) && auth.scopes.every((s) => typeof s === "string")
+      ? auth.scopes
+      : null;
   observeScopes?.(scopes);
   return client;
 }
@@ -233,7 +246,7 @@ export type SreFaultSummary = {
     valid: boolean;
     invalidReason?: string;
     calls: number;
-    callsPerSecond: number;
+    setupInclusiveCallsPerSecond: number;
     byMethod: Record<string, ReturnType<typeof summarize>>;
   };
   probes?: {
@@ -369,16 +382,19 @@ export async function startSreFaultModes(params: {
 
   if (params.storm) {
     const storm = params.storm;
+    requireReadOnlyMethods(storm.methods);
     for (const method of storm.methods) {
       stormStats.set(method, newStats());
     }
-    const observeScopes = (scopes: string[]) => {
-      if (running()) {
-        stormGrantedScopes = scopes;
-      }
-      if (scopes.includes("operator.read") || scopes.includes("operator.admin")) {
-        invalidReason ??= "unexpected connection privileges";
+    const observeScopes = (scopes: string[] | null) => {
+      if (
+        !scopes ||
+        scopes.some((scope) => !allowedGrants.has(scope) || !storm.scopes.includes(scope))
+      ) {
+        invalidReason ??= "unverified or unexpected connection privileges";
         stopController.abort();
+      } else if (running()) {
+        stormGrantedScopes = scopes;
       }
     };
     // Connect in small batches: a connect burst is not the fault under test.
@@ -533,14 +549,19 @@ export async function startSreFaultModes(params: {
         const calls = Object.values(byMethod).reduce((sum, entry) => sum + entry.count, 0);
         const missing = params.storm.methods.find((method) => !byMethod[method]?.count);
         const failure =
-          invalidReason ?? (missing ? "missing completed method evidence" : undefined);
+          invalidReason ??
+          (missing
+            ? "missing completed method evidence"
+            : params.storm.connections !== 1
+              ? "per-connection participation not measured"
+              : undefined);
         summary.storm = {
           ...params.storm,
           grantedScopes: stormGrantedScopes,
           valid: !failure,
           ...(failure ? { invalidReason: failure } : {}),
           calls,
-          callsPerSecond: Number((calls / windowSeconds).toFixed(2)),
+          setupInclusiveCallsPerSecond: Number((calls / windowSeconds).toFixed(2)),
           byMethod,
         };
       }
@@ -602,10 +623,13 @@ function failedProbeCodes(entry: unknown, successCode: string): string[] {
   return failures;
 }
 
-function stormEvidenceProblem(storm: unknown): string | undefined {
+export function stormEvidenceProblem(storm: unknown): string | undefined {
   if (!isRecord(storm) || storm.valid !== true) {
     return "missing or invalid storm evidence";
   }
+  // The v1 recorder has only aggregate counters. They cannot prove participation
+  // across multiple clients, even when the total happens to match the request.
+  if (storm.connections !== 1) return "per-connection participation not measured";
   const { methods, byMethod, grantedScopes } = storm;
   if (
     !Array.isArray(methods) ||
@@ -750,10 +774,10 @@ export function usabilityMeasurementsForRun(
   };
   const probeMethods: Record<string, unknown> =
     isRecord(probes) && isRecord(probes.byMethod) ? probes.byMethod : {};
-  const health = spansWindow("health") ? measuredLatency(probeMethods.health, "OK") : undefined;
-  const stop = spansWindow("chat.abort")
-    ? measuredLatency(probeMethods["chat.abort"], "IDLE")
-    : undefined;
+  const observedHealth = measuredLatency(probeMethods.health, "OK");
+  const observedStop = measuredLatency(probeMethods["chat.abort"], "IDLE");
+  const health = spansWindow("health") ? observedHealth : undefined;
+  const stop = spansWindow("chat.abort") ? observedStop : undefined;
   const healthErrors = failedProbeCodes(probeMethods.health, "OK");
   const stopErrors = failedProbeCodes(probeMethods["chat.abort"], "IDLE");
   if (
@@ -764,7 +788,10 @@ export function usabilityMeasurementsForRun(
   ) {
     problems.push("probe reported a failure");
   }
-  if ((!health && !healthErrors.length) || (!stop && !stopErrors.length)) {
+  if (
+    (probeMethods.health !== undefined && !observedHealth && !healthErrors.length) ||
+    (probeMethods["chat.abort"] !== undefined && !observedStop && !stopErrors.length)
+  ) {
     problems.push("missing or malformed health or idle Stop evidence");
   }
   const rootRequests =

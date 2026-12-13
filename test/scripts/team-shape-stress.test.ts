@@ -20,7 +20,7 @@ import {
 } from "../../scripts/perf/team-shape-stress-report.ts";
 import {
   parseStressOptions,
-  requireComparableStressRun,
+  comparisonProblem,
   selectSreBaseline,
   stressBuildDigest,
 } from "../../scripts/perf/team-shape-stress.ts";
@@ -166,6 +166,16 @@ it("checks empty projections and optional-only delivery without trusting client 
     for (const [client, msg] of viewers) receipts.observe(client, "session.message", wire(msg));
     receipts.assertComplete();
   };
+  const nonempty = { ...real, content: [{ type: "text", text: "fixture" }] };
+  expect(() =>
+    check(
+      [
+        [0, nonempty],
+        [1, real],
+      ],
+      true,
+    ),
+  ).toThrow("body lost");
   for (const msg of [{}, { role: "assistant" }, { ...real, content: undefined }]) {
     expect(() =>
       check(
@@ -272,6 +282,29 @@ it("rejects a malformed health payload despite a successful transport envelope",
   });
 });
 
+it("refuses an unaudited method before creating any client", async () => {
+  const createClient = vi.fn((): never => {
+    throw new Error("must not connect");
+  });
+  await expect(
+    startSreFaultModes({
+      createClient,
+      connectParams: {},
+      paramsFor: () => ({}),
+      storm: {
+        preset: null,
+        baseConnections: 1,
+        multiplier: 1,
+        connections: 1,
+        methods: ["fixture.mutate"],
+        intervalMs: 1,
+        scopes: [],
+      },
+    }),
+  ).rejects.toThrow("audited read-only method");
+  expect(createClient).not.toHaveBeenCalled();
+});
+
 it("accounts for a call already issued when submissions stop", async () => {
   const issued = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<{ type: "res"; id: string; ok: boolean }>();
@@ -285,7 +318,7 @@ it("accounts for a call already issued when submissions stop", async () => {
       baseConnections: 1,
       multiplier: 1,
       connections: 1,
-      methods: ["synthetic"],
+      methods: ["workboard.boards.list"],
       intervalMs: 1,
       scopes: [],
     },
@@ -400,8 +433,9 @@ it("never awards passing latency for failed probes or a Stop without positive id
 
 it("withholds comparative output for missing or invalid evidence without requiring targets", () => {
   const output = temporary.make("team-comparison-evidence-");
-  expect(() => requireComparableStressRun(output, false)).not.toThrow();
-  expect(() => requireComparableStressRun(output, true)).toThrow("comparison withheld");
+  expect(comparisonProblem(output, false)).toBeUndefined();
+  expect(comparisonProblem(output, false, true)).toContain("not verified");
+  expect(comparisonProblem(output, true)).toBeTruthy();
   fs.writeFileSync(
     path.join(output, "sre-faults.json"),
     JSON.stringify({
@@ -409,7 +443,7 @@ it("withholds comparative output for missing or invalid evidence without requiri
       storm: { valid: false },
     }),
   );
-  expect(() => requireComparableStressRun(output, true)).toThrow("comparison withheld");
+  expect(comparisonProblem(output, true)).toBeTruthy();
 });
 
 it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns", () => {

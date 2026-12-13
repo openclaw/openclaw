@@ -18,7 +18,11 @@ import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts
 import { readProcessMachineIdentity } from "../../src/infra/current-machine-identity.ts";
 import { runManagedCommand } from "../lib/managed-child-process.mts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
-import { resolveRefusedCallStormOptions, usabilityMeasurementsForRun } from "./team-shape-sre.ts";
+import {
+  resolveRefusedCallStormOptions,
+  stormEvidenceProblem,
+  usabilityMeasurementsForRun,
+} from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
   summarizeStressRun,
@@ -397,22 +401,22 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
   return (await visit("")) ? digest.digest("hex") : null;
 }
 
-export function requireComparableStressRun(resultDir: string, requiresFaultEvidence: boolean) {
-  if (!requiresFaultEvidence) return;
+export function comparisonProblem(
+  resultDir: string,
+  requiresFaultEvidence: boolean,
+  preload = false,
+): string | undefined {
+  if (preload) return "requested preload effect not verified";
+  if (!requiresFaultEvidence) return undefined;
   let evidence: unknown;
   try {
     evidence = JSON.parse(readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
   } catch {
-    throw new Error("comparison withheld: missing or unreadable fault evidence");
+    return "missing or unreadable fault evidence";
   }
-  if (
-    !isRecord(evidence) ||
-    evidence.format !== "openclaw-team-sre-faults-v1" ||
-    !isRecord(evidence.storm) ||
-    evidence.storm.valid !== true
-  ) {
-    throw new Error("comparison withheld: invalid fault evidence");
-  }
+  if (!isRecord(evidence) || evidence.format !== "openclaw-team-sre-faults-v1")
+    return "invalid fault evidence";
+  return stormEvidenceProblem(evidence.storm);
 }
 
 async function freePort(excluded: Set<number>) {
@@ -533,8 +537,10 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     options.now = baselineSource.options.now;
   }
   const machine = options.sreTargets ? readProcessMachineIdentity() : null;
+  const comparisonIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
+    comparisonIssues,
     options: {
       ...options,
       refusedCallStorm: options.refusedCallStorm ?? null,
@@ -726,7 +732,15 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           throw new Error(`Expected one measurement output in ${state}`);
         }
         const resultDir = path.join(state, outputs[0]!);
-        requireComparableStressRun(resultDir, options.refusedCallStorm !== undefined);
+        const issue = comparisonProblem(
+          resultDir,
+          options.refusedCallStorm !== undefined,
+          Boolean(options.gatewayPreload),
+        );
+        if (issue) {
+          comparisonIssues[runName] = issue;
+          console.log(`INVALID FAULT ${runName}: ${issue}; measurements retained`);
+        }
         runs.push(
           summarizeStressRun({
             resultDir,
@@ -766,6 +780,10 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         }
       }
     }
+  }
+  if (Object.keys(comparisonIssues).length) {
+    console.log("Comparison withheld; see comparisonIssues in campaign.json");
+    return;
   }
   const comparison = compareStressRuns(runs);
   writeFileSync(path.join(options.output, "comparison.json"), JSON.stringify(comparison, null, 2));

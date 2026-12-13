@@ -37,6 +37,19 @@ function hasBodyContent(value: unknown) {
   );
 }
 
+function hasNonemptyProjection(message: Record<string, unknown>) {
+  let content = message.content ?? message.text;
+  if (message.customType === "openclaw.nested-tool.v1") {
+    if (isRecord(message.details) && isRecord(message.details.result)) {
+      content = message.details.result.content;
+    } else if (Array.isArray(content)) {
+      const result = content.find((block) => isRecord(block) && block.type === "toolResult");
+      content = isRecord(result) ? result.content : undefined;
+    }
+  }
+  return (typeof content === "string" || Array.isArray(content)) && content.length !== 0;
+}
+
 function nestedToolBody(message: Record<string, unknown>) {
   const details = message.details;
   if (isRecord(details) && isRecord(details.result) && hasBodyContent(details.result.content)) {
@@ -103,6 +116,7 @@ export function createTeamStressFanoutReceipts(
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalToolBodies = new Map<string, number[]>();
+  const nonemptyRequiredBodies = new Map<string, number[]>();
   const missingRequiredBody = new Set<string>();
   const injected = new Map<string, number[]>();
   const expectedInjections = new Set<string>();
@@ -165,8 +179,11 @@ export function createTeamStressFanoutReceipts(
         record(receipts, identity, client);
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
           const body = messageBody(payload);
-          if (body === "missing" && options.requiresBody?.(client, sessionKey)) {
-            missingRequiredBody.add(sessionKey);
+          if (options.requiresBody?.(client, sessionKey)) {
+            if (body === "missing") missingRequiredBody.add(sessionKey);
+            else if (isRecord(payload.message) && hasNonemptyProjection(payload.message)) {
+              record(nonemptyRequiredBodies, identity, client);
+            }
           }
           if (body === "optional" && options.optionalRosterClient) {
             record(optionalToolBodies, identity, client);
@@ -214,6 +231,13 @@ export function createTeamStressFanoutReceipts(
           const required = counts.findIndex(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
+          const bodyCounts = nonemptyRequiredBodies.get(identity);
+          if (bodyCounts) {
+            const requiredCounts = bodyCounts.filter((_, i) => options.requiresBody?.(i, key));
+            if (requiredCounts.some((count) => count !== requiredCounts[0])) {
+              throw new Error("incomplete foreground fanout: required message body lost");
+            }
+          }
           const optional = optionalToolBodies.get(identity);
           if (required < 0 && optional && optional.every((count) => count <= 1)) {
             const strict = counts[0]! - optional[0]!;
@@ -247,6 +271,7 @@ export function createTeamStressFanoutReceipts(
       requiredEventKeys.clear();
       sessionReceipts.clear();
       optionalToolBodies.clear();
+      nonemptyRequiredBodies.clear();
       missingRequiredBody.clear();
       foregroundEvents.clear();
       injected.clear();

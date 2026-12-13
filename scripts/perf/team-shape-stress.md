@@ -367,7 +367,10 @@ connections calling `workboard.boards.list` and `workboard.cards.list` with a
 2,000 ms interval and only `operator.sessions.read`.
 `--refused-call-storm-multiplier N` multiplies the connection count. Explicit
 `--refused-call-storm-connections`, `-methods`, `-interval-ms` and `-scopes`
-define other storms. Storm calls keep their own counts in `sre-faults.json` and
+can select only the already-audited read-only methods; unknown methods or grants are refused.
+The v1 sidecar contains aggregate method counts, not proof that each requested
+client participated. Multi-client observations are retained but not certified.
+The reported request rate includes connection setup. Storm calls keep their own counts in `sre-faults.json` and
 are not workload failures. If any storm call gets a different answer than a
 missing-scope FORBIDDEN, the run reports INVALID FAULT instead of judging the
 targets.
