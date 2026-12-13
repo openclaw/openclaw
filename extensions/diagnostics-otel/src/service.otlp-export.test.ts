@@ -313,13 +313,32 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
-test("exports cache-write TTL facts without duplicate generic usage", async () => {
+test("exports cache-write TTL subsets without inflating the generic total", async () => {
   await startOtelService({ traces: true });
-  for (const usage of [
-    { cacheWrite: 1_000_000, cacheWrite1h: 400_000, cacheWrite5m: 600_000 },
-    { cacheWrite: 0, cacheWrite1h: 0, cacheWrite5m: 0 },
-    { cacheWrite: 1_000_000 },
-  ]) {
+  // Expected: combined write, 5m, 1h, inclusive prompt, explicit generic total.
+  const cases = [
+    [
+      { cacheWrite: 1_000_000, cacheWrite1h: 400_000, cacheWrite5m: 600_000 },
+      [1_000_000, 600_000, 400_000, 1_000_000, 1_000_000],
+    ],
+    [{ cacheWrite: 0, cacheWrite1h: 0, cacheWrite5m: 0 }, [0, 0, 0, 0, undefined]],
+    [{ cacheWrite5m: 0, output: 11, total: 41 }, [undefined, 0, undefined, undefined, 41]],
+    [{ cacheWrite5m: 0, total: 0 }, [undefined, 0, undefined, undefined, 0]],
+    [
+      { cacheWrite5m: 0, promptTokens: 30, reasoningTokens: 4 },
+      [undefined, 0, undefined, 30, undefined],
+    ],
+    [{ cacheWrite: 10, cacheWrite5m: 6, reasoningTokens: 4 }, [10, 6, undefined, 10, 14]],
+    [{ cacheWrite: 1_000_000 }, [1_000_000, undefined, undefined, 1_000_000, undefined]],
+    [
+      { input: 7, output: 11, cacheRead: 3, cacheWrite: 20, cacheWrite1h: 4 },
+      [20, undefined, 4, 30, 41],
+    ],
+    [{ cacheWrite: 20, cacheWrite5m: 6, promptTokens: 40, output: 2 }, [20, 6, undefined, 40, 42]],
+    [{ cacheWrite: 20, cacheWrite5m: 6, total: 83 }, [20, 6, undefined, 20, 83]],
+    [{ input: 7, cacheWrite5m: 6, output: 2 }, [undefined, 6, undefined, 13, 15]],
+  ] as const;
+  for (const [usage] of cases) {
     emit({
       type: "model.call.completed",
       ...runBase,
@@ -330,22 +349,24 @@ test("exports cache-write TTL facts without duplicate generic usage", async () =
   }
   await waitForDiagnosticEventsDrained();
   const attrs = sdk.exporter.getFinishedSpans().map((span) => span.attributes);
-  const generic = "gen_ai.usage.cache_creation.input_tokens";
+  const generic = "gen_ai.usage.cache_creation.";
   const local = "openclaw.model_call.usage.cache_creation_input_tokens";
-  expect(attrs.map((a) => [a[generic], a[local], a[`${local}_1h`], a[`${local}_5m`]])).toEqual([
-    [1_000_000, 1_000_000, 400_000, 600_000],
-    [0, 0, 0, 0],
-    [1_000_000, 1_000_000, undefined, undefined],
-  ]);
-  // Generic consumers price every bucket, so TTL subsets must stay OpenClaw-only.
-  const ttlKeys = [generic, local, `${local}_1h`, `${local}_5m`].toSorted();
+  const genericKeys = ["input_tokens", "5m_input_tokens", "1h_input_tokens"].map(
+    (k) => generic + k,
+  );
+  const localKeys = [local, `${local}_5m`, `${local}_1h`];
   expect(
     attrs.map((a) =>
-      Object.keys(a)
-        .filter((key) => key.includes("cache_creation"))
-        .toSorted(),
+      [...genericKeys, "gen_ai.usage.input_tokens", "gen_ai.usage.total_tokens"].map((k) => a[k]),
     ),
-  ).toEqual([ttlKeys, ttlKeys, [generic, local].toSorted()]);
+  ).toEqual(cases.map(([, expected]) => expected));
+  expect(attrs.map((a) => localKeys.map((k) => a[k]))).toEqual(
+    cases.map(([, [combined, fiveMinutes, oneHour]]) => [combined, fiveMinutes, oneHour]),
+  );
+  const exportedCacheKeys = attrs.flatMap((a) =>
+    Object.keys(a).filter((k) => k.includes("cache_creation")),
+  );
+  expect(new Set(exportedCacheKeys)).toEqual(new Set([...genericKeys, ...localKeys]));
 });
 
 test("leaves message and exec spans parentless when no ancestor was exported", async () => {
