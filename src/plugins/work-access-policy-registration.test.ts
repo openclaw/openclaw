@@ -18,18 +18,18 @@ import { createPluginRecord } from "./loader-records.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createOwnedTestInstance } from "./plugin-instance.test-support.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
+import { pluginRetentionEntrypoints } from "./retention-runtime.test-support.js";
 import { bindGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { bindPluginWorkAccessPolicy } from "./work-access-policy-registration.js";
 import { createTestPluginWorkAccess } from "./work-access-policy.test-support.js";
-import { pluginRetentionEntrypoints } from "./retention-runtime.test-support.js";
 import type { PluginWorkAccessLifetime } from "./work-access-policy.types.js";
 
 it("bounds collected-lineage cleanup without losing live Stop owners", async ({ signal }) => {
-  const result = await runRetentionNodeScript(
-    pluginRetentionEntrypoints.workAccessPolicy,
-    { cwd: fileURLToPath(new URL("../../", import.meta.url)), signal },
-  );
+  const result = await runRetentionNodeScript(pluginRetentionEntrypoints.workAccessPolicy, {
+    cwd: fileURLToPath(new URL("../../", import.meta.url)),
+    signal,
+  });
   expect(result.error, result.stderr).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
 }, 30_000);

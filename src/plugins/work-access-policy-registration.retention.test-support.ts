@@ -22,8 +22,9 @@ host.register<{ resource: string }>({
 });
 let nextRun = 0;
 const forkOwner = (owner: ExecRequestOwner) => {
-  const owners = captureExecRequestProcessOwnership(withExecRequestOwners({}, [owner]))(true)
-    .accessLossOwners;
+  const owners = captureExecRequestProcessOwnership(withExecRequestOwners({}, [owner]))(
+    true,
+  ).accessLossOwners;
   assert.ok(owners?.length, "Independent process requires admitted custody");
   return owners[0]!;
 };
@@ -125,7 +126,9 @@ try {
   for (const owner of [first.owner, first.fork!, last.owner, last.fork!, ...retained]) {
     assert.equal(owner.signal.aborted, true, "Stop must visit every live owner");
   }
-  console.log(JSON.stringify({ before, attaches, forks, maxReads, deadAfterAttach, deadBeforeStop }));
+  console.log(
+    JSON.stringify({ before, attaches, forks, maxReads, deadAfterAttach, deadBeforeStop }),
+  );
 } finally {
   await host.close();
 }
