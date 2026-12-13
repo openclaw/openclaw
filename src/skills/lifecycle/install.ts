@@ -8,6 +8,8 @@ import {
 } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveBrewExecutable } from "../../infra/brew.js";
+import { isDefaultClawHubBaseUrl } from "../../infra/clawhub-client.js";
+import { CLAWHUB_SKILLS_SH_TRUST_STATE } from "../../infra/clawhub-skills.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveDefaultNpmInstallPrefix } from "../../infra/path-env.js";
@@ -465,16 +467,20 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
   const managed = skillSource === "openclaw-managed";
   const extra = skillSource === "openclaw-extra";
   const bundled = skillSource === "openclaw-bundled";
+  const clawHubLink =
+    managed && (!access || resolveSkillFileHost(entry.skill) === "gateway")
+      ? resolveClawHubSkillStatusLinkSync({
+          workspaceDir: CONFIG_DIR,
+          skillDir: entry.skill.baseDir,
+          skillKey,
+          lockfileScope: "managed",
+        })
+      : undefined;
   const trusted =
     bundled ||
-    (managed &&
-      (!access || resolveSkillFileHost(entry.skill) === "gateway") &&
-      resolveClawHubSkillStatusLinkSync({
-        workspaceDir: CONFIG_DIR,
-        skillDir: entry.skill.baseDir,
-        skillKey,
-        lockfileScope: "managed",
-      })?.valid === true);
+    (clawHubLink?.valid === true &&
+      clawHubLink.trustState !== CLAWHUB_SKILLS_SH_TRUST_STATE &&
+      isDefaultClawHubBaseUrl(clawHubLink.registry));
   const source: InstallPolicySource = {
     kind: bundled ? "bundled" : managed ? "managed" : extra ? "local-path" : "workspace",
     authority: trusted ? "openclaw" : "user",

@@ -224,6 +224,8 @@ describe("installSkill before_install hooks", () => {
     { source: "local", label: "openclaw-managed", trusted: false },
     { source: "untracked", label: "openclaw-managed", trusted: false },
     { source: "clawhub", label: "openclaw-managed", trusted: true },
+    { source: "skills.sh", label: "openclaw-managed", trusted: false },
+    { source: "custom registry", label: "openclaw-managed", trusted: false },
     { source: "bundled", label: "openclaw-bundled", trusted: true },
   ] as const)(
     "handles dependency installs from $source skills",
@@ -243,16 +245,25 @@ describe("installSkill before_install hooks", () => {
         const root =
           source === "bundled" ? bundledRoot : source === "extra" ? extraRoot : managedRoot;
         const skillDir = await writeInstallableSkill(root, skillName);
-        if (source === "clawhub") {
+        if (source === "clawhub" || source === "skills.sh" || source === "custom registry") {
           await recordClawHubSkillInstall({
             workspaceDir: managedRoot,
             skillDir,
             origin: {
               version: 1,
-              registry: "https://clawhub.ai",
+              registry:
+                source === "custom registry"
+                  ? "https://registry.example.com"
+                  : "https://clawhub.ai",
               slug: skillName,
-              installedVersion: "1.0.0",
+              installedVersion: source === "skills.sh" ? "a".repeat(40) : "1.0.0",
               installedAt: 1,
+              ...(source === "skills.sh"
+                ? {
+                    requestedReference: `skills-sh:example/recipes/${skillName}`,
+                    trustState: "not-scanned-by-clawhub",
+                  }
+                : {}),
             },
           });
         }
