@@ -40,6 +40,7 @@ public struct OpenClawChatView: View {
     @Environment(\.openClawChatInteractionsDisabled) private var interactionsDisabled
     @State private var scrollerBottomID = UUID()
     @State private var scrollCommand = ChatScrollCommand()
+    @State private var activitySheet: ChatActivitySheet?
     @State private var dismissedProgressCards: Set<String> = []
     @State private var scroll = ChatScrollFollowState()
     #if os(iOS)
@@ -335,7 +336,12 @@ extension OpenClawChatView {
                     .padding(.top, Layout.stackSpacing)
             }
             if self.showsComposer {
-                ChatActivityDock(self.viewModel, self.composerAccessory, column, self.$dismissedProgressCards)
+                ChatActivityDock(
+                    self.viewModel,
+                    self.composerAccessory,
+                    column,
+                    self.$dismissedProgressCards,
+                    sheet: self.$activitySheet)
                 #if os(iOS)
                 ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
                 ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
@@ -503,6 +509,9 @@ extension OpenClawChatView {
                     Group {
                         self.messageListRows(transcript: transcript)
                             .environment(\.openClawToolRepeats, transcript.repeats)
+                        if self.showsComposer {
+                            ChatSubagentWaitRow(viewModel: self.viewModel, sheet: self.$activitySheet)
+                        }
                         if self.usesInlineProgressCard { self.progressCard }
                     }
                     .chatColumn(self.columnLayout)
