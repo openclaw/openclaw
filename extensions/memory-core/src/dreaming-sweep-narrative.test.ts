@@ -391,6 +391,22 @@ describe("dreaming sweep diary publication", () => {
     },
   );
 
+  it("keeps healthy promotion when a malformed inline note cannot get a separate report", async () => {
+    const sweep = await createSweep({ promote: true, inline: true, empty: true });
+    const dir = path.join(sweep.workspaceDir, "memory");
+    const bad = path.join(dir, `${DAY}.md`);
+    const bytes = Buffer.of(0x93);
+    await fs.writeFile(bad, bytes);
+    await fs.writeFile(path.join(dir, "2026-04-04.md"), `- ${FRAGMENT}\n`);
+    await fs.mkdir(path.join(dir, "dreaming"));
+    await fs.writeFile(path.join(dir, "dreaming", "light"), "not a directory");
+    expectHandled(await sweep.run(), "degraded");
+    expect(await fs.readFile(bad)).toEqual(bytes);
+    expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
+      FRAGMENT,
+    );
+  });
+
   it("skips malformed notes before limits and retries corrected copies", async () => {
     const sweep = await createSweep({ promote: true, inline: true, limit: 1 });
     const dir = path.join(sweep.workspaceDir, "memory");

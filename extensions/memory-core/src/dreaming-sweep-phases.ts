@@ -31,7 +31,7 @@ import { resolveAdmissionPolicy } from "./session-ingestion.js";
 import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
 import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
 import type { PromotionCandidate, ShortTermRecallEntry } from "./short-term-promotion-types.js";
-import { isContaminatedDreamingSnippet } from "./short-term-promotion-utils.js";
+import { isContaminatedDreamingSnippet, normalizeSnippet } from "./short-term-promotion-utils.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
@@ -53,6 +53,9 @@ export function createDreamingSourceFiles({
     files.set(file, undefined);
   }
   async function readText(file: string, cached = false): Promise<string | undefined> {
+    if (errors.has(file)) {
+      return undefined;
+    }
     if (files.has(file)) {
       return files.get(file);
     }
@@ -114,6 +117,7 @@ export function createDreamingSourceFiles({
         deep &&
         (!isConsolidationCandidateEligible(entry) || isContaminatedDreamingSnippet(entry.snippet))
       ) {
+        selected.push(entry);
         slots++;
         continue;
       }
@@ -125,10 +129,13 @@ export function createDreamingSourceFiles({
         unavailable ||= errors.has(file) && !malformed.has(file);
         return text;
       });
-      if (matched) {
-        selected.push(deep ? entry : matched);
-        slots++;
-      } else if (deep && (!invalid || unavailable)) {
+      if (deep) {
+        if (matched || !invalid || unavailable) {
+          selected.push(entry);
+          slots++;
+        }
+      } else if (matched && normalizeSnippet(matched.snippet) === normalizeSnippet(entry.snippet)) {
+        selected.push({ ...matched, snippet: entry.snippet });
         slots++;
       }
     }
@@ -181,6 +188,7 @@ export async function runDreamingSweepPhases(
     if (!config.enabled || config.limit <= 0) {
       return true;
     }
+    let published = false;
     let operation = prepare ? "acquiring the workspace lock" : "ingesting signals";
     try {
       const phaseParams = { ...params, sourceFiles, config, nowMs: sweepNowMs, admissionPolicy };
@@ -210,7 +218,9 @@ export async function runDreamingSweepPhases(
           timezone: config.timezone,
           storage: config.storage,
           onInvalidUtf8: sourceFiles.skipInvalid,
+          warn: (message) => params.logger.warn(message),
         });
+        published = Boolean(report.inlinePath || report.reportPath);
         if (report.inlinePath) {
           sourceFiles.invalidate(report.inlinePath);
         }
@@ -234,11 +244,13 @@ export async function runDreamingSweepPhases(
       failures.push({
         workspaceDir: params.workspaceDir,
         phase,
-        error: await sourceFiles.reportFailure(phase, error, {
-          workspaceFileMode: params.workspaceFileMode,
-          nowMs: sweepNowMs,
-          timezone: config.timezone,
-        }),
+        error: published
+          ? [error, ...errors.values()].join("\n")
+          : await sourceFiles.reportFailure(phase, error, {
+              workspaceFileMode: params.workspaceFileMode,
+              nowMs: sweepNowMs,
+              timezone: config.timezone,
+            }),
         storageMode: config.storage.mode,
         nowMs: sweepNowMs,
         logger: params.logger,

@@ -79,6 +79,7 @@ type DreamingReportParams = {
   storage: MemoryDreamingStorageConfig;
   onInvalidUtf8?: (sourcePath: string, error: string) => void;
   skippedSourceError?: string;
+  warn?: (message: string) => void;
 };
 
 export async function writeSeparateDreamingReport(
@@ -157,7 +158,16 @@ async function writeDreamingReport(
     body += `\n\n- ${inlineError}`;
   }
   if (inlineError || (params.hasContent && shouldWriteSeparate(params.storage))) {
-    reportPath = await writeSeparateDreamingReport({ ...params, nowMs }, body);
+    try {
+      reportPath = await writeSeparateDreamingReport({ ...params, nowMs }, body);
+    } catch (error) {
+      if (!inlineError || !params.warn) {
+        throw error;
+      }
+      params.warn(
+        `memory-core: could not write the ${params.phase} repair report: ${formatErrorMessage(error)}`,
+      );
+    }
   }
 
   await appendMemoryHostEvent(params.workspaceDir, {
