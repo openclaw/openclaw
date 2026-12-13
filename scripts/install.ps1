@@ -2474,6 +2474,18 @@ function Test-NpmOpenClawCmdShim {
     return [string]::Equals($resolvedTarget, [System.IO.Path]::GetFullPath($ExpectedLauncher), [System.StringComparison]::OrdinalIgnoreCase)
 }
 
+function Test-NpmOpenClawCompanion {
+    param([string]$Path, [string]$NpmBase)
+    if ($Path -notin @($NpmBase, "$NpmBase.ps1") -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $file = Get-Item -LiteralPath $Path -Force
+    if ($file.Length -gt 16384 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    $text = [IO.File]::ReadAllText($Path)
+    if ($Path -ieq $NpmBase) {
+        return $text.StartsWith('#!/bin/sh') -and $text -match '(?m)^\s*exec node\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" "\$@"\s*$'
+    }
+    return $text.StartsWith('#!/usr/bin/env pwsh') -and $text -match '(?m)^\s*& "node\$exe"\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" \$args\s*$'
+}
+
 function Test-GitCommandAfterNpmRemoval {
     param([string]$GitWrapper, [string]$NpmShim, [object]$SharedBackup)
     $npmBase = Join-Path (Split-Path -Parent $NpmShim) "openclaw"
@@ -2481,16 +2493,7 @@ function Test-GitCommandAfterNpmRemoval {
         $path = $command.Source
         if ($path -ieq $GitWrapper -or ($SharedBackup -and $path -ieq $SharedBackup.Path)) { return $true }
         if ($path -ieq $NpmShim) { continue }
-        if ($path -notin @($npmBase, "$npmBase.ps1")) { return $false }
-        $file = Get-Item -LiteralPath $path -Force
-        if ($file.Length -gt 16384 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
-        $text = [IO.File]::ReadAllText($path)
-        if ($path -ieq $npmBase) {
-            if ($text.StartsWith('#!/bin/sh') -and $text -match '(?m)^\s*exec node\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" "\$@"\s*$') { continue }
-        } elseif ($text.StartsWith('#!/usr/bin/env pwsh') -and $text -match '(?m)^\s*& "node\$exe"\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" \$args\s*$') {
-            continue
-        }
-        return $false
+        if (-not (Test-NpmOpenClawCompanion -Path $path -NpmBase $npmBase)) { return $false }
     }
     return $false
 }
@@ -2519,22 +2522,30 @@ function Switch-OpenClawToGit {
     $previousNpmRoot = $null
     $installedVersion = $null
     $restoreNpm = $true
+    $gitBin = [IO.Path]::Combine($env:USERPROFILE, ".local", "bin")
+    $gitWrapper = Join-Path $gitBin "openclaw.cmd"
+    $newWrapper = -not (Test-Path -LiteralPath $gitWrapper)
     try {
         try {
             $previousCommand = Get-OpenClawCommandPath
             if ($previousCommand -like "*.cmd" -and (Test-Path -LiteralPath $previousCommand -PathType Leaf)) {
-                $packageRoot = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw"
-                if (Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")) {
+                $bin = Split-Path -Parent $previousCommand
+                $packageRoot = Join-Path $bin "node_modules/openclaw"
+                $shared = -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path $bin) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)
+                $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
+                $retry = $false
+                if ($shared -and -not $npmSelected -and (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
+                    $entry = Join-Path (Resolve-PhysicalDirectoryPath -Path $GitDir) "dist\entry.js"
+                    $retry = [IO.File]::ReadAllText($previousCommand) -ieq (Format-OpenClawGitWrapper -EntryPath $entry)
+                }
+                if ($npmSelected -or $retry) {
                     $previousNpmRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
                 }
             }
         } catch {
             Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
         }
-        $gitBin = [IO.Path]::Combine($env:USERPROFILE, ".local", "bin")
-        $gitWrapper = Join-Path $gitBin "openclaw.cmd"
-        $newWrapper = -not (Test-Path -LiteralPath $gitWrapper)
-        if ($previousNpmRoot -and -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $previousCommand)) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)) {
+        if ($previousNpmRoot -and $shared -and $npmSelected) {
             $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
         }
         $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
@@ -2582,7 +2593,7 @@ function Switch-OpenClawToGit {
             }
             if ($previousNpmRoot) {
                 Write-Host "[!] This checkout cannot check Windows services. Keeping the npm installation." -ForegroundColor Yellow
-                $restoreNpm = [bool]$npmShimBackup
+                $restoreNpm = $shared
             }
         }
 
@@ -2604,6 +2615,10 @@ function Switch-OpenClawToGit {
                     } catch { }
                 }
                 if (-not $restoreNpm) {
+                    $npmBase = Join-Path $bin "openclaw"
+                    if ($shared -and (Test-NpmOpenClawCompanion -Path "$npmBase.ps1" -NpmBase $npmBase)) {
+                        Remove-Item -LiteralPath "$npmBase.ps1" -Force
+                    }
                     Write-Host "[!] The Git wrapper is still available at $gitWrapper. Check the previous npm package and shims before retrying retirement." -ForegroundColor Yellow
                 }
                 return

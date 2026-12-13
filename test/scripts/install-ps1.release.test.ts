@@ -346,7 +346,7 @@ function node {
 if ($env:OS -ne 'Windows_NT') {
     function Invoke-CommandFromWindowsSafeDirectory {
         param([string]$CommandPath, [string[]]$Arguments)
-        $global:LASTEXITCODE = [int]($CommandPath -notlike '*.cmd' -or [IO.File]::ReadAllText($CommandPath) -cne $npmBytes)
+        $global:LASTEXITCODE = [int]($CommandPath -notlike '*.cmd' -or [IO.File]::ReadAllText($CommandPath) -cne $npmBytes -or [IO.File]::ReadAllText($npmEntry) -eq 'process.exit(42)')
     }
 }
 function Get-NpmCommandPath { return 'npm' }
@@ -465,10 +465,17 @@ try {
             try { Complete-Install } catch { $threw = $true }
             if (-not $threw) { throw 'Hosted installer did not surface the retirement failure' }
             if ((Get-OpenClawCommandPath) -ne $npmShim -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or -not (Test-Path -LiteralPath $npmEntry)) { throw "Failed npm uninstall lost the selected runnable npm shim: $failedOutput" }
+            $script:InstallExitCode = 0
+            [IO.File]::WriteAllText($npmEntry, 'process.exit(42)')
+            $null = Main
+            if ($script:InstallExitCode -ne 1 -or (Test-Path $npmPowerShellShim) -or (Get-Command openclaw).Source -ne $gitWrapper) { throw 'Broken npm still shadows Git in PowerShell' }
+            [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
+            $script:RefreshReached = $false
         }
         $null = Main
+        if ($layout -eq 'shared' -and -not $script:RefreshReached) { throw 'Git-selected retry skipped service inspection' }
         if ([IO.File]::ReadAllText($script:SavedCommand) -ne $script:GitEntry -or (Test-Path -LiteralPath $script:PackageRoot)) { throw "Same-terminal retry skipped saved-task repair or npm retirement ($layout)" }
         if (Test-Path -LiteralPath $npmPowerShellShim) { throw 'Successful retry left a stale npm PowerShell shim' }
         if ($script:InstallExitCode -ne 0 -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Successful retry did not leave Git selected' }
