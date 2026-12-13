@@ -69,6 +69,8 @@ export function markInterruptedStartupRun(params: {
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";
   job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+  job.state.lastDiagnostics = undefined;
+  job.state.lastDiagnosticSummary = undefined;
   job.state.lastErrorReason = undefined;
   job.state.lastDurationMs = Math.max(0, nowMs - runningAtMs);
   job.state.lastDelivered = params.primaryDelivery?.delivered ?? false;
