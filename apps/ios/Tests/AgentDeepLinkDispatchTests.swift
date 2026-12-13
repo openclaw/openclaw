@@ -39,7 +39,7 @@ struct AgentDeepLinkDispatchTests {
     @Test func `personal node link without a session goes to the open chat`() async throws {
         try await Self.withConnectedNode(personal: true) { appModel, recorder in
             appModel.openChat(sessionKey: "agent:main:open-chat")
-            await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
+            try await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
             let prompt = try #require(appModel.pendingAgentDeepLinkPrompt)
             #expect(prompt.request.sessionKey == "agent:main:open-chat")
 
@@ -52,7 +52,7 @@ struct AgentDeepLinkDispatchTests {
     @Test func `shared node link without a session keeps the node session`() async throws {
         try await Self.withConnectedNode(personal: false) { appModel, recorder in
             appModel.openChat(sessionKey: "agent:main:open-chat")
-            await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
+            try await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
             let prompt = try #require(appModel.pendingAgentDeepLinkPrompt)
             #expect(prompt.request.sessionKey == nil)
 
@@ -66,7 +66,7 @@ struct AgentDeepLinkDispatchTests {
     func `explicit link session is sent unchanged`(personal: Bool) async throws {
         try await Self.withConnectedNode(personal: personal) { appModel, recorder in
             appModel.openChat(sessionKey: "agent:main:open-chat")
-            await appModel.handleDeepLink(url: Self.link(sessionKey: " agent:main:explicit-link "))
+            try await appModel.handleDeepLink(url: Self.link(sessionKey: " agent:main:explicit-link "))
             #expect(appModel.pendingAgentDeepLinkPrompt?.request.sessionKey == " agent:main:explicit-link ")
 
             await appModel.approvePendingAgentDeepLinkPrompt()
@@ -78,7 +78,7 @@ struct AgentDeepLinkDispatchTests {
     @Test func `confirmed link goes to the session the prompt showed after focus moves`() async throws {
         try await Self.withConnectedNode(personal: true) { appModel, recorder in
             appModel.openChat(sessionKey: "agent:main:shown")
-            await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
+            try await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
             #expect(appModel.pendingAgentDeepLinkPrompt?.request.sessionKey == "agent:main:shown")
 
             appModel.openChat(sessionKey: "agent:main:moved")
@@ -105,7 +105,7 @@ struct AgentDeepLinkDispatchTests {
 
         try await Self.connect(appModel, to: personalServer)
         appModel.openChat(sessionKey: "agent:main:open-chat")
-        await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
+        try await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
         #expect(appModel.pendingAgentDeepLinkPrompt?.request.sessionKey == "agent:main:open-chat")
         await appModel.approvePendingAgentDeepLinkPrompt()
         let personalPayload = try await Self.firstPayload(personalRecorder)
@@ -113,7 +113,7 @@ struct AgentDeepLinkDispatchTests {
 
         try await Self.connect(appModel, to: sharedServer)
         appModel.openChat(sessionKey: "agent:main:open-chat")
-        await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
+        try await appModel.handleDeepLink(url: Self.link(sessionKey: nil))
         try await Self.wait { appModel.pendingAgentDeepLinkPrompt != nil }
         #expect(appModel.pendingAgentDeepLinkPrompt?.request.sessionKey == nil)
         await appModel.approvePendingAgentDeepLinkPrompt()
