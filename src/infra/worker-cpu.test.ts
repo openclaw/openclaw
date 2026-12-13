@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { MessageChannel, MessagePort, Worker } from "node:worker_threads";
+import type { WorkerLifecycle } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -114,12 +115,13 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
     const url = pathToFileURL(file);
     const direct = await createWorker(url);
     const retained = createRetainedNativeWorker(url);
+    const namedWorkers: WorkerLifecycle[] = [direct, retained];
     try {
-      for (const worker of [direct, retained]) {
+      for (const worker of namedWorkers) {
         const reply = Promise.withResolvers<unknown>();
         worker.on("message", reply.resolve);
         worker.on("error", reply.reject);
-        worker.postMessage("read-name");
+        worker.postMessage("read-name", []);
         const name = await reply.promise;
         expect(typeof name === "string" && diagnosticWorkerScriptForLinuxThread(name)).toBe(
           "sqlite-store.worker.js",

@@ -246,22 +246,25 @@ describe("diagnostic memory", () => {
     vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" } }));
     vi.spyOn(process, "memoryUsage").mockReturnValue(memoryUsage({}));
     const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
-    const worker = (script: string, reads: number, writes: number, size: number) => ({
+    const workerFixture = (script: string, reads: number, writes: number, size: number) => ({
       name: diagnosticWorkerOptions(script)?.name,
       reads,
       writes,
       size,
     });
     const workers = new Map([
-      ["41", worker("sqlite-store.worker.js", 160_000, 150_000, 8)],
-      ["42", worker("session-transcript.worker.js", 80_000, 80_000, 8)],
-      ["43", worker("read-only.worker.js", 220_000, 220_000, 4096)],
-      ["44", worker("sqlite-store.worker.js", 500_000, 500_000, 8)],
+      ["41", workerFixture("sqlite-store.worker.js", 160_000, 150_000, 8)],
+      ["42", workerFixture("session-transcript.worker.js", 80_000, 80_000, 8)],
+      ["43", workerFixture("read-only.worker.js", 220_000, 220_000, 4096)],
+      ["44", workerFixture("sqlite-store.worker.js", 500_000, 500_000, 8)],
     ]);
-    vi.mocked(procTasks.readdir).mockResolvedValue([...workers.keys()]);
+    vi.spyOn(procTasks, "readdir").mockResolvedValue([...workers.keys()]);
     let second = false;
     vi.spyOn(fs, "readFile").mockImplementation(async (path) => {
-      const [, tid, entry] = String(path).match(/\/task\/(\d+)\/(stat|io)$/u) ?? [];
+      if (typeof path !== "string") {
+        return "";
+      }
+      const [, tid, entry] = path.match(/\/task\/(\d+)\/(stat|io)$/u) ?? [];
       const worker = workers.get(tid ?? "");
       if (!worker) {
         return "";

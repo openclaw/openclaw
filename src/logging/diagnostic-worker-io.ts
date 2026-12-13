@@ -12,13 +12,13 @@ async function readWorkerIo(tid: string) {
     const script = diagnosticWorkerScriptForLinuxThread(stat.slice(stat.indexOf("(") + 1, nameEnd));
     const startTime = stat.slice(nameEnd + 2).split(" ", 20)[19];
     if (!script || !startTime) {
-      return;
+      return undefined;
     }
     const io = await fs.readFile(`${task}/io`, "utf8");
     const sampledAt = performance.now();
     const counters = io.match(/^rchar: (\d+)\nwchar: (\d+)\nsyscr: (\d+)\nsyscw: (\d+)$/m);
     if (!counters) {
-      return;
+      return undefined;
     }
     return {
       tid,
@@ -31,7 +31,7 @@ async function readWorkerIo(tid: string) {
       writes: Number(counters[4]),
     };
   } catch {
-    return;
+    return undefined;
   }
 }
 
