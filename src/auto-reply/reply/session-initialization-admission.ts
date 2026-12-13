@@ -10,6 +10,8 @@ import type { SessionAdmissionTransition } from "../../config/sessions/session-a
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
+import { clearOrphanedTemplateInitialization } from "../../config/sessions/template-initialization-recovery.js";
+import { isRecoverableOrphanedTemplateInitialization } from "../../config/sessions/template-initialization-state.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
@@ -72,7 +74,35 @@ export async function loadReplySessionInitializationForAttempt(
     assertCurrent: () => params.signal?.throwIfAborted(),
   });
   assertAgentInitializationComplete(snapshot.readEntry(mainSessionKey), attemptContext.agentId);
+  await clearReplySessionOrphanedInitialization(params, attemptContext, mainSessionKey, snapshot);
   return snapshot;
+}
+
+/**
+ * The reply reached admission only after its conversation was authorized (the
+ * Gateway authorizes chat.send, and an inbound channel owns its own route).
+ * Clear the exact row that work admission already proved is orphaned, so the
+ * pending marker does not outlive the turn that recovered it.
+ */
+async function clearReplySessionOrphanedInitialization(
+  params: InitSessionStateParams,
+  attemptContext: InitSessionStateAttemptContext,
+  mainSessionKey: string,
+  snapshot: Awaited<ReturnType<typeof loadReplySessionInitializationSnapshot>>,
+): Promise<void> {
+  const entry = snapshot.readEntry(mainSessionKey);
+  if (!entry || !isRecoverableOrphanedTemplateInitialization(entry, attemptContext.agentId)) {
+    return;
+  }
+  await clearOrphanedTemplateInitialization(
+    {
+      agentId: attemptContext.agentId,
+      sessionKey: mainSessionKey,
+      storePath: attemptContext.storePath,
+    },
+    entry,
+    { assertCurrent: () => params.signal?.throwIfAborted() },
+  );
 }
 
 export function acknowledgeCommittedReplyInitialization(

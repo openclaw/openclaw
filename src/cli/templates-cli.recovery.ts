@@ -4,6 +4,7 @@ import {
   initializationScopeForAgent,
   resetTemplateInitialization,
 } from "../config/sessions/template-initialization-recovery.js";
+import { isRecoverableOrphanedTemplateInitialization } from "../config/sessions/template-initialization-state.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
@@ -72,12 +73,17 @@ export async function runTemplatesResetCommand(
         emit(opts, { status: "not-pending", agentId });
         return;
       }
-      if (entry.templateSetup) {
+      if (
+        !isRecoverableOrphanedTemplateInitialization(entry, agentId, Date.now(), {
+          ignoreGrace: true,
+        })
+      ) {
         emit(opts, {
           status: "resumable",
           agentId,
-          message:
-            "This agent has a resumable Template setup, not a stuck initialization. Retry the Add in the Control UI or CLI instead of resetting it.",
+          message: entry.templateSetup
+            ? "This agent has a resumable Template setup, not a stuck initialization. Retry the Add in the Control UI or CLI instead of resetting it."
+            : "This agent has a Template initialization checkpoint that Retry can still resume, so reset refuses to discard it. Retry the Add in the Control UI or CLI instead.",
         });
         return;
       }

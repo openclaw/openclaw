@@ -6,8 +6,6 @@ import {
   resolveSessionResetType,
 } from "../../config/sessions.js";
 import { resolveMaintenanceConfigFromInput } from "../../config/sessions/store-maintenance.js";
-import { recoverOrphanedAgentInitializationInWorker } from "../../config/sessions/template-initialization-recovery.js";
-import { isRecoverableOrphanedTemplateInitialization } from "../../config/sessions/template-initialization-state.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { CRON_RUN_ENDED_ERROR, isEndedCronRun } from "../../infra/agent-run-registry.automation.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -89,17 +87,9 @@ async function prepareAdmittedAgentSession(
 ) {
   const { cfg, storePath, entry, canonicalKey, legacyKey, storeKeys } = selected;
   const canonicalSessionAgentId = parseAgentSessionKey(canonicalKey)?.agentId ?? requestedAgentId;
-  // The Gateway RPC path must clear the same orphaned residue the channel reply
-  // path clears; otherwise work proceeds on an exempt row that never settles.
-  const admittedEntry =
-    entry && isRecoverableOrphanedTemplateInitialization(entry, canonicalSessionAgentId)
-      ? await recoverOrphanedAgentInitializationInWorker(
-          cfg,
-          canonicalSessionAgentId,
-          params.assertCurrent ?? (() => {}),
-        )
-      : entry;
-  const sessionEntry = admittedEntry ?? entry;
+  // Selection is read-only: the request is not authorized for this conversation
+  // yet, so any pending-state repair happens after authorization in the turn.
+  const sessionEntry = entry;
   if (
     params.expectedExistingSessionId &&
     sessionEntry?.sessionId !== params.expectedExistingSessionId

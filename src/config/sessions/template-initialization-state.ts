@@ -93,10 +93,19 @@ function hasInitializationCheckpoint(entry: RecoverableInitializationEntry): boo
  * no live owner in this process. Such a row can never settle on its own; session
  * start clears it instead of blocking every message forever.
  */
+export type OrphanRecoveryOptions = {
+  /**
+   * Offline commands own the state exclusively, so no cross-process Add can be
+   * inside the writer's grace window; they may skip the time gate.
+   */
+  ignoreGrace?: boolean;
+};
+
 export function isRecoverableOrphanedTemplateInitialization(
   entry: RecoverableInitializationEntry | null | undefined,
   agentId: string,
   now = Date.now(),
+  options: OrphanRecoveryOptions = {},
 ): boolean {
   const pendingSince = entry ? resolvePendingSince(entry) : undefined;
   return (
@@ -105,6 +114,8 @@ export function isRecoverableOrphanedTemplateInitialization(
     !hasInitializationCheckpoint(entry) &&
     entry.templateSetup === undefined &&
     !isTemplateInitializationActive(agentId, now) &&
-    (pendingSince === undefined || now - pendingSince >= TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS)
+    (options.ignoreGrace === true ||
+      pendingSince === undefined ||
+      now - pendingSince >= TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS)
   );
 }

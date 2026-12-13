@@ -199,8 +199,10 @@ describe("orphaned Template initialization recovery", () => {
     });
   });
 
-  it("explicit reset clears immediately but refuses a resumable setup", async () => {
-    const entry = pendingInitializationEntry(Date.now());
+  it("explicit reset clears an immediate malformed orphan", async () => {
+    const entry = pendingInitializationEntry(Date.now(), {
+      templateInitialization: {} as NonNullable<InternalSessionEntry["templateInitialization"]>,
+    });
     await withPendingSession(entry, async ({ scope }) => {
       const cleared = await resetTemplateInitialization(scope, entry);
       expect(cleared?.initializationPending).toBeUndefined();
@@ -208,6 +210,47 @@ describe("orphaned Template initialization recovery", () => {
         (await readSessionEntryReadOnlyInWorker(scope))?.templateInitialization,
       ).toBeUndefined();
     });
+  });
+
+  it("explicit reset refuses every resumable checkpoint Retry still needs", async () => {
+    const admissionCheckpoint = pendingInitializationEntry(Date.now() - 5 * 60_000);
+    await withPendingSession(admissionCheckpoint, async ({ scope }) => {
+      await expect(
+        resetTemplateInitialization(scope, admissionCheckpoint),
+      ).resolves.toBeUndefined();
+      expect(await readSessionEntryReadOnlyInWorker(scope)).toMatchObject({
+        initializationPending: true,
+        templateInitialization: admissionCheckpoint.templateInitialization,
+      });
+    });
+
+    for (const checkpoint of ["preparing", "configured"] as const) {
+      const initialization = pendingInitializationEntry(
+        Date.now() - 5 * 60_000,
+      ).templateInitialization!;
+      const entry = pendingInitializationEntry(Date.now() - 5 * 60_000, {
+        templateInitialization: {
+          ...initialization,
+          ...(checkpoint === "preparing"
+            ? {
+                preparing: {
+                  agentConfig: {},
+                  planDigest: "sha256:plan",
+                  sourceIntegrity: "sha256:source",
+                  workspaceAdditions: {},
+                },
+              }
+            : { configured: { planDigest: "sha256:plan", sourceIntegrity: "sha256:source" } }),
+        },
+      });
+      await withPendingSession(entry, async ({ scope }) => {
+        await expect(resetTemplateInitialization(scope, entry)).resolves.toBeUndefined();
+        expect(await readSessionEntryReadOnlyInWorker(scope)).toMatchObject({
+          initializationPending: true,
+          templateInitialization: entry.templateInitialization,
+        });
+      });
+    }
 
     const resumable = pendingInitializationEntry(Date.now() - 5 * 60_000, {
       templateSetup: {

@@ -15,6 +15,7 @@ describe("templates reset", () => {
 
   async function seedPending(input: {
     templateSetup?: InternalSessionEntry["templateSetup"];
+    templateInitialization?: InternalSessionEntry["templateInitialization"];
   }): Promise<{
     config: OpenClawConfig;
     scope: ReturnType<typeof initializationScopeForAgent>;
@@ -31,7 +32,7 @@ describe("templates reset", () => {
       sessionId: "pending-template-session",
       updatedAt: Date.now(),
       initializationPending: true,
-      templateInitialization: {
+      templateInitialization: input.templateInitialization ?? {
         source: { packageName: "@fixture/template", version: "1.0.0" },
         agentConfig: {},
         workspaceIdentity: "workspace-identity",
@@ -46,14 +47,24 @@ describe("templates reset", () => {
     return { config, scope };
   }
 
-  it("clears a stuck initialization offline", async () => {
-    const { scope } = await seedPending({});
+  it("clears a malformed orphan offline", async () => {
+    const { scope } = await seedPending({ templateInitialization: {} });
 
     await runTemplatesResetCommand("worker", { yes: true });
 
     const cleared = await readSessionEntryReadOnlyInWorker(scope);
     expect(cleared?.initializationPending).toBeUndefined();
     expect(cleared?.templateInitialization).toBeUndefined();
+  });
+
+  it("refuses an admission checkpoint that Retry can still resume", async () => {
+    const { scope } = await seedPending({});
+
+    await runTemplatesResetCommand("worker", { yes: true });
+
+    const retained = await readSessionEntryReadOnlyInWorker(scope);
+    expect(retained?.initializationPending).toBe(true);
+    expect(retained?.templateInitialization).toBeTruthy();
   });
 
   it("leaves a resumable setup untouched", async () => {

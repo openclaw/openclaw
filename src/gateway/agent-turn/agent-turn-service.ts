@@ -4,6 +4,7 @@ import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { clearOrphanedTemplateInitializationForSession } from "../../config/sessions/template-initialization-recovery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { withPluginRetentionOwner } from "../../plugins/plugin-retention-diagnostics.js";
@@ -362,7 +363,7 @@ export function createAgentTurnService(
           } = preparedSession;
           const touchInteraction =
             preparedSession.touchInteraction && !preflight.preserveUserFacingSessionModelState;
-          const { entry } = preparedSession;
+          let { entry } = preparedSession;
           cfgForAgent = cfgLocal;
           freshChild = preparedSession.freshChild;
           sessionStorePath = storePath;
@@ -380,6 +381,17 @@ export function createAgentTurnService(
             io.emitAcceptance([false, undefined, sessionAuthorizationError]);
             return;
           }
+          // Authorization succeeded for this exact conversation: now the residue
+          // left by a previous process may be cleared under the session writer.
+          const recoveredEntry = await clearOrphanedTemplateInitializationForSession(
+            { agentId: sessionAgentId, sessionKey: canonicalSessionKey, storePath },
+            entry,
+            { assertCurrent: assertRequestCurrent },
+          );
+          if (recoveredEntry) {
+            entry = recoveredEntry;
+          }
+          assertRequestCurrent();
           effectiveBootstrapContextRunKind = preparedSession.effectiveBootstrapContextRunKind;
           session.sessionPersistedBeforeGatewayAdmission =
             preparedSession.sessionPersistedBeforeGatewayAdmission;

@@ -61,7 +61,7 @@ export async function clearOrphanedTemplateInitialization(
   if (!isRecoverableOrphanedTemplateInitialization(expectedEntry, scope.agentId, now)) {
     return undefined;
   }
-  return (
+  const cleared =
     (await patchSessionEntryCore(
       scope,
       (current) => {
@@ -83,10 +83,17 @@ export async function clearOrphanedTemplateInitialization(
         requireWriteSuccess: true,
         ...sessionEntryCommitGuardOptions(assertCurrent),
       },
-    )) ?? undefined
-  );
+    )) ?? undefined;
+  if (cleared) {
+    log.info("Cleared an orphaned Template initialization", {
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      pendingForMs: Date.now() - (expectedEntry.updatedAt ?? Date.now()),
+      graceMs: TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS,
+    });
+  }
+  return cleared;
 }
-
 /**
  * Session-start recovery for a pending Template row left by a previous Gateway
  * process. The live Add owner is registered in-process, so an active Add is
@@ -105,12 +112,6 @@ export async function recoverOrphanedAgentInitializationInWorker(
   try {
     const cleared = await clearOrphanedTemplateInitialization(scope, entry, { assertCurrent });
     if (cleared) {
-      log.info("Cleared an orphaned Template initialization", {
-        agentId,
-        sessionKey: scope.sessionKey,
-        pendingForMs: Date.now() - (entry.updatedAt ?? Date.now()),
-        graceMs: TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS,
-      });
       return cleared;
     }
   } catch (error) {
@@ -126,8 +127,26 @@ export async function recoverOrphanedAgentInitializationInWorker(
 }
 
 /**
+ * Clear an orphaned pending row for the exact selected conversation.
+ *
+ * Selection stays read-only; the Gateway calls this only after the principal is
+ * authorized for that conversation, so a refused request cannot mutate it.
+ */
+export async function clearOrphanedTemplateInitializationForSession(
+  scope: TemplateInitializationScope,
+  expectedEntry: InternalSessionEntry | undefined,
+  options: InitializationMutationOptions = {},
+): Promise<InternalSessionEntry | undefined> {
+  if (!expectedEntry) {
+    return undefined;
+  }
+  return clearOrphanedTemplateInitialization(scope, expectedEntry, options);
+}
+
+/**
  * Explicit operator reset. Unlike automatic recovery this is immediate, but it
- * still refuses a row that has a setup continuation or a live Add owner.
+ * only clears the same malformed orphan: any admission, preparing, or configured
+ * checkpoint (and any setup continuation) is resumable by Retry and is refused.
  */
 export async function resetTemplateInitialization(
   scope: TemplateInitializationScope,
@@ -135,7 +154,12 @@ export async function resetTemplateInitialization(
   options: InitializationMutationOptions = {},
 ): Promise<InternalSessionEntry | undefined> {
   const assertCurrent = options.assertCurrent ?? (() => {});
-  if (expectedEntry.initializationPending !== true || expectedEntry.templateSetup !== undefined) {
+  const now = options.now ?? Date.now();
+  if (
+    !isRecoverableOrphanedTemplateInitialization(expectedEntry, scope.agentId, now, {
+      ignoreGrace: true,
+    })
+  ) {
     return undefined;
   }
   return (
@@ -146,7 +170,9 @@ export async function resetTemplateInitialization(
         if (
           !current ||
           !matchesExpectedInitialization(current, expectedEntry) ||
-          current.templateSetup !== undefined
+          !isRecoverableOrphanedTemplateInitialization(current, scope.agentId, now, {
+            ignoreGrace: true,
+          })
         ) {
           return null;
         }
