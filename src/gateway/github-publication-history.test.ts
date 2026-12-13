@@ -152,6 +152,7 @@ async function historyFixture() {
     ...workspace,
     coordinator,
     calls,
+    pr,
     publish,
     state,
     remote,
@@ -380,6 +381,83 @@ describe("GitHub publication branch history", () => {
     );
     const uncredited = await f.remoteHead();
     await f.published("reuse-no-human", { headCommit: uncredited });
+  });
+
+  async function signHead(message: string) {
+    const key = path.join(root, "signing-key");
+    const signers = path.join(root, "allowed-signers");
+    const generated = await f.local(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]);
+    expect(generated.code, generated.stderr.toString()).toBe(0);
+    await fs.writeFile(
+      signers,
+      `publication@example.test ${await fs.readFile(`${key}.pub`, "utf8")}`,
+    );
+    await f.git(
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      `user.signingkey=${key}`,
+      "commit",
+      "-S",
+      "-am",
+      message,
+    );
+    const verify = (cwd: string, ref: string) =>
+      f.git("-C", cwd, "-c", `gpg.ssh.allowedSignersFile=${signers}`, "verify-commit", ref);
+    await verify(f.cwd, "HEAD");
+    return verify;
+  }
+
+  it.each([false, true])(
+    "keeps an SSH-signed head through a lost PR response and replay (credit: %s)",
+    async (credit) => {
+      if (!credit) {
+        mocks.attribution.mockReturnValue(undefined);
+      }
+      const verify = await signHead(
+        credit
+          ? `Reviewed change\n\n${human}\nSigned-off-by: Example <example@example.test>`
+          : "Reviewed change",
+      );
+      const head = await f.head();
+      const tree = await f.head("HEAD^{tree}");
+      const run = mocks.runCommand.getMockImplementation()!;
+      mocks.runCommand.mockImplementation(async (argv, options) => {
+        const result = await run(argv, options);
+        return argv.includes("POST") ? commandResult("", 1) : result;
+      });
+      const result = await f.published("signed", { headCommit: head });
+      expect(await f.publish("signed")).toEqual(result);
+      await f.published("same-signed-head", { headCommit: head });
+      expect(await f.head()).toBe(head);
+      expect(await f.remoteHead()).toBe(head);
+      expect(f.pr.headSha).toBe(head);
+      expect(await f.git("-C", f.remote, "rev-parse", `${head}^{tree}`)).toBe(tree);
+      await verify(f.remote, `refs/heads/${BRANCH}`);
+      expect(f.calls.filter((args) => args.includes("push"))).toHaveLength(1);
+      expect(f.calls.filter((args) => args.includes("POST"))).toHaveLength(1);
+      expect(
+        f.calls.some((args) => args.includes("commit-tree") || args.includes("update-ref")),
+      ).toBe(false);
+    },
+  );
+
+  it("refuses missing contributor credit on an SSH-signed head without treating prose as credit", async () => {
+    await signHead(`Reviewed change\n\n${human}\n\nExample only.`);
+    await f.rejected("missing-credit", "identity_changed", "re-sign");
+  });
+
+  it("does not mistake sample SSH headers in an unsigned message for a signature", async () => {
+    mocks.attribution.mockReturnValue(undefined);
+    await f.git(
+      "commit",
+      "-am",
+      "Example\n\ngpgsig -----BEGIN SSH SIGNATURE-----\n example\n -----END SSH SIGNATURE-----",
+    );
+    const source = await f.head();
+    const result = await f.published("unsigned-example");
+    expect(await f.head("HEAD^")).toBe(source);
+    expect(await f.message()).toContain(`OpenClaw-Publication: ${result.requestId}`);
   });
 
   it("signs off only the empty marker when publishing a signed-off contribution", async () => {
