@@ -12,6 +12,10 @@ import { resolveCommandSecretRefsViaGateway } from "../../cli/command-secret-gat
 import { getScopedChannelsCommandSecretTargets } from "../../cli/command-secret-targets.js";
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../../config/config.js";
+import {
+  prepareConversationRegistryScope,
+  resolveCurrentConversationByDelivery,
+} from "../../config/sessions/conversation-registry.js";
 import { inheritTelegramPostingLimits } from "../../config/sessions/session-entry-lineage.js";
 import {
   composePreparedOnlySessionSource,
@@ -42,7 +46,11 @@ import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js"
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
-import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
+import {
+  isToolResultError,
+  readToolResultDetails,
+  readToolResultStatus,
+} from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -244,6 +252,30 @@ function* createMessageToolSteps(
       const action = readToolStringParam(params, "action", {
         required: true,
       }) as ChannelMessageActionName;
+      const run = params.run;
+      delete params.run;
+      if (run !== undefined && (typeof run !== "boolean" || action !== "send")) {
+        throw new Error('run must be a boolean on action="send".');
+      }
+      const sessionsSend = options?.sessionsSend;
+      const runText = run ? readToolStringParam(params, "message", { required: true }) : undefined;
+      if (run) {
+        const caller = getGatewayToolCallerIdentity();
+        if (
+          !sessionsSend ||
+          !caller?.assertToolAllowed ||
+          !resolvedAgentId ||
+          options?.scheduledToolPolicy ||
+          options?.sourceReplyOnly ||
+          !params.target ||
+          params.threadId != null
+        ) {
+          throw new Error(
+            "Run requires an explicit unthreaded destination and an available sessions_send tool.",
+          );
+        }
+        caller.assertToolAllowed("sessions_send");
+      }
       const fileOutput = params.output === "file";
       if (
         params.output !== undefined &&
@@ -818,6 +850,45 @@ function* createMessageToolSteps(
                 });
               }
             }
+          }
+          if (
+            runText &&
+            sessionsSend &&
+            resolvedAgentId &&
+            result.kind === "send" &&
+            !result.dryRun &&
+            messageDelivery?.status === "settled" &&
+            !messageDelivery.partialDelivery
+          ) {
+            let session = "not_started";
+            try {
+              const binding = await resolveCurrentConversationByDelivery(
+                await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
+                {
+                  channel: result.channel,
+                  accountId: result.accountId ?? accountId ?? "default",
+                  target: result.to,
+                },
+              );
+              const room = binding.ambiguous ? undefined : binding.conversation;
+              if (
+                room?.role === "primary" &&
+                room.sessionKey &&
+                room.sessionKey !== options?.agentSessionKey &&
+                !room.threadId
+              ) {
+                session = "unknown";
+                const sent = await sessionsSend(
+                  toolCallId,
+                  { sessionKey: room.sessionKey, message: runText, timeoutSeconds: 0 },
+                  signal,
+                );
+                session = readToolResultStatus(sent) ?? "unknown";
+              }
+            } catch {
+              session = "unknown";
+            }
+            response = jsonResult({ sent: true, delivery: response.details, session });
           }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;

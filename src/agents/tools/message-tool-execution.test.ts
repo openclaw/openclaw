@@ -13,6 +13,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   clearBootEchoContextForSession,
@@ -39,6 +40,7 @@ import { withSessionControllerOwner } from "../../sessions/session-controller.co
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { isDeliveredMessageToolOnlySourceReplyResult } from "../embedded-agent-message-tool-source-reply.js";
@@ -395,6 +397,82 @@ function sentIdempotencyKey(
     | undefined;
   return request?.params?.idempotencyKey;
 }
+
+it("runs the bound session only after a settled, opted-in send", async ({ onTestFinished }) => {
+  onTestFinished(resetPluginRuntimeStateForTest);
+  await withOpenClawTestState({ prefix: "send-run-" }, async (state) => {
+    const channel = "nextcloud-talk",
+      accountId = "default",
+      to = "nextcloud-talk:reviewroom";
+    const sessionKey = "agent:main:nextcloud-talk:group:reviewroom";
+    const storePath = state.agentDir() + "/openclaw-agent.sqlite";
+    const config = { session: { store: storePath }, channels: { [channel]: { enabled: true } } };
+    setRuntimeConfigSnapshot(config);
+    registerMessageChannel(
+      createChannelTestPluginBase({ id: channel, capabilities: { chatTypes: ["group"] } }),
+    );
+    await replaceSessionEntry(
+      { agentId: "main", storePath, sessionKey },
+      {
+        sessionId: "bound",
+        updatedAt: 1,
+        chatType: "group",
+        delivery: {
+          kind: "external",
+          route: { channel, accountId, target: { to } },
+          context: { channel, accountId, to },
+          origin: { provider: channel, accountId, to, chatType: "group" },
+        },
+      },
+    );
+    const post = vi.spyOn(messageActionRunner, "runMessageAction").mockResolvedValue({
+      kind: "send",
+      channel,
+      accountId,
+      to,
+      action: "send",
+      handledBy: "core",
+      payload: { ok: true },
+      dryRun: false,
+      sendResult: {
+        channel,
+        to,
+        via: "direct",
+        mediaUrl: null,
+        deliveryStatus: "sent",
+        result: { messageId: "1" },
+      },
+    });
+    const sessionsSend = vi.fn(async () => jsonResult({ status: "accepted" }));
+    const tool = createMessageTool({
+      config,
+      agentId: "main",
+      agentSessionKey: "agent:main:main",
+      sessionsSend,
+    });
+    const args = { action: "send", channel, target: to, message: "Review the agenda." };
+    await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:main", assertToolAllowed: vi.fn() },
+      async () => {
+        await tool.execute("plain", args);
+        expect(sessionsSend).not.toHaveBeenCalled();
+        const result = await tool.execute("opt-in", { ...args, run: true });
+        expect(result.details).toMatchObject({ sent: true, session: "accepted" });
+        expect(sessionsSend).toHaveBeenCalledWith(
+          "opt-in",
+          { sessionKey, message: args.message, timeoutSeconds: 0 },
+          undefined,
+        );
+        expect(post).toHaveBeenCalledBefore(sessionsSend);
+        post.mockRejectedValueOnce(new Error("delivery failed"));
+        await expect(tool.execute("failed", { ...args, run: true })).rejects.toThrow(
+          "delivery failed",
+        );
+        expect(sessionsSend).toHaveBeenCalledOnce();
+      },
+    );
+  });
+});
 
 describe("message tool queued gateway delivery", () => {
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {

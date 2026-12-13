@@ -36,6 +36,12 @@ function buildRoutingSchema(options: { includeTeamId?: boolean }) {
     targets: Type.Optional(channelTargetsSchema()),
     accountId: optionalStringSchema(),
     dryRun: optionalBooleanSchema(),
+    run: Type.Optional(
+      Type.Boolean({
+        description:
+          "With send, also submit the text to the destination session using sessions_send after delivery. Best effort; do not resend a delivered message.",
+      }),
+    ),
   };
   if (options.includeTeamId) {
     props.teamId = optionalStringSchema(

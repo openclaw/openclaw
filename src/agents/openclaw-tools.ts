@@ -386,6 +386,10 @@ function* createOpenClawToolsSteps(
         messageActionTurnCapability: options.loopbackTurnCapability.token,
       }
     : undefined;
+  const embedded = isEmbeddedMode();
+  const conversations = embedded
+    ? []
+    : createHostedConversationTools(options, sessionAgentId, sessionConfig);
   let messageToolAvailable = false;
   const messageTool = options?.disableMessageTool
     ? null
@@ -394,6 +398,7 @@ function* createOpenClawToolsSteps(
           ...options,
           ...loopbackTurnCapabilityOptions,
           agentId: sessionAgentId,
+          sessionsSend: conversations.find((tool) => tool.name === "sessions_send")?.execute,
           admitScheduledInvocation: options?.admitScheduledMessageInvocation,
           preparedMessageToolCatalog: options?.preparedModelRuntime?.messageToolCatalog,
           onAvailability: (available) => {
@@ -420,7 +425,6 @@ function* createOpenClawToolsSteps(
     workspaceDir,
   });
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
-  const embedded = isEmbeddedMode();
   const { includeMessageTool, scheduledWidgetExplicitlyAllowed } =
     resolveOptionalToolRegistrationPolicy(options, embedded);
   const widgetBoardSessionKey = scheduledTargets?.boardSessionKey ?? sessionKey;
@@ -685,7 +689,7 @@ function* createOpenClawToolsSteps(
       sessionReadScopeKey: options?.sessionReadScopeKey,
       sessionReadAgentOnly,
     }),
-    ...(embedded ? [] : createHostedConversationTools(options, sessionAgentId, sessionConfig)),
+    ...conversations,
     !embedded || options?.allowGatewaySubagentBinding === true
       ? createSessionsSpawnTool(sessionsSpawnToolOptions)
       : null,
