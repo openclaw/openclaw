@@ -179,7 +179,6 @@ export type UserTurnTranscriptRecorder = {
   releasePendingInput?: () => void;
   relinquishPendingInput?: () => void;
   waitForPendingInputSettlement?: () => Promise<void>;
-  /** Replaces generated current-turn text before runtime persistence/provider submission. */
   replaceTextBeforePersistence?: (text: string) => void;
   confirmSteerTargetRunIdForPersistence?: (
     targetRunId: string,
