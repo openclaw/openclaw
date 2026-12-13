@@ -6,7 +6,7 @@ import OpenClawProtocol
 import OSLog
 
 struct IOSGatewayChatTransport: OpenClawChatGatewayTransport, OpenClawChatGoalTransport, OpenClawChildStopTransport,
-ChatPRReaderTransport {
+OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     func prepareChildStop(_ target: OpenClawChildStopTarget) async -> OpenClawChildStopAction? {
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
@@ -14,6 +14,19 @@ ChatPRReaderTransport {
               await self.gateway.supportsServerMethod(OpenClawChildStopTarget.method, ifCurrentRoute: route) == true
         else { return nil }
         return OpenClawChildStopAction(target: target) {
+            try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
+        }
+    }
+
+    func prepareWorktreeRestore(_ target: OpenClawWorktreeRestoreTarget) async -> OpenClawWorktreeRestoreAction? {
+        guard let route = await self.currentSessionMutationRoute(),
+              let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
+              target.allows(scopes: scopes),
+              await self.gateway.supportsServerMethod(
+                  OpenClawWorktreeRestoreTarget.method,
+                  ifCurrentRoute: route) == true
+        else { return nil }
+        return OpenClawWorktreeRestoreAction(target: target) {
             try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
         }
     }

@@ -99,6 +99,7 @@ extension ChatSessionSidebarModel {
         merge("swarmPhaseRank", \.swarmPhaseRank)
         merge("swarmLog", \.swarmLog)
         merge("worktree", \.worktree)
+        merge("worktreeState", \.worktreeState)
         merge("startedAt", \.startedAt)
         merge("endedAt", \.endedAt)
         merge("runtimeMs", \.runtimeMs)
