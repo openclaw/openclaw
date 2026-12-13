@@ -540,6 +540,70 @@ it("keeps the acknowledgement when a compaction leaves the destination current",
   });
 });
 
+it("keeps the deferred acknowledgement across an admitted compaction successor", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    const successorSessionId = "compacted-successor-session";
+    const persistUserTurnTranscript = vi.fn(async () => {
+      await appendTranscriptMessage(
+        {
+          agentId: fixture.scope.agentId,
+          sessionKey: fixture.scope.sessionKey,
+          sessionId: successorSessionId,
+          storePath: fixture.scope.storePath,
+        },
+        { message: { role: "user", content: "/think ultra", timestamp: Date.now() } },
+      );
+      const receipt = await persistedCommandInput(fixture, "/think ultra");
+      return {
+        ...receipt,
+        admission: { ...receipt.admission, sessionId: successorSessionId },
+      };
+    });
+    // The real admission follows the admitted compaction; only an unrelated reset refuses.
+    const assertDeferredCommandDestination = vi.fn(() => {
+      const current = loadSessionEntryReadOnly({
+        agentId: fixture.scope.agentId,
+        storePath: fixture.scope.storePath,
+        sessionKey: fixture.scope.sessionKey,
+      });
+      if (current?.sessionId !== successorSessionId) {
+        throw new Error("Committed chat input session changed");
+      }
+    });
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistUserTurnTranscript,
+      { assertDeferredCommandDestination },
+    );
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    await upsertSessionEntry({
+      agentId: fixture.scope.agentId,
+      storePath: fixture.scope.storePath,
+      sessionKey: fixture.scope.sessionKey,
+      entry: { sessionId: successorSessionId, updatedAt: Date.now() + 1 },
+    });
+    activeRun.complete();
+    await vi.waitFor(
+      async () => {
+        const successorMessages = await readMessages(fixture, successorSessionId);
+        expect(successorMessages.length).toBe(2);
+        expect(successorMessages[0]).toMatchObject({ role: "user", content: "/think ultra" });
+        expect(successorMessages[1]).toMatchObject({
+          role: "assistant",
+          model: "gateway-injected",
+          content: [{ type: "text", text: "Thinking level set to ultra." }],
+        });
+      },
+      { timeout: 20_000 },
+    );
+    expect(await readMessages(fixture)).toEqual(before);
+    expect(assertDeferredCommandDestination).toHaveBeenCalled();
+  });
+});
+
 it("settles deferred command exchanges on one turn in transcript order", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);

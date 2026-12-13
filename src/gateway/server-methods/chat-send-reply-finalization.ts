@@ -116,6 +116,31 @@ function resolveTranscriptMirrorOwner(
   };
 }
 
+/** The committed input receipt owns the destination an admitted compaction may rotate. */
+function readDeferredCommandDestination(receipt: unknown):
+  | {
+      sessionId: string;
+      storePath: string;
+      agentId?: string;
+      sessionKey?: string;
+    }
+  | undefined {
+  const admission = asOptionalRecord(asOptionalRecord(receipt)?.admission);
+  const sessionId = typeof admission?.sessionId === "string" ? admission.sessionId.trim() : "";
+  const storePath = typeof admission?.storePath === "string" ? admission.storePath.trim() : "";
+  if (!sessionId || !storePath) {
+    return undefined;
+  }
+  const agentId = typeof admission?.agentId === "string" ? admission.agentId.trim() : "";
+  const sessionKey = typeof admission?.sessionKey === "string" ? admission.sessionKey.trim() : "";
+  return {
+    sessionId,
+    storePath,
+    ...(agentId ? { agentId } : {}),
+    ...(sessionKey ? { sessionKey } : {}),
+  };
+}
+
 function buildChatSendBtwSideResult(deliveredReplies: readonly DeliveredChatSendReply[]) {
   const replies = deliveredReplies
     .map((entry) => readChatSendReplyPayload(entry.input))
@@ -358,19 +383,22 @@ export async function finalizeChatSendDispatchedReplies(
               persistDeferredInput: () => persistUserTurnTranscript(),
               onDeferredSettled: releaseDeferredPersistence,
             },
-            async () => {
+            async (receipt) => {
               if (!shouldAppendAssistantTranscript) {
                 return;
               }
+              // An admitted compaction can commit the input to a successor transcript ID;
+              // the acknowledgement follows the committed destination, not the pre-wait one.
+              const committed = readDeferredCommandDestination(receipt);
               const appended = await appendInjectedAssistantMessageToTranscript({
-                sessionKey: transcriptSessionKey,
+                sessionKey: committed?.sessionKey ?? transcriptSessionKey,
                 message: transcriptReply,
                 ...(persistedContentForAppend?.length
                   ? { content: persistedContentForAppend }
                   : {}),
-                sessionId,
-                storePath: latestStorePath,
-                agentId: transcriptAgentId,
+                sessionId: committed?.sessionId ?? sessionId,
+                storePath: committed?.storePath ?? latestStorePath,
+                agentId: committed?.agentId ?? transcriptAgentId,
                 idempotencyKey: clientRunId,
                 eventId: deferredReplyEventId,
                 stopReason,

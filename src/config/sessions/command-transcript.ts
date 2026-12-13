@@ -193,16 +193,17 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   }
 }
 
+/** Returns the committed input receipt; the acknowledgement follows its destination. */
 async function commitAcknowledgedCommandInput(
   params: DeferredTranscriptRunParams,
-): Promise<boolean> {
+): Promise<unknown> {
   if (!params.persistDeferredInput) {
-    return true;
+    return {};
   }
   try {
-    return Boolean(await params.persistDeferredInput());
+    return (await params.persistDeferredInput()) ?? undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -236,7 +237,7 @@ function deferredGatewayExchangeKey(
 
 export function deferGatewayTranscriptAppendAfterActiveTurn(
   params: DeferredTranscriptRunParams,
-  append: () => Promise<unknown>,
+  append: (receipt: unknown) => Promise<unknown>,
 ): void {
   const target = resolveExchangeTarget(params);
   const queueKey = deferredGatewayExchangeKey(params, target);
@@ -246,11 +247,12 @@ export function deferGatewayTranscriptAppendAfterActiveTurn(
     .then(async () => {
       try {
         await runAfterActiveTurnSettles(params, target, async () => {
-          if (!(await commitAcknowledgedCommandInput(params))) {
+          const receipt = await commitAcknowledgedCommandInput(params);
+          if (!receipt) {
             logVerbose("Command transcript recording skipped: acknowledged input did not persist");
             return { ok: false as const, reason: "acknowledged input did not persist" };
           }
-          return await append();
+          return await append(receipt);
         });
       } catch {
         logVerbose("Command transcript recording failed after delivery");
