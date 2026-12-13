@@ -1,4 +1,3 @@
-// Real Gateway proof: execute only on a machine with isolated SQLite coordination.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -239,7 +238,6 @@ async function proveObserverLifetime(
         pairedBefore = await readPaired(deviceId, stateDir);
         expect(pairedBefore).not.toBeNull();
         if (mode === "held-absent") {
-          // A durable decision without an in-process notification.
           expect(await devicePairing.rejectDevicePairing(id, stateDir)).not.toBeNull();
         }
         pendingBefore = await readPending(id, stateDir);
@@ -305,7 +303,6 @@ async function proveObserverLifetime(
         await observed;
       }
       if (mode === "held-pending") {
-        // Wake the captured read with a real decision, independently of its poll timer.
         expect((await rpcReq(admin, "device.pair.reject", { requestId: id })).ok).toBe(true);
         pendingBefore = await readPending(id, stateDir);
         expect(pendingBefore).toBeNull();
@@ -323,7 +320,6 @@ async function proveObserverLifetime(
         .close({ reason: `${mode} observer lifetime proof`, drainTimeoutMs: 0 })
         .then(() => {
           atClose = { observerSettled: settled, heldReadFinished };
-          // Preserve failure-path cleanup if public close returns before the held read.
           releaseRead.resolve();
         });
       if (mode === "queued-wake") {
@@ -458,7 +454,6 @@ describe("public Gateway close startup presentation lifetime", () => {
         serverOptions: { bind: "loopback", auth: { mode: "none" } },
       });
       const gateway = await startup;
-      // No RPC admits this work, and the held recovery must not delay public startup.
       expect(recoveries).toHaveLength(1);
       expect(recoveryFinished).toBe(false);
 
@@ -479,8 +474,6 @@ describe("public Gateway close startup presentation lifetime", () => {
       signal.removeEventListener("abort", unblock);
       const [started] = await Promise.allSettled([startup]);
       try {
-        // Baseline public close leaves recovery detached. Join the original operation
-        // while the fixture still owns its synthetic state, even on the red path.
         await Promise.all(recoveries);
       } finally {
         await (closing ??
