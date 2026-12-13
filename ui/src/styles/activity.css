@@ -670,6 +670,7 @@ openclaw-activity-page {
 .activity-profile > :not(.activity-profile__wash) {
   position: relative;
   max-width: 840px;
+  margin-inline: auto;
 }
 
 /* The person's color washes the top of the page and fades into it. */
