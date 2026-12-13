@@ -178,12 +178,13 @@ enum ScreenshotFixtureMode {
         return read()
     }
 
-    static func infoAutomations(_ query: CronListParams) -> ChatInfoRead<[ChatInfoAutomation]> {
+    static func infoAutomations(_ query: CronListParams) -> ChatInfoRead<ChatInfoAutomationPage> {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--openclaw-info-loading") { return .loading }
         if args.contains("--openclaw-info-failed") { return .failed }
         guard args.contains("--openclaw-info-populated"),
-              query.agentid == "main" || query.sessionkey == self.chatSwitchSecondSessionKey else { return .loaded([]) }
+              query.agentid == "main" || query.sessionkey == self.chatSwitchSecondSessionKey
+        else { return .loaded(.init(jobs: [], total: 0)) }
         let jobs: [ChatInfoAutomation] = [
             .init(
                 id: "sweep",
@@ -204,7 +205,8 @@ enum ScreenshotFixtureMode {
                 schedule: .init(kind: "cron", expr: "30 8 * * 1"),
                 lastRunStatus: "ok"),
         ]
-        return .loaded(Array(jobs.prefix(query.limit ?? 0)))
+        let total = jobs.count + (query.agentid == "main" ? self.longListJobs.count : 0)
+        return .loaded(.init(jobs: Array(jobs.prefix(query.limit ?? 0)), total: total))
     }
 
     static func infoMedia(for key: String) -> ChatInfoRead<[ArtifactSummary]> {

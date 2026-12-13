@@ -123,7 +123,7 @@ struct ChatInfoPage: View {
                 ChatInfoSection("Pull requests") { pullRequests }
             }
             ChatInfoMedia(visit: self.visit)
-            ChatInfoSection("Automations") { ChatInfoAutomations(visit: self.visit) }
+            ChatInfoAutomations(visit: self.visit)
             if let usage = self.visit.model.contextUsage ?? self.catalog.usage {
                 ChatInfoSection("Context") {
                     ChatInfoContext(
