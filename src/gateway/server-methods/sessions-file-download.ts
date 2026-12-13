@@ -16,7 +16,6 @@ import type { SessionWorkspaceAccess } from "./session-repository-workspace-acce
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import type { LoadedSessionFiles } from "./workspace-files.js";
 
-/** Streams one file identity's checked windows; reused by device-folder assistant media. */
 export async function* streamSessionFileWindows(params: {
   read: (
     offset: number,

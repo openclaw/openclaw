@@ -391,7 +391,6 @@ function resolvePreparedAssistantMediaPolicy(
     executionCwd,
     sandboxWorkspace,
     remote,
-    // Device-folder files are read on that device through the session placement only.
     deviceFolder: session ? entry?.deviceFolder : undefined,
     localRoots,
     workspaceOnly,

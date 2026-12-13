@@ -68,8 +68,6 @@ export async function handleArtifactDownloadHttpRequest(
     }
     assertGrantCurrent();
   };
-  // pipeline aborts its source signal only once the source settles; a closed browser must also
-  // stop preparation and a source still waiting on its next read.
   const requestAbort = createHttpRequestAbortSignal(req, res);
   using _ = { [Symbol.dispose]: requestAbort.cleanup };
   let prepared: ArtifactDownloadResponse | undefined;

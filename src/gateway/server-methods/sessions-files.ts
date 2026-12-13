@@ -144,7 +144,6 @@ async function handleSessionFilesRead(
         hostRead.assertCurrent();
         assertReadCurrent?.();
       };
-      // Asset lookups join the document's directory; device folders need its root-relative form.
       const documentPath = (value: string) => {
         const folder = source.entry?.deviceFolder;
         if (!folder) {

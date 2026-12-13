@@ -1056,13 +1056,25 @@ it.skipIf(process.platform === "win32")(
     expect(listed.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
       "docs\\archive/literal.txt",
     ]);
-    expect((await files.ok("get", "docs\\archive/literal.txt")).file.content).toBe(
-      "literal folder\n",
+    fs.mkdirSync(workspaceFile("@team/docs\\archive"), { recursive: true });
+    fs.mkdirSync(workspaceFile("@team/docs/archive"), { recursive: true });
+    writeFile("@team/docs\\archive/literal.txt", "team literal folder\n");
+    writeFile("@team/docs/archive/sibling.txt", "team slash sibling\n");
+    const searched = await files.ok("list", { search: "literal" });
+    expect(searched.browser.entries.map((entry: { path: string }) => entry.path)).toEqual(
+      expect.arrayContaining(["docs\\archive/literal.txt", "./@team/docs\\archive/literal.txt"]),
     );
-    const download = await files.ok("download", "docs\\archive/literal.txt", undefined, connection);
-    expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
-      "literal folder\n",
-    );
+    for (const [selection, content] of [
+      [listed.browser.entries[0].path, "literal folder\n"],
+      ["./@team/docs\\archive/literal.txt", "team literal folder\n"],
+    ] as const) {
+      const opened = (await files.ok("get", selection)).file;
+      expect(opened.content).toBe(content);
+      const download = await files.ok("download", opened.workspacePath, undefined, connection);
+      expect(
+        Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString(),
+      ).toBe(content);
+    }
     // An older device reader lists the slash sibling instead; refuse rather than show it.
     const currentReader = run.getMockImplementation()!;
     run.mockImplementation(async (command) => {
@@ -1079,13 +1091,15 @@ it.skipIf(process.platform === "win32")(
     onTestFinished(() => {
       run.mockImplementation(currentReader);
     });
-    await expect(files.request("list", { path: "docs\\archive" })).rejects.toThrow(
-      "Update OpenClaw on the device",
-    );
+    for (const selection of ["docs\\archive", "@team/docs\\archive", "./@team/docs\\archive"]) {
+      await expect(files.request("list", { path: selection })).rejects.toThrow(
+        "Update OpenClaw on the device",
+      );
+    }
   },
 );
 
-it("opens a folder literally named ~ in a device folder, and the true home separately", async () => {
+it("opens a folder literally named ~ from browse and search, then downloads what get returned", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-tilde";
   await upsertSessionEntryCore(
@@ -1097,28 +1111,92 @@ it("opens a folder literally named ~ in a device folder, and the true home separ
       updatedAt: Date.now(),
     },
   );
-  // The folder is the device's home, so a home reading of ~/report.txt is an in-folder sibling.
   vi.stubEnv("HOME", workspace);
   fs.mkdirSync(workspaceFile("~"));
   writeFile("~/report.txt", "tilde folder\n");
   writeFile("report.txt", "home sibling, longer\n");
+  const bytes = async (target: string) => {
+    const download = await files.ok("download", target, undefined, connection);
+    return Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString();
+  };
+  const openAndDownload = async (selection: string) => {
+    const opened = (await files.ok("get", selection)).file;
+    return {
+      content: opened.content,
+      workspacePath: opened.workspacePath,
+      saved: await bytes(opened.workspacePath),
+    };
+  };
+  const tildeFile = {
+    content: "tilde folder\n",
+    workspacePath: "./~/report.txt",
+    saved: "tilde folder\n",
+  };
   const root = await files.ok("list");
   expect(root.browser.entries.map((entry: { path: string }) => entry.path)).toContain("./~");
-  const listed = await files.ok("list", { path: "./~" });
-  expect(listed.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
+  const browsed = await files.ok("list", { path: "./~" });
+  expect(browsed.browser.path).toBe("./~");
+  expect(browsed.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
     "./~/report.txt",
   ]);
-  for (const spelling of ["./~/report.txt", workspaceFile("~/report.txt")]) {
-    expect((await files.ok("get", spelling)).file.content).toBe("tilde folder\n");
-    const download = await files.ok("download", spelling, undefined, connection);
-    expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
-      "tilde folder\n",
-    );
+  const searched = await files.ok("list", { search: "report" });
+  const searchPaths = searched.browser.entries.map((entry: { path: string }) => entry.path);
+  expect(searchPaths).toEqual(expect.arrayContaining(["./~/report.txt", "report.txt"]));
+  for (const selection of [
+    browsed.browser.entries[0].path,
+    "./~/report.txt",
+    workspaceFile("~/report.txt"),
+  ]) {
+    expect(await openAndDownload(selection)).toEqual(tildeFile);
   }
+  expect(await openAndDownload("report.txt")).toEqual({
+    content: "home sibling, longer\n",
+    workspacePath: "report.txt",
+    saved: "home sibling, longer\n",
+  });
   // A true home reference still means the device's home.
-  expect((await files.ok("get", "~/report.txt")).file.content).toBe("home sibling, longer\n");
-  // An older device reader opens the entry but rereads it as home to download; refuse that.
+  expect((await openAndDownload("~/report.txt")).saved).toBe("home sibling, longer\n");
+
   const currentReader = run.getMockImplementation()!;
+  onTestFinished(() => {
+    run.mockImplementation(currentReader);
+  });
+  // An older reader reports its canonical name unescaped; the Gateway still returns a reusable path.
+  run.mockImplementation(async (command) => {
+    const result = await currentReader(command);
+    const output = JSON.parse(result.stdout);
+    if (output.file?.workspacePath) {
+      output.file.workspacePath = output.file.workspacePath.replace(/^\.\//, "");
+    }
+    for (const entry of output.browser?.entries ?? []) {
+      entry.path = entry.path.replace(/^\.\//, "");
+    }
+    return { ...result, stdout: JSON.stringify(output) };
+  });
+  expect(
+    (await files.ok("list", { search: "report" })).browser.entries.map(
+      (entry: { path: string }) => entry.path,
+    ),
+  ).toEqual(expect.arrayContaining(["./~/report.txt", "report.txt"]));
+  expect(await openAndDownload("./~/report.txt")).toEqual(tildeFile);
+  // An older reader lists the home directory for ./~; refuse instead of showing it.
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    const result = await currentReader(
+      input.operation === "list" && input.path === "./~"
+        ? { ...command, input: JSON.stringify({ ...input, path: "." }) }
+        : command,
+    );
+    const output = JSON.parse(result.stdout);
+    if (input.operation === "list" && input.path === "./~" && output.browser) {
+      output.browser.path = "~";
+    }
+    return { ...result, stdout: JSON.stringify(output) };
+  });
+  await expect(files.request("list", { path: "./~" })).rejects.toThrow(
+    "Update OpenClaw on the device",
+  );
+  // An older reader opens the entry but rereads it as home to download; refuse that too.
   run.mockImplementation(async (command) => {
     const input = JSON.parse(command.input!);
     return currentReader(
@@ -1126,9 +1204,6 @@ it("opens a folder literally named ~ in a device folder, and the true home separ
         ? { ...command, input: JSON.stringify({ ...input, path: "~/report.txt" }) }
         : command,
     );
-  });
-  onTestFinished(() => {
-    run.mockImplementation(currentReader);
   });
   const refused = await files.request("download", "./~/report.txt", undefined, connection).then(
     (result) => JSON.stringify(result),
@@ -1160,4 +1235,30 @@ it("joins preview assets beside a Windows device document path", async () => {
       content: Buffer.from("body { color: teal; }\n").toString("base64"),
     }),
   ]);
+});
+
+it("keeps a home-relative document's linked assets in the device's home", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-home-assets";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  vi.stubEnv("HOME", workspace);
+  fs.mkdirSync(workspaceFile("docs"));
+  fs.mkdirSync(workspaceFile("~/docs"), { recursive: true });
+  writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("docs/style.css", "body { color: teal; }\n");
+  writeFile("~/docs/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("~/docs/style.css", "body { color: red; }\n");
+  const css = async (document: string) =>
+    (await files.ok("assets", { path: document, refs: ["style.css"] })).assets.map(
+      (asset: { content: string }) => Buffer.from(asset.content, "base64").toString(),
+    );
+  expect(await css("~/docs/index.html")).toEqual(["body { color: teal; }\n"]);
+  expect(await css("./~/docs/index.html")).toEqual(["body { color: red; }\n"]);
 });

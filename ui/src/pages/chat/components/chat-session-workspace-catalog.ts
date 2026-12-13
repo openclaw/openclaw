@@ -29,7 +29,10 @@ export function splitWorkspaceFilename(name: string): { stem: string; extension:
 }
 
 const absolutePath = (path: string) => /^(?:\/|[a-z]:[\\/])/i.test(path);
-const parentPath = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const parentPath = (path: string) => {
+  const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+  return parent === "." ? "" : parent;
+};
 const activityMatches = (
   activity: WorkspaceCatalogFile["activity"],
   filter: SessionWorkspaceFilter,

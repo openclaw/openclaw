@@ -114,7 +114,6 @@ export async function resolveSessionFileReadTarget(
   if (isPathInside(boundary.root, absolutePath)) {
     return {
       root: boundary.readRoot ?? boundary.root,
-      // fs-safe expands a root-relative ~ to home; an in-root folder named ~ stays literal.
       path: literalHomeRelativePath(path.relative(boundary.root, absolutePath)),
       absolutePath,
       outside: false,

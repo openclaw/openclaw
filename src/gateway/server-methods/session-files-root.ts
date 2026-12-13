@@ -157,7 +157,6 @@ export async function loadSessionFiles(
     return { files: [] };
   }
   if (entry.deviceFolder) {
-    // The folder exists only on its device; no Gateway root or read path is prepared.
     return {
       files: [],
       repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),

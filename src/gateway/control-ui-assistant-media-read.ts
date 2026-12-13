@@ -100,7 +100,6 @@ export function resolveAssistantMediaSource(
     !path.win32.isAbsolute(source) &&
     !/^[a-z][a-z0-9+.-]*:/iu.test(source)
   ) {
-    // Absolute references stay verbatim so their media tickets bind the requested source.
     return resolveDeviceFolderMediaSource(source, policy.deviceFolder);
   }
   if (path.isAbsolute(source) || /^[a-z][a-z0-9+.-]*:/iu.test(source)) {

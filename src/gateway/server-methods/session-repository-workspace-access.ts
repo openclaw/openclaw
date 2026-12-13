@@ -26,6 +26,7 @@ import type { WorkerSessionPlacementStore } from "../worker-environments/placeme
 import { isWorkerRetainedWindowOpen } from "../worker-environments/retained-work-window.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import type { GatewayRequestContext } from "./types.js";
+import { literalWorkspaceRelativePath } from "./workspace-fs.js";
 
 type LoadedSession = GatewaySessionEntryRead;
 type Operation = WorkspaceInspectionInput["operation"];
@@ -37,7 +38,6 @@ type WorkspaceInspection = <T extends Operation>(
   signal?: AbortSignal,
 ) => Promise<WorkspaceInspectionResult<T>>;
 
-/** Runs one inspection in the session's live placement through its own worker tunnel. */
 async function runPlacementInspection<T extends Operation>(params: {
   environments: NonNullable<GatewayRequestContext["workerEnvironmentService"]>;
   placement: ActivePlacement;
@@ -76,7 +76,6 @@ async function runPlacementInspection<T extends Operation>(params: {
   return parseWorkspaceInspectionResult(operation, result.stdout);
 }
 
-/** The folder's device is disconnected or no longer runs this session. */
 export class DeviceFolderOfflineError extends Error {
   constructor() {
     super(
@@ -85,7 +84,6 @@ export class DeviceFolderOfflineError extends Error {
   }
 }
 
-/** The device opened another file than the literal @-prefixed selection; retrying cannot help. */
 const LITERAL_NAME_REMEDIES = {
   "@": "rename the file without the leading @",
   "~": "rename the folder named ~",
@@ -100,10 +98,6 @@ export class DeviceFolderLiteralNameError extends Error {
   }
 }
 
-/**
- * An existing folder on a paired device is read only on that device, through the session's
- * own live placement. It has no stored copy and no Gateway path.
- */
 export async function resolveDeviceFolderWorkspaceAccess(
   loaded: Pick<LoadedSession, "agentId" | "canonicalKey" | "entry">,
   context:
@@ -121,7 +115,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
   }
   const sessionId = entry.sessionId;
   const environments = context?.workerEnvironmentService;
-  // A committed read; post-turn bookkeeping must not fail or hold this session's placement.
   const observed = context
     ? await readSessionWorkerPlacementAsync({ context, sessionId })
     : undefined;
@@ -130,18 +123,15 @@ export async function resolveDeviceFolderWorkspaceAccess(
   const release = () => {
     active = false;
   };
-  // The caller's admitted read owns the session and its folder; this fences the device only.
   const assertCurrent = () => {
     assertCallerCurrent();
     if (!active) {
       throw new Error("This device folder read has ended.");
     }
-    // The session leaves this environment before it can run anywhere else.
     const environment = placement && environments?.get(placement.environmentId);
     if (
       !placement ||
       placement.remoteWorkspaceDir !== folder.path ||
-      // A disconnected device fails now instead of waiting for the tunnel to reconnect.
       !context?.nodeRegistry.get(folder.deviceId) ||
       environment?.state !== "attached" ||
       environment.ownerEpoch !== placement.activeOwnerEpoch ||
@@ -179,8 +169,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
         },
         signal,
       });
-    // Device paths are literal selections; a top-level name's leading @ is part of the name,
-    // however the caller spelled the path. Resolve it with the device's own path rules.
     const devicePaths = path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
     const selection = (value: string) => {
       let text = value;
@@ -192,7 +180,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
         }
       }
       if (devicePaths === path.win32 ? /^~(?:$|[\\/])/.test(text) : /^~(?:$|\/)/.test(text)) {
-        // The device's home is unknown here; the opened path must end the requested one.
         const home = devicePaths === path.win32 ? text.replaceAll("\\", "/") : text;
         return home.split("/").some((segment) => segment.startsWith("@")) ? { home } : undefined;
       }
@@ -200,7 +187,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
         .relative(folder.path, devicePaths.resolve(folder.path, text))
         .split(devicePaths.sep)
         .join("/");
-      // An in-folder name starting with ~ is a folder entry, not the device's home.
       return relative.startsWith("@")
         ? { relative }
         : /^~(?:$|\/)/.test(relative)
@@ -223,27 +209,56 @@ export async function resolveDeviceFolderWorkspaceAccess(
       "path" in request && typeof request.path === "string" ? request.path : undefined;
     const selected = requestedPath === undefined ? undefined : selection(requestedPath);
     const literalPath = selected?.relative ?? selected?.home;
+    const requestedRelative =
+      selected?.relative ??
+      (requestedPath === undefined ||
+      selected?.home ||
+      (devicePaths === path.win32 ? /^~(?:$|[\\/])/ : /^~(?:$|\/)/).test(requestedPath)
+        ? undefined
+        : devicePaths
+            .relative(folder.path, devicePaths.resolve(folder.path, requestedPath))
+            .split(devicePaths.sep)
+            .join("/"));
+    const assertListed = (browser: { path: string; search?: string } | undefined) => {
+      if (operation !== "list" || !browser || browser.search || requestedRelative === undefined) {
+        return;
+      }
+      if (
+        devicePaths === path.posix &&
+        requestedRelative.includes("\\") &&
+        browser.path.replace(/^\.\//, "") !== requestedRelative
+      ) {
+        throw new DeviceFolderLiteralNameError(requestedRelative, "\\");
+      }
+      if (/^~(?:$|\/)/.test(requestedRelative) && browser.path !== `./${requestedRelative}`) {
+        throw new DeviceFolderLiteralNameError(requestedRelative, "~");
+      }
+    };
+    const literalName = (value: string) =>
+      devicePaths.isAbsolute(value)
+        ? value
+        : literalWorkspaceRelativePath(
+            value.replace(devicePaths === path.win32 ? /^\.[\\/]/ : /^\.\//, ""),
+          );
+    const reusableFile = (file: { hash?: string; workspacePath?: string }) => {
+      delete file.hash;
+      if (file.workspacePath) {
+        file.workspacePath = literalName(file.workspacePath);
+      }
+    };
+    const reusableEntries = (entries: { path: string }[]) => {
+      for (const entry of entries) {
+        entry.path = literalName(entry.path);
+      }
+    };
     if (!literalPath) {
       const result = await run(operation, request);
-      // Older device readers list `docs/archive` for a POSIX folder named `docs\archive`.
-      if (
-        operation === "list" &&
-        devicePaths === path.posix &&
-        requestedPath?.includes("\\") &&
-        "browser" in result &&
-        result.browser &&
-        !result.browser.search
-      ) {
-        const expected = requestedPath
-          .split("/")
-          .filter((part) => part && part !== ".")
-          .join("/");
-        if (result.browser.path.replace(/^\.\//, "") !== expected) {
-          throw new DeviceFolderLiteralNameError(requestedPath, "\\");
-        }
-      }
+      assertListed("browser" in result ? result.browser : undefined);
       if ("file" in result && result.file) {
-        delete result.file.hash;
+        reusableFile(result.file);
+      }
+      if ("browser" in result && result.browser) {
+        reusableEntries(result.browser.entries);
       }
       return result;
     }
@@ -251,14 +266,12 @@ export async function resolveDeviceFolderWorkspaceAccess(
       ...request,
       path: selected?.relative ? `./${selected.relative}` : (requestedPath ?? literalPath),
     };
-    // Older device readers drop the leading @ and open the unprefixed sibling. The opened
-    // file's canonical path is the evidence; its echoed name is not.
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
-      const opened =
+      const opened = (
         devicePaths === path.win32
           ? file?.workspacePath?.replaceAll("\\", "/")
-          : file?.workspacePath;
-      // Equivalent spellings of the home-relative request compare by normalized components.
+          : file?.workspacePath
+      )?.replace(/^\.\//, "");
       const requested = selected?.relative ? literalPath : path.posix.normalize(literalPath);
       const matches = selected?.relative
         ? opened === literalPath
@@ -274,11 +287,10 @@ export async function resolveDeviceFolderWorkspaceAccess(
       assertOpened((await run("get", { path: literal.path, files: [] })).file);
     }
     const result = await run(operation, literal);
+    assertListed("browser" in result ? result.browser : undefined);
     if (operation === "get" && "file" in result) {
       assertOpened(result.file);
     }
-    // Older readers open a literal ~ folder entry correctly but reread it as home to download;
-    // the opened file's real path is the device's own evidence of which file it prepared.
     if (preparing && marker === "~" && "status" in result) {
       if (result.status === "ok") {
         if (!openedRealPath(result.identity)?.endsWith(`/${literalPath}`)) {
@@ -291,9 +303,11 @@ export async function resolveDeviceFolderWorkspaceAccess(
         }
       }
     }
-    // Device folders are read-only here; without an edit hash no client offers a save.
     if ("file" in result && result.file) {
-      delete result.file.hash;
+      reusableFile(result.file);
+    }
+    if ("browser" in result && result.browser) {
+      reusableEntries(result.browser.entries);
     }
     return result;
   };
@@ -552,7 +566,6 @@ export async function resolveRepositoryWorkspaceAccess(
   }
 }
 
-/** The Session files owner: device folders read on their device, repositories on their runner. */
 export async function resolveSessionWorkspaceAccess(
   loaded: LoadedSession,
   context: GatewayRequestContext | undefined,

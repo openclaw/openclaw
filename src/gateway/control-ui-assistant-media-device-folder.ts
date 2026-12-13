@@ -32,15 +32,10 @@ function folderPath(folder: DeviceFolder) {
   return path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
 }
 
-/** Relative references resolve in the device folder; the Gateway never resolves them locally. */
 export function resolveDeviceFolderMediaSource(source: string, folder: DeviceFolder): string {
   return folderPath(folder).resolve(folder.path, source);
 }
 
-/**
- * A preview asset beside a folder-relative document, by the device's path rules:
- * a POSIX device keeps backslashes as name characters. Undefined leaves the folder.
- */
 export function deviceFolderAssetPath(
   documentPath: string,
   relativePath: string,
@@ -49,6 +44,9 @@ export function deviceFolderAssetPath(
   const document =
     folderPath(folder) === path.win32 ? documentPath.replaceAll("\\", "/") : documentPath;
   const joined = path.posix.join(path.posix.dirname(document), relativePath);
+  if (deviceFolderHomeReference(documentPath, folder)) {
+    return /^~\/./.test(joined) ? joined : undefined;
+  }
   return path.posix.isAbsolute(joined) ||
     path.win32.isAbsolute(joined) ||
     joined === ".." ||
@@ -57,7 +55,6 @@ export function deviceFolderAssetPath(
     : literalWorkspaceRelativePath(joined);
 }
 
-/** A comparable absolute reference on the folder's device, else undefined. */
 export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): string | undefined {
   const paths = folderPath(folder);
   if (!paths.isAbsolute(source)) {
@@ -69,7 +66,6 @@ export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): 
     : resolved;
 }
 
-/** A home-relative reference kept verbatim for the device to expand; never the Gateway's home. */
 export function deviceFolderHomeReference(
   source: string,
   folder: DeviceFolder,
@@ -78,11 +74,9 @@ export function deviceFolderHomeReference(
   return separator.test(source) ? source : undefined;
 }
 
-/** The device path of a reference inside the session's device folder, else undefined. */
 export function deviceFolderRelativePath(source: string, folder: DeviceFolder): string | undefined {
   const home = deviceFolderHomeReference(source, folder);
   if (home) {
-    // The device expands its own home and keeps the read inside the folder.
     return home;
   }
   const paths = folderPath(folder);
@@ -98,7 +92,6 @@ export function deviceFolderRelativePath(source: string, folder: DeviceFolder): 
   ) {
     return undefined;
   }
-  // An in-folder name that starts with ~ is not the device's home.
   return literalWorkspaceRelativePath(relative.split(paths.sep).join("/"));
 }
 
@@ -127,7 +120,6 @@ async function openDeviceFolderMedia(
   const relative = deviceFolderRelativePath(source, folder);
   const loaded = policy.readSession();
   if (!relative || !loaded?.entry) {
-    // Outside the session's folder: never fall back to another machine's filesystem.
     throw new DeviceFolderMediaError("blocked-local-file", "Blocked local file");
   }
   let access: Awaited<ReturnType<typeof resolveDeviceFolderWorkspaceAccess>>;
@@ -157,7 +149,6 @@ async function openDeviceFolderMedia(
         abort,
       );
     } catch (error) {
-      // A failed read reports offline only when the device fence says so.
       try {
         if (!(error instanceof DeviceFolderOfflineError)) {
           session.assertCurrent();
@@ -166,7 +157,6 @@ async function openDeviceFolderMedia(
         throw fence instanceof DeviceFolderOfflineError ? offline() : unavailable();
       }
       if (error instanceof DeviceFolderLiteralNameError) {
-        // Retrying the same device cannot open the right file; keep the remedy visible.
         throw new DeviceFolderMediaError("attachment-unavailable", error.message, false);
       }
       throw error instanceof DeviceFolderOfflineError ? offline() : unavailable();
@@ -188,7 +178,6 @@ async function openDeviceFolderMedia(
         signal: abort,
         assertCurrent,
       });
-    // The type probe reads one whole device window; the response serves it instead of reading it again.
     const firstWindowChunks: Buffer[] = [];
     for await (const chunk of windows(0, Math.min(size, WORKSPACE_DOWNLOAD_CHUNK_BYTES), signal)) {
       firstWindowChunks.push(chunk);
@@ -218,7 +207,6 @@ async function openDeviceFolderMedia(
   }
 }
 
-/** Serve metadata or bytes for a device-folder reference through the session's device. */
 export async function respondDeviceFolderAssistantMedia(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -313,7 +301,6 @@ export async function respondDeviceFolderAssistantMedia(params: {
       res.end();
       return;
     }
-    // The pipeline settles when the client disconnects, including while backpressured.
     await pipeline(
       async function* (options?: { signal?: AbortSignal }) {
         yield* media.bytes(body.start, body.end, options?.signal ?? params.signal);

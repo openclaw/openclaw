@@ -143,7 +143,6 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
   }
   const resolved = resolveAssistantMediaSource(normalized, policy);
   if (resolved && policy.deviceFolder) {
-    // Device-folder references compare by the device's path rules, not the Gateway's.
     return (
       deviceFolderAbsolutePath(resolved, policy.deviceFolder) ??
       deviceFolderHomeReference(resolved, policy.deviceFolder)
@@ -274,8 +273,6 @@ export async function handleControlUiAssistantMediaRequest(
     return false;
   }
   applyControlUiSecurityHeaders(res, getRemoteControlUiIngressContext(req));
-  // Tilde references wait for the policy: a device folder expands `~/` on its device and
-  // keeps a name such as `~draft.png` relative to the folder, never the Gateway's cwd.
   const requestedSource = (url.searchParams.get("source") ?? "").trim();
   const homeRelative = requestedSource.startsWith("~");
   let source = homeRelative ? requestedSource : normalizeAssistantMediaSource(requestedSource);

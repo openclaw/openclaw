@@ -390,10 +390,6 @@ export function normalizeRelativePath(value: string | undefined): string {
     .join("/");
 }
 
-/**
- * A root-relative path by the host filesystem's rules: only Windows reads `\` as a separator,
- * so a POSIX directory named `docs\archive` stays distinct from `docs/archive`.
- */
 export function normalizeWorkspaceRelativePath(value: string | undefined): string {
   if (!value) {
     return "";
@@ -404,12 +400,10 @@ export function normalizeWorkspaceRelativePath(value: string | undefined): strin
     .join("/");
 }
 
-/** A root-relative name spelled so fs-safe reads a leading `~` folder, not the home directory. */
 export function literalHomeRelativePath(value: string): string {
   return /^~(?:$|[\\/])/.test(value) ? `./${value}` : value;
 }
 
-/** A resolved root-relative name spelled so a leading `@` or `~` is read as a literal name. */
 export function literalWorkspaceRelativePath(value: string): string {
   return value.startsWith("@") ? `./${value}` : literalHomeRelativePath(value);
 }
@@ -453,7 +447,7 @@ export function toWorkspaceBrowserEntry(
     }
   }
   return {
-    path: browserPath,
+    path: literalWorkspaceRelativePath(browserPath),
     name: dirent.name,
     kind,
     ...(kind === "file" ? { size: dirent.size } : {}),

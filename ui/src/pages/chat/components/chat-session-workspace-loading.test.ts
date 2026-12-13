@@ -402,6 +402,30 @@ it("keeps unresolved, project, external and artifact homonyms distinct", () => {
   expect(workspaceCatalogSearch(listing, "")).toEqual([]);
 });
 
+it("files literal ./ names under the root, not a separate dot folder", () => {
+  const catalog = projectWorkspaceCatalog(
+    catalogListing([workspaceFile("~/report.txt", "read", { workspacePath: "./~/report.txt" })], {
+      browser: {
+        path: "",
+        entries: [
+          { path: "./~", name: "~", kind: "directory" },
+          { path: "./@team", name: "@team", kind: "directory" },
+          { path: "report.txt", name: "report.txt", kind: "file" },
+        ],
+      },
+    }),
+  );
+  const children = workspaceCatalogChildren(catalog, "all");
+  expect(
+    children
+      .get("")
+      ?.map((entry) => entry.path)
+      .toSorted(),
+  ).toEqual(["./@team", "./~", "report.txt"]);
+  expect(children.get("./~")?.map((entry) => entry.path)).toEqual(["./~/report.txt"]);
+  expect(catalog.project.has(".")).toBe(false);
+});
+
 it("searches local Files candidates with sigma equivalence and literal separators", () => {
   const file = "ΕΛΕΓΧΟΣ/A  B.md";
   const listing = catalogListing([workspaceFile(file, "modified")], {

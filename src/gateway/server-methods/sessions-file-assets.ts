@@ -16,7 +16,6 @@ type SessionWorkspaceAssetsParams = SessionFileReadBoundary & {
   refs: string[];
   assertCurrent?: () => void;
   repositoryFile?: (path: string) => Promise<SessionFileEntry | undefined>;
-  /** Device folders join assets by the device's path rules, not repository normalization. */
   repositoryAssetPath?: (documentPath: string, relativePath: string) => string | undefined;
 };
 type AssetError = Extract<SessionsFilesAssetsResult["assets"][number], { error: string }>["error"];

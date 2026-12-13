@@ -20,7 +20,6 @@ export async function readSessionFileDownloadWindow(
   if (!file || file.missing || !file.workspacePath) {
     return { status: "missing" as const, reason };
   }
-  // The resolved name is literal; a leading @ or ~ must not read as a marker or home again.
   const target = await resolveSessionFileReadTarget(
     { ...params, fileRoot: params.root },
     literalWorkspaceRelativePath(file.workspacePath),

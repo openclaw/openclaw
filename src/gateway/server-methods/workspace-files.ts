@@ -172,7 +172,6 @@ async function toSessionFileEntry(
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
-    /** An already-resolved absolute path; it is not parsed as a reference again. */
     resolvedPath?: string;
   } = {},
 ): Promise<SessionFileEntry | undefined> {
@@ -213,7 +212,7 @@ async function toSessionFileEntry(
     ...(target.outside ? { path: target.absolutePath } : {}),
     workspacePath: target.outside
       ? target.absolutePath
-      : normalizeWorkspaceRelativePath(browserPath),
+      : literalWorkspaceRelativePath(normalizeWorkspaceRelativePath(browserPath)),
     missing: false,
     size: stat.size,
     updatedAtMs: toUpdatedAtMs(stat.mtimeMs),
@@ -234,7 +233,9 @@ async function toSessionFileEntry(
   if (read === "too-large" || read === "unsupported") {
     return entry;
   }
-  entry.workspacePath = target.outside ? target.absolutePath : read.canonicalPath;
+  entry.workspacePath = target.outside
+    ? target.absolutePath
+    : literalWorkspaceRelativePath(read.canonicalPath);
   entry.size = read.stat.size;
   entry.updatedAtMs = toUpdatedAtMs(read.stat.mtimeMs);
   if (inline) {
@@ -424,12 +425,7 @@ export async function listSessionWorkspaceFiles(
       .slice(0, MAX_BROWSER_ENTRIES + 1)
       .map((dirent) => {
         const entryPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
-        const entry = toWorkspaceBrowserEntry(entryPath, dirent, relevance);
-        if (entry) {
-          // A folder literally named ~ must not read back as the home directory.
-          entry.path = literalWorkspaceRelativePath(entry.path);
-        }
-        return entry;
+        return toWorkspaceBrowserEntry(entryPath, dirent, relevance);
       })
       .filter((entry): entry is SessionFileBrowserEntry => Boolean(entry));
     const parent = path.dirname(browserPath);
@@ -579,7 +575,7 @@ export async function setSessionWorkspaceFile(params: {
     root: params.root,
     file: {
       path: params.path,
-      workspacePath: update.canonicalPath,
+      workspacePath: literalWorkspaceRelativePath(update.canonicalPath),
       name: displayNameForPath(update.canonicalPath),
       kind: "modified" as const,
       missing: false,
