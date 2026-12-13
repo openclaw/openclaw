@@ -116,7 +116,7 @@ function selectSessionControllerMailbox(
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
     // Do not start queued policy preparation that would resume on rollback alone.
     mailbox.dispatchEnabled = false;
-    mailbox.selectionRefusal = "gateway-draining";
+    mailbox.selectionRefusal = { reason: "gateway-draining", input: first };
     return undefined;
   }
   const admission = evaluateTurnAdmission(owner, {
@@ -125,8 +125,9 @@ function selectSessionControllerMailbox(
     registeredEntry: sessionControllers.get(owner.id),
     selectedInput: first,
   });
-  mailbox.selectionRefusal = readSelectionRefusal(mailbox, first, eligible, admission);
-  if (mailbox.selectionRefusal) {
+  const refusal = readSelectionRefusal(mailbox, first, eligible, admission);
+  if (refusal) {
+    mailbox.selectionRefusal = { reason: refusal, input: first };
     return undefined;
   }
   let sources = first.source ? [first.source] : [];

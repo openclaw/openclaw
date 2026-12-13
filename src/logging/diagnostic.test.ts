@@ -408,6 +408,101 @@ describe("stuck session diagnostics threshold", () => {
   });
 
   it.each([
+    { delayMs: 40_000, fields: undefined },
+    { delayMs: 10_000, fields: "mailboxWait=50s mailboxBlocker=other-input" },
+  ])(
+    "times only the warned session's input in a mailbox shared by incarnations ($delayMs ms)",
+    ({ delayMs, fields }) => {
+      // One controller, no active turn: an older held s2 input sits ahead of a younger s1 input.
+      const older = createQueueTestRun(
+        { prompt: "held" },
+        { sessionKey: session.sessionKey, sessionId: "s2" },
+      );
+      const hold = holdSessionControllerSourceWithdrawal(
+        submitSessionControllerInput(session.sessionKey, older, { mode: "followup" }),
+      );
+      try {
+        startSession({}, false);
+        void claimSessionControllerInput(older).catch(() => {});
+        vi.advanceTimersByTime(delayMs);
+        void claimSessionControllerInput(
+          createQueueTestRun(
+            { prompt: "later" },
+            { sessionKey: session.sessionKey, sessionId: session.sessionId },
+          ),
+        ).catch(() => {});
+        vi.advanceTimersByTime(61_000 - delayMs);
+
+        const lines = warnSpy.mock.calls
+          .map(([message]: unknown[]) => String(message))
+          .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+        expect(lines).toHaveLength(1);
+        if (fields) {
+          expect(lines[0]).toContain(fields);
+          expect(lines[0]).not.toContain("withdrawal-hold");
+        } else {
+          expect(lines[0]).not.toContain("mailbox");
+        }
+      } finally {
+        hold.release();
+        sessionControllerTesting.resetSessionControllerForTest();
+      }
+    },
+  );
+
+  it("ignores another session's input waiting behind the warned session's own turn", () => {
+    const operation = createReplyOperation({ ...session, resetTriggered: false });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: "s2" },
+        ),
+      ).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain("mailbox");
+    } finally {
+      operation.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("names no active turn that belongs to another session id", () => {
+    // The key's only controller runs s2's turn; s1's own input waits behind it.
+    const owner = createReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "s2",
+      resetTriggered: false,
+    });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: session.sessionId },
+        ),
+      ).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("mailboxWait=60s mailboxBlocker=active");
+      expect(lines[0]).not.toContain("activeOperation");
+    } finally {
+      owner.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it.each([
     { name: "material stall", progressAt: 20_000, tickAt: 35_000, warns: true },
     { name: "ordinary jitter", progressAt: 15_500, tickAt: 30_999, warns: false },
   ])(

@@ -34,36 +34,30 @@ export function captureDiagnosticSessionOperation(params: {
       : undefined;
 }
 
-/** The warned session's own controller: its operation's owner, else the key's only owner when
- * nothing there belongs to another session id. Physical stores can share a key, so an
- * ambiguous key or a mismatched id names no controller. */
+/** The warned session's own controller: its operation's owner, else the key's only owner.
+ * Physical stores can share a key, so an ambiguous key names no controller. */
 export function resolveDiagnosticControllerEntry(
   operation: ReplyOperation | undefined,
-  observed: { sessionId?: string; sessionKey?: string },
+  sessionKey: string | undefined,
 ): SessionControllerEntry | undefined {
   if (operation) {
     return getSessionControllerEntryForOperation(operation);
   }
-  const entries = observed.sessionKey ? findSessionControllerEntries(observed.sessionKey) : [];
-  const entry = entries.length === 1 ? entries[0] : undefined;
-  const sessionId = observed.sessionId;
-  if (!entry || !sessionId) {
-    return entry;
-  }
-  if (entry.active) {
-    return entry.active.hasOwnedSessionId(sessionId) ? entry : undefined;
-  }
-  return entry.mailbox?.entries.some((input) => input.source?.run.sessionId === sessionId)
-    ? entry
-    : undefined;
+  const entries = sessionKey ? findSessionControllerEntries(sessionKey) : [];
+  return entries.length === 1 ? entries[0] : undefined;
 }
 
-/** Names how long the controller's oldest unselected input has waited and the selector's last refusal. */
+/** Names how long the warned session's oldest unselected input has waited and the selector's
+ * last refusal. One controller can hold inputs and turns of several session incarnations, so
+ * every printed value must belong to the warned session id; other values are left out. */
 export function describeMailboxWait(
   entry: SessionControllerEntry | undefined,
+  sessionId: string | undefined,
   minWaitMs: number,
   now: number,
 ): string | undefined {
+  const owned = (input: SessionControllerInput) =>
+    !sessionId || input.source?.run.sessionId === sessionId;
   let oldest: { input: SessionControllerInput; enqueuedAt: number } | undefined;
   for (const input of entry?.mailbox?.entries ?? []) {
     const enqueuedAt = input.source?.enqueuedAt;
@@ -71,6 +65,7 @@ export function describeMailboxWait(
       input.phase === "waiting" &&
       !input.claim &&
       enqueuedAt !== undefined &&
+      owned(input) &&
       (!oldest || enqueuedAt < oldest.enqueuedAt)
     ) {
       oldest = { input, enqueuedAt };
@@ -80,15 +75,20 @@ export function describeMailboxWait(
   if (!entry || !oldest || waitMs < minWaitMs) {
     return undefined;
   }
-  const { input } = oldest;
+  const refusal = entry.mailbox?.selectionRefusal;
+  const active =
+    entry.active && (!sessionId || entry.active.hasOwnedSessionId(sessionId))
+      ? entry.active
+      : undefined;
   const seconds = (ms: number) => `${Math.round(Math.max(0, ms) / 1000)}s`;
   return [
     `mailboxWait=${seconds(waitMs)}`,
-    `mailboxBlocker=${input.mailbox.selectionRefusal ?? "none"}`,
-    ...(entry.active
+    // A refusal of another session's input still holds this one back; its reason is not this session's.
+    `mailboxBlocker=${!refusal ? "none" : owned(refusal.input) ? refusal.reason : "other-input"}`,
+    ...(active
       ? [
-          `activeOperationPhase=${entry.active.phase}`,
-          `activeOperationAge=${seconds(now - entry.active.startedAtMs)}`,
+          `activeOperationPhase=${active.phase}`,
+          `activeOperationAge=${seconds(now - active.startedAtMs)}`,
         ]
       : []),
   ].join(" ");

@@ -714,7 +714,8 @@ export function startGatewayDiagnosticHeartbeat(
           ) {
             // Read with this observation; log context enrichment may finish later.
             const mailboxWait = describeMailboxWait(
-              resolveDiagnosticControllerEntry(operation, observation),
+              resolveDiagnosticControllerEntry(operation, observation.sessionKey),
+              observation.sessionId,
               stuckSessionWarnMs,
               now,
             );
