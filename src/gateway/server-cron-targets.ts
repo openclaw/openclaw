@@ -798,7 +798,7 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       // Capturing the remapped key would bind both the notice and its repair turn to another session.
       return Promise.resolve({
@@ -852,6 +852,9 @@ export function createGatewayCronTargetResolver(
           }
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
+          }
+          if (skipRepairAfterPost) {
+            return { ok: true as const };
           }
           posted = true;
         } catch (error) {
