@@ -13,7 +13,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { createWhisperExecutable } from "./local-audio.test-support.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runMediaFixture } from "./runner-case.test-support.js";
-import { buildProviderRegistry, runCapability } from "./runner.js";
+import { buildProviderRegistry, listMediaUnderstandingAttempts, runCapability } from "./runner.js";
 import { withAudioFixture } from "./runner.test-utils.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
@@ -274,6 +274,128 @@ describe("runCapability audio", () => {
       expect.objectContaining({ provider: "openai", modelApi: "openai-audio-transcriptions" }),
     );
   });
+
+  it("never auto-selects a provider that asks for explicit selection only", async () => {
+    const transcribeAudioWithContext = vi.fn(async () => ({
+      ok: true as const,
+      value: { text: "from provider" },
+    }));
+    const isAudioConfigured = vi.fn(async () => true);
+    const providerRegistry = registry({
+      speech: { explicitSelectionOnly: ["audio"], transcribeAudioWithContext, isAudioConfigured },
+    });
+    const providers = { speech: { baseUrl: "http://127.0.0.1:1/v1", apiKey: "k", models: [] } };
+    await withAudioFixture("openclaw-auto-explicit-only", async ({ ctx, media, cache }) => {
+      await withLocalTools(async (binDir) => {
+        await createWhisperExecutable(binDir);
+        const run = (cfg: OpenClawConfig) =>
+          runCapability({
+            capability: "audio",
+            ctx,
+            media,
+            attachments: cache,
+            cfg,
+            activeModel: { provider: "speech", model: "chat-model" },
+            providerRegistry,
+          });
+        const auto = await run({ models: { providers } });
+        expect(auto.outputs).toMatchObject([{ text: "mocked-local-whisper" }]);
+        expect(
+          auto.decision.attachments[0]?.attempts.some((attempt) => attempt.provider === "speech"),
+        ).toBe(false);
+        expect(transcribeAudioWithContext).not.toHaveBeenCalled();
+        expect(isAudioConfigured).not.toHaveBeenCalled();
+        const named = await run(
+          mediaConfig(
+            { models: [{ provider: "speech", model: "pulled-model", capabilities: ["audio"] }] },
+            providers,
+          ),
+        );
+        expect(named.outputs).toMatchObject([{ text: "from provider" }]);
+        expect(transcribeAudioWithContext).toHaveBeenCalledOnce();
+      });
+    });
+  });
+
+  it("limits explicit selection to the capabilities it lists", async () => {
+    const providerRegistry = registry({
+      speech: {
+        capabilities: ["audio", "image"],
+        explicitSelectionOnly: ["audio"],
+        transcribeAudioWithContext: vi.fn(async () => ({
+          ok: true as const,
+          value: { text: "from provider" },
+        })),
+      },
+    });
+    const cfg = {
+      models: {
+        providers: {
+          speech: {
+            baseUrl: "http://127.0.0.1:1/v1",
+            apiKey: "k",
+            models: [
+              {
+                id: "vision",
+                name: "vision",
+                reasoning: false,
+                input: ["text", "image"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 8192,
+                maxTokens: 1024,
+              },
+            ],
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const attempts = (capability: "audio" | "image") =>
+      listMediaUnderstandingAttempts({ cfg, capability, providerRegistry });
+    expect(await attempts("image")).toMatchObject([
+      { entry: { provider: "speech", model: "vision" } },
+    ]);
+    expect(await attempts("audio")).toEqual([]);
+  });
+
+  it.each([
+    ["transcribeAudio, ready", "transcribeAudio", true],
+    ["transcribeAudio, not ready", "transcribeAudio", false],
+    ["transcribeAudio, throwing", "transcribeAudio", new Error("status probe failed")],
+    ["transcribeAudioWithContext, not ready", "transcribeAudioWithContext", false],
+  ] as const)(
+    "selects a provider that only reports status through isAudioConfigured as before (%s)",
+    async (_name, hook, status) => {
+      const isAudioConfigured = vi.fn(async () => {
+        if (status instanceof Error) {
+          throw status;
+        }
+        return status;
+      });
+      const result =
+        hook === "transcribeAudio"
+          ? { transcribeAudio: vi.fn(async () => ({ text: "from provider" })) }
+          : {
+              transcribeAudioWithContext: vi.fn(async () => ({
+                ok: true as const,
+                value: { text: "from provider" },
+              })),
+            };
+      const run = await runAudio({
+        cfg: { models: { providers: remoteProviders } },
+        activeModel,
+        providerRegistry: registry({
+          openai: {
+            defaultModels: { audio: "transcription-default" },
+            isAudioConfigured,
+            ...result,
+          },
+        }),
+      });
+      expect(run.outputs).toMatchObject([{ text: "from provider" }]);
+      expect(Object.values(result)[0]).toHaveBeenCalledOnce();
+      expect(isAudioConfigured).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("runCapability provider options", () => {

@@ -29,6 +29,11 @@
       }
     ]
   },
+  "mediaUnderstandingProviderMetadata": {
+    "llmman": {
+      "capabilities": ["audio"]
+    }
+  },
   "providerAuthChoices": [
     {
       "provider": "llmman",
@@ -47,6 +52,9 @@
       "cliDescription": "llmman API key (use llmman-local for a local server)"
     }
   ],
+  "contracts": {
+    "mediaUnderstandingProviders": ["llmman"]
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

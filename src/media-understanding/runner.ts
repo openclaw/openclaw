@@ -437,7 +437,10 @@ async function resolveAutoProviderModelEntry(
   selectedModel?: string,
 ): Promise<MediaUnderstandingModelConfig | null> {
   const provider = getMediaUnderstandingProvider(providerId, params.providerRegistry);
-  if (!providerSupportsCapability(provider, params.capability)) {
+  if (
+    !providerSupportsCapability(provider, params.capability) ||
+    provider?.explicitSelectionOnly?.includes(params.capability)
+  ) {
     return null;
   }
   if (
