@@ -97,7 +97,6 @@ export type SessionEventTarget = {
     | Readonly<{
         permissionMode?: SessionEntry["permissionMode"];
         toolOverrides?: SessionEntry["toolOverrides"];
-        /** Host-captured native conversation identity from the delivery origin. */
         nativeChannelId?: string;
       }>
     | undefined;
