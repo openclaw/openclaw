@@ -132,15 +132,18 @@ export function resolveDeferredReceiver(
           return { ...occurrence, runAtMs: first };
         }
       } else {
-        const opening = firstCronActiveTimeInRange(
-          activeHours,
-          runAt,
-          runAt + ACTIVE_WINDOW_LOOKAHEAD_MS,
-          userTimezone,
-        );
-        const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
-        if (later !== undefined && isCronWithinActiveHours(activeHours, later, userTimezone)) {
-          return { ...occurrence, runAtMs: later };
+        const through = runAt + ACTIVE_WINDOW_LOOKAHEAD_MS;
+        let cursor = runAt;
+        while (cursor <= through) {
+          const opening = firstCronActiveTimeInRange(activeHours, cursor, through, userTimezone);
+          const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
+          if (later === undefined || later > through) {
+            break;
+          }
+          if (isCronWithinActiveHours(activeHours, later, userTimezone)) {
+            return { ...occurrence, runAtMs: later };
+          }
+          cursor = later + 1;
         }
       }
     }
