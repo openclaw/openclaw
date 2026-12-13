@@ -20,6 +20,7 @@ import {
   resolveCurrentConversationByDelivery,
 } from "../config/sessions/conversation-registry.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -344,6 +345,29 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       reason: "admission_refused",
       nextStep: expect.stringContaining("visible"),
     });
+    const stoppedPost =
+      "room-post-" + sha256Hex(JSON.stringify([agentId, sourceKey, sourceId, "stopped"]));
+    const stoppedRun =
+      "room-run-" +
+      sha256Hex(JSON.stringify([stoppedPost, initialRoom.conversationRef, targetKey, targetId]));
+    const cancelled = expectDefined(
+      await stageSessionPendingInput(
+        { ...scope, sessionKey: targetKey, sessionId: targetId },
+        {
+          runId: stoppedRun,
+          message: {
+            role: "user",
+            content: stoppedText,
+            timestamp: Date.now(),
+            idempotencyKey: stoppedRun + ":user",
+          },
+          assertCurrent: () => {},
+        },
+      ),
+      "retained preaccept input",
+    );
+    cancelled.finish("cancelled", "policy-refused");
+    await cancelled.settled?.();
     expect(await invoke(stoppedText, "stopped")).toEqual(stopped);
     const rejected = {
       post: "rejected",

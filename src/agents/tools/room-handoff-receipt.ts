@@ -112,7 +112,17 @@ export async function observeRoomHandoff(params: {
       includeCompletion: true,
     },
   );
-  if (!input) {
+  const result = params.context.dedupe.get(`agent:${params.runId}`);
+  const payload = result?.payload;
+  const accepted =
+    result?.ok &&
+    isAcceptedAgentDedupePayload(payload) &&
+    payload.runId === params.runId &&
+    payload.sessionKey === params.scope.sessionKey &&
+    payload.reservationId === undefined;
+  const committed = input?.source === "transcript" || input?.messageSeq !== undefined;
+  const terminal = input?.completion !== undefined && input.state === undefined;
+  if (!input || (!committed && !terminal && !accepted)) {
     if (params.context.dedupe.get(refusalKey(params.runId))?.payload === "admission_refused") {
       return refusedRoomInput(params.requestId);
     }
@@ -124,16 +134,7 @@ export async function observeRoomHandoff(params: {
       nextStep: uncertainPostNextStep,
     };
   }
-  const result = params.context.dedupe.get(`agent:${params.runId}`);
-  const payload = result?.payload;
-  const final =
-    result?.ok &&
-    isAcceptedAgentDedupePayload(payload) &&
-    payload.runId === params.runId &&
-    payload.sessionKey === params.scope.sessionKey &&
-    !input.completion
-      ? "pending"
-      : finalDeliveryFact(payload);
+  const final = accepted && !input.completion ? "pending" : finalDeliveryFact(payload);
   return {
     ...base,
     turn: "accepted",
