@@ -1027,6 +1027,7 @@ describe("update-startup", () => {
     expect(refreshCatalog).toHaveBeenLastCalledWith({
       config: cfg,
       signal: expect.any(AbortSignal),
+      onTiming: expect.any(Function),
     });
     await clock.advanceBy(18 * 60 * 60_000);
     expect(getUpdateSchedule()?.channel).toBe("stable");
@@ -1387,6 +1388,15 @@ describe("update-startup", () => {
           error: expect.stringContaining("SyntaxError"),
         });
       }
+      expect(info).toHaveBeenCalledWith(
+        "remote model catalog refresh timing",
+        expect.objectContaining({
+          status: "fresh",
+          totalMs: expect.any(Number),
+          refreshMs: expect.any(Number),
+          reconciliationMs: expect.any(Number),
+        }),
+      );
       await clock.advanceBy(999);
       expect(refreshCatalog).toHaveBeenCalledTimes(1);
       await clock.advanceBy(1);
