@@ -143,8 +143,6 @@ suite.define(() => {
             },
           );
           await evaluateControlUiContext(page, (context) => {
-            // Observe after the app's consumers have installed their debounce,
-            // not merely after CDP receives the raw WebSocket frame.
             context.gateway.subscribeEvents((event) => {
               const payload = event.payload as
                 | { sessionKey?: string; session?: { hasActiveRun?: boolean } }
@@ -161,8 +159,6 @@ suite.define(() => {
           await page.clock.install();
           await pauseVirtualClock(page);
           const clockStartedAt = await page.evaluate(() => Date.now());
-          // Real runtime owners produce the liveness and sessions.changed events;
-          // no mocked count response or paid inference is involved.
           for (const [index, key] of keys.entries()) {
             const runId = runIds[index]!;
             const context = {
@@ -187,8 +183,6 @@ suite.define(() => {
           await page.mouse.move(900, 600);
           await expect
             .poll(async () => {
-              // Real count replies can arrive after the collection-window jump.
-              // Drain their presentation frame without resuming fallback timers.
               await page.clock.runFor(20);
               return person.getAttribute("aria-description");
             })
@@ -212,7 +206,6 @@ suite.define(() => {
               return person.getAttribute("aria-description");
             })
             .toContain("13 open sessions, 0 running");
-          // A passing count must not be healed by the separate minute fallback.
           expect((await page.evaluate(() => Date.now())) - clockStartedAt).toBeLessThan(60_000);
           await page.clock.resume();
         },

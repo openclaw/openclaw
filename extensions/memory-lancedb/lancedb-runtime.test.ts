@@ -12,7 +12,6 @@ async function loadRuntimeForHost(platform: NodeJS.Platform, arch: NodeJS.Archit
   try {
     Object.defineProperty(process, "platform", { ...platformDescriptor, value: platform });
     Object.defineProperty(process, "arch", { ...archDescriptor, value: arch });
-    // Capture the synthetic host only during module load.
     return await vi.importActual<LoaderModule>("./lancedb-runtime.js");
   } finally {
     Object.defineProperty(process, "platform", platformDescriptor);
@@ -41,7 +40,6 @@ test("uses the bundled module when it is already available", async () => {
   const replacement = await import("@lancedb/lancedb");
   expect(replacement.connect).toBe(replacementConnect);
   expect(replacement).not.toBe(first);
-  // Replacement distinguishes the owner cache from Vite's module cache.
   expect((await loadLanceDbModule()) === first).toBe(true);
 });
 
@@ -65,7 +63,6 @@ test.each([
     vi.doMock("@lancedb/lancedb", () => ({ connect }));
     const available = await import("@lancedb/lancedb");
     expect(available.connect).toBe(connect);
-    // Do not reset the SUT: that would mask a sticky rejection.
     expect(await loadLanceDbModule()).toBe(available);
   }
 });

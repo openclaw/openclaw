@@ -45,7 +45,6 @@ registerMcpAppEnglish();
 
 const MCP_APP_TEARDOWN_TIMEOUT_MS = 250;
 
-/** Owns synchronous frame/protocol admission; the view observes its publications. */
 export function createMcpAppView(
   host: McpAppViewElement,
   context: ApplicationContext,
@@ -138,16 +137,13 @@ export function createMcpAppView(
   function start() {
     started = true;
     let { client, phase, hello } = context.gateway.snapshot;
-    // Connection receipts retire frame requests before a replacement binding is admitted.
     stopConnection = context.gateway.subscribe((snapshot) => {
       if (snapshot.client !== client || snapshot.phase !== phase || snapshot.hello !== hello) {
         connectionChanged();
       }
       ({ client, phase, hello } = snapshot);
-      // Scope, generation, and access can change without replacing the snapshot's objects.
       inputChanged();
     });
-    // The protocol owner updates the iframe's native title outside Solid rendering.
     stopLocale = i18n.subscribe(updateTitle);
     inputChanged();
   }
@@ -362,7 +358,6 @@ export function createMcpAppView(
     }
   }
 
-  /** Parent render owners await this before removing the connected view. */
   async function teardown() {
     retired = true;
     bindingInputs = readBindingInputs();
@@ -371,7 +366,6 @@ export function createMcpAppView(
     await teardownResources(activeResources);
   }
 
-  /** Restarts a torn-down view only when its parent kept the element connected. */
   function restartAfterTeardown() {
     if (!retired || !host.isConnected || activeResources || teardownPromise) {
       return;
@@ -431,12 +425,8 @@ export function createMcpAppView(
       }
       const iframe = document.createElement("iframe");
       iframe.title = host.title || translate("mcpApp.title");
-      // The isolated proxy binds its parent before accepting messages. Only the
-      // Control UI origin is disclosed; path/query data remains suppressed.
       iframe.referrerPolicy = "origin";
       iframe.style.height = host.fillContainer ? "100%" : `${host.height}px`;
-      // The proxy listener is a dedicated origin that never serves host data,
-      // so Apps retain their required origin capabilities without reaching Control UI.
       iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
       mount.appendChild(iframe);
       const createdResources: McpAppResources = {
@@ -535,7 +525,6 @@ export function createMcpAppView(
         { hostContext: buildHostContext() },
       );
       createdResources.bridge = bridge;
-      // Keep saves live through graceful teardown, then retire all frame RPCs.
       const request = <T = unknown>(method: string, params: Record<string, unknown>) =>
         requestOwner<T>(binding, method, params, createdResources.requestAbort.signal);
       const isCurrent = () => isCurrentBinding(binding, createdResources, signal);
@@ -643,7 +632,6 @@ export function createMcpAppView(
         return Promise.resolve({ mode });
       };
       bridge.onopenlink = ({ url }) => {
-        // Both external and plugin navigation require the current, focused App.
         if (
           !isCurrentBinding(binding, createdResources, signal) ||
           !isWidgetFrameInteractable(createdResources.iframe)
@@ -709,7 +697,6 @@ export function createMcpAppView(
           await refreshModelContext();
         }
       };
-      // Theme receipts update the remote app's host context through its live bridge.
       addResourceCleanup(createdResources, context.theme.subscribe(updateHostContext));
       if (typeof ResizeObserver !== "undefined") {
         addResourceCleanup(createdResources, observeResize([mount], updateHostContext));

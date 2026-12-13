@@ -1,5 +1,3 @@
-// Root help renders catalog placeholders while command help and completion use
-// registered Commander commands. Keep those user-facing descriptions aligned.
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,8 +107,6 @@ describe("root command descriptions", () => {
     vi.stubEnv("OPENCLAW_EXPERIMENTAL_CLAWS", "");
     const program = await registerAllBuiltInCommands();
 
-    // Private QA is a lazy source-checkout command. Its root placeholder proves
-    // registration without importing the private build omitted from normal dist.
     vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "1");
     const lazyProgram = new Command().name("openclaw");
     registerSubCliCommands(lazyProgram, ["node", "openclaw", "--help"]);
@@ -120,7 +116,6 @@ describe("root command descriptions", () => {
     const reservedPaths = new Set(RESERVED_CATALOG_ROOTS);
     const pluginPaths = new Set(PLUGIN_CATALOG_PATHS);
 
-    // The two exception groups are deliberate: reserved roots and plugin-owned paths.
     for (const path of catalogPaths) {
       expect(
         registeredPaths.has(path) || reservedPaths.has(path) || pluginPaths.has(path),

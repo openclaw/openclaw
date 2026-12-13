@@ -9,7 +9,6 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { CronStreamPolicyDeniedError } from "../cron/stream-exec-authority.js";
 import type { CronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
 
-/** Recheck the configured image and sandbox generation across the human approval wait. */
 export async function prepareCronStreamSandboxApproval(params: {
   sandbox: SandboxContext;
   target: CronStreamSandboxTarget;

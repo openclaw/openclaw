@@ -24,8 +24,6 @@ import {
   BrowserObservedDialogBlockedError,
 } from "./pw-session-contracts.js";
 
-// Best-effort cache to make role refs stable even if Playwright returns a different Page object
-// for the same CDP target across requests.
 const roleRefsByTarget = new Map<string, RoleRefsCacheEntry>();
 const MAX_ROLE_REFS_CACHE = 50;
 const MAX_OBSERVED_PAGE_TEXT_CHARS = 2_048;
@@ -79,8 +77,6 @@ export function storeRoleRefsForTarget(opts: {
   }
   bindRoleRefsTarget(opts.page, opts.cdpUrl, targetId);
   const key = targetKey(opts.cdpUrl, targetId);
-  // A selector cannot preserve frame identity across replacement Page objects.
-  // Frame-scoped refs remain local and require a fresh snapshot after reconnect.
   if (opts.frameSelector) {
     roleRefsByTarget.delete(key);
     return;
@@ -91,7 +87,6 @@ export function storeRoleRefsForTarget(opts: {
 
 function clearRoleRefs(state: PageState): void {
   if (state.roleRefsTargetKey) {
-    // A delayed event from an older wrapper may evict newer refs; a snapshot repairs it.
     roleRefsByTarget.delete(state.roleRefsTargetKey);
   }
   state.roleRefs = undefined;
@@ -164,7 +159,6 @@ export function ensurePageState(page: Page): PageState {
     if (state.console.length > MAX_CONSOLE_MESSAGES) {
       state.console.shift();
     }
-    // The text log owns no remote values; Playwright retains every argument handle otherwise.
     for (const arg of msg.args()) {
       void arg.dispose().catch(() => {});
     }
@@ -291,8 +285,6 @@ export function markObservedDialogsHandledRemotelyForPage(
   dialogs: readonly BrowserObservedDialogRecord[],
 ): RetainedBrowserObservedState {
   const state = ensurePageState(page);
-  // A late action completion owns only the dialogs that interrupted it. A newer
-  // dialog may already be pending while the earlier action's guard settles.
   const ids = new Set(dialogs.map((dialog) => dialog.id));
   const pending = state.pendingDialogs.filter((dialog) => ids.has(dialog.id));
   state.pendingDialogs = state.pendingDialogs.filter((dialog) => !ids.has(dialog.id));

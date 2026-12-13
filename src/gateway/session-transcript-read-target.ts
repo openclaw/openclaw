@@ -23,7 +23,6 @@ export async function resolveTranscriptReadTarget(
         scope,
         resolveSessionStorePathForScope,
       );
-      // This descriptor only needs canonical key spelling; the transcript reader owns validation.
       return {
         agentId: prepared.agentId,
         sessionId: scope.sessionId,

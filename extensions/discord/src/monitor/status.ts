@@ -20,7 +20,6 @@ type DiscordMonitorStatusPatch = Pick<
 
 export type DiscordMonitorStatusSink = (patch: DiscordMonitorStatusPatch) => void;
 
-/** READY proves a prior terminal failure was repaired, so the account is restartable again. */
 export function createDiscordReadyStatusPatch(at: number = Date.now()) {
   return channelReadyPatch({
     lastConnectedAt: at,

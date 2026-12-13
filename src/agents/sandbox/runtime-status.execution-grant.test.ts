@@ -6,7 +6,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveSandboxRuntimeStatusAsync } from "./runtime-status.js";
 
 const sessionKey = "agent:main:main";
-// A direct message sharing the main session classifies its mode under this rowless peer key.
 const peerKey = "agent:main:telegram:default:direct:guest-peer";
 
 it.each([

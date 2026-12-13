@@ -28,7 +28,6 @@ export function projectPresenceConnections(entries: readonly PresenceEntry[]) {
   const groups = new Map<string, { description: string; entry: PresenceEntry; count: number }>();
   for (const entry of entries) {
     const description = presenceConnectionDescription(entry);
-    // Retain distinct network/host facts in diagnostics even when the compact description matches.
     const key = JSON.stringify([description, entry.host, entry.platform, entry.ip, entry.timeZone]);
     const group = groups.get(key);
     if (group) {

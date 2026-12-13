@@ -60,18 +60,19 @@ export type OpenClawPluginToolOptions = Pick<
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"
 > & {
-  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
+  pluginToolSandbox?: {
+    context: NonNullable<OpenClawToolsOptions["sandbox"]>;
+    pluginId: string;
+    toolName: string;
+  };
   recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
   activeProjectKeys?: readonly string[];
   approvalReviewerDeviceId?: string;
-  /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
   runtimePluginToolOwnerId?: string;
 };
 
-/** Construction can carry plugin-only facts without lending them to core tool policy. */
 export type ToolFactoryOptions = OpenClawToolsOptions &
-  Pick<OpenClawPluginToolOptions, "recordedInputProvenance"> & {
-    /** Names owned by tools assembled before this factory. */
+  Pick<OpenClawPluginToolOptions, "recordedInputProvenance" | "pluginToolSandbox"> & {
     existingToolNames?: ReadonlySet<string>;
   };
 
@@ -108,8 +109,6 @@ export function resolveOpenClawPluginToolInputs(params: {
           ...(modelProvider && modelId ? { modelRef: modelKey(modelProvider, modelId) } : {}),
         }
       : undefined;
-  // Delivery context is normalized once here so plugin tools receive the same
-  // channel/account/thread shape as gateway-delivered agent tools.
   const deliveryContext = normalizeDeliveryContext({
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
@@ -137,7 +136,6 @@ export function resolveOpenClawPluginToolInputs(params: {
         ? {
             backgroundRun: {
               sourceSessionKey: forkSource,
-              // Only a plugin's own fork carries its tool grant; core forks have no plugin owner.
               ...(options?.runtimePluginToolOwnerId
                 ? { ownerPluginId: options.runtimePluginToolOwnerId }
                 : {}),

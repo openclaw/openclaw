@@ -112,7 +112,6 @@ it.skipIf(!connection)(
       await client.query(originalIndex);
       const resumed = await stageAt("resumed.sqlite", true);
       expect(resumed.verification).toEqual(copied.verification);
-      // Reusing a verified anchor performs no copy or statistics refresh on this attempt.
       expect(await run({ ...stage, resume: true })).toEqual({
         descriptorHash: copied.descriptorHash,
         verification: copied.verification,

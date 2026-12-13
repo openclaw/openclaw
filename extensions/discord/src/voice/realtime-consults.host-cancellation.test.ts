@@ -66,8 +66,6 @@ defineDiscordVoiceTests(
           hostTurn.resolve({ payloads: [] });
           await stopped;
           await Promise.all(submissions);
-          // Forced consult timers launch work without returning its promise. Drain its
-          // rejection/delivery continuations before the shared mocks are reset.
           await drainConsultWork();
           await fixture.manager.destroy();
         },
@@ -125,7 +123,6 @@ defineDiscordVoiceTests(
           );
           await drainConsultWork();
 
-          // The provider stays connected: host cancellation must not request error speech.
           expect.soft(entry.realtimeLifecycle.status).toBe("active");
           expect.soft(realtimeSessionMock.close).not.toHaveBeenCalled();
           expect.soft(realtimeSessionMock.sendUserMessage).not.toHaveBeenCalled();

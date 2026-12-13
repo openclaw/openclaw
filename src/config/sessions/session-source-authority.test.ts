@@ -62,7 +62,6 @@ it("shares issued bindings only inside one synchronous consuming step", async ()
     assertion();
     expect(first.assertCurrent).toHaveBeenCalledTimes(1);
     expect(second.assertCurrent).toHaveBeenCalledTimes(1);
-    // A reentrant request gets its own step and invalidates the outer validation.
     withSessionSourceValidation(assertion);
     assertion();
     expect(first.assertCurrent).toHaveBeenCalledTimes(3);
@@ -237,7 +236,6 @@ it("binds prepared effect facts through indirect reads and keeps legacy guards l
     [sourceWith({ prepareSessionSourceEffect: async () => ({ ...live, release }) })],
     () => raw(),
   );
-  // The owned producer supplies the memory-only assertion for its effect scope.
   source.prepareSessionSourceEffect = async () => ({ ...live, release });
   const legacy = revocable("legacy callback retired");
   const composed = composeSessionSourceAssertion(
