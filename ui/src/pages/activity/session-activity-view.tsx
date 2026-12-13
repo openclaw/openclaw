@@ -409,6 +409,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       <div
         class={["activity-feed__main", { "activity-profile": Boolean(props.filters.personId) }]}
         ref={(element) => (main = element)}
+        data-reading={readingScope() !== undefined ? "" : undefined}
         style={
           profileHue() === undefined
             ? undefined
@@ -424,7 +425,6 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             </a>
           </nav>
         </Show>
-        {loadingRegion()}
         <Show when={props.filters.personId && !identity()}>
           <div class="activity-feed__feedback activity-profile__feedback">{feedbackRegion()}</div>
         </Show>
@@ -464,6 +464,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             )}
           </Show>
         </Show>
+        {loadingRegion()}
         {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
       </div>
     </div>

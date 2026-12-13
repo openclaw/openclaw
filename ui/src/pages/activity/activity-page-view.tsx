@@ -86,7 +86,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                     time: "7d" as const,
                   }),
                   personId:
-                    state().sessionActivity.result?.involvingProfileId ??
+                    state().sessionActivity.resolvedPersonId ??
                     sessionRoute()?.filters.personId ??
                     null,
                 }}
