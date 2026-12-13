@@ -2,7 +2,6 @@ import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import {
   adaptScopedAccountAccessor,
   createScopedChannelConfigAdapter,
-  formatTrimmedAllowFromEntries,
 } from "openclaw/plugin-sdk/channel-config-helpers";
 import { createRestrictSendersChannelSecurity } from "openclaw/plugin-sdk/channel-policy";
 import {
@@ -10,6 +9,7 @@ import {
   getChatChannelMeta,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/core";
+import { normalizeStringifiedEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   listIMessageAccountIds,
   resolveDefaultIMessageAccountId,
@@ -22,12 +22,21 @@ import {
   resolveIMessageRemoteAttachmentRoots,
 } from "./media-contract.js";
 import { createIMessageSetupWizardProxy } from "./setup-core.js";
+import { normalizeIMessageHandle } from "./targets.js";
 
 const IMESSAGE_CHANNEL = "imessage" as const;
 
 export const imessageSetupWizard = createIMessageSetupWizardProxy(
   async () => (await import("./setup-surface.js")).imessageSetupWizard,
 );
+
+// Owner and sender entries must compare in the form ingress uses (lowercased emails, E.164 phones).
+function formatIMessageAllowFromEntries(allowFrom: Array<string | number>): string[] {
+  return normalizeStringifiedEntries(allowFrom).flatMap((entry) => {
+    const normalized = entry === "*" ? "*" : normalizeIMessageHandle(entry);
+    return normalized ? [normalized] : [];
+  });
+}
 
 const imessageConfigAdapter = createScopedChannelConfigAdapter<ResolvedIMessageAccount>({
   sectionKey: IMESSAGE_CHANNEL,
@@ -36,7 +45,7 @@ const imessageConfigAdapter = createScopedChannelConfigAdapter<ResolvedIMessageA
   defaultAccountId: resolveDefaultIMessageAccountId,
   clearBaseFields: ["cliPath", "dbPath", "service", "region", "name"],
   resolveAllowFrom: (account: ResolvedIMessageAccount) => account.config.allowFrom,
-  formatAllowFrom: formatTrimmedAllowFromEntries,
+  formatAllowFrom: formatIMessageAllowFromEntries,
   resolveDefaultTo: (account: ResolvedIMessageAccount) => account.config.defaultTo,
 });
 
