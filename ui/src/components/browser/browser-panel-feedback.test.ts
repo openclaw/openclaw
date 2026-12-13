@@ -81,3 +81,33 @@ it.each([true, false])("coalesces wheel bursts at the %s live-stream cadence", a
   });
   controller.suspendView();
 });
+
+it.each([false, true])(
+  "bounds slow live scrolls and cancels stale deltas (suspend: %s)",
+  async (suspend) => {
+    const first = createDeferred<{ result: boolean }>();
+    const { client, request } = createBrowserClient(async () => first.promise);
+    const controller = createBrowserPanelTestController(client, "tab-a");
+    vi.spyOn(controller.stream, "ownsView").mockReturnValue(true);
+    for (let i = 0; i < 5; i++) {
+      controller.input.handleWheel(
+        new WheelEvent("wheel", { deltaX: 2, deltaY: 40, cancelable: true }),
+      );
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(request).toHaveBeenCalledOnce();
+    if (suspend) {
+      controller.suspendView();
+    }
+    first.resolve({ result: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(suspend ? 1 : 2);
+    if (!suspend) {
+      expect(request.mock.calls[1]?.[1]).toMatchObject({
+        path: "/act",
+        body: { targetId: "tab-a", fn: expect.stringContaining("window.scrollBy(8, 160)") },
+      });
+      controller.suspendView();
+    }
+  },
+);

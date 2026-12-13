@@ -207,9 +207,8 @@ export class BrowserPanelInputOwner {
     this.scrollPoint = point;
     const epoch = this.host.operations.epoch;
     // Match the live stream's frame cadence; screenshot fallback keeps its lower request rate.
-    const interval = this.host.stream.ownsView(targetId)
-      ? STREAM_WHEEL_INTERVAL_MS
-      : SNAPSHOT_WHEEL_INTERVAL_MS;
+    const live = this.host.stream.ownsView(targetId);
+    const interval = live ? STREAM_WHEEL_INTERVAL_MS : SNAPSHOT_WHEEL_INTERVAL_MS;
     this.host.pendingInput.queueWheel(horizontal, vertical, interval, (deltaX, deltaY) => {
       if (
         !this.host.operations.isLive(epoch, client) ||
@@ -220,8 +219,9 @@ export class BrowserPanelInputOwner {
         return;
       }
       const scrollPoint = this.scrollPoint;
-      void this.host.runAction(async (actionClient) => {
-        if (this.host.evaluateUnavailable) {
+      const pixelScroll = !this.host.evaluateUnavailable;
+      const action = this.host.runAction(async (actionClient) => {
+        if (!pixelScroll) {
           // No page JS allowed: fall back to a coarse keyboard scroll.
           await pressBrowserKey(actionClient, {
             targetId,
@@ -236,6 +236,7 @@ export class BrowserPanelInputOwner {
           ...(scrollPoint ? { point: scrollPoint } : {}),
         });
       });
+      return live && pixelScroll ? action : undefined;
     });
     return true;
   }
