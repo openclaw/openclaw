@@ -16,6 +16,7 @@ import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-to
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronSchedule } from "../../cron/types.js";
+import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -438,17 +439,26 @@ it.each([
               fixture.target.sessionKey,
             );
           }
-          await expect(
-            dispatchGatewayRequestInProcess(
-              "cron.update",
-              { id: job.id, patch: { schedule: { kind: "every", everyMs: 7_200_000 } } },
-              {
-                client,
-                context: fixture.context,
-                hasCurrentClientAuthority: () => (editingPeer ?? principal) !== undefined,
-              },
-            ),
-          ).resolves.toMatchObject({ id: job.id });
+          const reschedule = dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch: { schedule: { kind: "every", everyMs: 7_200_000 } } },
+            {
+              client,
+              context: fixture.context,
+              hasCurrentClientAuthority: () => (editingPeer ?? principal) !== undefined,
+            },
+          );
+          if (originalRevoked) {
+            await expect(reschedule).rejects.toMatchObject({
+              details: { code: "automation-edit-sign-in" },
+            });
+            expect(await cron.readJob(job.id)).toEqual(job);
+            await cron.run(job.id, "force", { onTriggerDisposition: disposition });
+            expect(disposition).toHaveBeenLastCalledWith("error");
+            expect(effect).not.toHaveBeenCalled();
+            return;
+          }
+          await expect(reschedule).resolves.toMatchObject({ id: job.id });
           expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
             fixture.snapshot.openclawIdPrincipal,
           );
@@ -498,13 +508,6 @@ it.each([
           expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
             fixture.snapshot.openclawIdPrincipal,
           );
-        }
-        if (originalRevoked) {
-          await cron.run(job.id, "force", { onTriggerDisposition: disposition });
-          // The admin's timing edit did not lend its authority to the removed member's task.
-          expect(disposition).toHaveBeenLastCalledWith("error");
-          expect(effect).not.toHaveBeenCalled();
-          return;
         }
         await cron.run(job.id, "force", { onTriggerDisposition: disposition });
         expect(disposition).toHaveBeenLastCalledWith("dropped");
@@ -659,6 +662,118 @@ it.each(["member", "owner"] as const)(
     });
   },
 );
+
+it("rejects active rescheduling after the original ordinary pairing is revoked", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const context = createContext();
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const firstDevice = pairedOperator();
+    const secondDevice = { ...pairedOperator(), deviceId: "reschedule-editor" };
+    const first = await recoveryFixture(stateDir, profile.id, { context, device: firstDevice });
+    const second = await recoveryFixture(stateDir, profile.id, { context, device: secondDevice });
+    second.client.internal = {
+      ...second.client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    persistDevices(stateDir, [firstDevice, secondDevice], "both");
+    const scheduler = createTestGatewayScheduler();
+    const storePath = path.join(stateDir, "cron", "jobs.json");
+    const cron = new CronService({
+      storePath,
+      scheduler,
+      cronEnabled: false,
+      defaultAgentId: "main",
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      enqueueSystemEvent() {},
+      runIsolatedAgentJob: async () => ({ status: "ok" }),
+    });
+    context.cron = cron;
+    const capture = captureGatewayDeviceRevocation(
+      context,
+      { deviceId: secondDevice.deviceId, role: "operator" },
+      () => true,
+    );
+    const rpc = (method: string, params: unknown) =>
+      dispatchGatewayRequestInProcess(method, params, {
+        client: second.client,
+        context,
+        hasCurrentClientAuthority: capture.isCurrent,
+      });
+    try {
+      const job = await cron.add(
+        {
+          name: "Active paired work",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Original", toolsAllow: [] },
+          delivery: { mode: "none" },
+        },
+        {
+          createdActor: { type: "human", source: "profile", id: profile.id },
+          operatorSource: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: "first-pairing",
+            snapshot: first.snapshot,
+          },
+        },
+      );
+      const update = (patch: unknown) => rpc("cron.update", { id: job.id, patch });
+      const schedule = { kind: "every", everyMs: 7_200_000 };
+      await expect(update({ schedule })).resolves.toMatchObject({ enabled: true, schedule });
+      const saved = expectDefined(await cron.readJob(job.id), "active paired job");
+      expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
+      expect(saved.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(saved),
+      );
+      expect(
+        await revokeDeviceToken({
+          deviceId: firstDevice.deviceId,
+          role: "operator",
+          baseDir: stateDir,
+        }),
+      ).toMatchObject({ ok: true });
+      await expect(
+        restoreCronOperatorSource({
+          job: saved,
+          context,
+          deliveryAttemptFence: null,
+          sourceGuard() {},
+        }),
+      ).rejects.toThrow();
+      const before = await loadCronStore(storePath);
+      await expect(
+        update({ schedule: { kind: "every", everyMs: 10_800_000 } }),
+      ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
+      expect(await loadCronStore(storePath)).toEqual(before);
+      await expect(update({ enabled: false })).resolves.toMatchObject({ enabled: false });
+      await expect(
+        update({
+          displayName: "Paused work",
+          schedule: { kind: "every", everyMs: 14_400_000 },
+        }),
+      ).resolves.toMatchObject({ enabled: false, displayName: "Paused work" });
+      expect((await cron.readJob(job.id))?.operatorSource?.source).toEqual(
+        saved.operatorSource?.source,
+      );
+      const paused = await loadCronStore(storePath);
+      await expect(update({ enabled: true })).rejects.toMatchObject({
+        details: { code: "automation-edit-sign-in" },
+      });
+      expect(await loadCronStore(storePath)).toEqual(paused);
+    } finally {
+      capture.release();
+      cron.stop();
+      await scheduler.stop();
+    }
+  });
+});
 
 it("keeps an unchanged Save bound to the original ordinary pairing", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
