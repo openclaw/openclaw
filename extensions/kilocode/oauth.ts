@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { buildModelAliasIndex, resolveModelRefFromString } from "openclaw/plugin-sdk/agent-runtime";
+import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import {
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
@@ -1026,14 +1027,21 @@ export function assertCompatibleKilocodeOAuthConfig(
   const starterModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
   let primaryModelId: string | undefined;
   if (primaryRef?.trim()) {
-    const resolved = resolveModelRefFromString({
-      raw: primaryRef,
-      cfg: config,
-      defaultProvider: "kilocode",
-      aliasIndex: buildModelAliasIndex({ cfg: config, defaultProvider: "kilocode" }),
-    });
-    if (resolved && resolved.ref.provider.toLowerCase() === "kilocode") {
-      primaryModelId = resolved.ref.model;
+    const primaryProfile = splitTrailingAuthProfile(primaryRef.trim()).profile;
+    const pinnedToApiKey =
+      options.credentialOnly === true &&
+      primaryProfile !== undefined &&
+      config.auth?.profiles?.[primaryProfile]?.mode === "api_key";
+    if (!pinnedToApiKey) {
+      const resolved = resolveModelRefFromString({
+        raw: primaryRef,
+        cfg: config,
+        defaultProvider: "kilocode",
+        aliasIndex: buildModelAliasIndex({ cfg: config, defaultProvider: "kilocode" }),
+      });
+      if (resolved && resolved.ref.provider.toLowerCase() === "kilocode") {
+        primaryModelId = resolved.ref.model;
+      }
     }
   }
   const modelsToValidate = new Map<string, string>();
