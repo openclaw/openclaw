@@ -678,11 +678,12 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
               { retireNativeOnFailure: true },
             );
           } catch (error) {
-            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
-            } else if (outcome.ok && failures.length === 0) {
-              reportCompletedPublicationCleanupFailure(error);
-            } else {
-              failures.push(error);
+            if (!(error instanceof AgentDatabaseExecutionAdmissionClosedError)) {
+              if (outcome.ok && failures.length === 0) {
+                reportCompletedPublicationCleanupFailure(error);
+              } else {
+                failures.push(error);
+              }
             }
           }
         }

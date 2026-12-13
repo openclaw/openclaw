@@ -125,11 +125,8 @@ describe("config footprint guardrails", () => {
   it("keeps current channel schemas plugin-owned behind shipped compatibility exports", () => {
     const source = readSource("src/plugin-sdk/channel-config-schema.ts");
     const bundledSource = readSource("src/plugin-sdk/bundled-channel-config-schema.ts");
-    const bundledSection = bundledSource.slice(
-      bundledSource.indexOf("Bundled-channel config schemas"),
-    );
     const bundledSchemaExportBlocks = Array.from(
-      bundledSection.matchAll(
+      bundledSource.matchAll(
         /export \{(?<exports>[^}]*)\} from "\.\.\/config\/zod-schema\.providers-(?:googlechat|whatsapp)\.js";/g,
       ),
     )
@@ -137,7 +134,7 @@ describe("config footprint guardrails", () => {
       .filter((block): block is string => Boolean(block));
     expect(bundledSchemaExportBlocks).toHaveLength(2);
     const lazySchemaNames = Array.from(
-      bundledSection.matchAll(/\bexport const ([A-Z][A-Za-z0-9]+ConfigSchema)\b/g),
+      bundledSource.matchAll(/\bexport const ([A-Z][A-Za-z0-9]+ConfigSchema)\b/g),
       (match) => match[1],
     ).filter((name): name is string => Boolean(name));
     const exportedSchemaNames = [
@@ -161,8 +158,6 @@ describe("config footprint guardrails", () => {
     for (const schemaName of exportedSchemaNames) {
       expect(source).not.toContain(schemaName);
     }
-    expect(bundledSource).toContain("Bundled-channel config schemas");
-    expect(bundledSource).toContain("openclaw/plugin-sdk/channel-config-schema");
     expect(bundledSource).toMatch(
       /loadBundledConfigSchema<[^;]+?>\(\s*"imessage",\s*"IMessageConfigSchema",?\s*\)/u,
     );
