@@ -241,8 +241,7 @@ export async function readTrackedBrowserTabOwnersForProfile(
         addOwner(record.nativeTargetId, record.sessionKey);
       }
     }
-  } catch {
-  }
+  } catch {}
   return owners;
 }
 
