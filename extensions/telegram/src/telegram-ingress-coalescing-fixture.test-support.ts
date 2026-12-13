@@ -166,6 +166,7 @@ export function resetTelegramIngressRuntime() {
 }
 
 export type TelegramIngressMonitorOptions = {
+  productionTimings?: boolean;
   telegramTransport?: TelegramTransport;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -188,7 +189,9 @@ export async function createIngressMonitor(
     telegramTransport,
     fetchAbortSignal: abortController.signal,
     mediaAbortSignal: abortController.signal,
-    testTimings: { mediaGroupFlushMs: 40, textFragmentGapMs: 20 },
+    testTimings: options.productionTimings
+      ? undefined
+      : { mediaGroupFlushMs: 40, textFragmentGapMs: 20 },
     runtime: {
       log: () => {},
       error:
