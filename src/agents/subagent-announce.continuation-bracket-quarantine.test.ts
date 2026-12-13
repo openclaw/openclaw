@@ -5064,7 +5064,6 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       // and leaves the agent.db handle open & usable (no double-rollback / handle discard).
       const reusableDb = openOpenClawAgentDatabase({
         agentId: nestedRun.childAgentId,
-        storePath: nestedStorePath,
       });
       expect(reusableDb.db.isOpen).toBe(true);
       expect(reusableDb.db.isTransaction).toBe(false);
