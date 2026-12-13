@@ -167,7 +167,6 @@ it("reads the committed CLI identity and token while another connection holds th
   });
 });
 
-// The fixture needs a native SIGKILL to leave a hot journal.
 it.skipIf(process.platform === "win32")(
   "recovers a hot rollback journal before returning the committed CLI token",
   async () => {
@@ -347,7 +346,6 @@ mac(
 
 mac.each([
   { code: "credential_root_unowned", message: "synthetic refusal", fallback: true },
-  // Released apps without the credential route refuse it before dispatch.
   { code: "invalid_request", message: "Unknown control operation.", fallback: true },
   { code: "invalid_request", message: "synthetic refusal", fallback: false },
 ])(

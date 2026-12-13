@@ -48,8 +48,6 @@ type MaintenanceOwner = {
   stop: () => Promise<void>;
 };
 const owners = new WeakMap<() => OpenClawConfig, MaintenanceOwner>();
-// Subvolume deletion leaves asynchronous backref work behind. One attempt per
-// minute gives the filesystem time to settle even when IO PSI stays low.
 const REMOVAL_INTERVAL_MS = 60_000;
 const PRESSURE_BACKOFF_MS = 5 * 60_000;
 
@@ -77,7 +75,6 @@ function captureCleanupInputs(config: OpenClawConfig) {
   };
 }
 
-/** Hourly and requested cleanup share a cursor, admission, progress, and shutdown drain. */
 export function startWorktreeMaintenance(params: {
   scheduler: GatewayScheduler;
   getRuntimeConfig: () => OpenClawConfig;
@@ -232,9 +229,6 @@ export function startWorktreeMaintenance(params: {
         error: null,
       };
       receipt = current;
-      // A suspension wakes a paused sweep, which then ends; the next pass resumes the
-      // backlog. Guards also run inside removals, so they only see the suspension once
-      // the sweep has reached a point between removals.
       const suspension = new AbortController();
       let yielding = false;
       const assertCurrent = () => {
@@ -244,7 +238,6 @@ export function startWorktreeMaintenance(params: {
         assertActive();
         const nextConfig = params.getRuntimeConfig();
         const publication = getRuntimeConfigSnapshotMetadata();
-        // Recheck once per publication, including a republished object edited in place.
         if (nextConfig !== checkedConfig || publication !== checkedPublication) {
           if (!isDeepStrictEqual(captureCleanupInputs(nextConfig), cleanupInputs)) {
             throw configChanged;
@@ -281,11 +274,8 @@ export function startWorktreeMaintenance(params: {
               batchStartedAt = scheduler.now();
               batchItems = 0;
             };
-            // The scheduler already detaches this job and joins its tracked cleanup.
-            // Preserve that work scope when admitting the maintenance root.
             return runWithGatewayIndependentRootWorkAdmission(
               async () => {
-                // A pass that had to wait out a suspension must not yield to it afterwards.
                 stopObserving = onGatewaySuspendAdmissionChange((phase) => {
                   if (phase !== "accepting") {
                     suspension.abort();
@@ -332,11 +322,9 @@ export function startWorktreeMaintenance(params: {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }
                 }
-                // Scratch consumes fresh commit counters; preserve their backoff for GC admission.
                 if (scratchPressure) {
                   nextRemovalAt = Math.max(nextRemovalAt, scheduler.now() + PRESSURE_BACKOFF_MS);
                 }
-                // Archives committed during scratch cleanup are included in the upcoming census.
                 sweepPending = false;
                 const result = await managedWorktrees.gc({
                   ...createManagedWorktreeOwnerPolicy(config),
@@ -352,7 +340,6 @@ export function startWorktreeMaintenance(params: {
                   beforeOrphanRemoval: beforeRemoval,
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
-                    // Runs while removal errors propagate, so it leaves the throw to the next guard.
                     if ((yielding ||= suspension.signal.aborted)) {
                       return;
                     }
@@ -370,7 +357,6 @@ export function startWorktreeMaintenance(params: {
                   },
                 });
                 assertCurrent();
-                // Archive wakes reclaim checkouts; the hourly job owns the global CAS scan.
                 if (manifestSweepPending) {
                   manifestSweepPending = false;
                   try {
@@ -401,7 +387,6 @@ export function startWorktreeMaintenance(params: {
               .finally(() => {
                 stopObserving?.();
                 current.completedAt = scheduler.now();
-                // After a suspension attempt the next pass takes this, so a retry finds cleanup idle.
                 if (sweepPending && !suspension.signal.aborted && isActive()) {
                   sweepPending = false;
                   owner.request();
@@ -417,7 +402,6 @@ export function startWorktreeMaintenance(params: {
         return false;
       }
       if (receipt?.state === "running") {
-        // The current sweep may already have passed this newly archived session.
         sweepPending = true;
       } else {
         owner.request();
@@ -428,7 +412,6 @@ export function startWorktreeMaintenance(params: {
       stopStoreArchives();
       stopWarmPool();
       warmPending.clear();
-      // Aborting also wakes a paused batch before joining worker settlement.
       await scheduler.stop();
       await closeScratchCleanupCursor(scratchCursor);
       await previousDrain;
@@ -446,7 +429,6 @@ export function startWorktreeMaintenance(params: {
           [store.agentId],
         );
         if (!logicalPaths.has(store.selector ?? store.databasePath)) {
-          // Explicit SQLite paths can alias a configured selector (including split stores).
           const resolve = (storePath: string) =>
             preparePhysicalSessionStorePath({ agentId: store.agentId, storePath }, config);
           const [source, ...targets] = await Promise.all([
@@ -465,8 +447,6 @@ export function startWorktreeMaintenance(params: {
     }
   });
   owners.set(params.getRuntimeConfig, owner);
-  // Cleanup can wait hours for paced removals or host pressure. Git owns its own
-  // lease, hourly deadline, and bounded backlog policy independently of that sweep.
   scheduler.schedule({
     id: "maintenance:worktrees:git",
     delayMs: PRESSURE_BACKOFF_MS,
@@ -491,8 +471,6 @@ export function startWorktreeMaintenance(params: {
   });
   scheduler.schedule({
     id: "maintenance:worktrees",
-    // The startup owner already waits for post-ready admission; do not lose an
-    // entire interval after each restart before reclaiming expired scratch.
     delayMs: 0,
     everyMs: WORKTREE_GC_INTERVAL_MS,
     phase: "maintenance",
@@ -517,7 +495,6 @@ export function requestGatewayWorktreeMaintenance(
   return owner.request(options);
 }
 
-/** Durable archive metadata survives startup and shutdown without a live maintenance owner. */
 export function notifyGatewayWorktreeArchive(getRuntimeConfig: () => OpenClawConfig): void {
   owners.get(getRuntimeConfig)?.notifyArchive();
 }

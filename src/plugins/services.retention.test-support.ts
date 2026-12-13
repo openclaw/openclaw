@@ -11,7 +11,6 @@ const counts = { starts: 0, stops: 0 };
 const scheduler = createTestGatewayScheduler();
 type Reference = { label: string; value: WeakRef<object> };
 
-// End the creation frame so an async module's temporary cannot retain the control.
 const createUnownedControl = () => new WeakRef({ unowned: true });
 
 function createRegistry() {
@@ -68,7 +67,6 @@ const { handle, references } =
   scenario === "generations" ? await createGenerations() : await createPublishedHandle();
 const control = createUnownedControl();
 try {
-  // Allow GC convergence; the broken owner remains reachable even after 100 passes.
   for (let pass = 0; pass < 32; pass += 1) {
     await setImmediate();
     gc();

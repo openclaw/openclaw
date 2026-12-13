@@ -1,4 +1,3 @@
-// Dependency-free so time-zone tests can load it in a child process with its own TZ.
 import type { ActivityTimeFilter } from "./session-activity.ts";
 
 export function activityPulseBucketStart(
@@ -8,7 +7,6 @@ export function activityPulseBucketStart(
 ): number {
   const date = new Date(timestamp);
   if (time === "24h") {
-    // Subtract rather than setMinutes(0): a repeated DST hour would resolve to its first occurrence.
     const hourStart =
       timestamp - date.getMinutes() * 60_000 - date.getSeconds() * 1_000 - date.getMilliseconds();
     return hourStart + index * 3_600_000;
@@ -20,7 +18,6 @@ export function activityPulseBucketStart(
 
 export function activityPulseBoundaries(time: ActivityTimeFilter, now: number): number[] {
   if (time === "7d" || time === "30d") {
-    // The elapsed cutoff can fall on a different local date across a DST change.
     const days = time === "7d" ? 7 : 30;
     const cutoff = now - days * 86_400_000;
     let edge = activityPulseBucketStart(time, cutoff, 0);

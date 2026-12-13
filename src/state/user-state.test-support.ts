@@ -21,7 +21,6 @@ export function fillUserPreferences(
   }
 }
 
-/** Release readers and close each database before removing its temporary directory. */
 export function useUserStateFixture(prefix: string, releaseReaders = () => {}) {
   const paths: string[] = [];
   const roots = useAutoCleanupTempDirTracker((cleanup) => {

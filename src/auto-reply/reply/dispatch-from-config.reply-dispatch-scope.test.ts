@@ -1,5 +1,3 @@
-// Tests dispatch-from-config reply dispatch integration and final payload routing.
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import {
   acpMocks,
@@ -504,7 +502,6 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
           pending,
           "Admission did not reach state read",
         );
-        // Start outside the admission's async context: an independent UI read ACK.
         mutation = runSessionMutation({
           scope: mockSessionStorePath,
           identities: [sessionKey],
@@ -555,7 +552,6 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
 
   it("retries a deferred restart event without resolving its retired source", async () => {
     hookMocks.runner.hasHooks.mockReturnValue(false);
-    // Recovery can defer a queued event after it has selected its mailbox claim.
     vi.spyOn(turnAdmission, "admitReplyTurn").mockResolvedValueOnce({
       status: "skipped",
       reason: "active-run",

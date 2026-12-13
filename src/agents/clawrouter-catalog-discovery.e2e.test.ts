@@ -46,7 +46,6 @@ describe("ClawRouter cold prepared catalog", () => {
     await state.cleanup();
   });
 
-  // Publishes the real ClawRouter catalog through the prepared catalog worker.
   async function publishCatalog(params: {
     sibling: boolean;
     refreshedAuth: boolean;
@@ -129,7 +128,6 @@ describe("ClawRouter cold prepared catalog", () => {
       env: state.env,
       skipCredentials: true,
     };
-    // The E2E owner builds the real plugin artifacts before the catalog deadline starts.
     const prepared = await prepareWorkspaceBuildGroup([input], "static", {
       preferBuiltPluginArtifacts: true,
     });
@@ -143,8 +141,6 @@ describe("ClawRouter cold prepared catalog", () => {
       preferBuiltPluginArtifacts: true,
     });
     if (refreshedAuth) {
-      // The new credential must enter through the worker's durable auth refresh,
-      // without a configured model preloading its provider into the startup scope.
       expect(value.providerIds).not.toContain("clawrouter");
       await state.writeAuthProfiles(
         createAuthProfileStoreFixture({
@@ -274,10 +270,7 @@ describe("ClawRouter cold prepared catalog", () => {
         catalogProvider("anthropic", ["claude-opus-5-5", "claude-haiku-4-5"], ["llm.messages"]),
       ],
     });
-    // Only ClawRouter is enabled: the native rows are manifest facts, not activated plugins.
     expect(config.plugins?.allow).toEqual(["clawrouter"]);
-    // Registry models drive Code Mode and request shaping. Image limits are resolved per
-    // turn; clawrouter-native-model-facts.test.ts covers that runtime path.
     const routed = (id: string) => {
       const model = result.runtimeModels.get("clawrouter")?.find((entry) => entry.id === id);
       if (!model) {
@@ -311,7 +304,6 @@ describe("ClawRouter cold prepared catalog", () => {
       const id = `${nativeProvider}/${upstream}`;
       expect(decisions("clawrouter", routed(id))).toEqual(decisions(nativeProvider, native));
     }
-    // Default tools.codeMode "auto" engages for preferred models and not for capable Haiku 4.5.
     expect(decisions("clawrouter", routed("openai/gpt-6.1-sol"))).toEqual({
       codeModeEngaged: true,
       supportsTemperature: false,

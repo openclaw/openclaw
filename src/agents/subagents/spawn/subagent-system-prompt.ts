@@ -5,7 +5,6 @@ import {
 } from "../../../config/agent-limits.js";
 import { isCronSessionKey } from "../../../routing/session-key.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
-/** Model-facing child task, runtime rules, and requester receipt for one resolved spawn. */
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
@@ -28,7 +27,6 @@ const COLLECTOR_RECEIPT_NOTE =
 const PERSISTENT_SESSION_NOTE =
   "This subagent session is persistent and remains available for thread follow-up messages.";
 
-/** Standing child policy derives only from the session's mode/depth and config. */
 export function buildSubagentStandingInstructions(params: {
   spawnMode: "run" | "session";
   childDepth?: number;
@@ -101,11 +99,9 @@ export function buildSubagentSpawnEnvelope(params: {
   childSessionKey: string;
   label?: string;
   acpEnabled?: boolean;
-  /** Plugin-owned prompt guidance for registered native slash commands. */
   nativeCommandGuidanceLines?: string[];
   childDepth?: number;
   maxSpawnDepth?: number;
-  /** Withhold session keys: they name the agent and identify the run. */
   blind?: boolean;
 }) {
   const childDepth = params.childDepth ?? 1;
@@ -139,15 +135,12 @@ export function buildSubagentSpawnEnvelope(params: {
     );
   }
 
-  // All transports consume the same envelope. Only announcing cron runs omit the
-  // receipt's waiting guidance; collectors still need an explicit collection path.
   const omitAcceptedNote =
     params.completionMode === "announce" &&
     params.spawnMode === "run" &&
     isCronSessionKey(params.requesterSessionKey);
   return {
     systemPrompt: buildSubagentStandingInstructions(params),
-    // Keep per-spawn identity after the shared system/tool prefix, with the task it describes.
     message: buildSubagentTaskMessage({
       ...params,
       childDepth,

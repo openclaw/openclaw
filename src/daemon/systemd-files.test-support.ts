@@ -1,4 +1,3 @@
-/** File fixtures shared by the systemd family. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
@@ -51,7 +50,6 @@ export const captureOutput = (write = vi.fn()) => {
 };
 
 export async function writeUnit(unitPath: string, contents: string, mode = 0o644) {
-  // Fault cases change permissions explicitly; defaults must not depend on umask.
   await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
   await fs.writeFile(unitPath, contents, { encoding: "utf8", mode });
 }

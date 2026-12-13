@@ -11,7 +11,6 @@ import type { UsageCostPendingFile } from "./session-cost-usage-worker.types.js"
 export const USAGE_COST_REFRESH_BATCH_SIZE = 50;
 
 const logger = createSubsystemLogger("usage-cost-cache");
-// Archive names are immutable, so one warning per file and process stays actionable without flooding.
 const reportedUnreadableFiles = new Set<string>();
 
 export async function refreshCostUsageCacheForAgent(params: {
@@ -22,6 +21,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   databasePath?: string;
   background?: true;
   maxFiles?: number;
+  onMissingTranscripts?: () => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   storePath?: string;
   sessionFiles?: string[];
@@ -57,6 +57,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.changed) {
         publishSessionCostUsageUpdated(agentId);
       }
+      if (result.missingTranscripts) {
+        params.onMissingTranscripts?.();
+      }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
           reportedUnreadableFiles.add(sessionFile);
@@ -71,7 +74,6 @@ export async function refreshCostUsageCacheForAgent(params: {
         }
         return "refreshed";
       }
-      // Files a batch could not reach keep their place ahead of files not yet listed.
       sessionFiles ??= [];
       sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);

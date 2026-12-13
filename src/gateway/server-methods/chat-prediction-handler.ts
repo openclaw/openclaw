@@ -38,7 +38,6 @@ function conversationText(messages: unknown[]): string | undefined {
               })
               .join("\n")
           : "";
-    // A reply usually ends with its question or recommendation, so keep the end of long turns.
     const trimmed = text.trim();
     return trimmed ? [{ role: message.role, text: trimmed.slice(-2_000) }] : [];
   });
@@ -46,8 +45,6 @@ function conversationText(messages: unknown[]): string | undefined {
   if (lastReply?.role !== "assistant") {
     return undefined;
   }
-  // The user's own messages carry the most signal per token. Earlier assistant text is
-  // mostly progress narration between tool calls, so only the final reply is kept.
   const userTurns = turns.filter((turn) => turn.role === "user").slice(-16);
   return userTurns.length ? JSON.stringify([...userTurns, lastReply]) : undefined;
 }
@@ -73,7 +70,6 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
       respond(true, { text: null });
       return;
     }
-    // This is a human composer affordance, not an alternate agent tool or system inference route.
     if (!client?.connId || !sessionAccessAuthority) {
       respondError(
         respond,
@@ -105,8 +101,6 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
         (pending.adapter.projectSessionTerminalPending ||
           pending.adapter.projectSessionTerminalPersistence)
       ) {
-        // Successful finals precede their durable row update. Join that existing
-        // owner before taking the history snapshot; a null reply is not retried.
         await racePromiseWithAbortSignal(waitForChatAbortTerminalPersistence(pending), signal);
         sessionAccessAuthority.assertCurrent();
       }
@@ -184,7 +178,6 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
           storePath,
           sessionAgentId: agentId,
           canonicalKey,
-          // Tool calls and results share this window; read past them to reach recent user turns.
           max: 500,
           maxHistoryBytes: 1_000_000,
           responseHistoryBytes: 1_000_000,
@@ -238,7 +231,6 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
       } else if (error instanceof SessionMutationAuthorizationChangedError) {
         respond(false, undefined, error.error);
       } else {
-        // Provider errors may contain credentials or prompt details; never forward them.
         respondError(
           respond,
           ErrorCodes.UNAVAILABLE,

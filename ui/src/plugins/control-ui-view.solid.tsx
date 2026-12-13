@@ -148,7 +148,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     },
     sync,
   );
-  // Registration replacement must abort the outgoing mount before Solid renders its successor.
   onSettled(() =>
     context?.plugins.subscribe(() => {
       const next = resolveRegistration();
@@ -220,7 +219,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     }
   };
   function sync() {
-    // A retired host can remain queued until its owner commits the replacement.
     if (!host.isConnected) {
       return;
     }
@@ -277,7 +275,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         },
       };
       const mounted = registration.value.mount(container, viewContext);
-      // A plugin can report a synchronous failure before returning its disposer.
       if (abort.signal.aborted) {
         mounted?.dispose?.();
       } else {
@@ -288,11 +285,9 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     }
   };
   function ViewRoot() {
-    // Plugins may mount host Solid content, which must inherit this retained root.
     const viewOwner = getOwner();
     let container!: HTMLDivElement;
     onSettled(() => {
-      // A routed page can settle inside a workspace that its replacement inserts later.
       pendingMount = () => {
         pendingMount = undefined;
         runWithOwner(viewOwner, () => mount(container));
@@ -318,7 +313,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         if (handle?.focus) {
           handle.focus();
         } else {
-          // The plugin owns its markup; focus falls back to its first editable control.
           const input = host.querySelector<HTMLElement>("textarea, input, [contenteditable=true]");
           if (input) {
             input.focus(options);
@@ -376,7 +370,6 @@ export const PluginView = defineSolidBridge<
   methods: { focus: (host, options) => views.get(host)?.focus(options) },
 });
 
-/** Native callers keep built-in views in their Solid owner, including plugin delegation. */
 export function PluginSurface<S extends ControlUiSurface>(props: {
   surface: S;
   props: ControlUiSurfaceProps[S];
@@ -386,7 +379,6 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
   enabled?: boolean;
   replacementRef?: (element: HTMLElement) => void | (() => void);
 }) {
-  // Delegated mounts run later inside a foreign plugin and retain the host's owner.
   const owner = getOwner();
   const context = useOptionalApplication();
   const runtime = context && projectOwner(context.plugins, (source) => source);
@@ -400,7 +392,6 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
   const mount = (target: HTMLElement, view: () => JSX.Element) =>
     runWithOwner(owner, () =>
       createRoot((dispose) => {
-        // The plugin owns the target and may keep controls beside this delegated view.
         const start = document.createComment("plugin-default-start");
         const end = document.createComment("plugin-default-end");
         target.append(start, end);
@@ -416,7 +407,6 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
       }),
     );
   function DefaultView() {
-    // Preserve the transparent legacy host: direct-child CSS selectors depend on it.
     return <span style={{ display: "contents" }}>{props.renderDefault()}</span>;
   }
   const mountDefault = (target: HTMLElement) => mount(target, DefaultView);

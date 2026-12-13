@@ -21,7 +21,6 @@ import type { InternalSessionEntry } from "./types.js";
 
 export type MemoryOwnerOptions = { agentId: string; path: string };
 
-/** Registry readers avoid the factory; lexical callbacks stay safe to pass unbound. */
 export type MemorySessionActorOwner = MemoryOwnerOptions &
   SessionActorFactory & {
     identity: Readonly<Extract<SessionActorTarget["database"], { kind: "memory" }>>;

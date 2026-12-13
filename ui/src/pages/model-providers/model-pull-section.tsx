@@ -51,7 +51,6 @@ function PullProgress(props: { run: ModelPullRun; onCancel: () => void }) {
       description={
         <>
           <progress
-            // Inline: the stylesheet byte ceiling leaves no room for a one-off rule.
             style={{ width: "100%", "accent-color": "var(--accent)" }}
             max={100}
             value={percent() ?? undefined}
@@ -83,10 +82,6 @@ function PullProgress(props: { run: ModelPullRun; onCancel: () => void }) {
   );
 }
 
-/**
- * Asks the llmman or Ollama server the Gateway already talks to (possibly another machine) to pull
- * a model. This view only starts it from the Pull button, shows progress, and reports the outcome.
- */
 export function createModelPullSection(gateway: ApplicationGateway) {
   const owner = modelPullOperations(gateway);
   const view = projectOwner(owner, (source) => source.state);
@@ -98,12 +93,9 @@ export function createModelPullSection(gateway: ApplicationGateway) {
   const run = () => state().run;
   const running = () => run()?.phase === "pulling" || run()?.phase === "cancelling";
   return function ModelPullSection(props: {
-    /** The page's own refresh path, run after a successful pull so model lists pick it up. */
     onPulled: () => void;
-    /** Provider ids the page already shows, used to pick the default server. */
     configuredProviders: readonly string[];
   }) {
-    // The owner outlives this mount, so it reports a pull that finishes after a remount.
     onSettled(() => owner.onPulled(props.onPulled));
     const selected = () => state().provider ?? defaultModelPullProvider(props.configuredProviders);
     return (

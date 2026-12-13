@@ -198,7 +198,6 @@ export async function prepareAgentContentPhase(params: {
       });
       params.assertAdmissionCurrent?.();
       catalogAgentId = target.agentId;
-      // A request naming both provider and model never consults the session's selection.
       if (!params.providerOverride?.trim() || !params.modelOverride?.trim()) {
         baseModel = await resolveGatewaySessionTurnModelRef({
           cfg: session?.cfg ?? params.cfg,
@@ -248,8 +247,6 @@ export async function prepareAgentContentPhase(params: {
           : content.message
       ).trim();
     } catch (err) {
-      // A retired request owns its terminal response even when media parsing
-      // fails while the captured input is being cancelled.
       params.assertAdmissionCurrent?.();
       if (err instanceof AgentRequestReservationEndedError) {
         throw err;

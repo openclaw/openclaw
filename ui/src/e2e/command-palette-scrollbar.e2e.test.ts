@@ -7,7 +7,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Command palette scrollbar",
-  // Chromium otherwise hides native scrollbars in headless mode.
   browserLaunchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
 });
 
@@ -18,11 +17,9 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}new`);
       await page.locator(".agent-chat__composer-combobox > textarea").waitFor();
       await page.keyboard.press("ControlOrMeta+K");
-      // The cold loading field is replaced when the full palette mounts.
       const input = page.locator("openclaw-command-palette .cmd-palette__input");
       await input.fill("a".repeat(1000));
       await input.press("Control+Home");
-      // A draft this long moves to Compose, whose field grows to eight lines before it scrolls.
       await expect.poll(() => input.evaluate((element) => element.clientHeight)).toBe(168);
       await expect
         .poll(() => input.evaluate((element) => element.scrollHeight > element.clientHeight))
@@ -33,8 +30,6 @@ suite.define(() => {
           await takeControlUiElementScreenshot(page, page.locator(".cmd-palette"), [input]),
         );
       }
-      // A non-auto standard width makes Chromium render native scrollbar chrome
-      // instead of the custom thumb, even with ::-webkit-scrollbar rules present.
       expect(await input.evaluate((element) => getComputedStyle(element).scrollbarWidth)).toBe(
         "auto",
       );

@@ -377,7 +377,6 @@ describe("cron shorthand and schedule recovery", () => {
             }
           },
         };
-        // The harness host binds the admitted caller after a plugin builds its tools.
         const tool = wrapToolWithGatewayCallerIdentity(
           createCronTool(
             caller === "factory"

@@ -1,6 +1,5 @@
 import type { GatewayProbeResult } from "../../gateway/probe.js";
 
-/** Builds gateway config where local and remote auth values use environment SecretRefs. */
 export function createSecretRefGatewayConfig(params?: { gatewayMode?: "local" | "remote" }) {
   return {
     secrets: {
