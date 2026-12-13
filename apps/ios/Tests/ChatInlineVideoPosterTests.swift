@@ -69,6 +69,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
     private func host(
         videos: ChatInlineVideos,
         duration: Double? = nil,
+        allowed: Bool = true,
         requests: PosterLoadRequests) throws -> UIWindow
     {
         var fields: [String: Any] = [
@@ -85,7 +86,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
             title: "Video",
             maxWidth: 280,
             resolverReady: true,
-            playbackAllowed: { true },
+            playbackAllowed: { allowed },
             load: {
                 requests.count += 1
                 throw URLError(.notConnectedToInternet)
@@ -107,15 +108,15 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         window.rootViewController = nil
     }
 
-    private func showsPoster(_ window: UIWindow) -> Bool {
+    private func showsPoster(_ window: UIWindow, atCenter: Bool = false) -> Bool {
         guard let view = window.rootViewController?.view else { return false }
         view.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
             view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
         }
         guard let cgImage = image.cgImage,
-              let center = cgImage.cropping(to: CGRect(
-                  x: cgImage.width / 2 - 2, y: cgImage.height / 2 - 2, width: 4, height: 4))
+              let sample = cgImage.cropping(to: CGRect(
+                  x: cgImage.width / (atCenter ? 2 : 4) - 2, y: cgImage.height / 2 - 2, width: 4, height: 4))
         else { return false }
         var pixel = [UInt8](repeating: 0, count: 4)
         return pixel.withUnsafeMutableBytes { bytes in
@@ -128,7 +129,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { return false }
-            context.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
             return bytes[0] > 200 && bytes[1] < 40 && bytes[2] > 200
         }
     }
@@ -139,6 +140,18 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
             CFRunLoopRunInMode(.defaultMode, 0.02, false)
         }
         XCTAssertTrue(condition(), "The inline video did not reach the expected rendered state")
+    }
+
+    func testOnlyPlayablePosterShowsCenterControl() throws {
+        let videos = self.cachedVideos(duration: 4)
+        let requests = PosterLoadRequests()
+        for allowed in [true, false] {
+            let window = try self.host(videos: videos, allowed: allowed, requests: requests)
+            defer { self.close(window) }
+            self.settle { self.showsPoster(window) }
+            XCTAssertEqual(self.showsPoster(window, atCenter: true), !allowed)
+            XCTAssertEqual(requests.count, 0)
+        }
     }
 
     func testRemountedCellUsesDiscoveredDurationWithoutLoadingMedia() throws {
