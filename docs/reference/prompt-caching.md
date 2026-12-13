@@ -336,6 +336,12 @@ A session gets prewarms only when all of these hold:
   Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
   Completions, local models) get none. A 12-hour lifetime gets none: a read
   does not restart it.
+- The route's transport sends a prewarm: Anthropic Messages or OpenAI
+  Responses. Other routes get none even when their replies report a cache
+  lifetime or the session shows a cache countdown (for example Bedrock Converse
+  or Chat Completions), because they would answer the prewarm as an ordinary
+  request. With `cacheRetention: "none"` the request carries no cache markers,
+  so it gets none even when earlier replies wrote a cache.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own

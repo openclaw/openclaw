@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolveOpenAIResponsesRequestServiceTier } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
@@ -127,16 +125,14 @@ const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
 /** A return during the first pings keeps the full history; the summary takes the next slot. */
 const IDLE_COMPACTION_PINGS = 2;
 
-/** Reasons that stop pings on a prompt large enough to warm; each logs once per change. */
-const NOTED_SKIPS = new Set([
-  "route changed",
-  "fast mode auto",
-  "model unavailable",
-  "near context limit",
-  "no known warmable lifetime",
-  "prewarm unsupported on the ultrafast tier",
-  "not interactive",
+/** Reasons that stop pings before the prompt is known to be large enough; they log at debug. */
+const QUIET_SKIPS = new Set([
+  "archived or delivering",
+  "non-embedded runtime",
+  "no settled reply",
+  "small prompt",
 ]);
+/** Other reasons stop pings on a prompt large enough to warm; each logs once per change. */
 const MAX_NOTED_SKIPS = 256;
 
 type Route = { provider: string; model: string };
@@ -349,35 +345,25 @@ async function readPlan(
   if (promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
-  const api = resolved.model.api;
-  if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
-    return "no known warmable lifetime";
-  }
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
     modelId: route.model,
     agentId: candidate.agentId,
   });
-  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value),
-  // and a rejected prewarm pauses every session on the provider. Decide on the tier the fork asks
-  // for, before any model restriction: a model without Ultrafast refuses the request rather than
-  // sending Fast.
-  const requestedTier = resolveOpenAIResponsesRequestServiceTier(resolved.model, {
-    ...extraParams,
-    fastMode: fastMode.requestMode,
-  });
-  if (requestedTier === "ultrafast") {
-    return "prewarm unsupported on the ultrafast tier";
-  }
+  // A refused prewarm would pause every session on the provider.
   const ttlMs = resolvePromptCacheLifetimeMs({
     model: resolved.model,
     route,
     readBranch: () => branch,
     retention: parseCacheRetention(extraParams?.cacheRetention),
     promptCacheTtl: extraParams?.promptCacheTtl,
+    renewal: { requestParams: { ...extraParams, fastMode: fastMode.requestMode } },
   });
-  if (ttlMs === undefined || ttlMs > MAX_WARM_TTL_MS) {
+  if (typeof ttlMs === "string") {
+    return ttlMs;
+  }
+  if (ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
   }
   const anchorAt = reply.timestamp;
@@ -827,7 +813,7 @@ async function processCandidate(
   const { notedSkips } = state;
   const noted = `${key}\0${entry.sessionId}`;
   if (typeof plan === "string") {
-    if (!NOTED_SKIPS.has(plan)) {
+    if (QUIET_SKIPS.has(plan)) {
       log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
     } else if (notedSkips.get(noted) !== plan) {
       notedSkips.delete(noted);

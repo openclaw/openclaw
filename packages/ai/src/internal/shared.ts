@@ -2,6 +2,7 @@ export { readAssistantThinkingAppend } from "@openclaw/llm-core/event-stream";
 export * from "../providers/simple-options.js";
 export { iterateSseFrames } from "../transports/transport-stream-shared.js";
 export { serializeModelRequestBody } from "../transports/model-request-body.js";
+export { resolvePromptCachePrewarmRefusal } from "../transports/prompt-cache-prewarm.js";
 export * from "../providers/tool-result-text.js";
 export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
 export * from "../providers/transform-messages.js";
