@@ -597,11 +597,11 @@ describe("session message-cut methods", () => {
 
   it.each([
     { mediaMaxMb: 8, videoMiB: 6, videoFirst: true, fits: true },
-    { mediaMaxMb: 5, videoMiB: 6, videoFirst: true, fits: false },
+    { mediaMaxMb: 3, videoMiB: 4, videoFirst: true, fits: true },
     { mediaMaxMb: 20, videoMiB: 16, videoFirst: true, fits: false },
     { mediaMaxMb: 20, videoMiB: 16, videoFirst: false, fits: false },
   ])(
-    "restores video and PDF within separate file and frame limits ($mediaMaxMb MiB per file, video first: $videoFirst)",
+    "restores stored video and PDF within the frame budget ($mediaMaxMb MiB upload limit, video first: $videoFirst)",
     async ({ mediaMaxMb, videoMiB, videoFirst, fits }) => {
       const video = { name: "clip.mp4", bytes: Buffer.alloc(videoMiB * 1024 * 1024) };
       video.bytes.write("ftypisom", 4);

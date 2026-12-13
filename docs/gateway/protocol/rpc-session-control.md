@@ -18,8 +18,9 @@ The session control RPC family: session listing and filtering, message send and 
 budget separate. Ending a client-side wait does not abort accepted work.
 
 The browser advertises `session-editor-inline-video` for ordinary sessions. Fork and
-Rewind can return video data within the editor reply and send limits. Check
-`editorAttachmentsIncomplete` before sending a draft with missing files.
+Rewind can restore saved videos within the video, message and reply size limits.
+Lowering the upload limit affects new sends only. Check `editorAttachmentsIncomplete`
+for files missing from the restored draft.
 
 Command replies can include requester-private display text. On the original
 requesting connection, `chat` events carry the display in the message's ordinary

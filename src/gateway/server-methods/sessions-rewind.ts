@@ -40,7 +40,6 @@ import {
 } from "../../sessions/session-upstream-links-runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
-import { resolveChatAttachmentPolicy } from "../chat-attachment-policy.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
@@ -647,16 +646,13 @@ async function mutatePreparedSessionAtMessage({
             isBrowser: Boolean(client?.browserOrigin),
             acceptsWarnings: includeAttachmentWarnings,
             envelopeBytes,
-            inlineVideoBytes:
+            acceptsInlineVideo:
               !memory &&
-              client &&
               includeAttachmentWarnings &&
               hasGatewayClientCap(
-                client.connect.caps,
+                client?.connect.caps,
                 GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
-              )
-                ? resolveChatAttachmentPolicy(cfg).maxBytes
-                : undefined,
+              ),
           });
           attachments = editor.attachments;
           incomplete ||= editor.incomplete;

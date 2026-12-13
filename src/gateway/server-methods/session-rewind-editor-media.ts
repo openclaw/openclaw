@@ -26,7 +26,7 @@ export async function resolveEditorMediaAttachments(
     isBrowser: boolean;
     acceptsWarnings: boolean;
     envelopeBytes: number;
-    inlineVideoBytes?: number;
+    acceptsInlineVideo: boolean;
   },
 ): Promise<{ attachments: EditorAttachment[]; incomplete: boolean }> {
   const { client, acceptsWarnings, envelopeBytes } = recipient;
@@ -43,10 +43,7 @@ export async function resolveEditorMediaAttachments(
       : client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
         ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
-  const maxVideoBytes =
-    client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI
-      ? Math.min(recipient.inlineVideoBytes ?? 0, MAX_VIDEO_BYTES)
-      : 0;
+  const inlineVideo = recipient.acceptsInlineVideo && client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
   let remainingSendBytes = resolveChatAttachmentFrameBudgetBytes(maxFrameBytes);
   let remainingWireBytes = maxFrameBytes - envelopeBytes + 1;
   const attachments: EditorAttachment[] = [];
@@ -94,7 +91,7 @@ export async function resolveEditorMediaAttachments(
       id,
       metadata,
       index: files.length,
-      video: maxVideoBytes > 0 && metadata.mimeType.startsWith("video/"),
+      video: inlineVideo && metadata.mimeType.startsWith("video/"),
     });
   }
   const resolved: EditorAttachment[] = [];
@@ -105,7 +102,7 @@ export async function resolveEditorMediaAttachments(
 
     const limit = Math.min(
       video
-        ? Math.min(maxVideoBytes, remainingSendBytes)
+        ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
         : mediaKindFromMime(metadata.mimeType) === "document"
           ? maxDocumentBytes
           : maxMediaBytes,
