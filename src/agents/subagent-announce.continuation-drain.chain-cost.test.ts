@@ -845,7 +845,6 @@ describe("subagent-announce continuation drain (F7)", () => {
             "run-cost-child-noop",
           ),
           sessionId: childEntry.sessionId,
-          chainId: childEntry.continuationChainId,
           amount: 550_000,
         }),
       ],

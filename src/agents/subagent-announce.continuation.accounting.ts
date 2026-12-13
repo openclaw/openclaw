@@ -165,16 +165,18 @@ export async function prepareSubagentContinuationAccounting(params: {
         amount: accumulatedChildTokens,
       };
       try {
-        const chargeResult = await chargeContinuationChainFold(childScope, [cohort], {
-          ...(childEntry?.sessionId
+        const chargeResult = await chargeContinuationChainFold(
+          childScope,
+          [cohort],
+          childEntry?.sessionId
             ? {
                 expectedTarget: {
                   sessionId: childEntry.sessionId,
                   chainId: childEntry.continuationChainId,
                 },
               }
-            : {}),
-        });
+            : undefined,
+        );
         if (!chargeResult.entry) {
           throw new Error(`child entry not found: ${params.childSessionKey}`);
         }

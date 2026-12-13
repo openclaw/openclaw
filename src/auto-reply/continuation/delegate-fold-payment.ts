@@ -382,11 +382,13 @@ async function payClaimedCohorts(params: {
   let entry: SessionEntry | null | undefined;
   let freshCohortIds: readonly string[];
   try {
-    ({ entry, freshCohortIds } = await chargeContinuationChainFold(scope, cohorts, {
-      ...(targetSessionId
+    ({ entry, freshCohortIds } = await chargeContinuationChainFold(
+      scope,
+      cohorts,
+      targetSessionId
         ? { expectedTarget: { sessionId: targetSessionId, chainId: targetChainId } }
-        : {}),
-    }));
+        : undefined,
+    ));
   } catch (error) {
     // The commit may have landed: whatever the entry now shows is counted as this charge.
     freshCohortIds = cohorts.map((cohort) => cohort.cohortId);
