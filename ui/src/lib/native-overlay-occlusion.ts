@@ -11,7 +11,6 @@ const surfaces = new Set<SurfaceElements>();
 const listeners = new Set<() => void>();
 const cutoutSurfaces = new Set<SurfaceElements>();
 let lastCutouts = "[]";
-// Mirror the bound checked by the native bridge.
 const CUTOUT_LIMIT = 64;
 let activeOverlays = 0;
 let activeBackdrops = 0;
@@ -31,8 +30,6 @@ function trackSurfaceLayout() {
     return;
   }
   if (frame === null) {
-    // Menus are positioned after promotion; keep following layout and closing
-    // animations only while transient surfaces and native presenters coexist.
     frame = requestAnimationFrame(() => {
       frame = null;
       notify();
@@ -76,7 +73,6 @@ function syncCutouts() {
   const key = JSON.stringify(cutouts);
   if (key !== lastCutouts) {
     lastCutouts = key;
-    // Native presenters already load the bridge; keep it off the web overlay boot path.
     void import("../app/native-browser-bridge.ts").then(({ postNativeBrowserMessage }) => {
       if (lastCutouts === key) {
         void postNativeBrowserMessage({ type: "overlay-cutouts", cutouts });
@@ -85,7 +81,6 @@ function syncCutouts() {
   }
 }
 
-/** Keep passive overlays above the page without suspending the entire native tab. */
 export function acquireNativeOverlayCutouts(elements: SurfaceElements): () => void {
   if (!supportsNativeBrowserCutouts()) {
     return () => {};
@@ -123,7 +118,6 @@ function overlapsSurface(bounds: DOMRectReadOnly): boolean {
   return false;
 }
 
-/** Native web views sit above the page, including its browser top layer. */
 export function acquireNativeOverlayOcclusion(preserveBackdrop = false): () => void {
   if (!hasNativeBrowserBridge()) {
     return () => {};
@@ -181,7 +175,6 @@ export function subscribeNativeOverlayOcclusion(
 
 const occludingSurfaces = new WeakSet<HTMLElement>();
 
-/** Lifecycle owners release geometry only after closing has actually finished. */
 export function acquireNativeOverlaySurface(element: HTMLElement): () => void {
   if (!hasNativeBrowserBridge()) {
     return () => {};
@@ -198,7 +191,6 @@ export function acquireNativeOverlaySurface(element: HTMLElement): () => void {
   };
 }
 
-/** Keep a connected menu above native views through closing and owner removal. */
 export function occludeNativeBrowserSurface(element: HTMLElement, elements: SurfaceElements) {
   if (!hasNativeBrowserBridge() || !element.isConnected || occludingSurfaces.has(element)) {
     return;
@@ -225,8 +217,6 @@ export function occludeNativeBrowserSurface(element: HTMLElement, elements: Surf
   };
   occludingSurfaces.add(element);
   const stopClose = listen(element, "toggle", onClose);
-  // Observe every containing root: document observers cannot see shadow-tree
-  // removals, and an outer host can itself be removed while its tree stays intact.
   let root = element.getRootNode();
   observer.observe(root, { childList: true, subtree: true });
   while (root instanceof ShadowRoot) {

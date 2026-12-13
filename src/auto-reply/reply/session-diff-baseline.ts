@@ -42,7 +42,6 @@ export async function withReplySessionDiffBaseline<T>(
           );
         });
         capture = pending;
-        // Tools and final cleanup observe failures after concurrent model preparation.
         void pending.catch(() => {});
         return !sessionEntry.execNode &&
           (sessionEntry.sessionDiffBaselineCapture?.status === "pending" ||
@@ -63,7 +62,6 @@ async function prepareReplySessionDiffBaseline(
 ): Promise<void> {
   const { sessionState } = params;
   if (captureAgentWorkspaceReadiness(sessionState.sessionKey)) {
-    // The workspace owner captures the complete checkout before releasing tools.
     return;
   }
   const entry = await ensureSessionDiffBaseline({
@@ -80,7 +78,6 @@ async function prepareReplySessionDiffBaseline(
   const current: InternalSessionEntry =
     sessionState.sessionEntryHandle.getCurrent() ?? sessionState.sessionEntry;
   if (current.sessionId === entry.sessionId) {
-    // Publishing diff metadata must not invalidate an in-flight account selection.
     current.sessionDiffBaseline = entry.sessionDiffBaseline;
     current.sessionDiffBaselineCapture = entry.sessionDiffBaselineCapture;
     sessionState.sessionEntry = current;

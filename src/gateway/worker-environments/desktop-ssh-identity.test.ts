@@ -27,7 +27,6 @@ async function fixture(operation: Operation) {
   const manager = createWorkerTunnelManager({ runner: fake.runner });
   const service = support.createService(provider, {
     tunnelManager: manager,
-    // Exceed the desktop deadline so only the caller-lifetime fence can win.
     providerCallTimeoutMs: 120_000,
     resolveSshIdentity: (request) =>
       resolveWorkerSshIdentity({
@@ -42,7 +41,7 @@ async function fixture(operation: Operation) {
     passwordFilePath: undefined,
   });
   const credential = support.testState.store.getCredential(environment.environmentId);
-  const writes = vi.spyOn(fs, "writeFile"); // Pass-through: detects even transient writes.
+  const writes = vi.spyOn(fs, "writeFile");
   const remove = fs.rm.bind(fs);
   const removals = vi.spyOn(fs, "rm");
   const preparedRemoved = createDeferredCore();
@@ -89,7 +88,6 @@ async function fixture(operation: Operation) {
       );
     },
     async [Symbol.asyncDispose]() {
-      // Release gates before joining teardown; neither owner may wait on the test.
       release.resolve();
       await providerSettled;
       await pending;
@@ -142,7 +140,6 @@ describe.skipIf(process.platform === "win32")("desktop SSH identity caller lifet
     }
     f.assertLeaseUnchanged();
     expect(() => request.assertCurrent!()).toThrow();
-    // Identify the old directory without confusing valid replacement writes.
     f.release.resolve();
     await f.preparedRemoved.promise;
     expect(await pending).toMatchObject({ status: "rejected" });

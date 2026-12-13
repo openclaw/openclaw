@@ -368,7 +368,6 @@ it.each([
       expect(reply.presentation).toBeUndefined();
     }
 
-    // A previously issued ticket must not bypass the auth route's owner check.
     const body = authBody("group-owner", "ops");
     const res = await callAuth(createRoute(cfg), body, `203.0.113.${100 + signedNonceSequence}`);
     expect(res.statusCode).toBe(allowed ? 200 : 403);

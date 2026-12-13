@@ -26,7 +26,6 @@ import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-r
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
-  // The updater has stopped the task before giving these tests definition custody.
   native.taskState = 3;
   native.command.mockReset();
   native.task.mockReset();

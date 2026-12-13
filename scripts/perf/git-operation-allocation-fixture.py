@@ -59,7 +59,6 @@ git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 git("checkout", "feature")
 git("pack-refs", "--all", "--prune")
 
-# Independent valid packs with unique object sets; no production state or bulk payloads.
 objects = git("rev-list", "--objects", "--all").splitlines()
 pack_directory = repo / ".git/objects/pack"
 original = list(pack_directory.iterdir())

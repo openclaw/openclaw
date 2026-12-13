@@ -75,7 +75,6 @@ describe("app-tool-stream run usage", () => {
       { kind: "warning", source: "system", message: "Older history is omitted." },
     ]);
 
-    // The run's status reply already shows it in the pane that started the run.
     const owner = usageHarness({ chatRunId: "client-run" });
     expect(owner.send(1, "compaction", warning)).toBe(true);
     expect(owner.host.guardianNotices).toEqual([]);

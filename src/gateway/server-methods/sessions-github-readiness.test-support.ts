@@ -70,7 +70,6 @@ export async function tool(
   caller?: Partial<NonNullable<Parameters<typeof withGatewayToolCallerIdentity>[0]>>,
 ) {
   const publisher = createGitHubPublishTool();
-  // Fixture precondition: supplied arguments satisfy the schema before direct execution.
   expect(Value.Check(publisher.parameters, input)).toBe(true);
   return withPluginRuntimeGatewayRequestScope(
     { context: f.context, client: f.client, isWebchatConnect: () => false },

@@ -1,4 +1,3 @@
-// Producer context stays separate from literal user and hook text.
 import { describe, expect, it } from "vitest";
 import { INTERNAL_RUNTIME_CONTEXT_BEGIN } from "../../internal-runtime-context.js";
 import {

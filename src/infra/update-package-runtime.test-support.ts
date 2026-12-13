@@ -11,7 +11,6 @@ import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 let preparedHost: ReturnType<typeof prepareCompiledSdkHost> | undefined;
 
 export function createUpdatePackageRuntime(makeRoot: (prefix: string) => string) {
-  // Workers launched through the manifest are not literal imports of the finalizer.
   preparedHost ??= prepareCompiledSdkHost(Object.values(runtimeProcessEntrypoints));
   const root = preparedHost(makeRoot);
   assert(root, "Update package fixture requires a compiled worker generation");

@@ -142,7 +142,6 @@ export function scanPluginSnapshotPayload(
   return entries;
 }
 
-/** Junctions name the final namespace before the complete artifact is renamed into it. */
 export function capturePluginSnapshotPayload(
   capture: PluginGenerationArtifact,
   payload: string,
@@ -189,7 +188,6 @@ export function resolvePluginSnapshotLink(
   const target =
     process.platform === "win32" ? normalizeWindowsPathPreservingCase(observed) : observed;
   const physical = path.resolve(payload, path.relative(publishedPayload, target));
-  // Captured dependency aliases point to materialized package directories, never other links.
   if (
     !isPathInside(publishedPayload, target) ||
     !isPathInside(payload, physical) ||
@@ -201,7 +199,6 @@ export function resolvePluginSnapshotLink(
   return physical;
 }
 
-/** Logical closure facts exclude ephemeral capture paths and inode identities. */
 export function digestPluginSnapshotClosure(
   capture: PluginGenerationArtifact,
   invalid: Invalid,

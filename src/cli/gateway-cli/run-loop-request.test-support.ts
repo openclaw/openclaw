@@ -182,7 +182,6 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
         closing.release();
         await expect(exited).resolves.toBe(0);
       }
-      // The Stop queued behind the restart ends it; the later durable update cannot revive it.
       expect(consumeIntent).toHaveBeenCalledTimes(3);
       expectCallCount(0, restartProcess, writeHandoff);
     });

@@ -26,7 +26,6 @@ export type PluginDoctorCronJob = {
   storeKey: string;
   id: string;
   sortOrder: number;
-  /** Exact persisted definition; runtime state remains host-owned. */
   definitionJson: string;
   definition: Record<string, unknown> | null;
   invalidReason?: string;
@@ -38,36 +37,29 @@ export type PluginDoctorCronInventory = {
 
 export type PluginDoctorCronChange = {
   job: PluginDoctorCronJob;
-  /** null retires the row; replacements preserve its ID, order, and runtime state. */
   definition: Record<string, unknown> | null;
 };
 
 export type PluginDoctorStateMigrationContext = {
-  /** Trusted plugins only; non-creating inspection includes inactive cron partitions. */
   inspectCronJobs?: () => Promise<PluginDoctorCronInventory>;
-  /** Offline repair only. Backs up first, then compares inspected rows before one commit. */
   repairCronJobs?: (
     inventory: PluginDoctorCronInventory,
     changes: readonly PluginDoctorCronChange[],
   ) => Promise<{ changed: number; backupPath?: string; warnings?: string[] }>;
-  /** Non-creating canonical ACP claims for this backend, including incomplete evidence. */
   inspectAcpSessionClaims?: () => Promise<{
     claims: PluginDoctorAcpSessionClaim[];
     incomplete: string[];
   }>;
-  /** Present only inside offline repair; compares metadata and entry binding before writing. */
   updateAcpSessionIdentity?: (input: {
     claim: PluginDoctorAcpSessionClaim;
     runtimeSessionName: string;
     acpxRecordId: string;
   }) => void;
   openPluginStateKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
-  /** Doctor-only batch import preserving source age and remaining retention. */
   importPluginStateEntries?: (
     options: OpenKeyedStoreOptions,
     entries: readonly { key: string; value: unknown; createdAt: number; ttlMs?: number }[],
   ) => void;
-  /** Live plugin rows for import preflight; current hosts report no aggregate limit (Infinity). Older hosts may omit it. */
   getPluginStateCapacity?: () => { liveEntries: number; maxEntries: number };
   readPluginStateEntriesInKeyRange?: (
     namespace: string,
@@ -81,19 +73,14 @@ export type PluginDoctorStateMigrationContext = {
       | { agentId: string; sessionId: string; state: "absent" | "unknown" }
     )[]
   >;
-  /** Present only while the host owns the offline SQLite maintenance lock. */
   deletePluginStateEntriesIfUnchanged?: (
     namespace: string,
     entries: readonly PluginDoctorRawStateEntry[],
   ) => { deleted: number; changed: number };
-  /** Offline repair only: verified backup, exact row comparison, and one atomic update. */
   repairPluginStateEntries?: (
     namespace: string,
     replacements: readonly { entry: PluginDoctorRawStateEntry; value: unknown }[],
   ) => Promise<{ changes: string[]; warnings: string[] }>;
-  /** Owner-bound ingress queue access, one entry per manifest-declared channel;
-   *  the host fixes the channel identity and doctor state directory. Older test
-   *  hosts may omit it. */
   channelIngressQueues?: readonly PluginDoctorChannelIngressQueueAccess[];
 };
 
@@ -104,35 +91,22 @@ export type PluginDoctorAcpSessionClaim = {
   meta: SessionAcpMeta;
 };
 
-/** Read-only projection of a durable ingress queue. Detection runs before the host
-    holds exclusive state ownership, so it is never handed anything wider. */
 export type PluginDoctorChannelIngressQueueInspection<TPayload, TMetadata = unknown> = Pick<
   ChannelIngressQueue<TPayload, TMetadata>,
   "listPending" | "listClaims" | "listFailed"
 >;
 
-/** Doctor access to one host-bound channel's durable ingress queues. It mirrors
- *  the runtime proxy's accessor, minus the state-dir override the host fixes. */
 export type PluginDoctorChannelIngressQueueAccess = {
   channelId: string;
-  /** Offline migration authority, checked again immediately before filesystem effects. */
   assertCurrent?: () => void;
-  /** Offline-only import with canonical IDs; terminal tombstones never become pending work. */
   importLegacyEntries?: (params: {
     accountId: string;
     entries: readonly ChannelIngressLegacyImport[];
   }) => ChannelIngressLegacyImportResult;
-  /** Inspection-only access, available in every phase including detection. */
   openChannelIngressQueueForInspection: <TPayload, TMetadata = unknown>(options?: {
     accountId?: string;
   }) => PluginDoctorChannelIngressQueueInspection<TPayload, TMetadata>;
-  /** Account ids currently holding ingress rows, so migrations also sweep
-   *  accounts retired from config. Async because detection resolves it through the
-   *  non-creating read-only path. */
   listChannelIngressQueueAccountIds: () => Promise<string[]>;
-  /** Present only while the host owns the exclusive Doctor maintenance lock. Every
-   *  call re-asserts that authority, so a handle retained past the repair section
-   *  fails instead of writing. */
   openChannelIngressQueue?: <
     TPayload,
     TMetadata = unknown,
@@ -147,12 +121,10 @@ type PluginDoctorStateMigrationInput = {
   env: NodeJS.ProcessEnv;
   stateDir: string;
   oauthDir: string;
-  /** Same workspace selected for Gateway plugin services; never Doctor's cwd. */
   serviceWorkspaceDir?: string;
   context: PluginDoctorStateMigrationContext;
 };
 
-/** Registers only within a manifest-declared recovery subtree; never receives runtime activation. */
 export type PluginDoctorRecoveryCliContext = Pick<
   OpenClawPluginCliContext,
   "program" | "parentPath" | "config"
@@ -169,12 +141,10 @@ type PluginDoctorStateMigrationResult = {
   changes: string[];
   warnings: string[];
   notices?: string[];
-  /** Every warning is advisory; required state remains safe for later repairs. */
   warningDisposition?: "recoverable";
 };
 
 export type PluginDoctorMigrationBackupResource = {
-  /** Absolute source or destination path, including destinations not created yet. */
   path: string;
   kind: "sqlite" | "file" | "directory";
 };
@@ -188,27 +158,22 @@ export type PluginDoctorMigrationBackupWarning = {
 export type PluginDoctorStateMigration = {
   id: string;
   label: string;
-  /** Retired SQLite sources must be migrated before this family is ported. */
   sqliteOnly?: {
     family: "state" | "agent" | "workboard" | "logbook" | "team-reports";
     postgresNote?: string;
   };
-  /** Import retired file state only during explicit `doctor --fix` repair. */
   doctorOnly?: boolean;
   phase?: "after-session-repair";
-  /** Read-only recovery inventory. Never open or migrate a writable store here. */
   collectBackupResources?: (
     params: Pick<
       PluginDoctorStateMigrationInput,
       "config" | "env" | "stateDir" | "serviceWorkspaceDir"
     > & {
-      /** Rehearsal admission must reject remote or otherwise unlisted migration data. */
       requireLocalResources?: boolean;
     },
   ) =>
     | readonly PluginDoctorMigrationBackupResource[]
     | Promise<readonly PluginDoctorMigrationBackupResource[]>;
-  /** Read-only: `doctor --lint` runs it against the user's real stores, so never create, lock or change the stores it inspects. */
   detectLegacyState: (
     params: PluginDoctorStateMigrationInput,
   ) =>
@@ -223,11 +188,6 @@ export type PluginDoctorStateMigration = {
 export type PluginDoctorStateMigrationEntry = {
   pluginId: string;
   channelIds: string[];
-  /**
-   * Mirrors the runtime proxy's durable-store gate: only bundled plugins and trusted
-   * official installs may reach channel ingress queues. Doctor must not become a way
-   * around that for an activated workspace plugin.
-   */
   trustedForDurableStores?: boolean;
   migration: PluginDoctorStateMigration;
 };
@@ -241,7 +201,6 @@ export type PluginDoctorProviderRename = {
 export type PluginDoctorContractModule = {
   registerRecoveryCli?: unknown;
   historicalWebhookListener?: unknown;
-  /** Retained host artifacts can migrate listener settings while plugin repairs stay deferred. */
   normalizeHistoricalWebhookConfig?: unknown;
   legacyConfigRules?: unknown;
   normalizeCompatibilityConfig?: unknown;
@@ -339,14 +298,12 @@ function coerceProviderRenames(value: unknown): PluginDoctorProviderRename[] {
     .parse(value ?? []);
 }
 
-/** Only callability is required; registration ignores results and keeps source-bound identity. */
 function isPluginDoctorRecoveryCliRegistrar(
   value: unknown,
 ): value is PluginDoctorRecoveryCliRegistrar {
   return typeof value === "function";
 }
 
-/** Coerce a loaded doctor contract once for both registry use and declaration validation. */
 export function coercePluginDoctorContractModule(
   mod: PluginDoctorContractModule,
   allowedChannels?: readonly string[],

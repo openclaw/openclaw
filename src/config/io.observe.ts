@@ -162,10 +162,6 @@ export async function observeConfigSnapshot(
   }
 }
 
-/**
- * Compensation record published by {@link advanceConfigHealthBaselineForAcceptedWrite}
- * so a rolled-back write can restore the health baseline it replaced.
- */
 export type ConfigHealthBaselineCompensation = {
   configPath: string;
   candidate: ConfigHealthFingerprint;
@@ -173,19 +169,12 @@ export type ConfigHealthBaselineCompensation = {
   previousSuspiciousSignature: string | null;
 };
 
-/**
- * Pre-publication last-known-good facts the writer captures before publishing
- * the candidate file, so a rolled-back write can restore the baseline that
- * existed before the write even when an intervening observed read records the
- * published candidate as healthy first.
- */
 export type ConfigHealthBaselineCapture = {
   configPath: string;
   previousLastKnownGood: ConfigHealthFingerprint;
   previousSuspiciousSignature: string | null;
 };
 
-// Retry only lost conditional health updates; a newer unrelated baseline always wins.
 const CONFIG_HEALTH_TRANSITION_ATTEMPTS = 4;
 
 async function settleConfigHealthTransition(
@@ -210,7 +199,6 @@ async function settleConfigHealthTransition(
   return false;
 }
 
-// Capture before file publication: an intervening observer can record the candidate.
 export async function captureConfigHealthBaselineForWrite(
   deps: NormalizedConfigIoDeps,
   configPath: string,
@@ -234,8 +222,6 @@ export async function captureConfigHealthBaselineForWrite(
   }
 }
 
-// Accepted formatting/size reductions may advance the baseline, but stub shapes may not.
-// Health bookkeeping is worker-backed and best-effort; retain compensation for rollback.
 export async function advanceConfigHealthBaselineForAcceptedWrite(
   deps: NormalizedConfigIoDeps,
   capture: ConfigHealthBaselineCapture | null,
@@ -274,8 +260,6 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
       previousLastKnownGood: baseline.previousLastKnownGood,
       previousSuspiciousSignature: baseline.previousSuspiciousSignature,
     };
-    // Inspect input even when stamping repaired its shape. Bind inherited loss
-    // to the output hash so rereads/promotion cannot silently bless those bytes.
     const source = params.sourceSnapshot;
     const before =
       typeof source.raw === "string"
@@ -304,8 +288,6 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
       async (store, healthSnapshot) => {
         const entry = readConfigHealthEntry(healthSnapshot.state, baseline.configPath);
         const persisted = entry.lastKnownGood;
-        // A baseline that is neither the pre-write baseline nor this write's
-        // candidate is a newer, valid decision: preserve it untouched.
         if (
           persisted &&
           persisted.hash !== baseline.previousLastKnownGood.hash &&
@@ -339,7 +321,6 @@ export async function advanceConfigHealthBaselineForAcceptedWrite(
   }
 }
 
-// Only compensate this candidate; preserve a newer observation or anomaly marker.
 export async function restoreConfigHealthBaselineForRolledBackWrite(
   deps: NormalizedConfigIoDeps,
   compensation: ConfigHealthBaselineCompensation | null,
@@ -354,8 +335,6 @@ export async function restoreConfigHealthBaselineForRolledBackWrite(
       record.configPath,
       async (store, healthSnapshot) => {
         const entry = readConfigHealthEntry(healthSnapshot.state, record.configPath);
-        // Newer observations win, and this also covers an already-restored
-        // baseline: only the candidate this writer published is compensable.
         const inheritedMarker =
           entry.lastObservedSuspiciousSignature ===
           createInheritedConfigAnomalySignature(record.candidate.hash);
@@ -369,7 +348,6 @@ export async function restoreConfigHealthBaselineForRolledBackWrite(
         return store.updateAfterFileCommit(
           {
             lastKnownGood: record.previousLastKnownGood,
-            // Only rewind the anomaly marker when nothing newer recorded one.
             ...(restoreMarker
               ? { lastObservedSuspiciousSignature: record.previousSuspiciousSignature }
               : {}),

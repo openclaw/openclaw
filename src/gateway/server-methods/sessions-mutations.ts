@@ -131,7 +131,6 @@ function createSessionPatchHandler(
         return;
       }
       if (archive.caller) {
-        // Do not carry private controls into events, hooks or metadata projections.
         delete patch.requestArchiveUndo;
         delete patch.archiveUndoToken;
       }
@@ -176,8 +175,6 @@ function createSessionPatchHandler(
           ...target,
           commitGuard: createCommitGuard(target.key.trim(), () => {
             assertCurrent();
-            // Each Archive checks the receipt issuer immediately before its drain starts.
-            // Once started it settles under ordinary Archive guards; Undo never detaches.
             if (archive.caller?.token) {
               archive.caller.assertCurrent();
             }
@@ -231,7 +228,6 @@ function createSessionPatchHandler(
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
       if (!usesLegacySessionPins(client)) {
-        // This shared metadata patch did not read the requester's sidebar.
         delete result.entry.pinnedAt;
       }
       respond(
@@ -499,8 +495,6 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               {
                 owner,
                 assignedBy,
-                // Re-assigning the current owner keeps when they became owner; spawned
-                // children compare it with their creation to detect a re-owned parent.
                 ...(target.entry.owner?.actor.type === owner.type &&
                 target.entry.owner.actor.id === owner.id
                   ? { assignedAt: target.entry.owner.assignedAt }

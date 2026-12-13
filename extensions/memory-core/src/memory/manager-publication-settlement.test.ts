@@ -158,7 +158,6 @@ it.for([
         },
         db,
       );
-      // Observe rejection immediately so the red regression does not leak it.
       const siblingResult = sibling.then(
         () => ({ ok: true }),
         (error: unknown) => ({ error }),
@@ -185,8 +184,6 @@ it.for([
             },
           });
         }
-        // The client can borrow a fresh executor after native retirement; a stale
-        // hash proves admission without replaying the uncertain delete.
         await expect(
           worker.run(
             (scope) =>

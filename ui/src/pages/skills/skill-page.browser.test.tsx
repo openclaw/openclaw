@@ -77,7 +77,6 @@ describe.runIf(browserMode)("skill page layout", () => {
           main.getBoundingClientRect().right + 1,
         );
       }
-      // One column on a phone: the facts close the page; beside the reading column otherwise.
       if (width < 768) {
         expect(facts.getBoundingClientRect().top).toBeGreaterThanOrEqual(
           main.getBoundingClientRect().bottom,

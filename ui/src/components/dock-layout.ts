@@ -2,7 +2,6 @@ import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import { reserveRightDock } from "../lib/right-dock-width.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
 
-/** Geometry and open intent stay synchronous for panel actions and persistence. */
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
@@ -19,7 +18,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   let persistedOpen = false;
   let stopResize: (() => void) | undefined;
   const isFullscreen = () => deps.isFullscreen?.() === true;
-  // Embedded/fullscreen parents own geometry; only standalone docks reserve the viewport.
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
   let preferredWidth = deps.layout.defaults.width;
   let ownsReservation = false;
@@ -161,7 +159,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       dock.setOpen(false, false);
     },
 
-    /** Route takeovers preserve saved intent; explicit opens still win. */
     setSuppressed(next: boolean): boolean {
       if (suppressed === next) {
         return false;

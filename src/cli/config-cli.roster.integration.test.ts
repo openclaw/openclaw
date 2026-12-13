@@ -1,4 +1,3 @@
-// Real config CLI coverage for legacy roster input, canonical writes, and ownership.
 import fs from "node:fs";
 import path from "node:path";
 import JSON5 from "json5";

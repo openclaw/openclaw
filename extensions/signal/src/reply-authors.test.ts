@@ -62,7 +62,6 @@ function installRuntime() {
 function watchConsoleWarnings() {
   setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "compact" });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  // Styling adds color codes when the runner forces color, so compare visible text only.
   return { lines: () => stripVTControlCharacters(warn.mock.calls.flat().map(String).join("\n")) };
 }
 

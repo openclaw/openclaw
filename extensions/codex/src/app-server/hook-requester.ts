@@ -3,7 +3,6 @@ import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
 
 type CodexHookRequester = NonNullable<PluginHookToolContext["requester"]>;
 
-/** Rebuilds the host-proven requester identity shared by native and bridged tool hooks. */
 export function buildCodexHookRequester(
   params: Pick<
     EmbeddedRunAttemptParams,

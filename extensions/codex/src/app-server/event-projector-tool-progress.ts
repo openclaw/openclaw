@@ -226,8 +226,6 @@ export class CodexToolProgressProjection {
       rawPrefix: storedOutput.rawPrefix,
       streamedDisplay: true,
     });
-    // The WebUI consumes cumulative snapshots; channel verbosity only governs
-    // the separate formatted progress messages below.
     this.emitAgentEvent({
       stream: "tool",
       data: {
@@ -236,8 +234,6 @@ export class CodexToolProgressProjection {
         name: toolName,
         itemId,
         toolCallId: itemId,
-        // Each notification publishes a new immutable fact; observers cannot
-        // change output retained for another observer or reconnect recovery.
         partialResult: Object.freeze({
           text: storedOutput.text,
           ...(storedOutput.liveOutput
@@ -340,7 +336,6 @@ export class CodexToolProgressProjection {
   }
 
   emitToolResultSummary(item: CodexThreadItem | undefined): void {
-    // Dynamic requests own their transcript progress; native notifications only confirm it.
     if (!item || item.type === "dynamicToolCall") {
       return;
     }
@@ -497,12 +492,8 @@ export class CodexToolProgressProjection {
           }),
           ...(params.isError === true ? { isError: true } : {}),
         }),
-      ).catch(() => {
-        // Optional progress delivery must not fail an otherwise successful turn.
-      });
-    } catch {
-      // Tool progress delivery is best-effort and should not affect the turn.
-    }
+      ).catch(() => {});
+    } catch {}
   }
 
   private shouldEmitToolResult(): boolean {
@@ -518,13 +509,11 @@ export class CodexToolProgressProjection {
   }
 
   private shouldIncludeFormattedMeta(commandBearing: boolean): boolean {
-    // Channel command detail comes from structured events, where commandText policy applies.
     const channel = this.params.messageChannel ?? this.params.messageProvider;
     return !commandBearing || (!channel && this.shouldEmitToolOutput());
   }
 
   private emitTranscriptToolCallProgress(params: ToolTranscriptCallInput): void {
-    // Successful cards use the typed plan stream after the write completes.
     if (params.name === "progress_card") {
       return;
     }

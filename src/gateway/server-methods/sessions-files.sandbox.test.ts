@@ -162,7 +162,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       try {
         const hostFile = path.join(state.workspaceDir, "host-only.txt");
         await fs.writeFile(hostFile, "host private bytes");
-        // No turn has prepared the private directory. This must not expose the host fallback.
         const cold = await ok("list");
         expect(cold.root).toBe(layout.workspaceDir);
         expect(cold.browser).toBeUndefined();
@@ -214,7 +213,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await expect(request("download", { path: "host-hardlink.txt" })).rejects.toThrow(
           "hardlinked path not allowed",
         );
-        // Absolute references keep the same reader and bytes, but require real namespace backing.
         {
           const sandboxConfig = cfg.agents!.defaults!.sandbox!;
           sandboxConfig.docker = { workdir: "/task/work" };
@@ -325,7 +323,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           hostDiff.mockRestore();
           await fs.unlink(gitPointer);
         }
-        // A reconnect retains the session creator's workspace, not the new connection's identity.
         const reconnect = { ...owner, connId: "files-owner-reconnected" };
         await expectContent("guest.txt", "guest work", reconnect);
         const pending = await ok("download", { path: "guest.txt" });
@@ -334,7 +331,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await error("get", { path: "guest.txt" });
         await error("get", { path: "host-only.txt" });
         cfg.agents!.defaults!.sandbox!.workspaceRoot = state.path("sandboxes");
-        // The same namespace owner handles attachment-granted children and private library revisions.
         const attachmentRoot = resolveSubagentSessionAttachmentRootDir({
           agentId: "main",
           childSessionKey: key,
@@ -378,10 +374,8 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             librarySelections: [{ ...librarySelections[0]!, revision: "b".repeat(64) }],
           },
         });
-        // The row identity and sharing remain valid; its namespace selection changed.
         expect((await openSessionFileDownload(owner, libraryDownload.url)).status).toBe(404);
         await error("get", { path: "library.txt" });
-        // Explicit read-only source access remains admitted, including the required-sandbox rw cap.
         for (const workspaceAccess of ["ro", "rw"] as const) {
           cfg.agents!.defaults!.sandbox!.workspaceAccess = workspaceAccess;
           await expectContent("host-only.txt", "host private bytes");
@@ -415,7 +409,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           { sessionKey: adminKey, path: "host-only.txt" },
           readOnly,
         );
-        // Use normal provisioning, not an inserted canonical file, for the managed sibling.
         const repo = await initializeManagedWorktreeTestRepository(state.path("managed-source"));
         await write(repo, ".gitignore", ".env.local\n");
         await write(repo, ".worktreeinclude", ".env.local\n");
@@ -440,7 +433,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           await expectContent(".env.local", "SYNTHETIC_VALUE=host-only\n", client, managedKey);
         }
         await expectSandboxRequired(managedKey, ".env.local", ["list", "get", "download", "diff"]);
-        // Optional sandbox execution does not turn canonical host files into a private root.
         cfg.agents!.defaults!.sandbox!.mode = "all";
         for (const workspaceAccess of ["none", "ro"] as const) {
           cfg.agents!.defaults!.sandbox!.workspaceAccess = workspaceAccess;
@@ -449,7 +441,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         }
         cfg.agents!.defaults!.sandbox!.mode = "off";
         cfg.agents!.defaults!.sandbox!.workspaceAccess = "none";
-        // Normal required-sandbox provisioning leaves host-only inputs out of its own project.
         const guestManaged = await provision("guest-files", false);
         const guestManagedKey = "agent:main:dashboard:managed-guest-files";
         const guestManagedSessionId = "managed-guest-files-session";

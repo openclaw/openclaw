@@ -1,4 +1,3 @@
-/** One-shot import of legacy Cron history into the released task_runs table. */
 import type { DatabaseSync } from "node:sqlite";
 import { safeParseJson } from "@openclaw/normalization-core";
 import {
@@ -117,8 +116,6 @@ function hasMirroredIdentity(
   runId: string | undefined,
   endedAt: number,
 ): boolean {
-  // Mirroring is intentionally an existence check scoped only by source ID:
-  // store partitions and duplicate legacy rows do not consume task identities.
   return identities.some((identity) =>
     runId && identity.runId ? identity.runId === runId : identity.endedAt === endedAt,
   );
@@ -130,7 +127,6 @@ function integerToBoolean(value: number | bigint | null | undefined): boolean | 
     : coerceRequiredSqliteNumber(value) !== 0;
 }
 
-/** Legacy rows trust write-time errorReason and diagnostic redaction without recomputation. */
 function parseLegacyRow(row: LegacyCronRunLogRow): CronRunLogEntry | null {
   const parsed = parseCronRunLogEntryObject(safeParseJson(row.entry_json ?? ""), {
     jobId: row.job_id,
@@ -160,7 +156,6 @@ function parseLegacyRow(row: LegacyCronRunLogRow): CronRunLogEntry | null {
   };
 }
 
-/** Runs inside the state schema transaction and removes the retired table after import. */
 export function migrateLegacyCronRunLogsToTaskRuns(db: DatabaseSync): CronRunLogTaskImportResult {
   if (!hasLegacyCronRunLogs(db)) {
     return { imported: 0, alreadyMirrored: 0, malformed: 0, skipped: true };

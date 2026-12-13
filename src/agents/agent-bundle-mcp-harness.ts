@@ -45,19 +45,13 @@ import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 type RequesterScopedHarnessMcpTools = {
-  /** Executable tools for this turn (live binding or not-connected stubs). */
   tools: AnyAgentTool[];
-  /**
-   * Session-stable advertised tool surface for dynamic-tool fingerprints.
-   * Identical for every sender once the session has observed a scoped catalog.
-   */
   advertisedTools: AnyAgentTool[];
   dispose: () => Promise<void>;
 };
 
 type StaticHarnessMcpTools = {
   tools: AnyAgentTool[];
-  /** Bounded model/operator warning when configured servers or final policy were incomplete. */
   diagnosticNotice?: string;
   dispose: () => Promise<void>;
 };
@@ -83,9 +77,6 @@ function applyConfiguredMcpApproval(
 ): AnyAgentTool[] {
   return tools.flatMap((tool) => {
     const mcp = getPluginToolMeta(tool)?.mcp;
-    // Only the trusted requester OAuth sign-in bootstrap is exempt — identified by
-    // provenance, never by tool name, so a real server capability named "connect"
-    // stays behind the per-call approval gate.
     if (mcp?.operation !== "tool" || mcp.oauthConnectBootstrap === true) {
       return [tool];
     }
@@ -123,8 +114,6 @@ function applyConfiguredMcpApproval(
         signal?: AbortSignal,
         onUpdate?: Parameters<AnyAgentTool["execute"]>[3],
       ) => {
-        // Dynamic tools bypass Codex's native MCP gate. Keep the exact call live
-        // while host approval is pending, then run its original executor once.
         let active = true;
         try {
           await requestApproval({
@@ -148,7 +137,6 @@ function applyConfiguredMcpApproval(
 }
 
 type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
-  /** Private host-issued carrier for a committed session store. */
   storeAdmission?: object;
   sessionId: string;
   sessionKey?: string;
@@ -164,13 +152,9 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   messageChannel?: string | null;
   reservedToolNames?: Iterable<string>;
   toolsAllow?: string[];
-  /** When set, applies the same final effective tool policy as the embedded runner. */
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
-  /** Builds a capability profile when conversationCapabilityProfile is omitted. */
   policyContext?: Omit<ConversationCapabilityProfileParams, "runtimeToolAllowlist">;
-  /** Exact established Codex yolo predicate; no other profile bypasses approval metadata. */
   autoApproveCodexAppServerApprovals?: boolean;
-  /** Interactive turns request approval before the original MCP executor runs. */
   requestInteractiveCodexApproval?: (
     params: InteractiveConfiguredMcpApprovalRequest,
   ) => Promise<void>;
@@ -194,7 +178,6 @@ function notConnectedToolResult(serverName: string, toolName: string, hasRequest
   };
 }
 
-/** Lists the same sign-in tools a requester sees, so senderless turns keep one catalog. */
 function buildSenderlessConnectCatalog(
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
 ): McpToolCatalog | undefined {
@@ -251,18 +234,12 @@ function applyHarnessToolPolicy(
   });
 }
 
-/**
- * Materialize static configured MCP for a Codex harness turn.
- * No requester identity is accepted here, so requester resolvers stay unreachable.
- */
 export async function materializeStaticMcpToolsForHarnessRunCore(
   params: Omit<
     MaterializeRequesterScopedMcpToolsForHarnessRunParams,
     "requesterSenderId" | "agentAccountId" | "messageChannel"
   > & {
-    /** Prepared native projection carries exact persisted per-tool approval grants. */
     projectedMcpServers?: CodexMcpServersConfig;
-    /** Mutation-only probes retire their isolated runtime after the snapshot. */
     retireSessionRuntimeAfterDispose?: boolean;
   },
 ): Promise<StaticHarnessMcpTools> {
@@ -305,8 +282,6 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     ...(retireSnapshotRuntime ? { disposeRuntime: retireSnapshotRuntime } : {}),
   });
   try {
-    // Explicit configured tool exclusions define the expected catalog. Only unexpected
-    // omissions make that catalog incomplete.
     const omissions: string[] = [];
     const policyParams = {
       ...params,
@@ -333,8 +308,6 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         : {}),
       onOmitted: (message) => omissions.push(message),
     });
-    // App views outlive this attempt, so bind their callable surface to the
-    // same complete catalog and final policy before any model tool can mint one.
     liveRuntime.restrictAppTools?.(
       applyConfiguredMcpApproval(
         applyHarnessToolPolicy(liveRuntime.appTools ?? liveRuntime.tools, policyParams),
@@ -374,11 +347,6 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
   }
 }
 
-/**
- * Materialize requester-scoped MCP tools for a harness run (e.g. Codex dynamic tools).
- * Updates the session advertised-catalog cache when a requester resolves a catalog.
- * Before any requester resolves in the session, returns undefined (nothing to advertise).
- */
 export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
 ): Promise<RequesterScopedHarnessMcpTools | undefined> {
@@ -463,18 +431,10 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
         (async () => notConnectedToolResult(tool.serverName, tool.toolName, hasRequester)),
     });
     const liveByName = new Map((liveRuntime?.tools ?? []).map((tool) => [tool.name, tool]));
-    // Live tools supply execution; advertised catalog supplies the stable name/schema surface.
     const tools = advertisedTools.map((tool) => liveByName.get(tool.name) ?? tool);
 
     const filteredTools = applyHarnessToolPolicy(tools, policyParams);
     const filteredAdvertised = applyHarnessToolPolicy(advertisedTools, policyParams);
-    // Requester-scoped tools run as dynamic tools, so every prompt-required MCP
-    // call passes the same per-call approval gate as the configured path before
-    // the bridge dispatches it — whenever the caller provides an approval
-    // channel. OpenClaw's own requester turns always provide one. Callers that
-    // pass no approval callback keep their pre-gate behavior: tools stay
-    // registered on both surfaces and dispatch ungated, so a caller's tool
-    // surface never silently loses availability across upgrades.
     const executableTools = params.requestInteractiveCodexApproval
       ? applyConfiguredMcpApproval(filteredTools, {
           fullPermission: params.autoApproveCodexAppServerApprovals === true,

@@ -1,4 +1,3 @@
-/** Installs native Node resolution aliases so plugins can import the OpenClaw SDK in dev and tests. */
 import fs from "node:fs";
 import Module from "node:module";
 import path from "node:path";
@@ -27,7 +26,6 @@ type ModuleWithResolver = typeof Module & {
   _resolveFilename?: ResolveFilename;
 };
 
-/** Resolver install options for CJS `_resolveFilename` and modern ESM loader hooks. */
 type InstallOpenClawPluginSdkNativeResolverOptions = {
   pluginModulePath?: string;
   allowedParentRoots?: readonly string[];
@@ -48,9 +46,6 @@ const INTERNAL_CORE_PACKAGE_ALIASES = [
     ).map((entry) => [entry.subpath, entry.srcFile] as const),
   },
   {
-    // Mirrors packages/ai/package.json exports; dist file names do not follow
-    // the src layout (dist/diagnostics.mjs <- src/utils/diagnostics.ts), so the
-    // generic export-map derivation cannot be used here.
     packageName: "@openclaw/ai",
     packageDir: "ai",
     subpaths: [
@@ -142,8 +137,6 @@ function isNativeHostPackage(packageRoot: string): boolean {
   const facts = getPluginSdkHostFacts(getPluginCache().sdk, packageRoot);
   if (facts.nativePackage === undefined) {
     try {
-      // This native host probe historically follows package.json symlinks.
-      // Keep that read contract distinct from checked SDK manifest reads.
       const parsed: unknown = JSON.parse(
         fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"),
       );
@@ -251,8 +244,6 @@ function resolveHostSdkTargetForParentUrl(
   if (!parentUrl?.startsWith("file:")) {
     return undefined;
   }
-  // Built core chunks share SDK imports with plugins, but are not plugin alias parents.
-  // Prepare only an existing SDK export imported from its adjacent host directory.
   const sdkRoot = path.dirname(filename);
   if (path.dirname(fileURLToPath(parentUrl)) !== path.dirname(sdkRoot)) {
     return undefined;
@@ -305,8 +296,6 @@ export function resolvePluginNativeAliasForParent(
       if (!parent.roots.has(root)) {
         continue;
       }
-      // Eager registration used the first SDK demand, not installation order,
-      // to break ties between overlapping roots. Preserve that order lazily.
       provider.order ??= native.nextSdkProviderOrder++;
       const target = provider.resolveAlias(
         request.endsWith(".js") ? request.slice(0, -3) : request,
@@ -387,7 +376,6 @@ function installResolver(): void {
     });
   }
   const previousResolveFilename = moduleWithResolver[nodeResolveFilenameProperty];
-  // Packaged runtimes without aliases must retain the runtime's native resolution path.
   if (!previousResolveFilename) {
     installed = Boolean(bun);
     return;
@@ -423,14 +411,11 @@ function installResolver(): void {
               ? resolveHostSdkTargetForParentUrl(sdkRequest, context.parentURL, filename)
               : undefined;
           const sdkTarget = pluginSdkTarget ?? hostSdkTarget;
-          // Built plugins use relative SDK URLs. Match the authorized host alias before
-          // evaluation so later synchronous loads never inherit an uninstantiated job.
           if (sdkTarget && pathToFileURL(sdkTarget).href === resolved.url) {
             try {
               Module.createRequire(import.meta.url)(sdkTarget);
             } catch (error) {
               const code = isRecord(error) ? error.code : undefined;
-              // Host-only async graphs remain valid ESM imports, even without a CJS consumer.
               if (
                 code !== "ERR_REQUIRE_ESM_RACE_CONDITION" &&
                 !(hostSdkTarget && code === "ERR_REQUIRE_ASYNC_MODULE")

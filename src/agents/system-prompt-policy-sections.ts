@@ -1,9 +1,3 @@
-/**
- * Sections shared by the regular agent prompt and the thread-stable harness base prompt.
- *
- * These render from capability facts alone, so a thread-pinned harness carrier
- * and the per-attempt prompt cannot drift apart.
- */
 import { normalizeStructuredPromptSection } from "@openclaw/ai/internal/shared";
 import { buildCredentialSafetyPrompt } from "./credential-safety-prompt.js";
 
@@ -49,7 +43,6 @@ export function buildCareSection(params: { controlToolsAvailable: boolean }): st
   return [
     "## Care",
     "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
-    // Prevent redundant clones before scratch cleanup has to reclaim their objects.
     "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
     buildCredentialSafetyPrompt(params),
     "",

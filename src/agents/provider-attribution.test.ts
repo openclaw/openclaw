@@ -3,7 +3,6 @@ import { makeEmptyPluginMetadataOwners } from "../plugins/plugin-metadata-empty.
 
 const providerEndpointPlugins = vi.hoisted(() => [
   {
-    // Mirrors manifest-declared endpoint metadata without loading real plugins.
     providerEndpoints: [
       {
         endpointClass: "openai-public",
@@ -322,7 +321,6 @@ describe("provider attribution", () => {
 
     expectPolicy({ provider: "xai" }, { endpointClass: "default", attributionProvider: "xai" });
 
-    // Custom proxy baseUrl should withhold xAI attribution.
     expectPolicy(
       { provider: "xai", baseUrl: "https://proxy.example.com/v1" },
       {

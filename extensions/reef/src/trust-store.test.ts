@@ -173,7 +173,6 @@ function relayFriend(peer = "clawd", keyEpoch = 1): RelayFriend {
 
 beforeEach(async () => {
   resetPluginStateStoreForTests({ closeDatabase: false });
-  // Clear rows and invalidate receipts while retaining the suite's database worker.
   const state = createRuntime(stateDir).state;
   for (const options of [REEF_TRUST_STORE_OPTIONS, REEF_DELIVERY_STORE_OPTIONS]) {
     await state.openKeyedStoreV2(options).clear();

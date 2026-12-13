@@ -52,9 +52,6 @@ export function linuxArmAndroidGradleSkipMessage(
   );
 }
 
-// Fresh git worktrees do not carry the gitignored apps/android/local.properties,
-// so AGP tasks fail with "SDK location not found" even when an SDK is installed.
-// Fall back to the Android Studio default install path when nothing names one.
 export function resolveAndroidSdkEnv(options: SdkOptions = {}) {
   const env = options.env ?? process.env;
   if (env.ANDROID_HOME || env.ANDROID_SDK_ROOT) {
@@ -105,8 +102,6 @@ export async function main(argv: string[] = process.argv.slice(2)) {
   }
 
   if (shouldSkipLinuxArmAndroidGradle()) {
-    // Google's Linux AAPT2 artifact is x86_64-only, so resource tasks fail on
-    // Linux arm64 before app code or tests run. CI Android lanes use x64 runners.
     console.log(linuxArmAndroidGradleSkipMessage());
     return proof ? 1 : 0;
   }

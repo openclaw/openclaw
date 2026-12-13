@@ -70,7 +70,6 @@ export async function mount(
   return panel;
 }
 
-/** Opens an item, or the empty tab the region's "+" asks for when `url` is null. */
 export function open(panel: Panel, url: string | null = itemUrl(1), trigger?: HTMLElement) {
   panel.handleToggleRequest(
     new CustomEvent(LINK_READER_PANEL_TOGGLE_EVENT, {
@@ -97,7 +96,6 @@ export function setupLinkReaderPanelTests() {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
     vi.stubGlobal("innerWidth", 1440);
-    // Section selection owns these requests; no viewport preload is admitted here.
     vi.stubGlobal(
       "IntersectionObserver",
       class extends IntersectionObserver {

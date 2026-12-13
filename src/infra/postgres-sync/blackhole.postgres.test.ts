@@ -18,7 +18,6 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
       const target = new URL(harness.connection!);
       const directory = harness.directories.make("pg-blackhole-");
       const signal = new SharedArrayBuffer(4);
-      // The proxy must keep forwarding while the caller blocks in Atomics.wait.
       const proxy = new Worker(
         `const net = require("node:net");
        const { parentPort, workerData } = require("node:worker_threads");
@@ -67,8 +66,6 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
         target.hostname = "";
         target.port = "5432";
         target.searchParams.set("host", directory);
-        // A small statement budget keeps real client-timeout proof bounded. The
-        // lost COMMIT reply cannot be bounded by PostgreSQL's statement timeout.
         const writer = open(target.href, 1000);
         const peers = Array.from({ length: 4 }, () => open(harness.connection!));
         const peerPids = peers.map((db) =>
@@ -104,8 +101,6 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
           expect(writer.isOpen).toBe(true);
         }
         expect(performance.now() - started).toBeLessThan(20_000);
-        // Five consecutive connections cover every service, including the
-        // writer's service. A silent socket must not retire healthy peers.
         expect(
           peers.map((db) => run(() => db.query("SELECT pg_backend_pid() AS pid").rows)),
         ).toEqual(peerPids);
@@ -119,9 +114,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
         for (const db of opened) {
           try {
             run(() => db.close());
-          } catch {
-            // Baseline service retirement can also poison a peer's close.
-          }
+          } catch {}
         }
         anchor.close();
         await proxy.terminate();
@@ -134,14 +127,12 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
     const schema = `${harness.prefix}_deadline`;
     await harness.client.query(`CREATE SCHEMA "${schema}"`);
     const anchor = new DatabaseSync(":memory:");
-    // The runtime client bound would be 11s; a maintenance owner sends a longer deadline.
     const db = withEngineStoreAdmission(
       () =>
         new PostgresSyncConnection(harness.connection!, schema, anchor, schema, {
           statementTimeoutMs: 1000,
         }),
     );
-    // Capture the native method; Reflect.apply below preserves each port's receiver.
     // oxlint-disable-next-line typescript/unbound-method
     const post = MessagePort.prototype.postMessage;
     vi.spyOn(MessagePort.prototype, "postMessage").mockImplementation(function (
