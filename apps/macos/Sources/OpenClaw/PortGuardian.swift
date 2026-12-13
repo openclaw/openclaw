@@ -442,7 +442,8 @@ actor PortGuardian {
         else { return nil }
 
         var process: (pid: Int32, command: String)?
-        var match: (pid: Int32, command: String)?
+        var candidate: (pid: Int32, command: String)?
+        var hasDefiniteMatch = false
         var processes = Set<Int32>()
         var files: [Int32: Substring] = [:]
         for row in result.stdout.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
@@ -464,19 +465,19 @@ actor PortGuardian {
                 guard let process, fields.count == 3,
                       let type = fields.first(where: { $0.first == "t" }),
                       let name = fields.first(where: { $0.first == "n" }),
-                      let matches = self.listenerMatches(
+                      let binding = self.listenerMatches(
                           name: name.dropFirst(), type: type.dropFirst(), port: port, destinations: destinations)
                 else { return nil }
                 if let previous = files.updateValue(row, forKey: number), previous != row { return nil }
-                if matches {
-                    guard match == nil || match?.pid == process.pid else { return nil }
-                    match = process
-                }
+                if binding == .noMatch { continue }
+                guard candidate == nil || candidate?.pid == process.pid else { return nil }
+                candidate = process
+                if binding == .definite { hasDefiniteMatch = true }
             default:
                 return nil
             }
         }
-        return files.isEmpty ? nil : match
+        return !files.isEmpty && hasDefiniteMatch ? candidate : nil
     }
 
     private static func lsofNumber(_ digits: Substring) -> Int32? {
@@ -515,8 +516,12 @@ actor PortGuardian {
         return ip
     }
 
+    private enum ListenerMatch {
+        case definite, noMatch, possibleIPv4
+    }
+
     private static func listenerMatches(
-        name: Substring, type: Substring, port: Int, destinations: [Data]) -> Bool?
+        name: Substring, type: Substring, port: Int, destinations: [Data]) -> ListenerMatch?
     {
         guard type == "IPv4" || type == "IPv6", let colon = name.lastIndex(of: ":"),
               name[name.index(after: colon)...] == String(port)
@@ -530,13 +535,12 @@ actor PortGuardian {
             if ip.contains(where: { $0 != 0 }) {
                 let address = self.unmappedIP(ip)
                 guard address.contains(where: { $0 != 0 }) else { return nil }
-                return destinations.contains(address)
+                return destinations.contains(address) ? .definite : .noMatch
             }
         }
-        // lsof does not report IPV6_V6ONLY. An IPv6 wildcard may also own a v4 connection;
-        // neither select it nor silently discard it in favor of a different v4 listener.
-        if size == 16, destinations.contains(where: { $0.count == 4 }) { return nil }
-        return destinations.contains(where: { $0.count == size })
+        // lsof does not report IPV6_V6ONLY, so an IPv6 wildcard cannot prove IPv4 ownership.
+        if size == 16, destinations.contains(where: { $0.count == 4 }) { return .possibleIPv4 }
+        return destinations.contains(where: { $0.count == size }) ? .definite : .noMatch
     }
 
     // MARK: - Internals
