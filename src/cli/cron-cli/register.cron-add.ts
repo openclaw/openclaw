@@ -52,7 +52,7 @@ const DECLARATION_UNRECONCILED_FIELDS = {
 } as const;
 
 function formatEditArg(value: string): string {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : shellEscape(value);
+  return /^[\w@%+:,./-]+$/.test(value) ? value : shellEscape(value);
 }
 
 function warnUnappliedDeclarationOptions(
@@ -83,7 +83,7 @@ function warnUnappliedDeclarationOptions(
   defaultRuntime.error(
     theme.warn(
       `--declaration-key matched existing job ${jobId}; these options were not applied: ${kept.join(", ")}. ` +
-        `To apply them, run \`${formatCliCommand(`openclaw automations edit ${formatEditArg(jobId)} ${editArgs.join(" ")}`)}\`.`,
+        `To apply them, run \`${formatCliCommand("openclaw automations edit")} ${formatEditArg(jobId)} ${editArgs.join(" ")}\`.`,
     ),
   );
 }

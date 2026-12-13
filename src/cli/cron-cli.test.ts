@@ -627,6 +627,24 @@ it("names the resolved session target in the edit command for keyless --session 
   expect(stderr).toContain("openclaw automations edit job-1 --session isolated`");
 });
 
+it("quotes shell-expanded values and keeps the profile hint in the edit command", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job: declaredJob },
+      "--name",
+      "=release",
+      "--description",
+      "test --dev mode",
+    );
+    expect(stderr).toContain(
+      "openclaw --profile work automations edit job-1 --name '=release' --description 'test --dev mode'`",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-05-25T00:00:00.000Z"));
