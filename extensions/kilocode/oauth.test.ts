@@ -1062,7 +1062,7 @@ describe("plugin wiring", () => {
         models: {
           mode: "replace",
           providers: {
-            kilocode: { api: "openai-responses", baseUrl: "https://custom.example/v1" },
+            kilocode: { api: "openai-responses", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
           },
         },
       },
@@ -1074,11 +1074,43 @@ describe("plugin wiring", () => {
     expect(result.profiles).toHaveLength(1);
     expect(result.configPatch?.models?.providers?.kilocode).toMatchObject({
       api: "openai-responses",
-      baseUrl: "https://custom.example/v1",
+      baseUrl: "https://ai-gateway.kilo.ai/api/v1",
     });
     expect(
       result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
     ).toEqual(["kilo-auto/balanced"]);
+  });
+
+  it("rejects full OAuth onboarding with an unapproved Kilo baseUrl before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          providers: {
+            kilocode: { baseUrl: "https://custom.example/v1" },
+          },
+        },
+      },
+    });
+    await expect(method.run(ctx)).rejects.toThrow(/custom baseUrl.*kilocode-api-key/u);
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects full OAuth onboarding with an organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          providers: {
+            kilocode: { headers: { "X-KiloCode-OrganizationId": "org-123" } },
+          },
+        },
+      },
+    });
+    await expect(method.run(ctx)).rejects.toThrow(/OrganizationId.*kilocode-api-key/u);
+    expect(guardedFetch).not.toHaveBeenCalled();
   });
 
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {

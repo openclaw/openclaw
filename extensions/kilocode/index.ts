@@ -79,7 +79,9 @@ export default defineSingleProviderPluginEntry({
           credential.accountId !== undefined &&
           credential.accountId === existing.accountId,
         run: async (ctx) => {
-          const login = await (await loadOAuth()).loginKilocodeOAuth(ctx);
+          const oauth = await loadOAuth();
+          oauth.assertCompatibleKilocodeOAuthConfig(ctx.config);
+          const login = await oauth.loginKilocodeOAuth(ctx);
           ctx.assertCurrent?.();
           const notes = [
             "Kilo Gateway OAuth tokens refresh automatically. When the Kilo provider is loaded in the Gateway, Gateway Disconnect revokes the grant at Kilo; otherwise local sign-out removes the profile and consent can be withdrawn at https://uts.kiloapps.io/signin/apps.",
