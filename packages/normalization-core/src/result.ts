@@ -1,4 +1,3 @@
-/** Result of a fallible operation. Expected failures use the `ok: false` arm. */
 export type Result<TValue, TError> = { ok: true; value: TValue } | { ok: false; error: TError };
 
 /** Create a successful {@link Result}. */
