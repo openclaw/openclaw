@@ -25,6 +25,7 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { normalizeCronFailureSignatureCause } from "../failure-signature.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronCompletionStatus,
@@ -461,8 +462,8 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  // Classified causes ignore changing provider prose; unknown errors stay private.
-  const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
+  // Specific classified causes ignore changing provider prose; generic or unclassified causes normalize volatile tokens while keeping raw errors hashed.
+  const cause = normalizeCronFailureSignatureCause(params);
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
