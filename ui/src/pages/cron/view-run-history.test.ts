@@ -198,15 +198,29 @@ describe("cron view run history", () => {
         summary: "Authorization: Reconnect the calendar account.",
         error: "Authorization: HTTP 401",
       },
+      {
+        status: "error",
+        summary: "Authorization: Reconnect the calendar account.",
+        error: "Authorization: Reconnect the calendar account.",
+      },
       { summary: delivery, deliveryStatus: "unknown", deliveryError: delivery },
       { status: "error", summary: "Partial metrics.", error: "Upstream timed out." },
       { status: "error", error: "Token expired." },
     ];
     const container = await renderView({
-      runs: runs.map((entry, index) => createRun({ ts: 8 - index, ...entry })),
+      runs: runs.map((entry, index) => createRun({ ts: 9 - index, ...entry })),
     });
-    const [dup, wrapRow, longRow, spacedRow, authDistinct, deliveryRow, distinct, standalone] =
-      container.querySelectorAll(".cron-run-entry");
+    const [
+      dup,
+      wrapRow,
+      longRow,
+      spacedRow,
+      authDistinct,
+      authMatching,
+      deliveryRow,
+      distinct,
+      standalone,
+    ] = container.querySelectorAll(".cron-run-entry");
     const fields = (el: Element | undefined) => [
       entryText(el, "summary"),
       entryText(el, "error"),
@@ -227,6 +241,19 @@ describe("cron view run history", () => {
       "Authorization: [redacted]",
       undefined,
     ]);
+    expect(fields(authMatching)).toEqual([
+      "Authorization: Reconnect the calendar account.",
+      "Authorization: [redacted]",
+      undefined,
+    ]);
+    authMatching?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
+    await vi.waitFor(() =>
+      expect(fields(authMatching)).toEqual([
+        "Authorization: Reconnect the calendar account.",
+        "Authorization: [redacted]",
+        undefined,
+      ]),
+    );
     expect(entryText(deliveryRow, "facts")).toContain("Unknown");
     expect(entryText(deliveryRow, "delivery-error")).toBe(`Delivery: ${delivery}`);
     expect(fields(distinct)).toEqual(["Partial metrics.", "Upstream timed out.", undefined]);

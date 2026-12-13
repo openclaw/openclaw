@@ -643,7 +643,7 @@ function Run(props: {
       (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
       props.entry.summary;
     const rawError = props.entry.error?.trim();
-    return text && rawError && text.trim() === rawError ? undefined : text;
+    return text && rawError && text.trim() === rawError && error() === rawError ? undefined : text;
   };
   // An unknown outcome is not a fact worth showing.
   const delivery = () => {
