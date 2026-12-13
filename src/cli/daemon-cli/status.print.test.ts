@@ -1,4 +1,3 @@
-// Daemon status print tests cover user-facing service status formatting.
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -676,7 +675,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway restart")}.`,
+      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
     );
   });
 
@@ -713,7 +712,52 @@ describe("printDaemonStatus", () => {
     expectMockLineContains(runtime.error, "HTTP 404");
     const combinedOutput = [output(), output(runtime.error)].join("\n");
     expect(combinedOutput).not.toContain("openclaw plugins update");
-    expect(combinedOutput).not.toContain("openclaw gateway restart");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+  });
+  it("withholds the stop procedure while another drift target is unresolved", () => {
+    printDaemonStatus(
+      {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: [
+            {
+              pluginId: "whatsapp",
+              installedVersion: "2026.9.2",
+              gatewayVersion: "2026.9.4",
+              source: "clawhub",
+              targetResolution: {
+                status: "resolved",
+                requestedTarget: "latest",
+                packageName: "@openclaw/whatsapp",
+                version: "2026.9.4",
+              },
+            },
+            {
+              pluginId: "brave",
+              installedVersion: "2026.9.1-beta.2",
+              gatewayVersion: "2026.9.4",
+              source: "npm",
+              packageName: "@openclaw/brave-plugin",
+              spec: "@openclaw/brave-plugin@2026.9.1-beta.2",
+              targetResolution: {
+                status: "unresolved",
+                packageName: "@openclaw/brave-plugin",
+                requestedTarget: "2026.9.4",
+                error: "npm registry did not resolve @openclaw/brave-plugin@2026.9.4: HTTP 404",
+              },
+            },
+          ],
+        },
+      },
+      { json: false, deep: true },
+    );
+
+    expectMockLineContains(runtime.error, "Plugin repair target resolution failed");
+    expectMockLineContains(runtime.log, formatCliCommand("openclaw plugins update whatsapp"));
+    const combinedOutput = [output(), output(runtime.error)].join("\n");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+    expect(combinedOutput).not.toContain("openclaw gateway start");
   });
   it("reports an admitted probe timeout as event-loop saturation instead of failed connectivity", () => {
     printDaemonStatus(

@@ -192,9 +192,8 @@ defineDiscordVoiceTests(
             }),
           ]);
           vi.useFakeTimers();
-          // Native speaking state exists before OpenClaw installs its receive listeners.
           f.speaking.onPacket("guest");
-          expect(f.connection.receiver.subscribe).not.toHaveBeenCalled();
+          expect(f.connection.receiver.subscribe).toHaveBeenCalledTimes(stage === "ready" ? 0 : 1);
           if (overlap === "before") {
             // Roster publication follows listener installation and session-map publication.
             enqueueSystemEventMock.mockImplementationOnce(() => {

@@ -42,6 +42,7 @@ import {
   prepareEmbeddedAttemptSessionBoundary,
   prepareEmbeddedAttemptSessionManager,
 } from "./attempt-session-prepare.js";
+import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -355,6 +356,9 @@ export async function withReplaySession(
     session: AgentSession,
     submit: () => Promise<void>,
     manager: SessionManager,
+    currentInput: ReturnType<
+      typeof createEmbeddedAttemptSessionResources
+    >["getCurrentUserMessages"],
   ) => Promise<void>,
   options: {
     beforeStart?: () => Promise<unknown>;
@@ -444,7 +448,11 @@ export async function withReplaySession(
                 session.prompt(text, { ...opts, expandPromptTemplates: false }),
               ),
       });
-    await run(session, submit, prepared.sessionManager);
+    const resources = createEmbeddedAttemptSessionResources(new AbortController().signal);
+    resources.resources.session = session;
+    resources.resources.getUserTranscriptContexts =
+      prepared.userMessageBoundary.getUserTranscriptContexts;
+    await run(session, submit, prepared.sessionManager, resources.getCurrentUserMessages);
   } finally {
     session.dispose();
   }

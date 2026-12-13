@@ -36,6 +36,7 @@ internal object WearScreenshotFixture {
   val snapshot =
     WearConversationSnapshot(
       gatewayState = WearGatewayState.CONNECTED,
+      activeAgentId = "main",
       agents =
         listOf(
           WearAgent(

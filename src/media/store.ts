@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -6,6 +7,7 @@ import {
   readFileHandleBounded,
   sanitizeUntrustedFileName,
 } from "@openclaw/fs-safe/advanced";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { fileStore, type FileStorePruneOptions } from "@openclaw/fs-safe/store";
 import {
   basenameFromAnyPath,
@@ -21,9 +23,15 @@ import {
 } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { runFsSafeStoreOperation } from "../infra/fs-safe-filesystem-worker.js";
+import { DEFAULT_WORKER_PENDING_BYTES, WorkerTaskError } from "@openclaw/worker-runtime";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+  runFsSafeStoreOperation,
+} from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, isPathInside, type OpenResult } from "../infra/fs-safe.js";
 import { writeSiblingTempFile } from "../infra/sibling-temp-file.js";
+import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
@@ -536,21 +544,48 @@ export async function saveMediaBuffer(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const relativePath = resolveMediaRelativePath(id, subdir, "writeSavedMediaBuffer");
-  if (readScope || assertCommitAllowed) {
-    const { writeReadScopeMedia } = await import("./store.read-scope.js");
-    await writeReadScopeMedia({
+  if (readScope || (assertCommitAllowed && buffer.byteLength > DEFAULT_WORKER_PENDING_BYTES)) {
+    const { writeReadScopeMediaBuffer } = await import("./store.read-scope.js");
+    await writeReadScopeMediaBuffer({
       dir,
-      tempPrefix: `.${id}`,
+      id,
+      bytes: buffer,
       scope: readScope,
       assertCommitAllowed,
-      durable: true,
-      write: async (handle) => {
-        readScope?.assertCurrent();
-        assertCommitAllowed?.();
-        await handle.writeFile(buffer);
-        return { id };
-      },
     }).catch(rethrowMediaWriteError);
+  } else if (assertCommitAllowed) {
+    const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertCommitAllowed));
+    try {
+      const command = {
+        type: "publish-guarded-media-buffer" as const,
+        dir,
+        id,
+        bytes: buffer.byteLength === buffer.buffer.byteLength ? buffer : Uint8Array.from(buffer),
+        decision: authority.buffer,
+        nativeMode: getFsSafeNativeConfig().mode,
+      };
+      for (;;) {
+        try {
+          const reply = await runFsSafeFilesystemTask(command, {
+            inputBytes: buffer.byteLength,
+            onNotification: authority.onNotification,
+          });
+          assertFsSafeFilesystemSuccess(reply);
+          break;
+        } catch (error) {
+          if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+            throw error;
+          }
+          await error.capacityAvailable;
+          assertCommitAllowed();
+        }
+      }
+    } catch (error) {
+      authority.throwIfRefused();
+      rethrowMediaWriteError(error);
+    } finally {
+      authority.dispose();
+    }
   } else {
     await openMediaStore(buffer.byteLength)
       .write(relativePath, buffer, { tempPrefix: `.${id}` })

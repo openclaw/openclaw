@@ -352,7 +352,6 @@ it("reads an aliased Windows plugin root through the descriptor boundary", () =>
     fs.closeSync(opened.fd);
   }
 
-  // Mirror short-root/long-child records produced by Windows discovery.
   const file = readFile(alias, path.relative(alias, source), false);
   expect(file.ok && file.contents.toString("utf8")).toBe("export default {};\n");
   expect(readFile(alias, "external-link.js", false).ok).toBe(false);
@@ -519,7 +518,6 @@ it("retires a cache released by a borrower captured before package replacement",
   assert(retained);
   const reference = retained.references.values().next().value;
   assert(reference);
-  // v2026.9.5 release closures only publish this fact; their code survives replacement.
   const release = () => {
     if (retained.references.delete(reference) && retained.references.size === 0) {
       retained.settled.resolve();

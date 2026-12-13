@@ -244,8 +244,11 @@ const config = {
 };
 setRuntimeConfigSnapshot(config, config);
 const { resolveSandboxConfigForAgent } = await import("../../src/agents/sandbox/config.js");
-const { cloneLocalWorkspaceTemplate, prepareLocalWorkspaceTemplate } =
+const templateOwner =
   await import("../../src/gateway/worker-environments/local-workspace-template.js");
+const baselineClone: unknown = values["baseline-dir"]
+  ? Reflect.get(templateOwner, "cloneLocalWorkspaceTemplate")
+  : undefined;
 const { withWorktreePreparationTiming } =
   await import("../../src/agents/worktrees/preparation-timing.js");
 const { listTemplatesAsync } =
@@ -320,18 +323,26 @@ async function clone(label: string, ref: string, verify = true) {
             sandbox,
             guard,
           };
-          const target = { destination, branch: `openclaw/${label}`, guard };
-          if (values["baseline-dir"] && cloneLocalWorkspaceTemplate.length === 1) {
-            const cloned: unknown = await Reflect.apply(cloneLocalWorkspaceTemplate, undefined, [
-              { ...inputs, ...target },
-            ]);
+          const target = { ...inputs, destination, branch: `openclaw/${label}` };
+          if (typeof baselineClone === "function" && baselineClone.length === 1) {
+            const cloned: unknown = await Reflect.apply(baselineClone, undefined, [target]);
             return Boolean(cloned);
           }
-          const selected = await prepareLocalWorkspaceTemplate({ ...inputs, buildCacheInputs: [] });
+          const selected = await templateOwner.prepareLocalWorkspaceTemplate({
+            ...inputs,
+            buildCacheInputs: [],
+          });
           assert(selected, "Dependency template is required for the measurement");
           let outcome: unknown;
           try {
-            return await cloneLocalWorkspaceTemplate(selected, target);
+            if (typeof baselineClone === "function") {
+              const cloned: unknown = await Reflect.apply(baselineClone, undefined, [
+                selected,
+                target,
+              ]);
+              return Boolean(cloned);
+            }
+            return await selected.clone(target);
           } catch (error) {
             outcome = error;
             throw error;

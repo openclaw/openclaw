@@ -13,7 +13,10 @@ import { readSessionTranscriptAnchorsAsync } from "../../../config/sessions/sess
 import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { resolveSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../../../config/sessions/session-transcript-read-source.js";
-import type { TranscriptEntryAnchor } from "../../../config/sessions/transcript-entry-anchor.js";
+import {
+  sameTranscriptEntryAnchor,
+  type TranscriptEntryAnchor,
+} from "../../../config/sessions/transcript-entry-anchor.js";
 import { messagesMatchForIdempotentReplay } from "../../../config/sessions/transcript-message-equality.js";
 import { sameSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import {
@@ -26,7 +29,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import {
   isSessionWorkStartInvalidatedError,
-  SessionWorkStartChangedError,
+  SessionReplayAdmissionConflictError,
 } from "../../../config/sessions/work-start-error.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
@@ -322,9 +325,7 @@ export async function preparePersistedCurrentUserTurn(params: {
           throw new SessionTranscriptWriterClaimReboundError();
         }
         if (prepared && !facts.contextValidated) {
-          throw new SessionWorkStartChangedError(
-            "Persisted user turn changed before replay admission. Retry the turn.",
-          );
+          throw new SessionReplayAdmissionConflictError();
         }
         // Consume under the reader's writer FIFO and native mutation witness.
         const anchor = facts.anchors[0];
@@ -334,19 +335,17 @@ export async function preparePersistedCurrentUserTurn(params: {
     );
     assertCurrent();
     if (!accepted) {
-      throw new SessionWorkStartChangedError(
-        "Persisted user turn changed before replay admission. Retry the turn.",
-      );
+      throw new SessionReplayAdmissionConflictError();
     }
   };
   const readCurrentTurn = async (
     signal: AbortSignal | undefined,
     consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
-    initial?: Pick<TranscriptEntryAnchor, "entryId" | "generation">,
+    initial?: TranscriptEntryAnchor,
   ) => {
     let selection: { entryId: string; generation: string | null } | undefined = initial;
     let consumed = false;
-    const read = () =>
+    const read = (refresh = false) =>
       withSource(signal, async (target, assertSource) => {
         const matchesUser = (entry: SessionEntry | undefined) =>
           entry?.type === "message" &&
@@ -364,21 +363,22 @@ export async function preparePersistedCurrentUserTurn(params: {
             selection &&
             (!current ||
               current.anchor.entryId !== selection.entryId ||
-              current.anchor.generation !== selection.generation)
+              current.anchor.generation !== selection.generation ||
+              (initial && !sameTranscriptEntryAnchor(initial, current.anchor)))
           ) {
-            throw new SessionWorkStartChangedError(
-              "Persisted user turn changed before replay admission. Retry the turn.",
-            );
+            throw new SessionReplayAdmissionConflictError();
           }
           witness = current;
           consumed = true;
           consume(current);
         };
-        if (getOwnedSessionTranscriptReader(target)) {
+        if (refresh || getOwnedSessionTranscriptReader(target)) {
           const allowInitial = Boolean(initialWriter) && !initialWriter?.committedFence;
-          const hint = sessionManager.resolveCurrentTurnEntryId((entry) =>
-            isInterruptedTurnEntry(entry, runId),
-          );
+          const hint =
+            (refresh ? selection?.entryId : undefined) ??
+            sessionManager.resolveCurrentTurnEntryId((entry) =>
+              isInterruptedTurnEntry(entry, runId),
+            );
           await sessionManager[sessionManagerReloadTranscriptCohort](
             {
               sessionKey: scope.sessionKey,
@@ -432,8 +432,7 @@ export async function preparePersistedCurrentUserTurn(params: {
       ) {
         throw error;
       }
-      // Refresh once before consumption, retaining the original user and live authority.
-      return await read();
+      return await read(true);
     }
   };
   const initial = params.initial

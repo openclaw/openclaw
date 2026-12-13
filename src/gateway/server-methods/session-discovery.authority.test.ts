@@ -23,7 +23,6 @@ import { handleSkillsStatus } from "./skills-status.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 const { discovery } = vi.hoisted(() => ({ discovery: vi.fn(async () => {}) }));
-// Library storage, workspace discovery, and exec-policy storage have separate owners.
 // mock-isolation: Discovery authority tests isolate exec-policy storage from the session authorization boundary.
 vi.mock("../../agents/exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -282,7 +281,6 @@ it.each(["ready", "rejected", "replaced"] as const)(
     await withDiscoveryState(async ({ call }) => {
       using gate = createRequestGate();
       const prepare = sharingRead.prepareSessionSharingRead;
-      // Pause after the committed read so a replacement lands between read and discovery.
       vi.spyOn(sharingRead, "prepareSessionSharingRead").mockImplementationOnce(async (params) => {
         const read = await prepare(params);
         await gate.pause();

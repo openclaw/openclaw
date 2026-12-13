@@ -47,7 +47,6 @@ import type * as RouteReplyModule from "./route-reply.js";
 import { buildTestCtx } from "./test-ctx.js";
 import { createReplyParams } from "./test-helpers.js";
 
-// Hoist mocks before static dependencies, but defer the runner to avoid incomplete cyclic exports.
 await vi.hoisted(async () => {
   await import("./agent-runner.misc.runreplyagent.test-support.js");
 });
@@ -120,7 +119,6 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
 
     const finalAssistantText = params.finalAssistantText ?? "Done — deployed v2 to staging.";
     const createRunResult = (retryDelivered?: boolean, retryText?: string) => ({
-      // Metadata payloads must not be mistaken for the assistant's final text.
       payloads:
         retryText === undefined
           ? (params.payloads ?? [{ text: finalAssistantText }])
@@ -166,8 +164,6 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         agentDir: path.join(rootDir, "agent"),
         sessionKey,
         workspaceDir: tmp,
-        // Carry the canonical tool-only run fact and keep downstream policy aligned,
-        // so the private final is never eligible for automatic source delivery.
         config: { session: { store: storePath }, messages: { visibleReplies: "message_tool" } },
         thinkingCatalog: [{ provider: "anthropic", id: "claude", input: ["text"] }],
         thinkLevel: "low",
@@ -406,7 +402,6 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         runFollowup: vi.fn(),
       });
       expect(delivered).toEqual({ kind: "completed", payloads: [] });
-      // The real delivery owner disables transcript writes; the mocked model does not persist rows.
       expect(routeReply).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ payload: deliverable[0], mirror: false }),
       );

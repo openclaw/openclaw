@@ -4,16 +4,20 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ConfigUiHints } from "../../api/types.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { resetServerUiPrefsSync } from "../../app/server-prefs.ts";
 import type { ConfigFormProps, JsonSchema } from "../../components/config-form.shared.ts";
 import * as tiers from "../../components/config-form.tiers.ts";
 import { i18n } from "../../i18n/index.ts";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { renderConfigFormFixture } from "../../test-helpers/config-form-fixtures.tsx";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  createTestGatewayClient,
+  type GatewayRequestHandler,
+} from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -27,6 +31,26 @@ import { preloadConfigPage } from "./config-page.tsx";
 import { ADVANCED_EXCLUDED_SECTIONS, configSectionKeysForPage } from "./config-sections.ts";
 import { renderConfigInto, renderConfigView } from "./config-view.test-support.tsx";
 import * as schemaAnalysis from "./view-schema.tsx";
+
+function createSchemaRuntime(
+  request: GatewayRequestHandler,
+  overrides: Partial<ApplicationGatewaySnapshot> = {},
+) {
+  const { gateway, publish } = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: createTestGatewayClient(request),
+      phase: "connected",
+      hello: gatewayHelloForMethods([
+        "config.schema",
+        "config.set",
+        "config.apply",
+        "config.patch",
+      ]),
+      ...overrides,
+    }),
+  );
+  return { gateway, publish, runtimeConfig: createRuntimeConfigCapability(gateway) };
+}
 
 beforeEach(() => {
   window.history.replaceState({}, "", "/");
@@ -95,20 +119,8 @@ it.each(["advanced", "security"] as const)(
       }
       throw new Error(`Unexpected RPC: ${method}`);
     });
-    const gateway = createApplicationGateway(
-      createApplicationGatewaySnapshot({
-        client: createTestGatewayClient(request),
-        phase: "connected",
-        hello: gatewayHelloForMethods([
-          "config.schema",
-          "config.set",
-          "config.apply",
-          "config.patch",
-        ]),
-      }),
-    );
-    const runtimeConfig = createRuntimeConfigCapability(gateway.gateway);
-    const context = { ...createConfigRouteContext(), gateway: gateway.gateway, runtimeConfig };
+    const { gateway, publish, runtimeConfig } = createSchemaRuntime(request);
+    const context = { ...createConfigRouteContext(), gateway, runtimeConfig };
     await runtimeConfig.ensureLoaded();
     await runtimeConfig.ensureSchemaLoaded();
     await preloadConfigPage(pageId);
@@ -143,7 +155,7 @@ it.each(["advanced", "security"] as const)(
       expect(analyze).not.toHaveBeenCalled();
       expect(split).not.toHaveBeenCalled();
       field.setSelectionRange(1, 4);
-      gateway.publish({ ...gateway.gateway.snapshot, lastError: null });
+      publish({ ...gateway.snapshot, lastError: null });
       publishConfigSource(context.overlays);
       flush();
       expect(split).not.toHaveBeenCalled();
@@ -162,7 +174,7 @@ it.each(["advanced", "security"] as const)(
         ).click();
         flush();
         split.mockClear();
-        gateway.publish({ ...gateway.gateway.snapshot, lastError: null });
+        publish({ ...gateway.snapshot, lastError: null });
         flush();
         expectedValue = "selected edit";
         field.value = expectedValue;
@@ -414,13 +426,7 @@ it("retains a schema failure until Retry and keeps loaded fields during revalida
   let reads = 0;
   const request = vi.fn((method: string) => {
     if (method === "config.get") {
-      return Promise.resolve({
-        config,
-        hash: "synthetic",
-        raw: JSON.stringify(config),
-        valid: true,
-        issues: [],
-      });
+      return Promise.resolve(configSnapshot(config, "synthetic"));
     }
     if (method === "config.schema") {
       reads += 1;
@@ -428,21 +434,10 @@ it("retains a schema failure until Retry and keeps loaded fields during revalida
     }
     return Promise.resolve({});
   });
-  const { gateway } = createApplicationGateway(
-    createApplicationGatewaySnapshot({
-      client: createTestGatewayClient(request),
-      phase: "connected",
-      hello: gatewayHelloForMethods([
-        "config.schema",
-        "config.set",
-        "config.apply",
-        "config.patch",
-      ]),
-      assistantAgentId: "main",
-      sessionKey: "main",
-    }),
-  );
-  const runtimeConfig = createRuntimeConfigCapability(gateway);
+  const { gateway, runtimeConfig } = createSchemaRuntime(request, {
+    assistantAgentId: "main",
+    sessionKey: "main",
+  });
   // SAFETY: the mount helper fills unrelated page capabilities; these Gateway and Config owners are real.
   const context = { gateway, runtimeConfig } as ApplicationContext;
   const view = mountConfigPage(context, { pageId: "infrastructure" });
@@ -557,13 +552,7 @@ it("retains explicit and schema-default Sources switches during successful and f
   let reads = 0;
   const request = vi.fn((method: string) => {
     if (method === "config.get") {
-      return Promise.resolve({
-        config,
-        hash: "sources",
-        raw: JSON.stringify(config),
-        valid: true,
-        issues: [],
-      });
+      return Promise.resolve(configSnapshot(config, "sources"));
     }
     if (method === "config.schema") {
       return ++reads === 1 ? Promise.resolve(response) : refreshes[reads - 2]!.promise;
@@ -582,14 +571,9 @@ it("retains explicit and schema-default Sources switches during successful and f
     }
     return Promise.resolve(method === "models.list" ? { models: [] } : {});
   });
-  const { gateway } = createApplicationGateway(
-    createApplicationGatewaySnapshot({
-      client: createTestGatewayClient(request),
-      phase: "connected",
-      hello: gatewayHelloForMethods(["config.get", "config.schema", "config.set", "plugins.list"]),
-    }),
-  );
-  const runtimeConfig = createRuntimeConfigCapability(gateway);
+  const { gateway, runtimeConfig } = createSchemaRuntime(request, {
+    hello: gatewayHelloForMethods(["config.get", "config.schema", "config.set", "plugins.list"]),
+  });
   await runtimeConfig.ensureLoaded();
   await runtimeConfig.ensureSchemaLoaded();
   const context = { ...createConfigRouteContext(), gateway, runtimeConfig };

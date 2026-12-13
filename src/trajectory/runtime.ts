@@ -433,13 +433,19 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
     1,
     Math.floor(params.maxRuntimeFileBytes ?? TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES),
   );
-  const trajectoryMaxBytes = (params.cfg ?? getRuntimeConfigSnapshot())?.session?.maintenance
-    ?.trajectoryMaxBytes;
+  const fallbackMaintenance = params.cfg?.session?.maintenance;
   const sink = await createSqliteTrajectoryRuntimeSink({
     env,
     maxRuntimeFileBytes,
-    maxGlobalRuntimeBytes:
-      trajectoryMaxBytes === undefined ? undefined : parseByteSize(String(trajectoryMaxBytes)),
+    readRetentionPolicy: () => {
+      const live = getRuntimeConfigSnapshot();
+      const maintenance = live ? live.session?.maintenance : fallbackMaintenance;
+      const maxBytes = maintenance?.trajectoryMaxBytes;
+      return {
+        trajectoryArchiveGuard: maintenance?.trajectoryArchiveGuard === true,
+        maxGlobalRuntimeBytes: maxBytes === undefined ? undefined : parseByteSize(String(maxBytes)),
+      };
+    },
     sessionFile: params.sessionFile,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,

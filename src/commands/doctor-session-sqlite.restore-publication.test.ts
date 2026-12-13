@@ -221,7 +221,6 @@ it("rejects a changed historical v1 transcript before adopting restore metadata"
     const opened = fs.fstatSync(fd, { bigint: true });
     close(fd);
     if (!injected && opened.dev === identity.dev && opened.ino === identity.ino) {
-      // Change real bytes after the planner closes its verified descriptor, before adoption.
       injected = true;
       fs.writeFileSync(move.archivePath, changed);
     }

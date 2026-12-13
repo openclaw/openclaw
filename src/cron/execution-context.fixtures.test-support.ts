@@ -1,4 +1,3 @@
-// Fixture replay shared by the development replay script and the fixture tests.
 import { assembleScheduledAdmissionFacts } from "./execution-context-admission.js";
 import { compareScheduledDecisions } from "./execution-context-projection.js";
 import {
@@ -23,7 +22,6 @@ export type ScheduledContextFixtureOutcome = {
   labels: Record<string, string>;
 };
 
-/** Builds the fixture's context and labels it against the legacy decisions. */
 export function replayScheduledContextFixture(
   fixture: ScheduledContextFixture,
 ): ScheduledContextFixtureOutcome {

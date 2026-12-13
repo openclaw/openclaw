@@ -11,7 +11,6 @@ export function normalizeOpenAIResponsesReasoningReplayItem(
   if (api === "openai-chatgpt-responses") {
     return Array.isArray(item.summary) ? item : { ...item, summary: [] };
   }
-  // Match storage's reasoning privacy shape and order before publishing or replaying.
   return {
     id: item.id,
     type: "reasoning",
@@ -22,7 +21,6 @@ export function normalizeOpenAIResponsesReasoningReplayItem(
   };
 }
 
-/** Replay original bytes only while the normalized arguments still match the saved call. */
 export function replayOpenAIResponsesToolArguments(
   block: ToolCall,
   providerStyle: boolean,
@@ -42,7 +40,6 @@ export function replayOpenAIResponsesToolArguments(
   return { value: bounded, rewritten: bounded !== replay };
 }
 
-/** New transcripts retain exact bytes; legacy callers may still replay normalized values. */
 export function normalizeOpenAIResponsesToolArguments(value: unknown, replayed: unknown): unknown {
   if (isRecord(replayed) && replayed.arguments === value) {
     return value;

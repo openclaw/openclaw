@@ -21,6 +21,7 @@ import type {
   NodeWorkerWorkspaceExecInput,
 } from "../worker/node-workspace-protocol.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
+import { workerGitInspectionArgv } from "../worker/workspace-git-policy.js";
 import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
   type NodeWorkerPreparedWorkspaceRow,
@@ -58,7 +59,6 @@ function projectPreparedWorkspace(row: NodeWorkerPreparedWorkspaceRow) {
   };
 }
 
-/** Owns completed registration, one-session binding and durable retirement on one dedicated node. */
 export class NodeWorkerPreparedWorkspaceRuntime {
   readonly store?: NodeWorkerPreparedWorkspaceStore;
   readonly root: string;
@@ -130,7 +130,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
     if (!store) {
       throw new Error("INVALID_REQUEST: prepared workspaces require a dedicated ephemeral node");
     }
-    // Compatible snapshots keep absolute build paths; exact preparation stays in the binding row.
     const ownerRoot = path.join(root, input.gatewayNamespace, input.cacheKey);
     return await serializeNodeWorkerWorkspace(ownerRoot, async () => {
       signal?.throwIfAborted();
@@ -167,8 +166,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               "INVALID_REQUEST: prepared workspace source does not match its manifest",
             );
           }
-          // Content-addressed node manifests are immutable. A new registration
-          // gets a fresh memo; refresh, retirement and process exit end this fact.
           admission = {
             workspaceDir: workspace.workspaceDir,
             homeDir: workspace.homeDir,
@@ -214,8 +211,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
             return execution;
           }, signal);
           if (verification === "contents") {
-            // Root edits outside node-owned execution on this dedicated box are
-            // not observed. Any concurrent launch or unknown custody keeps the walk.
             admission.readyExecution =
               idleBeforeCapture && captureIdleProcessExecutionWitness() === verifiedExecution
                 ? verifiedExecution
@@ -229,8 +224,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
       if (input.action === "register") {
         const hashMemo: WorkspaceHashMemo = new Map();
         assertNodePreparedWorkspacePaths(root, input);
-        // Artifact capture seals its witness below. Exact snapshot reserves must
-        // build theirs on the serving node before registration reports READY.
         const baseCommit = await verifyPrepared(
           input,
           hashMemo,
@@ -264,14 +257,13 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               homeDir: input.homeDir,
               isolation: this.isolation,
               signal,
-              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+              argv: workerGitInspectionArgv(input.workspaceDir, baseCommit, "head"),
             });
             if (head.trim() !== baseCommit) {
               throw new Error("Prepared repository HEAD changed. Rebuild the cloud device.");
             }
           };
           const { checkpointToken, publicationToken } = input.initialCheckpointCapture;
-          // Children take the operation signal; keep cleanup open for release after cancellation.
           await withCommandProcessScope(async () => {
             const acquired = await control({
               action: "acquire",
@@ -317,7 +309,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
                   }
                 }),
               );
-              // Both transfers retain this quiescence and their upload tokens until settled.
               for (const capture of captures) {
                 if (capture.status === "rejected") {
                   throw capture.reason;
@@ -334,11 +325,8 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               await control({ action: "release", nonce });
             }
           });
-          // Seal READY after checkpoint commands and their descendants have settled.
           await verifyPrepared(input, hashMemo);
         }
-        // Only successful registration publishes hashes; failed verification keeps
-        // its candidate memo private and cannot replace an accepted registration.
         hashMemos.set(ownerRoot, hashMemo);
       } else {
         const existing = await store.find(input.environmentId);
@@ -348,8 +336,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         const registeredWorkspace = projectPreparedWorkspace(existing);
         assertNodePreparedWorkspacePaths(root, registeredWorkspace);
         if (existing.state === "available") {
-          // Ready capacity must still match completed setup at its first claim.
-          // Exact bind replay belongs to the session and must preserve its later edits.
           const hashMemo = hashMemos.get(ownerRoot) ?? new Map();
           await verifyPrepared(registeredWorkspace, hashMemo, "claim");
           verifiedInitialState = true;
@@ -364,8 +350,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         });
         const hashMemo = hashMemos.get(ownerRoot);
         if (hashMemo) {
-          // Move once, under the workspace fence. Bind replay must not overwrite
-          // newer capture hashes already owned by this exact session generation.
           hashMemos.set(nodeWorkerWorkspaceLaunchGenerationKey(input), hashMemo);
           hashMemos.delete(ownerRoot);
         }
@@ -415,11 +399,8 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         if (isProtected(generationKey)) {
           return;
         }
-        // Also fence legacy synchronous acquisitions while the durable tombstone is awaiting admission.
         const endRetirement = beginRetirement?.(generationKey);
         try {
-          // Retain passes serialize. Fence new claims before filesystem awaits;
-          // a later retain cannot reopen this durable retirement tombstone.
           const retiring = await store.retire(row, false, {
             assertCurrent: () => {
               signal?.throwIfAborted();

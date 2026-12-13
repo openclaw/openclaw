@@ -46,7 +46,6 @@ export async function prepareSubscriptionFixture(
   return { cfg, client, subscribers, runtime };
 }
 
-/** Hold display preparation at its owner, whether facts come from receipts or a worker. */
 export async function proveSubscriptionDoesNotWaitForDisplayRows(
   sessionCount: number,
   signal: AbortSignal,
@@ -157,7 +156,6 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
         ]),
       );
       if (first === "display-wait") {
-        // Let a regressed subscription settle before asserting the race winner.
         release();
       }
       await wait(subscriptions);

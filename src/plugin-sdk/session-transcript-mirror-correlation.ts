@@ -35,7 +35,6 @@ export function findLatestEquivalentAssistantMessageId(
       return undefined;
     }
     const actual = projectAssistantMirrorComparable(candidate);
-    // Source correlation matches authored text; unkeyed replay also owns media identity.
     const equivalent = excludeDeliveryMirrors
       ? actual?.text === expected.text
       : isDeepStrictEqual(actual, expected);
@@ -63,8 +62,6 @@ export function findEquivalentAssistantMessageInRun(
       correlatedIds.add(marker.sourceAssistantMessageId);
     }
   }
-  // Queued answers settle in delivery order, which need not be the transcript tail.
-  // Consume each stored occurrence once, including repeated text within one run.
   for (const event of events) {
     if (!isRecord(event) || !isAgentMessageRecord(event.message) || typeof event.id !== "string") {
       continue;

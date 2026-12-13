@@ -8,8 +8,6 @@ const FIXED_RESERVED_SESSION_RESTS = new Set(["main", "global", "boot", "session
 const SESSION_SLUG_MAX_LENGTH = 48;
 
 export function controlUiSessionSlug(displayName: string | undefined | null): string {
-  // Hex-only trailing tokens would look like the URL's id suffix. Keep through
-  // the last token with a non-hex letter, before truncating the display slug.
   const slug =
     (displayName ?? "")
       .toLowerCase()
@@ -24,7 +22,6 @@ export function normalizeControlUiBasePath(basePath?: string): string {
   return trimmed ? `/${trimmed}` : "";
 }
 
-/** Trim one trailing character without rescanning interior runs in request paths. */
 export function trimTrailingChar(value: string, char: string): string {
   let end = value.length;
   while (end > 0 && value[end - 1] === char) {

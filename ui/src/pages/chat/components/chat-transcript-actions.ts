@@ -37,6 +37,9 @@ export function createTranscriptActions(
     onRetryQueuedMessage: props.onRetryQueuedMessage
       ? (id) => context.actions?.onRetryQueuedMessage?.(id)
       : undefined,
+    onDiscardQueuedMessage: props.onDiscardQueuedMessage
+      ? (id) => context.actions?.onDiscardQueuedMessage?.(id)
+      : undefined,
     onSteerNow: props.onSteerNow ? (runId) => context.actions?.onSteerNow?.(runId) : undefined,
     onFocusComposer: props.onFocusComposer ? () => context.actions?.onFocusComposer?.() : undefined,
     onOpenImage: props.onOpenImage
@@ -142,6 +145,7 @@ export function createTranscriptMessageOptions(
     onPermissionRetry: actions.onPermissionRetry,
     mediaOwner: props.mediaOwner,
     toolMessageSource: props.toolMessageSource,
+    retainGroupedToolOutput: props.retainGroupedToolOutput,
     mediaReadAllowed: props.mediaReadAllowed,
     resourceBasePath: props.resourceBasePath,
     connectionEpoch: props.connectionEpoch,

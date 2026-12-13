@@ -101,7 +101,6 @@ describe("update-cli", () => {
       mockRunningManagedGateway();
       const { maybeRestartServiceAfterFailedMutableUpdate } =
         await import("./update-cli/update-command-service.js");
-      // Shipped handoffs can retain this launcher; fresh admission no longer stops it.
       const { createShippedUnresolvedServiceStop } =
         await import("./update-cli/update-command-service-state.test-support.js");
       const before = createShippedUnresolvedServiceStop(process.env, process.cwd());

@@ -10,7 +10,7 @@ export type PendingAgentDatabaseInspection = {
 };
 export type AgentRestartInputRecovery = Pick<
   AgentInputRecoveryAdmission,
-  "sessions" | "deferred"
+  "sessions" | "prioritize" | "deferred"
 > & {
   run: () => Promise<void>;
 };
@@ -30,12 +30,10 @@ export type AgentDatabaseStartupActivation = {
     maintain?: () => Promise<void>;
     recoverInputs?: AgentRestartInputRecovery;
   }>;
-  /** Admission may fail after publication; its publisher owns withdrawal of retained inputs. */
   publishAgent: (
     input: AgentDatabaseStartupPreparationInput & { ifMissing?: boolean },
   ) => Promise<void | (() => void)>;
   captureReadAdmission?: (input: AgentDatabaseStartupPreparationInput) => () => void;
-  /** The Gateway owns full verification after bounded current-schema admission. */
   verifyIntegrity?: AgentDatabaseStartupVerifier;
 };
 export type AgentDatabaseStartupPreparationPhase =

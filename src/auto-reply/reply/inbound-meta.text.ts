@@ -1,6 +1,3 @@
-// Text normalization for inbound prompt metadata: null-byte stripping, head+tail
-// truncation, and the transcript sanitizer. Extracted from inbound-meta.ts so the
-// Current-message module can reuse these without importing back into it.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   sliceUtf16Safe,
@@ -33,7 +30,6 @@ export function sanitizePromptBody(value: unknown): string | undefined {
 
 const HEAD_TAIL_OMISSION_MARKER = "…[omitted]…";
 
-// Retain actionable tail content within the downstream JSON string cap.
 export function truncateBodyHeadTail(body: string): string {
   if (body.length <= MAX_CONTEXT_JSON_STRING_CHARS) {
     return body;

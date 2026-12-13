@@ -16,13 +16,10 @@ export type NativeMermaidWindow = Window & {
   };
 };
 
-// These bridges belong to the standalone native Mermaid document, not every Window.
 declare const window: NativeMermaidWindow;
 
 function postResult(result: object) {
   const bridge = window.ChatMermaidBridge ?? window.webkit?.messageHandlers.ChatMermaidBridge;
-  // Hosts accept native results only from this top-level local document.
-  // Diagram input and Mermaid execute in the opaque child frame.
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Native bridges accept one JSON string, not Window.postMessage arguments.
   bridge?.postMessage(JSON.stringify(result));
 }
@@ -35,8 +32,6 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
     const root = new DOMParser().parseFromString(svg, "image/svg+xml").querySelector("svg")!;
     const bounds = root.viewBox.baseVal;
     const width = Math.ceil(job.widthCssPx);
-    // The viewport is an upper bound, not a request to magnify a small layout.
-    // Upscaling tall diagrams inflates labels and can exceed native physical bitmap caps.
     const height = Math.ceil(bounds.height * Math.min(1, width / bounds.width));
     if (
       !Number.isFinite(width) ||
@@ -86,8 +81,6 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
   }
 }
 
-// Keep image decoding and native result delivery in the same queue as layout.
-// A second request must not replace the first image before its result arrives.
 let renderQueue = Promise.resolve();
 window.renderMermaid = (job) => {
   const result = renderQueue.then(() => renderNativeMermaid(job));

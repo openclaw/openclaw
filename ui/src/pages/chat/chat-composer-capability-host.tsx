@@ -42,7 +42,7 @@ import {
   composerWebSearchBaseEnabled,
 } from "./composer-capability-catalog.ts";
 import type { ChatComposerCapabilityMenuProps } from "./composer-capability-types.ts";
-import { ComposerLibrarySession } from "./composer-library-session.ts";
+import type { ComposerLibrarySession } from "./composer-library-session.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerMcpEnglish();
@@ -84,7 +84,7 @@ function activeConfigFingerprint(
 export class ChatComposerCapabilityHost {
   private readonly listeners = createChangeListeners();
   private readonly skillCatalog = new ComposerSkillCatalog(() => this.publish());
-  private readonly library = new ComposerLibrarySession(() => this.publish());
+  private readonly library: ComposerLibrarySession;
   private readonly patchTokens = new Map<string, symbol>();
   private effectiveTools: {
     key: string;
@@ -105,6 +105,10 @@ export class ChatComposerCapabilityHost {
 
   readonly subscribe = this.listeners.subscribe;
   private readonly publish = this.listeners.publish;
+
+  constructor(LibrarySession: typeof ComposerLibrarySession) {
+    this.library = new LibrarySession(this.publish);
+  }
 
   private effectiveToolsKeys(
     context: ApplicationContext,
@@ -535,9 +539,9 @@ export class ChatComposerCapabilityHost {
       canAdmin: access.canAdmin && gatewayAvailable,
       adminBlockedReason,
       library: {
-        result: this.library.result,
+        result: this.library.displayResult,
         loading: this.library.loading,
-        busy: this.library.busy,
+        busy: this.library.actionsBlocked,
         error: this.library.error,
         canWrite: canWriteLibrary,
         onReload: () => {
@@ -621,10 +625,10 @@ export class ChatComposerCapabilityHost {
 }
 
 export function ChatComposerCapabilityInitializer(props: {
-  initialize: (create: () => ChatComposerCapabilityHost) => void;
+  initialize: (Host: typeof ChatComposerCapabilityHost) => void;
 }) {
   onSettled(() => {
-    props.initialize(() => new ChatComposerCapabilityHost());
+    props.initialize(ChatComposerCapabilityHost);
   });
   return null;
 }

@@ -1,4 +1,3 @@
-// Doctor plugin registry tests cover plugin registry checks and repair diagnostics.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -347,7 +346,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const stateDir = makeTempDir();
     const pluginDir = path.join(stateDir, "bundled", "demo");
     fs.mkdirSync(pluginDir, { recursive: true });
-    // Bundled packages declare worker entries and assets; the store keeps only bundledDist.
     const build = {
       bundledDist: true,
       workerEntries: ["./worker.ts"],
@@ -374,7 +372,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const params = { stateDir, candidates: [candidate], env: hermeticEnv(), config: {}, prompter };
     await maybeRepairPluginRegistryState(params);
     const databasePath = resolveInstalledPluginIndexStorePath({ stateDir });
-    // The -shm index changes on every read, so only the database and its WAL are compared.
     const store = () =>
       [databasePath, `${databasePath}-wal`].map((file) =>
         fs.existsSync(file)
@@ -433,7 +430,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const installRecordsJson = '{"__proto__":{"source":"bogus"}}';
     runOpenClawStateWriteTransaction(
       ({ db }) => {
-        // Build the JSON text manually so the __proto__ key stays an own property.
         const valueJson =
           '{"revision":123,"index":{"version":1,"hostContractVersion":"test",' +
           '"compatRegistryVersion":"test","migrationVersion":1,"policyHash":"test",' +
