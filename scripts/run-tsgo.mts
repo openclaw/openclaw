@@ -19,6 +19,7 @@ import {
 } from "./lib/local-check-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
+import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { findRepoRoot } from "./lib/repo-root.mjs";
 import {
   getSparseTsgoGuardError,
@@ -48,15 +49,19 @@ export function prepareTsgoCommand(
   baseEnv: NodeJS.ProcessEnv = process.env,
   cwd = process.cwd(),
 ) {
+  const root = findRepoRoot(cwd) ?? cwd;
+  const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
   const hostResources = {
     logicalCpuCount:
       typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length,
     totalMemoryBytes: os.totalmem(),
+    memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes,
   };
   const { args: finalArgs, env } = applyLocalTsgoPolicy(
     args,
     resolveLocalCheckEnv(baseEnv),
     hostResources,
+    project && path.relative(root, path.resolve(cwd, project)),
   );
 
   const sparseGuardError = getSparseTsgoGuardError(finalArgs, { cwd });
@@ -72,9 +77,7 @@ export function prepareTsgoCommand(
   // Subdirectories share checkout ownership, but another checkout's install never does.
   const compilerPath = resolveRepoToolBinPath(
     resolveTypeCheckTool(process.platform, process.arch, env, finalArgs),
-    {
-      cwd: findRepoRoot(cwd) ?? cwd,
-    },
+    { cwd: root },
   );
   let timeoutMs: number | undefined;
   try {
