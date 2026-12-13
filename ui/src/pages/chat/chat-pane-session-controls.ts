@@ -1,7 +1,7 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, invitedSessionAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
@@ -17,7 +17,10 @@ import {
   scopedAgentListParamsForSession,
   scopedAgentParamsForSession,
 } from "../../lib/sessions/navigation.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
@@ -560,9 +563,23 @@ export function createChatPaneSessionActionCallbacks(params: {
     const snapshot = params.getSnapshot();
     const hasLocalRun = Boolean(state.chatRunId);
     const session = selectedChatSessionRow(state);
-    const access = readChatSessionActionAccess(snapshot, false, { session });
-    const sessionStop = access.abort.allowed;
-    if (!sessionStop && hasLocalRun) {
+    // An invitation caps broad operator scopes. A child confirmation names one run.
+    const invited = invitedSessionAccess(session);
+    const child = session?.classification === "subagent" || isSubagentSessionKey(sessionKey);
+    const exact = hasLocalRun && (child || invited === "send");
+    const access = readChatSessionActionAccess(snapshot, exact, {
+      session,
+      runId: exact ? runId : undefined,
+    });
+    const sessionStop = !exact && access.abort.allowed;
+    if (invited === "send" && !hasLocalRun) {
+      access.abort = {
+        allowed: false,
+        requiredScope: "operator.write",
+        cause: "session-not-owned",
+        reason: t("sessionsView.actionRequiresOwnership"),
+      };
+    } else if (!exact && !sessionStop && hasLocalRun) {
       access.abort = readChatSessionActionAccess(snapshot, true, { session, runId }).abort;
     }
     // Offline Stop captures intent only. The pane retires runs on client

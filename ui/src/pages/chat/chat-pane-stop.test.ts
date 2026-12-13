@@ -127,22 +127,32 @@ describe("chat pane Stop intent", () => {
     expect(fixture.state.chatMessage).toBe("keep this draft");
   });
 
-  it("lets a send participant stop an exact run without session-wide authority", async () => {
-    const fixture = createStopFixture(["operator.sessions.read"]);
-    Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
-    const stop = fixture.callbacks().onAbort;
-    expect(stop).toBeTypeOf("function");
-    stop?.();
-    await vi.waitFor(() =>
+  it.each(["operator.sessions.read", "operator.write"])(
+    "keeps send invitations on exact Stop even with %s",
+    async (scope) => {
+      const fixture = createStopFixture([scope]);
+      Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
+      fixture.callbacks().onAbort?.();
       expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
         sessionKey: fixture.session.key,
         runId: "original-run",
         userInitiated: true,
-      }),
-    );
-    expect(fixture.state.chatMessage).toBe("keep this draft");
-    fixture.state.chatRunId = null;
-    expect(fixture.callbacks().onAbort).toBeUndefined();
+      });
+      expect(fixture.state.chatMessage).toBe("keep this draft");
+      fixture.state.chatRunId = null;
+      expect(fixture.callbacks().onAbort).toBeUndefined();
+    },
+  );
+
+  it("keeps the subagent confirmation bound to the displayed child run", () => {
+    const fixture = createStopFixture();
+    fixture.session.classification = "subagent";
+    fixture.callbacks().onAbort?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
   });
 
   it.each(["read", "suggest", undefined] as const)(
