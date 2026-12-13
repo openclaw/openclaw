@@ -13,7 +13,10 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as lockProcess from "../infra/gateway-lock-process.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { publishGitRelease } from "../infra/git-release.js";
+import * as openclawRoot from "../infra/openclaw-root.js";
 import { packageReleaseLinkTarget } from "../infra/package-release-slot.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -733,6 +736,26 @@ describe("preparing the selected Git release", () => {
     expect(
       (await getUpdateRunAsync(runId))?.steps.find((s) => s.step === "outcome")?.detail,
     ).toContain("openclaw-launcher");
+  });
+
+  it("refuses a local SHA pin when a different foreground checkout owns the state", async () => {
+    const { checkout, source, servingSha } = await selectedRelease();
+    vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(checkout);
+    vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
+      pid: 123,
+      port: 18789,
+      createdAt: new Date().toISOString(),
+    });
+    vi.spyOn(lockProcess, "readGatewayLockProcessCmdline").mockReturnValue([
+      node,
+      path.join(source, "openclaw.mjs"),
+      "gateway",
+    ]);
+    await expect(
+      runReleaseUpdateCli({ runningRoot: checkout, sha: servingSha, restart: true, json: true }),
+    ).rejects.toThrow("not the invoking installation");
+    expect(await listUpdateRunsAsync()).toHaveLength(0);
+    expect(await readTrial()).toBeNull();
   });
 
   it("cancels a historical deferred Git update on the canonical link", async () => {

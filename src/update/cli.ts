@@ -320,15 +320,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+  const localSha = Boolean(opts.sha && (await hasReleaseUpdateOwner()));
   const prepareLocally = Boolean(
-    opts.gitTag ||
-    opts.tag ||
-    opts.firstDevSwitch ||
-    switchingToPackage ||
-    (opts.sha && (await hasReleaseUpdateOwner())),
+    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage || localSha,
   );
   try {
-    await checkUpdateInstallationSlot(opts.runningRoot);
+    await checkUpdateInstallationSlot(opts.runningRoot, process.env, localSha);
   } catch (error) {
     if (
       !(error instanceof UnverifiedForegroundUpdateOwnerError) ||

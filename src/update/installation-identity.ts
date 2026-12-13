@@ -154,6 +154,7 @@ async function sameUpdateStateDirectory(left: string, right: string): Promise<bo
 export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
+  forPin = false,
 ): Promise<void> {
   const currentDatabasePath = resolveManagedUpdateLeaseDatabasePath();
   const key = resolveUpdateInstallRoot(root);
@@ -190,7 +191,7 @@ export async function checkUpdateInstallationSlot(
       );
     }
   }
-  await inspectInstallationOwner(root, env);
+  await inspectInstallationOwner(root, env, forPin);
 }
 
 async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
