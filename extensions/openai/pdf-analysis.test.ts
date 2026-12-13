@@ -9,6 +9,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset().mockImplementation(async () =>
     Response.json({
+      status: "completed",
       output: [{ type: "message", content: [{ type: "output_text", text: "ALPHA=37" }] }],
     }),
   );
@@ -103,8 +104,23 @@ describe("OpenAI native PDF transport", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(["incomplete", "failed", undefined])(
+    "does not report partial PDF text as success when the response status is %s",
+    async (status) => {
+      fetchMock.mockResolvedValueOnce(
+        Response.json({
+          status,
+          incomplete_details: { reason: "max_output_tokens" },
+          output: [{ type: "message", content: [{ type: "output_text", text: "PARTIAL" }] }],
+        }),
+      );
+      await expect(analyze()).rejects.toThrow("OpenAI did not complete this PDF analysis");
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
   it("suggests a smaller page range when OpenAI returns no text", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ output: [] }));
+    fetchMock.mockResolvedValueOnce(Response.json({ status: "completed", output: [] }));
     await expect(analyze()).rejects.toThrow("Try again with a smaller page range.");
   });
 

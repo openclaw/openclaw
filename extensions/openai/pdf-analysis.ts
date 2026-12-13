@@ -78,6 +78,11 @@ export async function analyzeOpenAiPdf(
     readOptions: { requestHeaders: http.headers },
     objectResponse: true,
   });
+  if (json.status !== "completed") {
+    throw new Error(
+      "OpenAI did not complete this PDF analysis. Try again with a smaller page range.",
+    );
+  }
   const text = (Array.isArray(json.output) ? json.output : [])
     .flatMap((item: unknown) =>
       item && typeof item === "object" && "content" in item && Array.isArray(item.content)

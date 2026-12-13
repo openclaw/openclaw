@@ -117,9 +117,9 @@ For example, explicitly select an OpenAI model and set `pdfNativeOpenai: true` b
   agents: {
     defaults: {
       pdfModel: {
-        primary: "anthropic/claude-opus-4-6",
-        fallbacks: ["openai/gpt-5.4-mini"],
+        primary: "openai/gpt-5.4-mini",
       },
+      pdfNativeOpenai: true,
       pdfMaxMb: 10,
       pdfMaxPages: 20,
     },
