@@ -159,9 +159,9 @@ Gateway.
 
 Git and local directory installs expect `SKILL.md` at the source root. ClawHub
 registry archives use `SKILL.md`, `skill.md`, `skills.md`, and `SKILL.MD` as root
-markers. Other spellings such as `Skill.md` or `SKILLS.md` are accepted only
-when the extraction filesystem resolves a supported name to that file.
-This also applies to pinned GitHub skill directories.
+markers. If none of those names is present, a file such as `Skill.md` or
+`SKILLS.md` qualifies only if the extraction drive finds it under a supported
+name. This rule also applies to pinned GitHub skill directories.
 
 ClawHub installs the instructions as `SKILL.md`. If a skill also includes
 `skills.md`, the singular file (for example, `SKILL.MD` or `Skill.md`) supplies
