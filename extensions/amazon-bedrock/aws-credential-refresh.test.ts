@@ -1170,6 +1170,86 @@ it("keeps shared embedding credential recovery alive for another concurrent call
   });
 });
 
+it("recovers a truncated metadata role response inside an EC2-backed assume-role profile", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-profile-imds-");
+  await writeFile(
+    configFile,
+    "[profile ec2role]\nrole_arn = arn:aws:iam::123456789012:role/proof\ncredential_source = Ec2InstanceMetadata\n",
+  );
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_PROFILE", "ec2role");
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  let credentialRequests = 0;
+  let stsRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      res.end("synthetic-role");
+      return;
+    }
+    credentialRequests += 1;
+    if (credentialRequests <= 2) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"Code":"Suc');
+      setImmediate(() => res.socket?.destroy());
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_IMDS_SOURCE",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  const sts: RequestListener = (req, res) => {
+    stsRequests += 1;
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      res.setHeader("content-type", "text/xml");
+      res.end(
+        `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>TEST_ASSUMED</AccessKeyId><SecretAccessKey>synthetic-secret</SecretAccessKey><SessionToken>synthetic-session</SessionToken><Expiration>${new Date(Date.now() + 3600000).toISOString()}</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+      );
+    });
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withServer(sts, async (url) => {
+      vi.stubEnv("AWS_ENDPOINT_URL_STS", url);
+      const provider = bedrockCredentialDefaultProvider({});
+      const credentials = await Promise.race([
+        provider(),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(
+            () =>
+              reject(
+                new Error("profile credential resolution did not settle after the truncated body"),
+              ),
+            2_000,
+          );
+        }),
+      ]);
+      expect(credentials.accessKeyId).toBe("TEST_ASSUMED");
+      expect(stsRequests).toBe(1);
+      expect(credentialRequests).toBeGreaterThanOrEqual(3);
+      expect(tokenRequests).toBeGreaterThanOrEqual(3);
+      expect(roleRequests).toBeGreaterThanOrEqual(3);
+    });
+  });
+});
+
 it("keeps a transient STS failure on the SDK's own retry budget", async () => {
   const { credentialsFile, configFile } = await awsFiles(
     "bedrock-credential-sts-",

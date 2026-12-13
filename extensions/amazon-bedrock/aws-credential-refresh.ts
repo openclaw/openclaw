@@ -27,6 +27,8 @@ const PERMANENT_CREDENTIAL_ERROR =
   /mfa|multi-?factor|sso|session .*expired|expired.*session|profile .*not found|profile .*does not exist|missing credentials|assume ?role|accessdenied|invalidclienttokenid|unrecognizedclient|reauthenticate|please log ?in/i;
 const EXHAUSTED_CREDENTIAL_CHAIN = /could not load credentials from any providers/i;
 
+const INSTANCE_METADATA_PROVIDER_ERROR = /instance metadata service/i;
+
 const UNCONFIGURED_PROVIDER_ERRORS = [
   /^AWS_PROFILE is set, skipping fromEnv provider\.$/,
   /^Unable to find environment variable credentials\.$/,
@@ -151,7 +153,7 @@ function createAbortError(signal: AbortSignal): Error {
 
 function onHttpClientRequestCreated(message: unknown) {
   const observation = imdsObservationStorage.getStore();
-  if (!observation || !observation.inInstanceMetadata || !isRecord(message)) {
+  if (!observation || !isRecord(message)) {
     return;
   }
   const request = message.request;
@@ -270,6 +272,7 @@ function createCredentialChainLogger(baseLogger?: SdkLogger): SdkLogger {
       const detail = /^@smithy\/property-provider (?:->|\(!\)) (.*)$/s.exec(first)?.[1];
       if (
         detail !== undefined &&
+        !INSTANCE_METADATA_PROVIDER_ERROR.test(detail) &&
         !UNCONFIGURED_PROVIDER_ERRORS.some((pattern) => pattern.test(detail))
       ) {
         observation.earlierProviderFailed = true;
