@@ -581,8 +581,11 @@ describe("native OpenAI Responses SSE continuation", () => {
   it.each([
     "completed fixed-effort reply",
     "completed fixed-effort reply with runtime-context carrier",
+    "completed fixed-effort reply with JSON round-trip onPayload",
+    "ordinary uncompacted switch after length reply",
     "onPayload strips fixed-effort reply",
     "onPayload strips completed reply after truncated reply",
+    "onPayload strips later stop reply with identical content to earlier length reply",
     "onPayload strips final text after fixed-effort tool call",
     "thinking-only reply",
     "partial length reply",
@@ -661,88 +664,123 @@ describe("native OpenAI Responses SSE continuation", () => {
         isError: false,
       },
     ];
-    if (scenario === "onPayload strips completed reply after truncated reply") {
-      messages.push(userMessage("truncated fixed effort", 2.5), {
-        role: "assistant",
-        responseId: "resp_truncated",
-        provider: requestModel.provider,
-        api: requestModel.api,
-        model: requestModel.id,
-        stopReason: "length",
-        timestamp: 2.6,
-        usage,
-        content: [{ type: "text", text: "Truncated reply." }],
-      });
-    }
-    if (scenario !== "unresolved tool continuation") {
-      const stopReason =
-        scenario === "completed fixed-effort reply" ||
-        scenario === "completed fixed-effort reply with runtime-context carrier" ||
-        scenario === "onPayload strips fixed-effort reply" ||
-        scenario === "onPayload strips completed reply after truncated reply" ||
-        scenario === "onPayload strips final text after fixed-effort tool call" ||
-        scenario === "thinking-only reply"
-          ? ("stop" as const)
-          : scenario === "partial length reply"
-            ? ("length" as const)
-            : scenario === "aborted reply"
-              ? ("aborted" as const)
-              : ("error" as const);
-      const content =
-        scenario === "thinking-only reply"
-          ? [
-              {
-                type: "thinking" as const,
-                thinking: "",
-                thinkingSignature: JSON.stringify({
-                  type: "reasoning",
-                  id: "rs_fixed_only",
-                  summary: [],
-                  encrypted_content: "enc_fixed_only",
-                }),
-              },
-            ]
-          : stopReason === "error"
-            ? []
-            : [{ type: "text" as const, text: "Fixed reply." }];
-      messages.push(userMessage("answer at fixed effort", 3));
-      if (scenario === "onPayload strips final text after fixed-effort tool call") {
-        messages.push(
-          {
-            role: "assistant",
-            responseId: "resp_fixed_tool",
-            provider: requestModel.provider,
-            api: requestModel.api,
-            model: requestModel.id,
-            stopReason: "toolUse",
-            timestamp: 3.5,
-            usage,
-            content: [{ type: "toolCall", id: "call_fixed_tool", name: "lookup", arguments: {} }],
-          },
-          {
-            role: "toolResult",
-            toolName: "lookup",
-            toolCallId: "call_fixed_tool",
-            content: [{ type: "text", text: "tool done" }],
-            timestamp: 3.6,
-            isError: false,
-          },
-        );
-      }
+    if (scenario === "ordinary uncompacted switch after length reply") {
+      messages.length = 0;
       messages.push(
+        userMessage("ordinary fixed effort", 1),
         {
           role: "assistant",
-          responseId: "resp_fixed",
+          responseId: "resp_ordinary_length",
           provider: requestModel.provider,
           api: requestModel.api,
           model: requestModel.id,
-          stopReason,
-          timestamp: 4,
+          stopReason: "length",
+          timestamp: 2,
           usage,
-          content,
+          content: [{ type: "text", text: "Truncated ordinary reply." }],
         },
-        userMessage("switch back to persistent", 5),
+        userMessage("switch to persistent", 3),
       );
+    } else {
+      if (
+        scenario === "onPayload strips completed reply after truncated reply" ||
+        scenario ===
+          "onPayload strips later stop reply with identical content to earlier length reply"
+      ) {
+        messages.push(userMessage("truncated fixed effort", 2.5), {
+          role: "assistant",
+          responseId: "resp_truncated",
+          provider: requestModel.provider,
+          api: requestModel.api,
+          model: requestModel.id,
+          stopReason: "length",
+          timestamp: 2.6,
+          usage,
+          content: [
+            {
+              type: "text",
+              text:
+                scenario ===
+                "onPayload strips later stop reply with identical content to earlier length reply"
+                  ? "Fixed reply."
+                  : "Truncated reply.",
+            },
+          ],
+        });
+      }
+      if (scenario !== "unresolved tool continuation") {
+        const stopReason =
+          scenario === "completed fixed-effort reply" ||
+          scenario === "completed fixed-effort reply with runtime-context carrier" ||
+          scenario === "completed fixed-effort reply with JSON round-trip onPayload" ||
+          scenario === "onPayload strips fixed-effort reply" ||
+          scenario === "onPayload strips completed reply after truncated reply" ||
+          scenario ===
+            "onPayload strips later stop reply with identical content to earlier length reply" ||
+          scenario === "onPayload strips final text after fixed-effort tool call" ||
+          scenario === "thinking-only reply"
+            ? ("stop" as const)
+            : scenario === "partial length reply"
+              ? ("length" as const)
+              : scenario === "aborted reply"
+                ? ("aborted" as const)
+                : ("error" as const);
+        const content =
+          scenario === "thinking-only reply"
+            ? [
+                {
+                  type: "thinking" as const,
+                  thinking: "",
+                  thinkingSignature: JSON.stringify({
+                    type: "reasoning",
+                    id: "rs_fixed_only",
+                    summary: [],
+                    encrypted_content: "enc_fixed_only",
+                  }),
+                },
+              ]
+            : stopReason === "error"
+              ? []
+              : [{ type: "text" as const, text: "Fixed reply." }];
+        messages.push(userMessage("answer at fixed effort", 3));
+        if (scenario === "onPayload strips final text after fixed-effort tool call") {
+          messages.push(
+            {
+              role: "assistant",
+              responseId: "resp_fixed_tool",
+              provider: requestModel.provider,
+              api: requestModel.api,
+              model: requestModel.id,
+              stopReason: "toolUse",
+              timestamp: 3.5,
+              usage,
+              content: [{ type: "toolCall", id: "call_fixed_tool", name: "lookup", arguments: {} }],
+            },
+            {
+              role: "toolResult",
+              toolName: "lookup",
+              toolCallId: "call_fixed_tool",
+              content: [{ type: "text", text: "tool done" }],
+              timestamp: 3.6,
+              isError: false,
+            },
+          );
+        }
+        messages.push(
+          {
+            role: "assistant",
+            responseId: "resp_fixed",
+            provider: requestModel.provider,
+            api: requestModel.api,
+            model: requestModel.id,
+            stopReason,
+            timestamp: 4,
+            usage,
+            content,
+          },
+          userMessage("switch back to persistent", 5),
+        );
+      }
     }
     sseState.outcomes.push(sdkUncitedCompletion("resp_fresh", "fresh persistent answer"));
     const stream = wrapStreamFnWithProviderPromptState({
@@ -755,37 +793,46 @@ describe("native OpenAI Responses SSE continuation", () => {
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
       scenario === "onPayload strips completed reply after truncated reply" ||
+      scenario ===
+        "onPayload strips later stop reply with identical content to earlier length reply" ||
       scenario === "onPayload strips final text after fixed-effort tool call";
     const options = {
       apiKey: "synthetic-key",
       sessionId: "session-1",
       [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
-      ...(stripsFixedReply
+      ...(scenario === "completed fixed-effort reply with JSON round-trip onPayload"
         ? {
             onPayload: (payload: unknown) => {
-              if (!payload || typeof payload !== "object" || !("input" in payload)) {
-                return payload;
-              }
-              const input = (payload as { input?: unknown }).input;
-              if (!Array.isArray(input)) {
-                return payload;
-              }
-              return {
-                ...payload,
-                input: input.filter(
-                  (item) =>
-                    !(
-                      item &&
-                      typeof item === "object" &&
-                      "role" in item &&
-                      item.role === "assistant" &&
-                      JSON.stringify(item).includes("Fixed reply.")
-                    ),
-                ),
-              };
+              const serialized = JSON.stringify(payload);
+              return JSON.parse(serialized);
             },
           }
-        : {}),
+        : stripsFixedReply
+          ? {
+              onPayload: (payload: unknown) => {
+                if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                  return payload;
+                }
+                const input = (payload as { input?: unknown }).input;
+                if (!Array.isArray(input)) {
+                  return payload;
+                }
+                const lastFixedIndex = input.findLastIndex(
+                  (item) =>
+                    item &&
+                    typeof item === "object" &&
+                    "role" in item &&
+                    item.role === "assistant" &&
+                    JSON.stringify(item).includes("Fixed reply."),
+                );
+                return {
+                  ...payload,
+                  input:
+                    lastFixedIndex >= 0 ? input.filter((_, idx) => idx !== lastFixedIndex) : input,
+                };
+              },
+            }
+          : {}),
     };
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
@@ -798,7 +845,9 @@ describe("native OpenAI Responses SSE continuation", () => {
     }
     if (
       scenario !== "completed fixed-effort reply" &&
-      scenario !== "completed fixed-effort reply with runtime-context carrier"
+      scenario !== "completed fixed-effort reply with runtime-context carrier" &&
+      scenario !== "completed fixed-effort reply with JSON round-trip onPayload" &&
+      scenario !== "ordinary uncompacted switch after length reply"
     ) {
       await expect(send()).rejects.toThrow("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(0);

@@ -35,8 +35,9 @@ import {
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import {
+  isCompactedDeadlineWaived,
   isTimingItem,
-  readCompletedAssistantReplyFingerprints,
+  readCompletedReplyRequirements,
   recordResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
@@ -200,9 +201,9 @@ function createResponsesTransportExecutor(config: {
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
-          if (persistent) {
-            persistent.recordCompletedReplies(
-              readCompletedAssistantReplyFingerprints(request.input) ?? new Set(),
+          if (persistent && isCompactedDeadlineWaived(context)) {
+            persistent.requireCompletedReplyForWaiver(
+              readCompletedReplyRequirements(request.input) ?? [],
             );
           }
           let params = request;

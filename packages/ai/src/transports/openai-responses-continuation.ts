@@ -12,7 +12,11 @@ import {
   type SessionResourceOwner,
 } from "../session-resources.js";
 import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
-import { isTimingItem, responsesInputFingerprint } from "./openai-responses-input-replay.js";
+import {
+  canonicalResponsesInputFingerprint,
+  isTimingItem,
+  type CompletedReplyRequirement,
+} from "./openai-responses-input-replay.js";
 import {
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
@@ -730,16 +734,33 @@ function assertNoOrphanedReminder(input: readonly unknown[]) {
   }
 }
 
+function hasSurvivingCompletedReply(
+  prefix: readonly unknown[],
+  requirements: readonly CompletedReplyRequirement[],
+): boolean {
+  const counts = new Map<string, number>();
+  for (const item of prefix) {
+    if (
+      isRecord(item) &&
+      (("role" in item && item.role === "assistant") || item.type === "function_call")
+    ) {
+      const fp = canonicalResponsesInputFingerprint(item);
+      counts.set(fp, (counts.get(fp) ?? 0) + 1);
+    }
+  }
+  return requirements.some((req) => (counts.get(req.fingerprint) ?? 0) >= req.minCount);
+}
+
 export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
-  #completedReplyFingerprints?: ReadonlySet<string>;
+  #waiverRequirements?: readonly CompletedReplyRequirement[];
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
 
-  recordCompletedReplies(fingerprints: ReadonlySet<string>) {
-    this.#completedReplyFingerprints = fingerprints;
+  requireCompletedReplyForWaiver(requirements: readonly CompletedReplyRequirement[]) {
+    this.#waiverRequirements = requirements;
   }
 
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
@@ -757,17 +778,17 @@ export class PersistentResponsesTurn {
         } else if (isTimingItem(item)) {
           timed = true;
         } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-          if (
-            !this.#completedReplyFingerprints ||
-            this.#completedReplyFingerprints.has(responsesInputFingerprint(item))
-          ) {
-            replied = true;
-          }
+          replied = true;
         }
       }
     }
     if (this.#transitionIndex === undefined) {
       if (!request.previous_response_id) {
+        if (this.#waiverRequirements) {
+          throw new Error(
+            "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+          );
+        }
         assertNoOrphanedReminder(input);
       }
       return request;
@@ -785,6 +806,14 @@ export class PersistentResponsesTurn {
       tools: { add: [{ definition: { type: "clock" } }] },
     };
     const start = this.#transitionIndex;
+    if (
+      this.#waiverRequirements &&
+      !hasSurvivingCompletedReply(input.slice(0, start), this.#waiverRequirements)
+    ) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
     const history = input.slice(0, start).filter((item) => !isTimingItem(item));
     const finalInput = [...history, update, ...input.slice(start)];
     assertNoOrphanedReminder(finalInput);

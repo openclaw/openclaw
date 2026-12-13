@@ -108,14 +108,44 @@ function deadlineOf(items: unknown[]) {
   );
 }
 
-const completedAssistantReplyFingerprints = new WeakMap<ResponseInput, Set<string>>();
+export type CompletedReplyRequirement = {
+  fingerprint: string;
+  minCount: number;
+};
 
-export function readCompletedAssistantReplyFingerprints(
+const compactedDeadlineWaivedContexts = new WeakSet<Context>();
+const completedReplyRequirementsByInput = new WeakMap<ResponseInput, CompletedReplyRequirement[]>();
+
+export function isCompactedDeadlineWaived(context: Context): boolean {
+  return compactedDeadlineWaivedContexts.has(context);
+}
+
+export function readCompletedReplyRequirements(
   input: unknown,
-): ReadonlySet<string> | undefined {
+): readonly CompletedReplyRequirement[] | undefined {
   return Array.isArray(input)
-    ? completedAssistantReplyFingerprints.get(input as ResponseInput)
+    ? completedReplyRequirementsByInput.get(input as ResponseInput)
     : undefined;
+}
+
+function normalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((entry) => (entry === undefined ? null : normalizeJsonValue(entry)));
+  }
+  if (isRecord(value)) {
+    const normalized: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) {
+        normalized[key] = normalizeJsonValue(entry);
+      }
+    }
+    return normalized;
+  }
+  return value;
+}
+
+export function canonicalResponsesInputFingerprint(item: unknown): string {
+  return responsesInputFingerprint(normalizeJsonValue(item));
 }
 
 function emitsResponsesReplyItem(message: AssistantHistoryMessage): boolean {
@@ -154,20 +184,15 @@ function activePersistentRunStart(
   return start;
 }
 
-export function restoreCompactedResponsesDeadline(
-  context: Context,
+function hasUnrecoverableCompactedReminder(
+  messages: Context["messages"],
   model: Model,
-  sessionId: string,
+  route: ProviderReplayContext,
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
-): Context {
-  const route = buildProviderReplayContext(model, { sessionId });
-  const start = activePersistentRunStart(context.messages, route);
-  const firstIndex = context.messages.findIndex(
-    (message, index) => index >= start && message.role === "assistant",
-  );
-  const first = firstIndex >= 0 ? context.messages[firstIndex] : undefined;
-  if (!first || first.role !== "assistant" || !first.responseId) {
-    return context;
+): boolean {
+  const first = messages.find((message) => message.role === "assistant");
+  if (!first?.responseId) {
+    return false;
   }
   const replay = readResponsesInputReplayState(first);
   const items = replayTimingItems(replay?.timing, route);
@@ -179,11 +204,73 @@ export function restoreCompactedResponsesDeadline(
         isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "current_time_reminder",
     )
   ) {
-    return context;
+    return false;
   }
   const history = readHistory(first.responseId);
   if (!history) {
-    return context;
+    return false;
+  }
+  for (const prior of history) {
+    if (
+      !prior.responseId ||
+      prior.model !== model.id ||
+      prior.provider !== model.provider ||
+      prior.api !== model.api
+    ) {
+      break;
+    }
+    const archived = replayTimingItems(readResponsesInputReplayState(prior)?.timing, route);
+    if (!archived) {
+      break;
+    }
+    if (isRecord(deadlineOf(archived))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function restoreCompactedResponsesDeadline(
+  context: Context,
+  model: Model,
+  sessionId: string,
+  readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
+): Context {
+  const route = buildProviderReplayContext(model, { sessionId });
+  const start = activePersistentRunStart(context.messages, route);
+  const waivedPrior =
+    start > 0 &&
+    hasUnrecoverableCompactedReminder(context.messages.slice(0, start), model, route, readHistory);
+  const markWaived = (next: Context): Context => {
+    if (!waivedPrior) {
+      return next;
+    }
+    const marked = next === context ? { ...context } : next;
+    compactedDeadlineWaivedContexts.add(marked);
+    return marked;
+  };
+  const firstIndex = context.messages.findIndex(
+    (message, index) => index >= start && message.role === "assistant",
+  );
+  const first = firstIndex >= 0 ? context.messages[firstIndex] : undefined;
+  if (!first || first.role !== "assistant" || !first.responseId) {
+    return markWaived(context);
+  }
+  const replay = readResponsesInputReplayState(first);
+  const items = replayTimingItems(replay?.timing, route);
+  if (
+    !items ||
+    deadlineOf(items) ||
+    !items.some(
+      (entry) =>
+        isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "current_time_reminder",
+    )
+  ) {
+    return markWaived(context);
+  }
+  const history = readHistory(first.responseId);
+  if (!history) {
+    return markWaived(context);
   }
   for (const prior of history) {
     if (
@@ -216,7 +303,7 @@ export function restoreCompactedResponsesDeadline(
     const messages = context.messages.slice();
     const restored = { ...first, openclawResponsesInputReplay: { ...replay, timing } };
     messages[firstIndex] = restored;
-    return { ...context, messages };
+    return markWaived({ ...context, messages });
   }
   throw new Error(
     "Persistent lost the response chain. Check completed tool actions before starting another turn.",
@@ -263,19 +350,23 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     fingerprints.set(item, value);
     return value;
   };
+  const replyCounts = new Map<string, number>();
   return (input: ResponseInput, output: ResponseInput, message: AssistantHistoryMessage) => {
     const key = message.turnId || message.responseId;
     const offset = input.length;
     input.push(...output);
-    if (message.stopReason === "stop") {
-      let completed = completedAssistantReplyFingerprints.get(input);
-      for (const item of output) {
-        if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-          if (!completed) {
-            completed = new Set<string>();
-            completedAssistantReplyFingerprints.set(input, completed);
+    let requirements = completedReplyRequirementsByInput.get(input);
+    for (const item of output) {
+      if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+        const canonical = canonicalResponsesInputFingerprint(item);
+        const count = (replyCounts.get(canonical) ?? 0) + 1;
+        replyCounts.set(canonical, count);
+        if (message.stopReason === "stop") {
+          if (!requirements) {
+            requirements = [];
+            completedReplyRequirementsByInput.set(input, requirements);
           }
-          completed.add(fingerprint(item));
+          requirements.push({ fingerprint: canonical, minCount: count });
         }
       }
     }
