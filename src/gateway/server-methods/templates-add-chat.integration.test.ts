@@ -776,6 +776,34 @@ it("skips an unlisted agent's existing main session without adopting it", async 
   });
 });
 
+it("rejects reviewed-plan Add when an unlisted agent's main session already exists", async () => {
+  await withGateway(async (gateway) => {
+    deliver(await writeTemplate(gateway.root));
+    const scope = { agentId: "travel-copilot", sessionKey };
+    await upsertSessionEntryCore(scope, { sessionId: "original-chat", label: "Keep me" });
+    const original = await readSessionEntryReadOnlyInWorker(scope);
+
+    const [ok, , error] = await gateway.add({
+      source: coordinate,
+      agentId: "travel-copilot",
+      planIntegrity: "sha256:reviewed",
+    });
+
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({
+      code: "INVALID_REQUEST",
+      message: "This agent ID already has a main session. Choose an unused agent ID and try again.",
+    });
+    expect(error?.message).not.toContain(gateway.state.stateDir);
+    expect(error?.message).not.toContain("original-chat");
+    expect(error?.message).not.toContain(sessionKey);
+    expect(resolveSource).not.toHaveBeenCalled();
+    expect(await readSessionEntryReadOnlyInWorker(scope)).toEqual(original);
+    expect(gateway.config().agents?.entries?.["travel-copilot"]).toBeUndefined();
+    expect(await exists(path.join(gateway.state.stateDir, "workspace-travel-copilot"))).toBe(false);
+  });
+});
+
 it("gives the new agent an unused id when the Template's id is taken", async () => {
   const existing = { name: "My own travel agent" };
   await withGateway(

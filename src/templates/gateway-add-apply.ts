@@ -1,3 +1,4 @@
+import { rmdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { withCurrentConfigPolicyReader } from "../config/io.runtime.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
@@ -202,10 +203,11 @@ export async function applyTemplateAddForGateway(
                   workspace,
                   deferInitialization: true,
                   beforePersistentApply: assertCurrent,
-                  prepareConfigCommit: async (prospective) => {
+                  prepareConfigCommit: async (prospective, commitContext) => {
                     assertCurrent();
-                    identity = await workspaceIdentity(workspace);
-                    chat = await input.prepareAgentChat!(agentId, prospective, {
+                    const workspaceDir = commitContext?.workspaceDir ?? workspace;
+                    identity = await workspaceIdentity(workspaceDir);
+                    const prepared = input.prepareAgentChat!(agentId, prospective, {
                       initializationPending: true,
                       templateInitialization: {
                         source: registrySource,
@@ -214,7 +216,19 @@ export async function applyTemplateAddForGateway(
                         workspaceIdentity: identity,
                       },
                     });
-                    identity = await workspaceIdentity(workspace);
+                    chat = await prepared.catch(async (error: unknown) => {
+                      if (
+                        commitContext?.workspaceCreated &&
+                        !(
+                          error instanceof TemplateAddMutationError &&
+                          error.code === "agent_session_outcome_uncertain"
+                        )
+                      ) {
+                        await rmdir(workspaceDir).catch(() => {});
+                      }
+                      throw error;
+                    });
+                    identity = await workspaceIdentity(workspaceDir);
                     return { commit: () => {}, rollback: chat };
                   },
                   onCommitted: (result) => {

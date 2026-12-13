@@ -26,6 +26,7 @@ import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.j
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { TemplateAddMutationError } from "./add.js";
 import type { withResolvedClawHubSource } from "./clawhub-source.js";
 import { createTemplateCronGateway } from "./cron-gateway.js";
 import {
@@ -825,3 +826,52 @@ it.each([false, true])("drops a blocked review's agent (chat cleanup fails: %s)"
     }
   });
 });
+
+it.each(["preexisting-workspace", "uncertain-session"] as const)(
+  "preserves workspace on prepareAgentChat failure: %s",
+  async (scenario) => {
+    await withOpenClawTestState({ label: `template-ws-${scenario}` }, async (state) => {
+      const preexisting = scenario === "preexisting-workspace";
+      const agentId = preexisting ? "fixture-existing" : "fixture-uncertain";
+      const preexistingDir = path.join(state.stateDir, "workspace-fixture-existing");
+      if (preexisting) {
+        await fs.mkdir(preexistingDir, { recursive: true });
+      }
+      const config: OpenClawConfig = {
+        gateway: { controlUi: { experimental: { templates: true } } },
+        agents: {
+          ...(preexisting ? { entries: { main: { workspace: state.stateDir } } } : {}),
+          defaults: { model: "ollama/test-model" },
+        },
+      };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+      const expectedError = preexisting
+        ? new TemplateGatewayPlanBlockedError("existing main session")
+        : new TemplateAddMutationError("agent_session_outcome_uncertain", "uncertain");
+      let preparedWorkspace: string | undefined;
+
+      await expect(
+        applyTemplateAddForGateway({
+          source: { packageName: "@fixture/template-ws", version: "1.0.0" },
+          agentId,
+          planIntegrity: "sha256:reviewed",
+          getPlanningContext: async () => ({ config, sourceMcpServers: {} }),
+          policyConfig: { configPath: state.configPath, env: state.env },
+          assertCurrent: () => {},
+          prepareAgentChat: async (_id, prospective) => {
+            preparedWorkspace = prospective.agents?.entries?.[agentId]?.workspace;
+            throw expectedError;
+          },
+          waitForAgentRuntime: async () => "applied",
+          rollbackNewAgent: async () => {},
+        }),
+      ).rejects.toBe(expectedError);
+
+      expect(preexisting ? preparedWorkspace : Boolean(preparedWorkspace)).toBe(
+        preexisting ? preexistingDir : true,
+      );
+      expect((await fs.stat(preparedWorkspace!)).isDirectory()).toBe(true);
+    });
+  },
+);

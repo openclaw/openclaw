@@ -454,6 +454,12 @@ type EnsuredAgentWorkspace = {
 export async function ensureAgentWorkspace(
   params?: EnsureAgentWorkspaceParams,
 ): Promise<EnsuredAgentWorkspace> {
+  return (await ensureAgentWorkspaceWithCreationState(params)).workspace;
+}
+
+export async function ensureAgentWorkspaceWithCreationState(
+  params?: EnsureAgentWorkspaceParams,
+): Promise<{ workspace: EnsuredAgentWorkspace; created: boolean }> {
   const rawDir = params?.dir?.trim() ? params.dir.trim() : DEFAULT_AGENT_WORKSPACE_DIR;
   const dir = resolveUserPath(rawDir);
   const captured = {
@@ -465,19 +471,25 @@ export async function ensureAgentWorkspace(
     ],
     guard: captureWorkspacePreparationGuard(params?.guard),
   } satisfies EnsureAgentWorkspaceParams;
+  let created = false;
+  const onCreated = () => {
+    created = true;
+  };
   if (getAgentWorkspaceAccess(dir)) {
-    return ensureAgentWorkspaceOwned(captured);
+    return { workspace: await ensureAgentWorkspaceOwned({ ...captured, onCreated }), created };
   }
-  return runWorkspacePreparation(dir, (filesystem) => {
+  const workspace = await runWorkspacePreparation(dir, (filesystem) => {
     captured.guard?.assertHost?.();
     return ensureAgentWorkspaceOwned({
       ...captured,
+      onCreated,
       guard: {
         ...captured.guard,
         filesystem: [...(captured.guard?.filesystem ?? []), filesystem],
       },
     });
   });
+  return { workspace, created };
 }
 
 export async function ensureSandboxWorkspace(
@@ -517,7 +529,7 @@ export async function ensureSandboxWorkspace(
 }
 
 async function ensureAgentWorkspaceOwned(
-  params: EnsureAgentWorkspaceParams & { dir: string },
+  params: EnsureAgentWorkspaceParams & { dir: string; onCreated?: () => void },
 ): Promise<EnsuredAgentWorkspace> {
   const dir = params.dir;
   const guard = params?.guard;
@@ -554,7 +566,9 @@ async function ensureAgentWorkspaceOwned(
     // The workspace belongs to a runtime-managed agent with a distinct cwd.
     // Provision the directory (cwd fallback, media staging) without scaffolding
     // bootstrap files, setup state, or a nested git repository.
-    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
+    if (await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard)) {
+      params.onCreated?.();
+    }
     assertHost?.();
     return { dir, bootstrapPending: false };
   }
@@ -578,7 +592,9 @@ async function ensureAgentWorkspaceOwned(
   }
 
   if (!expiryEvidence.root[1]?.isDirectory) {
-    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
+    if (await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard)) {
+      params.onCreated?.();
+    }
   }
   assertHost?.();
   expiryEvidence = await captureWorkspaceFilesystemEvidence(dir, !recentAttestation);

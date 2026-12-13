@@ -142,6 +142,7 @@ export async function completeAgentOnboarding(
       ) => Promise<void>;
     };
     preparationUncertain?: true;
+    existingSessionConflict?: true;
   }
 > {
   using diagnostics = startSessionCreateDiagnostics();
@@ -229,6 +230,14 @@ export async function completeAgentOnboarding(
         },
       });
       if (!created.ok) {
+        if (created.existingSessionConflict) {
+          return {
+            sessionKey,
+            status: "error",
+            error: created.error.message,
+            existingSessionConflict: true,
+          };
+        }
         throw new Error(created.error.message);
       }
       if (!prePublication) {

@@ -54,7 +54,7 @@ import {
 import { assertCurrentAgentDeletionRecoveryHolds } from "./workspace-file-mutation-guard.js";
 import {
   DEFAULT_IDENTITY_FILENAME,
-  ensureAgentWorkspace,
+  ensureAgentWorkspaceWithCreationState,
   isWorkspaceBootstrapPending,
 } from "./workspace.js";
 
@@ -129,7 +129,10 @@ type CreateAgentParams = {
   /** Admit new identity input until its first successful publication. */
   assertIdentityInputAllowed?: () => void;
   /** Prepare guided staged state at the last reversible edge before config publication. */
-  prepareConfigCommit?: (config: OpenClawConfig) => Promise<ConfigCommitReceipt | void>;
+  prepareConfigCommit?: (
+    config: OpenClawConfig,
+    context?: { workspaceCreated?: boolean; workspaceDir?: string },
+  ) => Promise<ConfigCommitReceipt | void>;
   /** Publish ordinary identity/chat; a trusted initializer owns bootstrap and proactive setup. */
   deferInitialization?: true;
   /** Observe published config before post-commit bookkeeping that may still fail. */
@@ -568,7 +571,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             throw new UnfinishedRoleBootstrapError();
           }
           beforePersistentApply();
-          const workspace = await ensureAgentWorkspace({
+          const ensured = await ensureAgentWorkspaceWithCreationState({
             dir: workspaceDir,
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
@@ -591,6 +594,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
               : (params.skipOptionalBootstrapFiles ??
                 nextConfig.agents?.defaults?.skipOptionalBootstrapFiles),
           });
+          const { workspace, created: workspaceCreated } = ensured;
           if (workspace.dir !== workspaceDir) {
             const entries = listAgentEntries(nextConfig);
             const entryIndex = findAgentEntryIndex(entries, agentId);
@@ -630,7 +634,11 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           // Capture the receipt before settlement so a failed close still reaches rollback.
           beforePersistentApply();
           await withCreationClaim(async () => {
-            configCommitReceipt = (await params.prepareConfigCommit?.(nextConfig)) ?? undefined;
+            configCommitReceipt =
+              (await params.prepareConfigCommit?.(nextConfig, {
+                workspaceCreated,
+                workspaceDir: workspace.dir,
+              })) ?? undefined;
             beforePersistentApply();
             await prepareOpenClawAgentDatabaseExecution(
               { agentId, path: resolveAuthProfileDatabasePath(agentDir) },

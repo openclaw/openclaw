@@ -474,6 +474,11 @@ export async function applyTemplateAddForRequest(
                 ...pending,
               }),
           );
+          if (onboarding.existingSessionConflict) {
+            throw new TemplateGatewayPlanBlockedError(
+              "This agent ID already has a main session. Choose an unused agent ID and try again.",
+            );
+          }
           if (onboarding.preparationUncertain) {
             throw new TemplateAddMutationError(
               "agent_session_outcome_uncertain",
