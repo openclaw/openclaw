@@ -606,6 +606,7 @@ export const startSubagentAnnounceCleanupFlow = (
                     return false;
                   }
                   draft.continuationElectionPending = true;
+                  return true;
                 });
               } catch {
                 // Keep announceOutcome = "election_unresolved" so finalizeAnnounceCleanup
