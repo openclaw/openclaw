@@ -29,8 +29,9 @@ type SdkSystemEventEntryOptions = Omit<
 >;
 
 function withoutDedupeText<T extends object>(options: T): T {
-  const { dedupeText: _hostOnly, ...rest } = options as T & { dedupeText?: unknown };
-  return rest as T;
+  const rest = { ...options };
+  Reflect.deleteProperty(rest, "dedupeText");
+  return rest;
 }
 
 export const enqueueSystemEventFromSdk = (

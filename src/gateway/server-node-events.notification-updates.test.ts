@@ -69,10 +69,10 @@ describe("posted notification updates", () => {
     await a.notify({ key: "alert", text: "Lower" });
 
     expect(pendingLines()).toEqual([
-      "Notification posted (node=phone-a key=ongoing): Received 39 KB",
-      "Notification posted (node=phone-b key=ongoing): B 1",
-      "Notification posted (node=phone-a key=Alert): Upper",
-      "Notification posted (node=phone-a key=alert): Lower",
+      'Notification posted (node=phone-a): key="ongoing": Received 39 KB',
+      'Notification posted (node=phone-b): key="ongoing": B 1',
+      'Notification posted (node=phone-a): key="Alert": Upper',
+      'Notification posted (node=phone-a): key="alert": Lower',
     ]);
   });
 
@@ -93,8 +93,8 @@ describe("posted notification updates", () => {
     await notify({ text: "Received 26 KB" });
 
     expect(pendingLines()).toEqual([
-      "Notification removed (node=phone-a key=ongoing)",
-      "Notification posted (node=phone-a key=ongoing): Received 26 KB",
+      'Notification removed (node=phone-a): key="ongoing"',
+      'Notification posted (node=phone-a): key="ongoing": Received 26 KB',
     ]);
   });
 
