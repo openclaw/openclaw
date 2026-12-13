@@ -55,8 +55,9 @@ For a different installation, use its full command path, for example
 `~/.openclaw-<profile>/bin/openclaw qr`. Explicit `--profile` flags and inherited
 `OPENCLAW_PROFILE` override the launcher default.
 After conversion to the release updater, commands started by the managed Gateway
-follow its selected release, including when an update rolls back. Ordinary
-terminal commands continue to use the app's current bundled runtime.
+follow its selected release, including when an update rolls back. Terminal
+commands start with the bundled CLI. If the updater has configured that copy
+to forward commands, they also follow the selected release.
 
 Apps running from Downloads, Desktop, a disk image, or a temporary directory
 such as `/tmp` do not change shell profiles. The app preserves operator-created

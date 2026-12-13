@@ -266,13 +266,15 @@ describe("resolveDaemonServicePathDirs", () => {
       );
       expect(reinstalled.environment.PATH?.split(":")[0]).toBe(bin);
       expect((await plan("other")).environment.PATH?.split(":")).not.toContain(bin);
-      fs.writeFileSync(launcher, shim.replace("OPENCLAW_LAUNCHER_IPC", "OTHER"));
-      expect((await plan()).environment.PATH?.split(":")).not.toContain(bin);
-      fs.writeFileSync(
-        launcher,
+      for (const edited of [
+        shim.replace("OPENCLAW_LAUNCHER_IPC", "OTHER"),
+        shim.replace("OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 ", ""),
+        shim.replace("git-install/openclaw/", "runtime/current/lib/node_modules/openclaw/"),
         shim.replace("# OpenClaw.app managed CLI (bundled runtime)", "# operator CLI"),
-      );
-      expect((await plan()).environment.PATH?.split(":")).not.toContain(bin);
+      ]) {
+        fs.writeFileSync(launcher, edited);
+        expect.soft((await plan()).environment.PATH?.split(":")).not.toContain(bin);
+      }
     },
   );
 });

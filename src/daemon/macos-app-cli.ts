@@ -11,6 +11,14 @@ import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 import type { GatewayServiceCommandSnapshot } from "./service-types.js";
 
+function matchesShimLine(line: string | undefined, suffix: string, ...expected: string[]) {
+  if (!line?.endsWith(suffix)) {
+    return false;
+  }
+  const args = splitShellArgs(line.slice(0, -suffix.length), { rejectShellSyntax: true });
+  return args?.length === expected.length && args.every((arg, index) => arg === expected[index]);
+}
+
 export async function resolveMacosAppCliBinDir(params: {
   root: string | null;
   env: NodeJS.ProcessEnv;
@@ -52,35 +60,52 @@ export async function resolveMacosAppCliBinDir(params: {
     const text = (await readRegularFile({ filePath: launcher, maxBytes: 16_384 })).buffer.toString(
       "utf8",
     );
+    const lines = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
     const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
     if (fs.existsSync(releaseLauncher)) {
       const { isManagedReleaseLauncher } = await import("../update/launcher.js");
       const selectedRoot = fs.realpathSync.native(slot);
       const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
       const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
+      const serviceBun = path.join(state, "runtime/service/bun");
+      const gate = lines.findIndex((line) =>
+        /^if .*"\$(?:OPENCLAW_LAUNCHER_IPC|\{OPENCLAW_LAUNCHER_IPC:-\})" = 1 \]/u.test(line),
+      );
+      const run = lines.findIndex((line) => /^(?:\S+\s+)?exec\s/u.test(line));
       if (
         !(await isManagedReleaseLauncher(releaseLauncher, params.env)) ||
         (await readInstallOwner(selectedRoot))?.owner !== "macos-app" ||
         fs.realpathSync.native(fs.existsSync(selected) ? selected : legacy) !==
           fs.realpathSync.native(path.join(selectedRoot, "openclaw.mjs")) ||
-        !isExecutableFile(path.join(state, "runtime/service/bun")) ||
-        !/\$\{?OPENCLAW_LAUNCHER_IPC\b/u.test(text)
+        !isExecutableFile(serviceBun) ||
+        gate < 0 ||
+        run < gate + 3 ||
+        !matchesShimLine(lines[run - 2], "; do", "for", "entry", "in", selected, legacy) ||
+        lines[run - 1] !== 'if [ -f "$entry" ]; then' ||
+        !matchesShimLine(
+          lines[run],
+          ' "$entry" "$@"',
+          "OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1",
+          "exec",
+          serviceBun,
+        )
       ) {
         return undefined;
       }
     } else if (fs.realpathSync.native(packageRoot) !== root) {
       return undefined;
     }
-    const command = text.trimEnd().split("\n").at(-1);
-    const suffix = ' "$@"';
-    const args = command?.endsWith(suffix)
-      ? splitShellArgs(command.slice(0, -suffix.length), { rejectShellSyntax: true })
-      : null;
     return text.startsWith("#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n") &&
-      args?.length === 3 &&
-      args[0] === "exec" &&
-      args[1] === path.join(current, "bin/bun") &&
-      args[2] === path.join(packageRoot, "openclaw.mjs")
+      matchesShimLine(
+        lines.at(-1),
+        ' "$@"',
+        "exec",
+        path.join(current, "bin/bun"),
+        path.join(packageRoot, "openclaw.mjs"),
+      )
       ? path.dirname(launcher)
       : undefined;
   } catch {
