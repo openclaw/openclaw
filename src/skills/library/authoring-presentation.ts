@@ -1,4 +1,3 @@
-/** Tool-definition facts without any authoring authority. */
 export type SkillLibraryAuthoringPresentation = {
   defaultTarget: "workspace" | "personal";
   multipleProfiles: boolean;

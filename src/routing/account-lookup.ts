@@ -14,7 +14,6 @@ export type ChannelAccountKeyPolicy = {
   canonicalAliasesRequireOwnField: string;
 };
 
-/** Uses the prepared channel owner policy; discovery and account state stay outside lookup. */
 export function resolveChannelAccountKey<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
@@ -62,8 +61,6 @@ export function resolveChannelAccountEntry<T>(
   return key === undefined ? undefined : accounts?.[key];
 }
 
-// Case-insensitive account lookup for config maps that may preserve user
-// casing. Exact keys win so callers can still distinguish intentional entries.
 export function resolveAccountEntry<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
@@ -72,8 +69,6 @@ export function resolveAccountEntry<T>(
   return key === undefined ? undefined : accounts?.[key];
 }
 
-// Lookup variant for account ids with a channel-specific normalization rule.
-// Used when config keys should match the same canonical id as routing state.
 export function resolveNormalizedAccountEntry<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
@@ -84,7 +79,6 @@ export function resolveNormalizedAccountEntry<T>(
   return key === undefined ? undefined : accounts?.[key];
 }
 
-/** Select the stored spelling once for account readers and writers; exact keys win. */
 export function resolveAccountKey<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
@@ -112,7 +106,6 @@ export function resolveAccountKey<T>(
     throw new Error(`Account id "${accountId}" is reserved. Choose a different account id.`);
   }
   const targetId = effectivePolicy ? normalize(accountId) : accountId;
-  // Creation uses the owner's target id, never the spelling of a rejected alias.
   const missingKey = options?.allowMissing ? targetId : undefined;
   if (!accounts || typeof accounts !== "object") {
     return missingKey;
@@ -127,7 +120,6 @@ export function resolveAccountKey<T>(
     if (normalizer && isBlockedObjectKey(key)) {
       continue;
     }
-    // Existing case-only matches retain precedence over newly reachable aliases.
     if (effectivePolicy && normalizeLowercaseStringOrEmpty(key) === lowercaseTarget) {
       return key;
     }

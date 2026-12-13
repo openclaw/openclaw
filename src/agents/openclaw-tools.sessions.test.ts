@@ -1,6 +1,5 @@
 import "./openclaw-tools.sessions.mocks.test-support.js";
 import "./test-helpers/fast-openclaw-tools-sessions.js";
-// Verifies sessions list/history/send behavior across gateway and channel targets.
 import path from "node:path";
 import type { Static } from "typebox";
 import { Value } from "typebox/value";

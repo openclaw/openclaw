@@ -23,7 +23,6 @@ type LegacyHeartbeatJob = Omit<CronStoredJob, "payload"> & {
 
 export type DoctorCronJob = CronStoredJob | LegacyHeartbeatJob;
 
-/** Decode retired payloads only inside Doctor; runtime jobs never admit heartbeat. */
 export function decodeDoctorHeartbeatJobRows(rows: readonly CronJobReadRow[]): DoctorCronJob[] {
   return rows.flatMap((row): DoctorCronJob[] => {
     const legacyRow =
@@ -40,8 +39,6 @@ export function decodeDoctorHeartbeatJobRows(rows: readonly CronJobReadRow[]): D
     const payload = definition.payload;
     if (isRecord(payload) && payload.kind === "heartbeat") {
       const legacyPayload = LegacyHeartbeatPayloadSchema.parse(payload);
-      // Reuse the canonical envelope decoder. Only the retired discriminator is
-      // translated for validation; the result stays in this migration-only type.
       const decoded = rowToCronJob(row, {
         ...definition,
         payload: { ...legacyPayload, kind: "agentTurn", message: "Legacy heartbeat" },
@@ -63,7 +60,6 @@ export function decodeDoctorHeartbeatJobRows(rows: readonly CronJobReadRow[]): D
     if (!decoded && legacyRow) {
       throw new Error(`Automation ${row.job_id} is invalid; its source was retained.`);
     }
-    // Ordinary invalid rows belong to Doctor's backed-up cron repair/quarantine.
     return decoded ? [decoded] : [];
   });
 }
@@ -84,7 +80,6 @@ export async function readDoctorHeartbeatCutoverReceipt(
       { env },
     );
   } catch (error) {
-    // Unresolved cron selection cannot prove completed cutover; source guards still apply.
     if (error instanceof CronStoreSelectionRequiredError) {
       return undefined;
     }

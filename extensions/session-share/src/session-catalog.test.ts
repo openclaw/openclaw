@@ -140,7 +140,6 @@ async function catalogFixture() {
       return { done: () => Promise.all(publications), onHost };
     },
     paginate: (sessions: SessionCatalogSession[], delayMs = 0) => {
-      // Every explicit list starts a fresh read, so each read waits out a full refresh.
       readDelayMs = Math.ceil(sessions.length / 100) * delayMs + 2;
       invoke.mockImplementation(async ({ params }) => {
         const { cursor, profileRelation } = params as {
@@ -608,7 +607,6 @@ it("does not send relationship params to legacy nodes and pages only advertised 
       params: { limit: 100, profileRelation },
     }),
   );
-  // A source that cannot resolve the target answers with a typed page, not an error text.
   f.invoke.mockClear();
   f.invoke
     .mockResolvedValueOnce(wire({ sessions: [], relationUnresolved: true }))

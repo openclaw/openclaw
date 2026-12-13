@@ -1,4 +1,3 @@
-/** Format admission for host-readable media; file access remains with the read owner. */
 import { createHash } from "node:crypto";
 import type { MediaKind } from "@openclaw/media-core/constants";
 import {
@@ -9,9 +8,6 @@ import {
 } from "@openclaw/media-core/mime";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 
-// file-type returns undefined (no magic bytes) for plain-text formats like CSV,
-// Markdown, TXT, JSON, and YAML, so host-read needs an explicit "this really
-// decodes as text" fallback.
 const HOST_READ_TEXT_PLAIN_ALIASES = new Set([
   "text/csv",
   "text/markdown",
@@ -34,8 +30,6 @@ const HOST_READ_ALLOWED_DOCUMENT_MIMES = new Set([
   "application/zip",
   ...HOST_READ_TEXT_PLAIN_ALIASES,
 ]);
-// HTML needs generated-output provenance or an explicit publication operation;
-// extension-declared .html must never fall through to binary/media sniffing.
 const HOST_READ_DECLARED_TEXT_MIMES = new Set([...HOST_READ_TEXT_PLAIN_ALIASES, "text/html"]);
 export const HOST_READ_DECLARED_TEXT_ERROR =
   "hostReadCapability permits only validated plain-text documents " +
@@ -75,19 +69,12 @@ function hasSingleByteTextShape(buffer: Buffer): boolean {
 }
 
 function decodeHostReadText(buffer: Buffer): string | undefined {
-  // UTF-16 decoding is intentionally omitted: TextDecoder("utf-16le/be") never throws on
-  // arbitrary byte pairs, so every byte pair is a valid (if meaningless) Unicode scalar —
-  // an attacker can prepend a BOM and get a printable ratio near 1.0 on pure
-  // binary garbage. The Latin-1 path below already covers the most common non-UTF-8
-  // real-world case (Excel CSV exports with accented chars like é, ñ) while remaining
-  // safe because hasSingleByteTextShape gates on byte shape *before* any decode.
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
   } catch {
     if (!hasSingleByteTextShape(buffer)) {
       return undefined;
     }
-    // WHATWG latin1 decodes common Excel-style single-byte exports via Windows-1252 mapping.
     return new TextDecoder("latin1").decode(buffer);
   }
 }
@@ -161,10 +148,6 @@ export function assertHostReadMediaAllowed(params: {
 }): void {
   const declaredMime = normalizeMimeType(mimeTypeFromFilePath(params.filePath));
   const normalizedMime = normalizeMimeType(params.contentType);
-  // For extension-declared plain-text aliases such as .csv/.html/.md, trust only the
-  // text validator path. Some opaque blobs can still produce bogus binary MIME
-  // hits (for example BOM-prefixed 0xFF data sniffing as audio/mpeg), and
-  // host-read should reject those instead of returning early on the sniff.
   if (declaredMime && HOST_READ_DECLARED_TEXT_MIMES.has(declaredMime)) {
     if (
       declaredMime === "text/html" &&
@@ -205,11 +188,6 @@ export function assertHostReadMediaAllowed(params: {
   ) {
     return;
   }
-  // Plain-text document exception: file-type v22 returns undefined (not "text/plain")
-  // for text buffers that have no binary magic bytes. Allow these formats when:
-  // - sniffedMime is undefined (no binary signature detected by file-type)
-  // - The extension-derived MIME is an allowed text/document MIME (operator intent)
-  // - The buffer decodes as actual text instead of opaque binary bytes
   if (
     !sniffedMime &&
     normalizedMime &&

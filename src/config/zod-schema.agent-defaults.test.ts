@@ -18,6 +18,20 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
+    for (const cliLiveSessionMinFreeMiB of [0, 512]) {
+      expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
+        cliLiveSessionMinFreeMiB,
+      });
+    }
+    for (const cliLiveSessionMinFreeMiB of [-1, 0.5, "512"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMinFreeMiB }),
+        "cliLiveSessionMinFreeMiB",
+      );
+    }
+  });
+
   it("accepts only a Boolean opt-in for the usage-ranked tool index without adding defaults", () => {
     expect(AgentDefaultsSchema.parse({})?.experimental).toBeUndefined();
     for (const usageRankedToolIndex of [true, false]) {

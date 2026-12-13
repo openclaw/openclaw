@@ -111,9 +111,6 @@ it.each([
         const transcriptBefore = await loadSessionTranscriptEvents(target);
         const runId = `announce:requester-settle:main:${target.sessionKey}:queued-child`;
         const raw = "Accepted private completion";
-        // The historical case uses literal v2026.11.7 (e31bbf056de3) writer shapes.
-        // Its privateInput has no discriminator; its pending table has no source/end-cause columns.
-        // The current cases add only the real admission owner's captured requester source.
         const storedChild = {
           runId: "queued-child",
           childSessionKey: "agent:main:subagent:queued-child",
@@ -277,7 +274,6 @@ it.each([
     ),
 );
 
-/** Restores one owed child after a restart and returns the authority its woken parent turn had. */
 async function deliverOwedNoticeAfterRestart(params: {
   createdActor?: InternalSessionEntry["createdActor"];
   requesterOperatorSource?: QueuedOperatorRecoverySource;
@@ -475,7 +471,6 @@ it.each([
         config: {},
         scopes,
         device: pairedOperator(),
-        // The requester's chat; a second chat for the same person would archive it as stale.
         sessionKey: "agent:main:dashboard:settled-requester",
         sessionId: "settled-requester",
       });
@@ -513,7 +508,6 @@ it("still refuses a requester whose device was revoked at every restart", () =>
       sessionId: "revoked-requester",
     });
     const requesterOperatorSource = captureQueuedOperatorRecoverySource(spawned.sourceAuthority);
-    // Revocation after the spawn applies when the next recovery starts.
     persistDevices(
       stateDir,
       [{ ...device, tokens: { operator: { ...device.tokens!.operator!, revokedAtMs: 2 } } }],
@@ -552,8 +546,6 @@ it("still refuses a requester whose device was revoked at every restart", () =>
         const stores = await prepareRestartStores(restart, [target]);
         await prepareRestartCompletionCustody(restart, stores![0]!);
       }
-      // The real admission refuses the revoked device; that refusal carries no ended-grant
-      // cause, so the result is not delivered and stays pending.
       expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
       expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
       expect(
@@ -604,7 +596,6 @@ it("recovers a sibling child when another child's saved requester is refused", (
         completionTarget: "parent",
         endedAt: 1,
         delivery: { status: "pending" },
-        // The other child has an authentic current requester rather than legacy fallback.
         requesterOperatorSource:
           name === "refused"
             ? { kind: "unavailable", reason: "no-source" }
@@ -695,8 +686,6 @@ it.for(["archived", "replaced", "reset"] as const)(
     }),
 );
 
-// A completion wake starts parent work, so only the scope the requester's work belongs to may
-// recover it: its shutdown marker's scope, else the scope its latest run started under.
 it.for([
   { stored: "token-a", marker: undefined, startup: "token-a", recovers: true },
   { stored: "token-a", marker: undefined, startup: "token-b", recovers: false },
@@ -734,7 +723,6 @@ it.for([
         createdActor: { type: "human", source: "profile", id: person.id },
       };
       replaceSessionEntrySync({ ...target, sessionKey }, entry);
-      // Private restart evidence belongs to an existing incarnation.
       replaceSessionEntrySync(
         { ...target, sessionKey },
         {

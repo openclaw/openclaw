@@ -105,11 +105,9 @@ function isCapturedProcessAlive(target: CapturedProcess): boolean {
     return false;
   }
   const current = getProcessInstanceStartTime(target.pid);
-  // Unknown identity retains cleanup responsibility but cannot authorize a signal.
   return current === null || current === target.startedAt;
 }
 
-/** Reclaim a launchd-adopted tree while its captured executable and birth still match. */
 export async function reapOrphanedProcesses(params: {
   command: string;
   matchesArguments: (argv: readonly string[]) => boolean;
@@ -118,7 +116,6 @@ export async function reapOrphanedProcesses(params: {
   onReap?: (pid: number) => void;
 }): Promise<number[]> {
   params.signal?.throwIfAborted();
-  // Linux PID 1 can itself be a live Gateway; PPID 1 does not establish orphanhood there.
   if (process.platform !== "darwin" || getProcessInstanceStartTime(process.pid) === null) {
     return [];
   }
@@ -131,7 +128,6 @@ export async function reapOrphanedProcesses(params: {
   const reaped: number[] = [];
   for (const root of roots) {
     const captured = new Map<number, CapturedProcess>([[root.pid, root]]);
-    // Preserve the original descendants; never rediscover a tree after its leader exits.
     for (let size = 0; size !== captured.size;) {
       size = captured.size;
       for (const row of rows) {
@@ -199,7 +195,6 @@ export async function reapOrphanedProcesses(params: {
     params.signal?.throwIfAborted();
     params.onReap?.(root.pid);
     params.signal?.throwIfAborted();
-    // A vanished, recycled, or newly supervised root cannot authorize its former tree.
     signalCaptured(root, "SIGTERM");
     if (!signalAttempted) {
       continue;
@@ -209,7 +204,6 @@ export async function reapOrphanedProcesses(params: {
         signalCaptured(target, "SIGTERM");
       }
     }
-    // Once TERM has been attempted, cancellation must join this captured tree's cleanup.
     await waitForExit();
     for (const target of alive()) {
       signalCaptured(target, "SIGKILL");

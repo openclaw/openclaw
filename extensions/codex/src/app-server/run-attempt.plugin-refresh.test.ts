@@ -39,7 +39,6 @@ const STEERING_PNG =
 
 describe("managed Codex plugin refresh", () => {
   beforeEach(() => {
-    // Handoff barriers test persistence ordering, independently of host execution time.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   });
 
@@ -104,7 +103,6 @@ describe("managed Codex plugin refresh", () => {
         return textToolResult("generation 2 committed");
       });
 
-      // Fake-time handoff barriers now include the conversation-context injection.
       params.timeoutMs = 60_000;
       setCodexTestToolFactory(params, () => [slow, reload]);
       const originalTask = "Reload the plugin and verify the changed behavior.";

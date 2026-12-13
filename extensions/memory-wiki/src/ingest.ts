@@ -20,11 +20,9 @@ import { initializeMemoryWikiVault } from "./vault.js";
 
 async function readIngestFile(filePath: string): Promise<Buffer> {
   try {
-    // A special file must not hold the vault mutation queue waiting for a writer.
     const { buffer } = await readRegularFile({ filePath: await fs.realpath(filePath) });
     return buffer;
   } catch (cause) {
-    // Keep readExistingWikiPage's recovery when a previously visible page disappears.
     if (asNullableRecord(cause)?.code === "ENOENT") {
       throw cause;
     }
@@ -42,7 +40,6 @@ export async function ingestMemoryWikiSource(params: {
   nowMs?: number;
   signal?: AbortSignal;
 }) {
-  // Keep the source read-modify-write and nested compile under one vault mutation lease.
   return await withMemoryWikiVaultMutation(params.config.vault.path, async () => {
     await initializeMemoryWikiVault(params.config, {
       ...(params.nowMs !== undefined ? { nowMs: params.nowMs } : {}),

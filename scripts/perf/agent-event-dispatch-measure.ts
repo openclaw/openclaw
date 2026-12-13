@@ -1,4 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs.
 import { Session } from "node:inspector/promises";
 import { parseArgs } from "node:util";
 import {

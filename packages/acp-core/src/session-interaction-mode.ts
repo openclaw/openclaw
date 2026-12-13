@@ -6,7 +6,6 @@ type SessionInteractionEntry = {
   acp?: unknown;
 };
 
-/** Returns true for ACP sessions delegated from a parent session instead of user-facing chat. */
 export function isParentOwnedBackgroundAcpSession(entry?: SessionInteractionEntry | null): boolean {
   return Boolean(
     entry?.acp &&

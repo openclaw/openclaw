@@ -3,21 +3,17 @@ import { createUniqueId, Show } from "solid-js";
 import { liveChecked } from "../../lib/reactive/live-checked.ts";
 import type { SettingsToggleControl } from "./settings-ui.types.ts";
 
-/** `sm` sits in menu and popover rows; `md` sits in settings rows and pages. */
 export type SwitchSize = "sm" | "md";
 
 export type SwitchProps = SettingsToggleControl & {
   size?: SwitchSize;
   ariaLabel?: string;
   ariaDescription?: string;
-  /** Id of visible text that names the switch. */
   ariaLabelledBy?: string;
-  /** Screen-reader-only name, rendered beside the input when neither label prop is set. */
   label?: JSX.Element;
   inputRef?: (element: HTMLInputElement) => void;
 };
 
-/** The one switch: a native checkbox with switch semantics over the shared track. */
 export function Switch(props: SwitchProps) {
   const labelId = `switch-label-${createUniqueId()}`;
   const blocked = (input: HTMLInputElement) =>
@@ -50,7 +46,6 @@ export function Switch(props: SwitchProps) {
         onClick={(event) => {
           const input = event.currentTarget;
           if (props.pending || props.disabled || props.saving) {
-            // Busy switches keep focus (aria-disabled), so cancel the native toggle here.
             event.preventDefault();
           } else if (!input.matches(":disabled") && input.checked !== props.checked) {
             props.onAct?.(input.checked);
@@ -65,7 +60,6 @@ export function Switch(props: SwitchProps) {
         onKeyDown={(event) => {
           const input = event.currentTarget;
           if (event.key === "Enter") {
-            // Space toggles natively; Enter follows the switch pattern too.
             event.preventDefault();
             if (!blocked(input)) {
               input.click();
@@ -105,10 +99,6 @@ export function Switch(props: SwitchProps) {
   );
 }
 
-/**
- * The same track for rows that already own switch semantics (menu checkbox items,
- * row buttons with role="switch"). Purely visual; the row carries state and focus.
- */
 export function SwitchIndicator(props: { checked: boolean; size?: SwitchSize }) {
   return (
     <span

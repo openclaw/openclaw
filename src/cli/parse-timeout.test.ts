@@ -1,4 +1,3 @@
-// Parse timeout tests cover CLI timeout argument parsing and validation.
 import { describe, expect, it } from "vitest";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { parseTimeoutMs, parseTimeoutMsWithFallback } from "./parse-timeout.js";

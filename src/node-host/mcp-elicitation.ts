@@ -11,7 +11,6 @@ import { createMcpRequestLifecycle } from "../agents/mcp-request-lifecycle.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../infra/node-commands.js";
 import type { NodeHostClient } from "./client.js";
 
-/** The Gateway binds this opaque id to the conversation that owns the call. */
 function forwardQuestion(gateway: NodeHostClient, id?: string): McpElicitationHandler {
   return async ({ method, params, signal }) => {
     if (
@@ -36,7 +35,6 @@ function forwardQuestion(gateway: NodeHostClient, id?: string): McpElicitationHa
       return await gateway.request<Awaited<ReturnType<McpElicitationHandler>>>(
         "node.event",
         { event: "mcp.elicitation", payload: { id, requestId, params } },
-        // The active tool deadline and the Gateway question timeout own cancellation.
         { timeoutMs: null, signal },
       );
     } finally {
@@ -53,7 +51,6 @@ export function bindNodeMcpElicitation(client: Client, gateway: NodeHostClient) 
     options: { timeout: number; signal: AbortSignal },
     request: (options: { timeout: number; signal: AbortSignal }) => Promise<T>,
   ) => {
-    // A server can finish the tool while a question is still open.
     const call = new AbortController();
     const timeout = Math.min(MAX_TIMER_TIMEOUT_MS, options.timeout + MCP_ELICITATION_TIMEOUT_MS);
     try {

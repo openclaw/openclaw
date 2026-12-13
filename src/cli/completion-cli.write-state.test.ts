@@ -341,7 +341,6 @@ describe("completion-cli write-state", () => {
       await runCompletion(["--shell", "powershell", "--write-state"]);
       const cachePath = resolveCompletionCachePath("powershell", "openclaw");
       const script = (await fs.readFile(cachePath, "utf8")).replace(/^\uFEFF/u, "");
-      // Stable releases cached UTF-8 without a BOM; reinstall must repair those exact bytes.
       await fs.writeFile(cachePath, script, "utf8");
       await runCompletion(["--shell", "powershell", "--install", "--yes"]);
       expect(await fs.readFile(cachePath, "utf8")).toBe(`\uFEFF${script}`);

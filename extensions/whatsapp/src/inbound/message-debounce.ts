@@ -24,8 +24,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
 }) {
   const pendingKeys = new Map<string, { count: number; senderKey: string }>();
   const activeFlushes = new Set<Promise<void>>();
-  // Close waits wake as soon as a queued key becomes flushable, avoiding
-  // timer polling and preserving fake-timer shutdown behavior.
   const workWaiters = new Set<() => void>();
   const notifyWork = () => {
     const waiters = [...workWaiters];
@@ -213,7 +211,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   });
 
   const enqueue = async (input: WhatsAppQueuedInboundMessage) => {
-    // Use one timing fact for both queue admission and shutdown tracking.
     const message = { ...input, debounceMs: options.resolveDebounceMs() };
     const key = buildKey(message);
     message.debounceKey = key;
@@ -229,8 +226,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         : admission.conversation.id;
     const pending = pendingKeys.get(key);
     const batchSender = pending && message.event.isEdit ? pending.senderKey : senderKey;
-    // One conversation lane orders dispatch; sender changes end the current
-    // batch so payloads and attribution never combine across participants.
     if (pending && pending.senderKey !== batchSender) {
       await debouncer.flushKey(key);
     }

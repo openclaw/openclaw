@@ -55,7 +55,6 @@ function mount(overrides: Partial<DetailProps>, setup?: (props: DetailProps) => 
 }
 
 async function selectSettingAction(row: Element, value: "ask" | "reset") {
-  // JSDOM has no layout; browser suites own menu scrolling and focus.
   for (const item of row.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
     item.scrollIntoView = vi.fn();
   }

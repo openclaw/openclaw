@@ -24,7 +24,6 @@ function buildChannelOptions(data: CronProps): ChannelPickerOption[] {
     })),
   ];
 }
-/** Where results go, in the order the Results section lists them. */
 function DeliveryRows(
   props: CronProps & {
     isAgentTurn: boolean;
@@ -106,7 +105,6 @@ function DeliveryRows(
     </>
   );
 }
-/** Fields the Advanced sections hold; a validation error on one opens the disclosure. */
 const ADVANCED_FIELDS = [
   "timeoutSeconds",
   "triggerScript",
@@ -116,10 +114,6 @@ const ADVANCED_FIELDS = [
   "staggerAmount",
   "cronTz",
 ] as const;
-/**
- * Every setting beyond the prompt, schedule, model, agent and action, behind one quiet
- * disclosure, sorted into one section per concern. A validation error inside opens it.
- */
 export function Advanced(
   props: CronProps & {
     mode: CronPanelMode;
@@ -137,8 +131,6 @@ export function Advanced(
   return (
     <details
       class="cron-advanced"
-      // A validation change can reveal the section. Native toggles keep the user's
-      // choice while the same error remains.
       open={hasAdvancedError() || open()}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
