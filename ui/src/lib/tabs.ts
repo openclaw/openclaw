@@ -91,14 +91,10 @@ export function createTabList(
     { active: null, value: undefined },
   );
 
-  const revealTab = (tab = nodes.get(active() ?? "")) => {
-    if (!tab?.isConnected) {
-      return;
-    }
-    return typeof options.revealActive === "function"
+  const revealTab = (tab: HTMLElement) =>
+    typeof options.revealActive === "function"
       ? options.revealActive(tab)
       : tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  };
 
   if (options.revealActive) {
     const layoutKey = createMemo(() =>
