@@ -162,6 +162,8 @@ it.each<[string, AdmissionCase]>([
     const baseEnv = fixtureEnv(root, stateDir, configPath);
     const admitted = restored || canonicalIdentity || (unavailablePlugin && !repairable);
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    // The default file logger requires private state even under a group-writable umask.
+    fs.mkdirSync(stateDir, { mode: 0o700 });
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     fs.mkdirSync(path.join(stateDir, "agents", "main", "agent"), { recursive: true });
     fs.mkdirSync(workspaceDir);
@@ -195,7 +197,11 @@ it.each<[string, AdmissionCase]>([
         writeJson(configPath, {
           gateway: { mode: "local" },
           plugins: unavailablePlugin
-            ? { load: { paths: [path.join(root, "missing-plugin")] } }
+            ? {
+                load: { paths: [path.join(root, "missing-plugin")] },
+                // This branch only inspects Doctor contracts for configured owners.
+                ...(repairable ? { entries: { "missing-plugin": { enabled: false } } } : {}),
+              }
             : { enabled: false },
           agents: selectedSession
             ? { entries: { agent: { workspace: workspaceDir } } }
