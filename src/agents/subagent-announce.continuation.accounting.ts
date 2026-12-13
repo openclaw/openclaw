@@ -172,7 +172,7 @@ export async function prepareSubagentContinuationAccounting(params: {
           });
           if (reqPayment.charged.some((charged) => charged.cohortId === reqCohortId)) {
             params.invalidateSessionEntry(params.requesterSessionKey);
-          } else {
+          } else if (reqPayment.uncharged.some((uncharged) => uncharged.cohortId === reqCohortId)) {
             parentChainTokensToFold = accumulatedChildTokens;
           }
         } catch (error) {
@@ -207,16 +207,25 @@ export async function prepareSubagentContinuationAccounting(params: {
         | Awaited<ReturnType<typeof listContinuationFoldCohorts>>[number]
         | undefined;
       try {
-        // 1. Witness lookup FIRST: errors are NEVER swallowed (unknown != no witness).
-        existingCohort = (
-          await listContinuationFoldCohorts({
-            states: ["unpaid", "paying", "held", "paid"],
-          })
-        ).find((item) => item.cohortId === cohort.cohortId);
+        // 1. ONE atomic lookup + paired (child, requester) intent decision in a single SQLite
+        //    transaction: there is ZERO kill window between an empty lookup and annotation.
+        const decision = await annotateContinuationFoldCohort({
+          ownerSessionKey: params.childSessionKey,
+          cohortId: cohort.cohortId,
+          amount: accumulatedChildTokens,
+          records: [],
+          ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
+          ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
+          ...(requesterCohort ? { requesterCohort } : {}),
+          now: Date.now(),
+        });
+        if (decision.outcome === "exists") {
+          existingCohort = decision.existingCohort;
+        }
       } catch (lookupError) {
         lookupFailed = true;
         // Commit a crash-durable `held` obligation in ONE atomic SQLite transaction (works for
-        // both new AND existing `unpaid` rows with zero intermediate `unpaid` window).
+        // both new AND existing `unpaid` rows + paired requester with zero `unpaid` window).
         let alreadyPaid =
           Boolean(expectedTarget?.sessionId && expectedTarget.chainId) &&
           (childEntry?.continuationChainFoldReceipts ?? []).includes(
@@ -256,7 +265,7 @@ export async function prepareSubagentContinuationAccounting(params: {
           };
         }
         defaultRuntime.log(
-          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: witness lookup failed (${String(lookupError)})`,
+          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: witness lookup/annotate failed (${String(lookupError)})`,
         );
       }
 
@@ -325,20 +334,8 @@ export async function prepareSubagentContinuationAccounting(params: {
               );
             }
           } else {
-            // 2. ONE atomic custody decision: commit child intent AND paired requester settlement
-            //    intent together BEFORE any agent-DB charge, then drive through payContinuationFoldCohorts.
-            if (!existingCohort) {
-              await annotateContinuationFoldCohort({
-                ownerSessionKey: params.childSessionKey,
-                cohortId: cohort.cohortId,
-                amount: accumulatedChildTokens,
-                records: [],
-                ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
-                ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
-                ...(requesterCohort ? { requesterCohort } : {}),
-                now: Date.now(),
-              });
-            }
+            // 2. Child + paired requester intents are already durably committed by step 1's
+            //    atomic decision; drive child settlement through payContinuationFoldCohorts.
             const payment = await payContinuationFoldCohorts({
               scope: childScope,
               cohortIds: [cohort.cohortId],

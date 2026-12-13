@@ -1579,7 +1579,7 @@ describe("fold payment across the state and agent databases", () => {
         outputTokens: 200,
       },
     );
-    sessionGates.failNextListFoldCohorts = true;
+    sessionGates.failNextAnnotateFoldFor = lookupKey;
     await prepareSubagentContinuationAccounting({
       enabled: true,
       childSessionKey: lookupKey,
@@ -2121,7 +2121,7 @@ describe("fold payment across the state and agent databases", () => {
         outputTokens: 0,
       },
     );
-    sessionGates.failNextListFoldCohorts = true;
+    sessionGates.failNextAnnotateFoldFor = child1;
     await prepareSubagentContinuationAccounting({
       enabled: true,
       childSessionKey: child1,
@@ -2255,8 +2255,8 @@ describe("fold payment across the state and agent databases", () => {
         outputTokens: 0,
       },
     );
-    // Lookup fails AND any separate second-step release write would fail/crash:
-    sessionGates.failNextListFoldCohorts = true;
+    // Lookup+annotate fails AND any separate second-step release write would fail/crash:
+    sessionGates.failNextAnnotateFoldFor = child;
     sessionGates.failNextReleaseFold = true;
 
     await prepareSubagentContinuationAccounting({
@@ -2309,8 +2309,8 @@ describe("fold payment across the state and agent databases", () => {
     });
     expect(entry(child)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
 
-    // Replay hits a witness lookup failure on the already-paid child: spawn basis must stay 1,500 (not 2,000).
-    sessionGates.failNextListFoldCohorts = true;
+    // Replay hits a witness lookup/annotate failure on the already-paid child: spawn basis must stay 1,500 (not 2,000).
+    sessionGates.failNextAnnotateFoldFor = child;
     const replay = await prepareSubagentContinuationAccounting({
       enabled: true,
       childSessionKey: child,
@@ -2620,5 +2620,383 @@ describe("fold payment across the state and agent databases", () => {
     // 2. Existing unpaid row transitioned atomically to `held` survived SIGKILL + reopen without being charged.
     expect(states).toContainEqual([existingCohort, "held"]);
     expect(entry(existingKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
+
+  // --- r5b4 Round 8 controls (Astra R7 6-boundary SIGKILL table) ---
+
+  it("never pays a paired requester cohort when the child cohort is held (existing-unpaid hold or unknown-outcome replacement)", async () => {
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    // Row 2: existing `unpaid` child + paired `unpaid` requester -> atomic `initialState: "held"`
+    // must hold BOTH child and requester so recovery pays NEITHER.
+    const req2 = "agent:main:requester-r8-row2";
+    const child2 = "agent:main:subagent:r8-row2-child";
+    await seedChild(req2);
+    await seedChild(child2);
+    const req2Entry = expectDefined(entry(req2), "req2");
+    const child2Entry = expectDefined(entry(child2), "child2");
+    const c2 = continuationFoldEventCohortId(child2, "run-r8-row2");
+    const r2 = continuationFoldRequesterCohortId(child2, "run-r8-row2");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: child2,
+      cohortId: c2,
+      amount: 500,
+      records: [],
+      targetSessionId: child2Entry.sessionId,
+      targetChainId: child2Entry.continuationChainId,
+      requesterCohort: {
+        cohortId: r2,
+        ownerSessionKey: req2,
+        targetSessionId: req2Entry.sessionId,
+        targetChainId: req2Entry.continuationChainId,
+      },
+      now: Date.now(),
+    });
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: child2,
+      cohortId: c2,
+      amount: 500,
+      records: [],
+      initialState: "held",
+      initialPayer: "witness-lookup-failed",
+      targetSessionId: child2Entry.sessionId,
+      targetChainId: child2Entry.continuationChainId,
+      now: Date.now(),
+    });
+    await restart();
+    expect(entry(child2)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(req2)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(await cohortStates()).toContainEqual([c2, "held"]);
+    expect(await cohortStates()).toContainEqual([r2, "held"]);
+
+    // Rows 4-5: child `paying` + paired `unpaid` requester + replacement child ->
+    // recovery holds BOTH child AND requester (requester MUST NOT be paid without a paid child).
+    const req4 = "agent:main:requester-r8-row4";
+    const child4 = "agent:main:subagent:r8-row4-child";
+    await seedChild(req4);
+    await seedChild(child4);
+    const req4Entry = expectDefined(entry(req4), "req4");
+    const child4Entry = expectDefined(entry(child4), "child4");
+    const c4 = continuationFoldEventCohortId(child4, "run-r8-row4");
+    const r4 = continuationFoldRequesterCohortId(child4, "run-r8-row4");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: child4,
+      cohortId: c4,
+      amount: 500,
+      records: [],
+      targetSessionId: child4Entry.sessionId,
+      targetChainId: child4Entry.continuationChainId,
+      requesterCohort: {
+        cohortId: r4,
+        ownerSessionKey: req4,
+        targetSessionId: req4Entry.sessionId,
+        targetChainId: req4Entry.continuationChainId,
+      },
+      now: Date.now(),
+    });
+    await claimContinuationFoldPayment({
+      ownerSessionKey: child4,
+      recordIds: [],
+      cohortIds: [c4],
+      excludeCohortIds: [],
+      payer: "dead-payer-row4",
+      targetSessionId: child4Entry.sessionId,
+      targetChainId: child4Entry.continuationChainId,
+      now: Date.now(),
+    });
+    // Replace child before restart:
+    await upsertSessionEntryCore(
+      { ...chargeScope(child4), agentId: "main" },
+      {
+        sessionId: "s-r8-replacement",
+        continuationChainId: "c-r8-replacement",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+        continuationChainFoldReceipts: [],
+      },
+    );
+    await restart();
+    expect(entry(child4)?.continuationChainTokens).toBe(200);
+    expect(entry(req4)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(await cohortStates()).toContainEqual([c4, "held"]);
+    expect(await cohortStates()).toContainEqual([r4, "held"]);
+  });
+
+  it("returns parentChainTokensToFold === 0 when replaying an already-paid child+requester pair", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const req = "agent:main:requester-r8-paid-replay";
+    const child = "agent:main:subagent:r8-paid-replay-child";
+    await seedChild(req);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child), agentId: "main" },
+      {
+        sessionId: "s-r8-pr",
+        continuationChainId: "c-r8-pr",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child,
+      childRunId: "run-r8-pr",
+      requesterSessionKey: req,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(req)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(child)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    const replay = await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child,
+      childRunId: "run-r8-pr",
+      requesterSessionKey: req,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(replay.parentChainTokensToFold).toBe(0);
+    expect(replay.childChainTokensToFold).toBe(0);
+  });
+
+  it("proves all six SIGKILL + real SQLite reopen boundaries (child identity + matching requester debit)", async () => {
+    const { spawn } = await import("node:child_process");
+    const { closeOpenClawAgentDatabasesForTestAsync } =
+      await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+
+    const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
+    const pair = (n: number) => ({
+      req: `agent:main:requester-r8-b${n}`,
+      child: `agent:main:subagent:r8-b${n}-child`,
+      run: `run-r8-b${n}`,
+      c: continuationFoldEventCohortId(`agent:main:subagent:r8-b${n}-child`, `run-r8-b${n}`),
+      r: continuationFoldRequesterCohortId(`agent:main:subagent:r8-b${n}-child`, `run-r8-b${n}`),
+    });
+    const [b1, b2, b3, b4, b5, b6] = [1, 2, 3, 4, 5, 6].map(pair) as [
+      ReturnType<typeof pair>,
+      ReturnType<typeof pair>,
+      ReturnType<typeof pair>,
+      ReturnType<typeof pair>,
+      ReturnType<typeof pair>,
+      ReturnType<typeof pair>,
+    ];
+    for (const b of [b1, b2, b3, b4, b5, b6]) {
+      await seedChild(b.req);
+      await seedChild(b.child);
+    }
+    const b2Child = expectDefined(entry(b2.child), "b2 child");
+    const b2Req = expectDefined(entry(b2.req), "b2 req");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: b2.child,
+      cohortId: b2.c,
+      amount: 500,
+      records: [],
+      targetSessionId: b2Child.sessionId,
+      targetChainId: b2Child.continuationChainId,
+      requesterCohort: {
+        cohortId: b2.r,
+        ownerSessionKey: b2.req,
+        targetSessionId: b2Req.sessionId,
+        targetChainId: b2Req.continuationChainId,
+      },
+      now: Date.now(),
+    });
+
+    resetContinuationCustodyProjection();
+    await closeOpenClawStateDatabaseAsync();
+    await closeOpenClawAgentDatabasesForTestAsync();
+
+    const script = `
+      import { resolveSessionStorePathCore } from "./src/config/sessions/paths.js";
+      import { loadSessionEntry } from "./src/config/sessions/session-accessor.js";
+      import {
+        hydrateContinuationCustody,
+        annotateContinuationFoldCohort,
+        claimContinuationFoldPayment,
+      } from "./src/auto-reply/continuation/custody/custody-store.js";
+      import {
+        chargeContinuationChainFold,
+        payContinuationFoldCohorts,
+      } from "./src/auto-reply/continuation/delegate-fold-payment.js";
+      await hydrateContinuationCustody();
+      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+      const read = (sessionKey) => loadSessionEntry({ hydrateSkillPromptRefs: false, readConsistency: "latest", sessionKey, storePath });
+      const now = Date.now();
+      const [b1, b2, b3, b4, b5, b6] = ${JSON.stringify([b1, b2, b3, b4, b5, b6])};
+
+      const e1 = read(b1.child);
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: b1.child, cohortId: b1.c, amount: 500, records: [],
+        initialState: "held", initialPayer: "witness-lookup-failed",
+        targetSessionId: e1.sessionId, targetChainId: e1.continuationChainId, now,
+      });
+
+      const e2 = read(b2.child);
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: b2.child, cohortId: b2.c, amount: 500, records: [],
+        initialState: "held", initialPayer: "witness-lookup-failed",
+        targetSessionId: e2.sessionId, targetChainId: e2.continuationChainId, now,
+      });
+
+      const e3c = read(b3.child), e3r = read(b3.req);
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: b3.child, cohortId: b3.c, amount: 500, records: [],
+        targetSessionId: e3c.sessionId, targetChainId: e3c.continuationChainId,
+        requesterCohort: { cohortId: b3.r, ownerSessionKey: b3.req, targetSessionId: e3r.sessionId, targetChainId: e3r.continuationChainId },
+        now,
+      });
+
+      const e4c = read(b4.child), e4r = read(b4.req);
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: b4.child, cohortId: b4.c, amount: 500, records: [],
+        targetSessionId: e4c.sessionId, targetChainId: e4c.continuationChainId,
+        requesterCohort: { cohortId: b4.r, ownerSessionKey: b4.req, targetSessionId: e4r.sessionId, targetChainId: e4r.continuationChainId },
+        now,
+      });
+      await claimContinuationFoldPayment({
+        ownerSessionKey: b4.child, recordIds: [], cohortIds: [b4.c], excludeCohortIds: [],
+        payer: "sigkill-b4", targetSessionId: e4c.sessionId, targetChainId: e4c.continuationChainId, now,
+      });
+
+      const e5c = read(b5.child), e5r = read(b5.req);
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: b5.child, cohortId: b5.c, amount: 500, records: [],
+        targetSessionId: e5c.sessionId, targetChainId: e5c.continuationChainId,
+        requesterCohort: { cohortId: b5.r, ownerSessionKey: b5.req, targetSessionId: e5r.sessionId, targetChainId: e5r.continuationChainId },
+        now,
+      });
+      await claimContinuationFoldPayment({
+        ownerSessionKey: b5.child, recordIds: [], cohortIds: [b5.c], excludeCohortIds: [],
+        payer: "sigkill-b5", targetSessionId: e5c.sessionId, targetChainId: e5c.continuationChainId, now,
+      });
+      await chargeContinuationChainFold(
+        { sessionKey: b5.child, storePath, agentId: "main" },
+        [{ cohortId: b5.c, amount: 500 }],
+        { expectedTarget: { sessionId: e5c.sessionId, chainId: e5c.continuationChainId } },
+      );
+
+      const e6c = read(b6.child), e6r = read(b6.req);
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: b6.child, cohortId: b6.c, amount: 500, records: [],
+        targetSessionId: e6c.sessionId, targetChainId: e6c.continuationChainId,
+        requesterCohort: { cohortId: b6.r, ownerSessionKey: b6.req, targetSessionId: e6r.sessionId, targetChainId: e6r.continuationChainId },
+        now,
+      });
+      await payContinuationFoldCohorts({
+        scope: { sessionKey: b6.child, storePath, agentId: "main" },
+        cohortIds: [b6.c],
+        expectedTarget: { sessionId: e6c.sessionId, chainId: e6c.continuationChainId },
+      });
+
+      process.stdout.write("READY_FOR_SIGKILL\\n");
+      setInterval(() => {}, 60_000);
+    `;
+
+    const proc = spawn(
+      "node",
+      ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", script],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const exitSignal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (stdout.includes("READY_FOR_SIGKILL")) {
+          proc.kill("SIGKILL");
+        }
+      });
+      proc.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      proc.on("error", reject);
+      proc.on("exit", (_code, signal) => {
+        if (signal !== "SIGKILL") {
+          reject(new Error(`child exited without SIGKILL (signal=${signal}): ${stderr}`));
+          return;
+        }
+        resolve(signal);
+      });
+    });
+    expect(exitSignal).toBe("SIGKILL");
+
+    await hydrateContinuationCustody();
+    for (const b of [b3, b4, b5]) {
+      await upsertSessionEntryCore(
+        { ...chargeScope(b.child), agentId: "main" },
+        {
+          sessionId: `s-rep-${b.run}`,
+          continuationChainId: `c-rep-${b.run}`,
+          continuationChainCount: 0,
+          continuationChainStartedAt: 1_700_000_999_000,
+          continuationChainTokens: 200,
+          continuationChainFoldReceipts: [],
+          inputTokens: 500,
+          outputTokens: 0,
+        },
+      );
+    }
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+    for (const b of [b3, b4, b5, b6]) {
+      await prepareSubagentContinuationAccounting({
+        enabled: true,
+        childSessionKey: b.child,
+        childRunId: b.run,
+        requesterSessionKey: b.req,
+        task: "[continuation:chain-hop:2] work",
+        queueCutoff: {},
+        cfg: {},
+        loadEntry: (key) => entry(key),
+        invalidateSessionEntry: () => {},
+      });
+    }
+    await restart();
+
+    const states = await cohortStates();
+    // B1: new row, failed lookup -> held, child 1000
+    expect(states).toContainEqual([b1.c, "held"]);
+    expect(entry(b1.child)?.continuationChainTokens).toBe(BASE_TOKENS);
+    // B2: existing unpaid pair, failed lookup -> BOTH child & requester held, BOTH 1000
+    expect(states).toContainEqual([b2.c, "held"]);
+    expect(states).toContainEqual([b2.r, "held"]);
+    expect(entry(b2.child)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(b2.req)?.continuationChainTokens).toBe(BASE_TOKENS);
+    // B3, B4, B5: replacements stayed 200/0 receipts; BOTH child & requester held; requester stayed 1000
+    for (const b of [b3, b4, b5]) {
+      expect(entry(b.child)?.continuationChainTokens).toBe(200);
+      expect(entry(b.child)?.continuationChainFoldReceipts ?? []).toEqual([]);
+      expect(entry(b.req)?.continuationChainTokens).toBe(BASE_TOKENS);
+      expect(states).toContainEqual([b.c, "held"]);
+      expect(states).toContainEqual([b.r, "held"]);
+    }
+    // B6: child settled before requester write -> BOTH child & requester settled to 1500 (`paid`) once
+    expect(entry(b6.child)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(b6.req)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(states).toContainEqual([b6.c, "paid"]);
+    expect(states).toContainEqual([b6.r, "paid"]);
   });
 });

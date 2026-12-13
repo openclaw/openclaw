@@ -34,6 +34,23 @@ import type {
 } from "./custody-store.types.js";
 
 const FOLD_KEY = "chainTokensFold";
+const CHILD_EVENT_PREFIX = "continuation-fold-";
+const REQUESTER_EVENT_PREFIX = "continuation-fold-req-";
+const UNIDENTIFIED_PREFIX = "continuation-fold-unidentified-";
+
+function pairedChildCohortId(cohortId: string): string | undefined {
+  return cohortId.startsWith(REQUESTER_EVENT_PREFIX)
+    ? `${CHILD_EVENT_PREFIX}${cohortId.slice(REQUESTER_EVENT_PREFIX.length)}`
+    : undefined;
+}
+
+function pairedRequesterCohortId(cohortId: string): string | undefined {
+  return cohortId.startsWith(CHILD_EVENT_PREFIX) &&
+    !cohortId.startsWith(REQUESTER_EVENT_PREFIX) &&
+    !cohortId.startsWith(UNIDENTIFIED_PREFIX)
+    ? `${REQUESTER_EVENT_PREFIX}${cohortId.slice(CHILD_EVENT_PREFIX.length)}`
+    : undefined;
+}
 
 /** The singleton cohort of a fold no membership explains, per row revision. */
 export function unidentifiedFoldCohortId(recordId: string, revision: number): string {
@@ -258,6 +275,19 @@ export function annotateFoldCohortInDatabase(
           .where("cohort_id", "=", input.cohortId)
           .where("state", "=", "unpaid"),
       );
+      // Paired hold: also transition any unpaid paired requester cohort to `held` in the same commit
+      // so recovery can never pay the requester without a matching child charge/receipt.
+      const reqId = pairedRequesterCohortId(input.cohortId);
+      if (reqId) {
+        executeSqliteQuerySync(
+          db,
+          custodyDb(db)
+            .updateTable(CONTINUATION_FOLD_COHORTS_TABLE)
+            .set({ state: "held", payer: holdPayer, updated_at: input.now })
+            .where("cohort_id", "=", reqId)
+            .where("state", "=", "unpaid"),
+        );
+      }
       return {
         outcome: "exists",
         cohortId: input.cohortId,
@@ -628,16 +658,29 @@ export function listFoldCohortsInDatabase(
     // An unpaid cohort with no live bound carrier and no stale (older-build rewritten) membership
     // either had zero queued members at annotation or its carriers terminalized via exception
     // fallback; reconciliation owns paying or holding it.
-    return rows.filter(
-      (cohort) => !hasLiveBoundMember(db, cohort.cohortId) && !hasStaleMember(db, cohort.cohortId),
-    );
+    // A paired requester cohort (`continuation-fold-req-*`) is ONLY reconcilable for payment when
+    // its paired child cohort is ALREADY `paid` (matching durable child debit/receipt).
+    return rows.filter((cohort) => {
+      if (hasLiveBoundMember(db, cohort.cohortId) || hasStaleMember(db, cohort.cohortId)) {
+        return false;
+      }
+      const childId = pairedChildCohortId(cohort.cohortId);
+      if (childId !== undefined) {
+        return readCohort(db, childId)?.state === "paid";
+      }
+      return true;
+    });
   }
   if (query.staleUnpaidOnly) {
-    // An unpaid cohort with no live bound carrier and at least one stale membership (older writer
-    // moved the carrier revision) must be visibly held, never silently pruned unpaid.
-    return rows.filter(
-      (cohort) => !hasLiveBoundMember(db, cohort.cohortId) && hasStaleMember(db, cohort.cohortId),
-    );
+    // Hold unpaid cohorts whose carriers all went stale under an older writer, AND any unpaid
+    // requester cohort whose paired child cohort ended `held`.
+    return rows.filter((cohort) => {
+      const childId = pairedChildCohortId(cohort.cohortId);
+      if (childId !== undefined && readCohort(db, childId)?.state === "held") {
+        return true;
+      }
+      return !hasLiveBoundMember(db, cohort.cohortId) && hasStaleMember(db, cohort.cohortId);
+    });
   }
   return rows;
 }

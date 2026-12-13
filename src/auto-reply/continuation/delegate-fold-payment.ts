@@ -85,7 +85,7 @@ export function continuationFoldEventCohortId(childSessionKey: string, runId: st
 export function continuationFoldRequesterCohortId(childSessionKey: string, runId: string): string {
   const digest = crypto
     .createHash("sha256")
-    .update(`requester\0${childSessionKey}\0${runId}`)
+    .update(`${childSessionKey}\0${runId}`)
     .digest("hex")
     .slice(0, 32);
   return `continuation-fold-req-${digest}`;
@@ -653,42 +653,52 @@ export async function reconcileContinuationFoldPayments(params: {
     totals.pending += redrive.uncharged.length;
   }
 
-  // Unpaid event cohorts with no live carrier and no stale (older-build rewritten) membership —
-  // e.g. stopped after annotation with 0 members or carriers terminalized by exception fallback —
-  // must be paid or held on restart rather than silently pruned.
-  const reconcilableUnpaid = (
-    await listContinuationFoldCohorts({ states: ["unpaid"], reconcilableUnpaidOnly: true })
-  ).filter(
-    (cohort) =>
-      cohort.origin === "event" &&
-      (params.unpaidCreatedAtOrBefore === undefined ||
-        cohort.createdAt <= params.unpaidCreatedAtOrBefore),
-  );
-  const unpaidByOwner = new Map<string, ContinuationFoldCohort[]>();
-  for (const cohort of reconcilableUnpaid) {
-    unpaidByOwner.set(cohort.ownerSessionKey, [
-      ...(unpaidByOwner.get(cohort.ownerSessionKey) ?? []),
-      cohort,
-    ]);
-  }
-  for (const [owner, cohorts] of unpaidByOwner) {
-    const scope = params.resolveScope(owner);
-    try {
-      const payment = await payContinuationFoldCohorts({
-        scope,
-        cohortIds: cohorts.map((cohort) => cohort.cohortId),
-      });
-      totals.charged += payment.charged.length;
-      totals.pending += payment.uncharged.length;
-    } catch (error) {
-      totals.pending += cohorts.length;
-      log.warn(
-        `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next pass`,
-      );
+  // Pass 1: reconcile unpaid event cohorts (child cohorts + any requester whose child is already `paid`).
+  const reconcileUnpaidPass = async () => {
+    const reconcilableUnpaid = (
+      await listContinuationFoldCohorts({ states: ["unpaid"], reconcilableUnpaidOnly: true })
+    ).filter(
+      (cohort) =>
+        cohort.origin === "event" &&
+        (params.unpaidCreatedAtOrBefore === undefined ||
+          cohort.createdAt <= params.unpaidCreatedAtOrBefore),
+    );
+    const unpaidByOwner = new Map<string, ContinuationFoldCohort[]>();
+    for (const cohort of reconcilableUnpaid) {
+      unpaidByOwner.set(cohort.ownerSessionKey, [
+        ...(unpaidByOwner.get(cohort.ownerSessionKey) ?? []),
+        cohort,
+      ]);
     }
+    let settledAny = 0;
+    for (const [owner, cohorts] of unpaidByOwner) {
+      const scope = params.resolveScope(owner);
+      try {
+        const payment = await payContinuationFoldCohorts({
+          scope,
+          cohortIds: cohorts.map((cohort) => cohort.cohortId),
+        });
+        totals.charged += payment.charged.length;
+        settledAny += payment.charged.length;
+        totals.pending += payment.uncharged.length;
+      } catch (error) {
+        totals.pending += cohorts.length;
+        log.warn(
+          `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next pass`,
+        );
+      }
+    }
+    return settledAny;
+  };
+
+  const settledPass1 = await reconcileUnpaidPass();
+
+  // Pass 2: if pass 1 settled any child cohort to `paid`, reconcile its newly eligible paired requester cohort.
+  if (settledPass1 > 0) {
+    await reconcileUnpaidPass();
   }
 
-  // Unpaid cohorts whose carriers all went stale (rewritten/terminalized by an older build)
+  // Unpaid cohorts whose carriers all went stale (or paired requester cohorts whose child ended `held`)
   // transition atomically `unpaid → held` in ONE commit — never pruned unpaid, never via `paying`.
   const staleUnpaid = (
     await listContinuationFoldCohorts({ states: ["unpaid"], staleUnpaidOnly: true })
@@ -710,7 +720,7 @@ export async function reconcileContinuationFoldPayments(params: {
     for (const cohort of staleUnpaid) {
       if (heldSet.has(cohort.cohortId)) {
         log.warn(
-          `[continuation:fold-cohort-held] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: every carrier row moved revision under an older writer; holding unpaid debt visibly instead of dropping it`,
+          `[continuation:fold-cohort-held] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: holding unpaid debt visibly instead of dropping or paying without a settled child`,
         );
       }
     }
