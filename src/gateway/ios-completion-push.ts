@@ -1,3 +1,4 @@
+import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { withCurrentDevicePairingSnapshot } from "../infra/device-pairing-worker.js";
@@ -54,6 +55,7 @@ export function createIosCompletionDestination(
       return;
     }
     const { deviceId: nodeId, profileId, sessionId } = requester;
+    const conversation = captureSessionEntryView(requester, ["sessionId"]);
     const registration = await loadApnsRegistration(nodeId);
     if (!registration || registration.updatedAtMs !== requester.currentVersion()) {
       return;
@@ -99,7 +101,7 @@ export function createIosCompletionDestination(
                     !current?.target ||
                     current.target.agentId !== run.agentId ||
                     current.target.canonicalKey !== run.canonicalKey ||
-                    current.target.entry.sessionId !== sessionId
+                    !conversation.matches(current.target.entry)
                   ) {
                     return false;
                   }
