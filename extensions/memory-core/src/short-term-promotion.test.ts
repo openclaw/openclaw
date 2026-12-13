@@ -133,6 +133,10 @@ function recallStoreEntryFixture(
   };
 }
 
+function recordPhase(workspaceDir: string, phase: "light" | "rem", key: string, nowMs: number) {
+  return recordDreamingPhaseSignals({ workspaceDir, phase, keys: [key], nowMs });
+}
+
 function groundedCandidateFixture(
   params: Pick<RecallResult, "path" | "snippet" | "query"> & Partial<RecallResult>,
 ): RecallResult {
@@ -739,18 +743,8 @@ describe("short-term promotion", () => {
       const ranked = await rankAllCandidates(workspaceDir, { nowMs });
       candidateKey = requireCandidateKey(ranked[0], "ranked daily");
 
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "light",
-        keys: [candidateKey],
-        nowMs,
-      });
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "rem",
-        keys: [candidateKey],
-        nowMs: nowMs + 60_000,
-      });
+      await recordPhase(workspaceDir, "light", candidateKey, nowMs);
+      await recordPhase(workspaceDir, "rem", candidateKey, nowMs + 60_000);
 
       if (index < 2) {
         const beforeThreshold = await rankShortTermPromotionCandidates({
@@ -868,24 +862,9 @@ describe("short-term promotion", () => {
       "pending candidate",
     );
 
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "light",
-      keys: [staleKey],
-      nowMs: nowMs - 60_000,
-    });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [staleKey],
-      nowMs,
-    });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "light",
-      keys: [pendingKey],
-      nowMs: nowMs + 60_000,
-    });
+    await recordPhase(workspaceDir, "light", staleKey, nowMs - 60_000);
+    await recordPhase(workspaceDir, "rem", staleKey, nowMs);
+    await recordPhase(workspaceDir, "light", pendingKey, nowMs + 60_000);
 
     await expect(readLightStagedKeys({ workspaceDir, nowMs: nowMs + 120_000 })).resolves.toEqual(
       new Set([pendingKey]),
@@ -1093,7 +1072,7 @@ describe("short-term promotion", () => {
       "boosted baseline",
     );
     for (const phase of ["light", "rem", "rem", "light"] as const) {
-      await recordDreamingPhaseSignals({ workspaceDir, phase, keys: [boostedKey], nowMs });
+      await recordPhase(workspaceDir, phase, boostedKey, nowMs);
     }
 
     const ranked = await rankAllCandidates(workspaceDir, { nowMs });
@@ -1126,21 +1105,11 @@ describe("short-term promotion", () => {
     });
     const key = requireCandidateKey(rankedBaseline[0], "ranked baseline");
 
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [key],
-      nowMs: Date.parse("2026-02-01T10:00:00.000Z"),
-    });
+    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-02-01T10:00:00.000Z"));
     const staleSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [key],
-      nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
-    });
+    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-04-05T10:00:00.000Z"));
     const freshSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });

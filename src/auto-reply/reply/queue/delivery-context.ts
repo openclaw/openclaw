@@ -96,6 +96,8 @@ export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): strin
     run.originatingDeliveryTo ?? "",
     resolveFollowupReplyAnchor(run) ?? "",
     run.originatingReplyToMode ?? "",
+    run.originatingReplyThreading?.implicitCurrentMessage ?? "default",
+    normalizeMessageChannel(run.messageIdChannel ?? undefined) ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
   ]);
 }
