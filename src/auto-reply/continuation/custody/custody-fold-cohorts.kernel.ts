@@ -122,6 +122,7 @@ function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): Continuation
     ...(target?.amount_unknown === 1 ? { amountUnknown: true } : {}),
     // SAFETY: the table's CHECK constraints admit only these values.
     origin: row.origin as ContinuationFoldCohort["origin"],
+    // SAFETY: the table's CHECK constraints admit only these values.
     state: row.state as ContinuationFoldCohortState,
     ...(row.payer !== null ? { payer: row.payer } : {}),
     ...(row.target_session_id !== null ? { targetSessionId: row.target_session_id } : {}),

@@ -736,7 +736,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
         "continuation-fold-another-completion",
       );
     };
-    endRun({
+    await endRun({
       runId: run.runA,
       sessionKey: run.childSessionKey,
       startedAt: run.startedAt,

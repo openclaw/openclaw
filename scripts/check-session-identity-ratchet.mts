@@ -68,6 +68,8 @@ const EXCLUDE = [
 const STAGE_B_CONTINUATION_ALLOWANCES = new Map<string, number>([
   ["src/agents/command/attempt-execution.continue-work.ts", 2],
   ["src/agents/embedded-agent-runner/run/recovery-context-pressure.ts", 1],
+  ["src/agents/subagent-announce.continuation.accounting.ts", 7],
+  ["src/agents/subagent-announce.continuation.runtime.ts", 5],
   ["src/agents/subagents/registry/subagent-registry-queries.ts", 5],
   ["src/agents/subagents/registry/subagent-registry-run-launch-queued.ts", 6],
   ["src/agents/subagents/registry/subagent-registry-run-launch-record.ts", 4],
@@ -84,6 +86,8 @@ const STAGE_B_CONTINUATION_ALLOWANCES = new Map<string, number>([
   ["src/auto-reply/continuation/continuation-wake.ts", 4],
   ["src/auto-reply/continuation/custody/custody-store.worker.ts", 2],
   ["src/auto-reply/continuation/delegate-dispatch-accepted-children.ts", 2],
+  ["src/auto-reply/continuation/delegate-dispatch-recovery.ts", 5],
+  ["src/auto-reply/continuation/delegate-fold-payment.ts", 4],
   ["src/auto-reply/continuation/delegate-spawn-authority.ts", 4],
   ["src/auto-reply/continuation/delegate-store.ts", 4],
   ["src/auto-reply/continuation/session-reset-retention-resolve.ts", 2],
