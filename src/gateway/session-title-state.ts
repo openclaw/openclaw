@@ -7,8 +7,6 @@ type SessionTitleTarget = {
   sessionId: string;
 };
 function requestKey(target: SessionTitleTarget) {
-  // Chat admits the standard logical sessions.json; row readers already hold its SQLite path.
-  // A custom logical store may resolve to a suffixed database. Never guess that identity.
   const resolved = target.storePath.endsWith(".sqlite")
     ? undefined
     : resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
@@ -16,10 +14,7 @@ function requestKey(target: SessionTitleTarget) {
   return `${storePath}\0${target.sessionKey}\0${target.sessionId}`;
 }
 
-// One request per session; callers share settlement and pending requests
-// always leave the registry, including model failures and timeouts.
 const pending = new Map<string, { request: Promise<boolean>; started: boolean }>();
-// Creation publishes its row before the first input reaches the naming owner.
 const creating = new Set<string>();
 export const sessionTitleRequests = {
   holdCreation(target: SessionTitleTarget) {
@@ -66,7 +61,6 @@ export const sessionTitleRequests = {
   },
 };
 
-/** An initial title owns the placeholder until either its name or its fallback has been read. */
 export function isTitlePending(record: {
   entry: Pick<SessionEntry, "titleFallbackReady" | "sessionId" | "displayName" | "label">;
   fallbackTitle?: string | null;
@@ -97,7 +91,6 @@ export function resolveExplicitSessionName(entry: SessionEntry | undefined): str
   if (label) {
     return label;
   }
-  // autoLabel is device metadata and must not block generated displayName titles.
   return [entry?.displayName, entry?.subject, entry?.groupChannel, entry?.space]
     .map((value) => value?.trim())
     .find(Boolean);

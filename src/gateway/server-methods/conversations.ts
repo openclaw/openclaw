@@ -94,7 +94,6 @@ async function handleConversationWrite(
     );
     return;
   }
-  // The bounded, TTL-pruned dedupe store also retains in-flight identity claims.
   context.dedupe.set(
     identityKey,
     prior ? { ...prior, ts: Date.now() } : { ts: Date.now(), ok: true, requestIdentity },
@@ -168,7 +167,6 @@ async function handleConversationWrite(
       releaseRequestIdentity &&
       context.dedupe.get(identityKey)?.requestIdentity === requestIdentity
     ) {
-      // Release conflicting speculative claims only after in-flight joins drain.
       context.dedupe.delete(identityKey);
     }
   }

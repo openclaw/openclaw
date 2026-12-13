@@ -70,13 +70,11 @@ function assertPairSource(pair: PluginCohortRecoveryPair, authority: ConfigCohor
   }
 }
 
-/** Bind only this admitted updater/Doctor chain; unrelated writers retain their own context. */
 export async function withPluginCohortConfigCapture<T>(
   authority: ConfigCohortAuthority & { runId: string; installKey: string },
   operation: () => Promise<T>,
 ): Promise<T> {
   authority.assertCurrent();
-  // Preserve the installed updater's captured WAL family until Doctor admits it.
   const pair = loadPluginCohortRecovery(authority.runId, {
     env: authority.env,
   });
@@ -100,7 +98,6 @@ function recordConfigPublication(
 ): void {
   const assertCurrent = createConfigWriteAuthorityGuard(capture.assertCurrent, assertWriterCurrent);
   assertCurrent();
-  // Doctor children and earlier writes can advance the journal. Never append through a cached pair.
   const pair = loadPluginCohortRecovery(capture.runId, { env: capture.env, allowNativeRead: true });
   if (!pair) {
     throw new Error("Plugin cohort configuration recovery was retired before publication.");
@@ -120,10 +117,8 @@ function recordConfigPublication(
   );
 }
 
-/** A later writer changed what this publication wrote; recovery keeps that file. */
 class LaterConfigChangeError extends ConfigMutationConflictError {}
 
-/** Invalid config is not a later edit to keep; recovery stays pending. */
 function invalidConfig(file: PluginCohortConfigFileIntent): never {
   throw new ConfigMutationConflictError(
     `Configuration is invalid after update publication: ${file.filePath}. Plugin cohort recovery preserved it.`,
@@ -146,7 +141,6 @@ function authoredChangedPaths(
     const previous = getConfigValueAtPath(before, entry);
     const next = getConfigValueAtPath(after, entry);
     if ((previous === undefined || isRecord(previous)) && (next === undefined || isRecord(next))) {
-      // A newly added object owns its authored leaves, not a later writer's sibling.
       return authoredChangedPaths(previous ?? {}, next ?? {}).map((child) => entry.concat(child));
     }
     return [[...entry]];
@@ -183,8 +177,6 @@ function mergedAuthoredPreimage(
       logicalPath[0] === "meta" &&
       logicalPath[1] === "lastTouchedVersion"
     ) {
-      // A merged file has a later writer, even when both writers used the same version.
-      // Only exact owned bytes qualify for restoring the prior writer's stamp.
       continue;
     }
     const previous = getConfigValueAtPath(before, changedPath);
@@ -212,10 +204,6 @@ function mergedAuthoredPreimage(
   return changedOwnValue ? formatJsonFileValue(result) : currentRaw;
 }
 
-/**
- * Reopen the canonical config owner; historical facts never revive its former lock or
- * authority. Returns false when a later writer's change was kept instead of restored.
- */
 export async function restorePluginCohortConfigPublication(
   file: PluginCohortConfigFileIntent,
   authority: ConfigCohortAuthority,
@@ -299,7 +287,6 @@ async function restoreConfigPublication(
             ownership.targetPath !== file.targetPath ||
             prepared.writeOptions.includeFileTargetsForWrite?.[file.filePath] !== file.targetPath
           ) {
-            // An unparseable include has no provenance; that is invalid, not a later edit.
             if (!prepared.snapshot.valid) {
               invalidConfig(file);
             }
@@ -389,8 +376,6 @@ async function restoreConfigPublication(
             }
             return;
           }
-          // Only the exact owned postimage qualifies for old-schema byte compensation.
-          // A merge keeps normal future-writer protection and the later writer's stamp.
           if (!prepared.snapshot.valid) {
             invalidConfig(file);
           }

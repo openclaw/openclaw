@@ -330,7 +330,6 @@ export function createUserProfileWriteOperation<Input, Output>(
   };
 }
 
-/** Assigns or clears the role on an existing profile's current merge head. */
 export function setUserProfileRole(
   profileId: string,
   role: string | null,
@@ -383,7 +382,6 @@ function updateUserProfile(
   );
 }
 
-/** Explicit administration keeps both selected IDs exact; only an exact repeat may follow a tombstone. */
 export function mergeProfiles(
   sourceProfileId: string,
   targetProfileId: string,
@@ -459,7 +457,6 @@ export function mergeProfiles(
   );
 }
 
-/** Links an email to a profile and retains an aliasless prior profile as a merge tombstone. */
 export function linkEmail(
   email: string,
   targetProfileId: string,
@@ -537,7 +534,6 @@ export function syncGitHubIdentity(
     identity: { accountId: number; login: string; name?: string };
     authenticationAlias: GitHubAuthenticationAlias;
     initialDisplayName?: string;
-    /** OIDC enrichment must retain the authenticated email profile and its credit preference. */
     preserveEmailProfile?: boolean;
   },
   options: UserProfileMutationOptions = {},
@@ -562,8 +558,6 @@ export function syncGitHubIdentity(
           mergeUserProfiles(db, sourceProfileId, targetProfileId, now, options.mutation),
       });
       const profile = selectUserProfileListItemById(db, binding.profileId);
-      // Only the exact current GitHub login may be upgraded; preserve every other saved name.
-      // Read the merge head inside this transaction so edits during lookup remain authoritative.
       const displayName =
         githubDisplayName && profile.displayName === params.identity.login.trim()
           ? githubDisplayName

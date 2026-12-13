@@ -1,5 +1,3 @@
-// Shared server-method tests cover helpers and cross-method behavior that spans
-// chat, exec approvals, logs, timestamps, attachments, and history projection.
 import { createHash } from "node:crypto";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -299,9 +297,6 @@ describe("waitForAgentJob", () => {
   );
 
   it("surfaces pending error diagnostics when outer timeout fires before error grace period", async () => {
-    // Preserve the retry grace: the caller timeout may carry the pending error
-    // reason, but it must not cache a terminal error before a later start can
-    // cancel the pending snapshot.
     vi.useFakeTimers();
     try {
       const runId = `run-pending-error-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -494,8 +489,6 @@ describe("sanitizeChatHistoryMessages", () => {
       expected: [
         assistantHistoryMessage(`${prefix}\n...(truncated)...`, {
           timestamp: 1,
-          // The display cap is recorded structurally so consumers need not sniff
-          // the in-band sentinel to know the row is a bounded preview.
           __openclaw: { truncated: true, reason: "display-cap" },
         }),
       ],

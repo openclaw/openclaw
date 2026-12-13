@@ -1,5 +1,4 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
-// Human and JSON rendering for gathered daemon status diagnostics.
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
 import { formatHostDesktopStatus } from "../../commands/status-overview-values.js";
 import { formatConfigIssueLine } from "../../config/issue-format.js";
@@ -70,7 +69,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const printWarning = (message: string) => defaultRuntime.error(warnText(message));
   const printInfo = (name: string, value: string) =>
     defaultRuntime.log(`${label(name)} ${infoText(value)}`);
-  // Advice belongs to this shell, not the stored service environment or probe target.
   const installBlock = resolveDaemonInstallBlockMessage("gateway");
   const installCommand = formatCliCommand("openclaw gateway install");
   const reinstallCommand = formatCliCommand("openclaw gateway install --force");
@@ -251,8 +249,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       ? terminalText`${status.cli.version} (${displayPath(status.cli.entrypoint)})`
       : terminalText`${status.cli.version}`
     : null;
-  // The installed service is readable without a Gateway handshake, so its facts stay
-  // available for the failed-probe path below.
   const serviceInstallVersion = status.service.layout?.packageVersion?.trim();
   const serviceInstallLine = serviceInstallVersion
     ? status.service.layout?.packageRoot
@@ -274,8 +270,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         );
       }
     } else if (serviceInstallLine) {
-      // No Gateway version came back (failed or skipped probe). Report the install the
-      // service points at so a stale service behind a bare connect error stays visible.
       printInfo("Gateway service version:", serviceInstallLine);
       defaultRuntime.log(infoText("The Gateway did not report its own version."));
       if (
@@ -329,7 +323,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     serviceLoaded &&
     service.runtime?.status === "running"
   ) {
-    // Port ownership proves the process is listening, not that startup completed.
     if (rpc.timedOut && rpc.gatewayReached) {
       defaultRuntime.log(
         warnText(
@@ -490,9 +483,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         missingGuiSession
           ? "LaunchAgent plist exists, but macOS has no usable GUI session for this user."
           : startLimitHit
-            ? // systemd gave up restarting after repeated crashes; sending the operator
-              // to restart (which now clears the failed latch) beats "exited immediately".
-              `systemd stopped restarting the gateway after repeated crashes; run ${formatCliCommand(
+            ? `systemd stopped restarting the gateway after repeated crashes; run ${formatCliCommand(
                 "openclaw gateway restart",
               )} or inspect logs.`
             : "Service is loaded but not running (likely exited immediately).",
@@ -608,8 +599,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       printError(terminalText`Logs: journalctl ${scope} -u ${quoteCliArg(unit)} -n 200 --no-pager`);
     } else if (process.platform === "darwin") {
       const logs = resolveGatewaySupervisorLogPaths(serviceEnv);
-      // The plist points both launchd handles at this file, so startup crashes that
-      // never reached the logger land here too; do not advertise a separate stderr.
       defaultRuntime.error(
         `${errorText("Logs (stdout and stderr):")} ${displayPath(logs.stdoutPath)}`,
       );
@@ -644,7 +633,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           entry.targetResolution?.status === "resolved"
             ? `; ${sourceLabel} target ${entry.targetResolution.packageName}@${entry.targetResolution.version}`
             : "";
-        // A registry-confirmed version is the only target an update can actually reach.
         const expectedVersion =
           entry.targetResolution?.status === "resolved"
             ? entry.targetResolution.version
@@ -683,7 +671,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           "No install command was generated for unresolved plugin targets. Retry gateway status --deep after checking registry availability.",
         );
       }
-      if (updateCommands.length === 1 && unresolvedRepairs.length === 0) {
+      if (unresolvedRepairs.length > 0 && updateCommands.length > 0) {
+        defaultRuntime.log(
+          "Confirmed plugin updates. Wait to apply them until every target above resolves:",
+        );
+        for (const command of updateCommands) {
+          defaultRuntime.log(`- ${command}`);
+        }
+      } else if (updateCommands.length === 1) {
         defaultRuntime.log(
           `${label("Fix:")} ${formatCliCommand("openclaw gateway stop")} && ${updateCommands[0]} && ${formatCliCommand("openclaw gateway start")}.`,
         );
@@ -694,9 +689,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         for (const command of updateCommands) {
           defaultRuntime.log(`- ${command}`);
         }
-        if (unresolvedRepairs.length === 0) {
-          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
-        }
+        defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
       }
     } else {
       defaultRuntime.log(

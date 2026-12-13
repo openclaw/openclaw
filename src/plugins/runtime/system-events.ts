@@ -5,7 +5,6 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import * as events from "../../infra/system-events.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 
-/** Published SDK aliases resolve here; the process queues retain only qualified identities. */
 function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): string {
   const explicitOwner = agentId === undefined ? undefined : normalizeAgentIdStrict(agentId);
   if (explicitOwner && !explicitOwner.ok) {

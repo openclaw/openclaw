@@ -22,7 +22,6 @@ export type CompactedContextWorkerResult = Array<{
   rows: number;
 }>;
 
-// Observe work at the native cursor, including projection done for subsequently discarded rows.
 let navigationRows = 0;
 let temporaryActiveGroupSorts = 0;
 let rows = 0;

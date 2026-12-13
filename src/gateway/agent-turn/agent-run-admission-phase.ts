@@ -182,8 +182,6 @@ export async function prepareAgentRunDispatch(
     }
     const admittedSessionEntry = params.assertGatewayWorkAdmissionAllowed();
     if (!params.hasGatewayAdmissionOutcome()) {
-      // Close may finish its cancellation sweep while session acquisition waits.
-      // Reject before publishing a controller that the closing Gateway cannot cancel.
       params.context.requestEntryLifetime?.signal.throwIfAborted();
       const existing = params.getAdmittedRunAbort();
       operationalRunInstance =
@@ -202,7 +200,6 @@ export async function prepareAgentRunDispatch(
         overrideSeconds: timeoutSeconds,
       });
       if (existing?.entry) {
-        // Retain the exact preparing input; admission adds presentation facts only.
         updateRpcSourceSessionId(existing.entry, params.getAdmittedSessionId());
         Object.assign(existing.entry.adapter, providerFacts);
       } else {
@@ -334,7 +331,6 @@ export async function prepareAgentRunDispatch(
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
-        // Retained watchdog and tool completions must not add delivery to private intake.
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
@@ -411,8 +407,6 @@ export async function prepareAgentRunDispatch(
             try {
               releaseCallerAuthority?.();
             } finally {
-              // A retired source may release its context, but a successor with the
-              // same protocol ID owns its own registration and must remain intact.
               if (
                 admittedRunContext &&
                 admittedRunIdentity &&
@@ -599,7 +593,6 @@ export async function prepareAgentRunDispatch(
   try {
     assertInputAdmissionCurrent?.();
     const context = params.context.resolveGatewayContext?.();
-    // Only host System input may resolve a session owner; public provenance never grants it.
     const systemTurn =
       context &&
       params.canUseInternalRuntimeHandoff &&
@@ -623,7 +616,6 @@ export async function prepareAgentRunDispatch(
             },
           }
         : undefined;
-    // Admit before input persistence yields: the recorded turn carries the grant's owner bit.
     capturedOperator = await retainAgentTurnOperatorRun({ ...operatorRun, systemTurn });
   } catch (error) {
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
@@ -668,8 +660,6 @@ export async function prepareAgentRunDispatch(
       resolvedThreadId,
     });
     if (userTurn.recorder) {
-      // Accepted input owns these media references before it enters the transcript.
-      // Later admission rejection must preserve the files retained by that custody.
       params.onUserTurnMediaPersisted();
     }
   } catch (err) {
@@ -743,15 +733,12 @@ export async function prepareAgentRunDispatch(
       params.assertGatewayWorkAdmissionAllowed();
       activeRunAbort.controller.signal.throwIfAborted();
       if (followupSuccessor) {
-        // Final admission transfers this exact cohort synchronously with acceptance.
         followupCompletion.adopt(followupSuccessor);
         followupAdopted = true;
       }
     }
     if (adoptParentResume) {
       try {
-        // All awaited preparation has succeeded. Transfer task ownership before
-        // acceptance or dispatch; failed preparation must leave the paused owner intact.
         parentResumeOwner = await adoptParentResume();
         assertInputOwnerCurrent();
         params.assertGatewayWorkAdmissionAllowed();
@@ -794,8 +781,6 @@ export async function prepareAgentRunDispatch(
         },
       },
     });
-    // Pending input outlives admission; only the child controller and lifecycle
-    // may reject its execution after this synchronous ownership transfer.
     assertInputAdmissionCurrent = undefined;
     preparing = false;
     params.io.emitAcceptance([true, accepted, undefined], { runId: params.runId });

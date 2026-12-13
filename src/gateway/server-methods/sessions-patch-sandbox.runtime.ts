@@ -113,7 +113,6 @@ export async function prepareSessionPatchSandboxChange(
   return () => validateSessionPatchSandboxChange(params);
 }
 
-/** Check authority and idle execution at the synchronous write boundary. */
 function validateSessionPatchSandboxChange(params: {
   client: GatewayClient | null;
   context: SessionWorkerPlacementContext;

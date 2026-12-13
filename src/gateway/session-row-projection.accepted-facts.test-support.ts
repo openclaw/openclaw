@@ -19,7 +19,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import * as rowFixture from "./session-row-projection.read-fixture.test-support.js";
 import * as rowInputs from "./session-utils-row.js";
 
-/** Pause after the real worker read scope has released its request hold. */
 export async function withAcceptedSuffix(
   run: (fixture: {
     projection: SessionRowProjection;

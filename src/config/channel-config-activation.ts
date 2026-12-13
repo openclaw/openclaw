@@ -9,12 +9,10 @@ export function resolveChannelConfigRecord(
   return isRecord(entry) ? entry : null;
 }
 
-/** Returns true when channel settings supply activation intent beyond enabled/disabled state. */
 export function hasMeaningfulChannelConfig(value: unknown, channelId?: string): boolean {
   if (!isRecord(value)) {
     return false;
   }
-  // Teams can use env-only auth; preserving its transport must not opt it into activation.
   return Object.keys(value).some(
     (key) => key !== "enabled" && (channelId !== "msteams" || key !== "legacyWebhook"),
   );
@@ -26,7 +24,6 @@ export function hasMeaningfulChannelConfigShallow(value: unknown, channelId?: st
   );
 }
 
-/** Channel configuration can admit bundled plugin capabilities through an allowlist. */
 export function resolveChannelConfigActivationFacts(config: OpenClawConfig): string[] {
   return (
     Object.keys(config.channels ?? {})

@@ -8,7 +8,6 @@ import {
   prepareGatewayContextBindingOwner,
 } from "./gateway-context-binding-owner.js";
 
-// The SDK host and execution frame survive module reloads; their bindings must share that identity.
 const {
   gatewayContextBindingKey,
   gatewayContextLifetimeKey,
@@ -85,7 +84,6 @@ export function getGatewayContextLifetime(resolver: GatewayContextResolver): Abo
   if (existing) {
     return existing;
   }
-  // A closed resolver keeps its terminal lifetime even if a late loader borrows it again.
   const lifetime = new GatewayContextLifetime(resolver);
   Object.defineProperty(resolver, gatewayContextLifetimeKey, { value: lifetime });
   return GatewayContextLifetime.read(lifetime, resolver)!;
@@ -112,7 +110,6 @@ export function getGatewayContextResolver(owner: object): GatewayContextResolver
   return binding ? GatewayContextBinding.get(binding) : undefined;
 }
 
-/** Follows explicit wrapper ownership without invoking any execution resolver. */
 export function getCanonicalGatewayContextResolver(
   resolver: GatewayContextResolver,
 ): GatewayContextResolver | undefined {
@@ -129,13 +126,11 @@ export function getCanonicalGatewayContextResolver(
   return undefined;
 }
 
-/** Match the host owner without invoking a possibly retired execution resolver. */
 export function hasGatewayContextOwner(
   owner: object,
   gatewayOwner: GatewayContextResolver,
 ): boolean {
   const resolver = getGatewayContextResolver(owner);
-  // Nested lifetime wrappers retain their execution binding but share one canonical host.
   return resolver !== undefined && getCanonicalGatewayContextResolver(resolver) === gatewayOwner;
 }
 
@@ -155,7 +150,6 @@ export function getSharedGatewayContextResolver(
   if (resolvers.every((resolve) => !resolve)) {
     return undefined;
   }
-  // Recheck every captured fence; a current ambient resolver cannot replace a retired owner.
   const shared = () => {
     const contexts = resolvers.map((resolve) => {
       try {
@@ -185,8 +179,6 @@ export function getSharedGatewayContextResolver(
   return shared;
 }
 
-// Freeze the admitted instance: a later resolver result is a replacement,
-// which retires this caller's routing authority instead of transferring it.
 export function captureGatewayContextResolver(
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): GatewayContextResolver | undefined {
