@@ -331,6 +331,28 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `editing an earlier question cannot consume the next local message`() async throws {
+        func page(_ text: String) -> OpenClawChatHistoryPayload {
+            let question = AnyCodable([
+                "role": "user", "timestamp": 1000, "content": text, "idempotencyKey": "first:user",
+            ])
+            return historyPage([question, historyRow("answer", seq: 2)])
+        }
+        let (_, model) = self.fixture(newest: [page("original"), page("retry")], older: [:])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let local = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "retry")], timestamp: 3000, idempotencyKey: "next:user")
+        model.appendMessage(local)
+        let ids = model.messages.map(\.id)
+        try #require(ids.count == 3)
+
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["retry", "answer", "retry"])
+        #expect(model.messages.map(\.id) == ids)
+    }
+
+    @Test @MainActor
     func `reading position is recorded before older rows are published`() async {
         let (_, model) = self.fixture(
             newest: [historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")],
@@ -444,6 +466,31 @@ struct ChatViewModelOlderHistoryTests {
         #expect(observed.texts.isEmpty)
         #expect(!Self.texts(model).contains("one"))
         #expect(model.historyOlderCursor == nil)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a complete replacement retires the old reader prefix`(hasMore: Bool) async {
+        let shared = historyRow("shared", id: "m2", seq: 2)
+        let expired = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: "off", windowReset: true)
+        let (_, reader) = self.fixture(
+            newest: [
+                historyPage([historyRow("old", id: "m1", seq: 1), shared], olderCursor: "page"),
+                historyPage([shared, historyRow("new", id: "m3", seq: 3)], olderCursor: hasMore ? "earlier" : nil),
+            ],
+            older: ["page": expired])
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        #expect(await !(reader.loadOlderHistory()))
+        #expect(Self.texts(reader) == ["shared", "new"])
+        #expect(reader.messages.first?.id == held.messages.last?.id)
+        let visible = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        let before = hasMore ? held.messages.prefix(1).map(\.id) : []
+        #expect(visible.map(\.id) == before + reader.messages.map(\.id))
     }
 
     @Test @MainActor

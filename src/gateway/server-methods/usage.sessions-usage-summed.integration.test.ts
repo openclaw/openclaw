@@ -487,6 +487,15 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               : summed.sessions.length) + (order.selectedSessions?.length ?? 0),
           );
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
+          if (order.selectedSessions?.includes("agent:opus:dashboard:summed-opus-9")) {
+            expect(summed.overview?.selectedRows, label).toContainEqual(
+              expect.objectContaining({
+                key: "agent:opus:dashboard:summed-opus-9",
+                modelProvider: "openai",
+                model: "gpt-a",
+              }),
+            );
+          }
         }
       }
       const families = await readUsage({ ...request, groupBy: "family" });

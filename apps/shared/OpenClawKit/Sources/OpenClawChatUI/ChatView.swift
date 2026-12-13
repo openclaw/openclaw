@@ -678,6 +678,9 @@ extension OpenClawChatView {
         .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
+        .onChange(of: self.viewModel.readerHistoryDeletionRevision) { _, _ in
+            if self.scroll.pinnedHistory != nil { self.scroll.pinHistory(from: self.viewModel) }
+        }
         .modifier(ChatTimelineChange(viewModel: self.viewModel) { [snapshot = self.scroll.pinnedHistory] _, revision in
             // Sending can release pinned history in the same update. Only navigate using the
             // displayed rows if they still belong to this reader and timeline revision.
