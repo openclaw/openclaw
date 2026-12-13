@@ -94,9 +94,14 @@ const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "poll",
   "thread-reply",
 ]);
-// These change the conversation their thread names but act through the base chat target, so
-// both must be current. Other actions' thread ids are ignored by their channels (#213048).
-const THREAD_TARGET_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set(["topic-edit"]);
+// These act through the base chat target and the conversation their thread names, so both must be
+// current: Telegram renames the topic a thread id names and posts a sticker into it, ahead of the
+// target's topic, while Discord sends a sticker to its target alone. Other actions' thread ids are
+// ignored by their channels (#213048).
+const THREAD_TARGET_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
+  "topic-edit",
+  "sticker",
+]);
 // A new topic is a sibling conversation in the parent chat, whatever topic the request names.
 const PARENT_CONVERSATION_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "topic-create",

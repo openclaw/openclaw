@@ -228,6 +228,18 @@ describe("runMessageAction core send routing", () => {
       boundToChat: true,
       denied: true,
     },
+    // Telegram posts a sticker into the topic its thread id names, ahead of the target's topic.
+    {
+      name: "a sticker through the current topic target",
+      action: "sticker",
+      params: { target: "-1001234567890:topic:42", fileId: "sticker-file" },
+    },
+    {
+      name: "a sticker through the current topic target with another topic id",
+      action: "sticker",
+      params: { target: "-1001234567890:topic:42", threadId: "99", fileId: "sticker-file" },
+      denied: true,
+    },
     {
       name: "a rename of the current topic through the chat id",
       action: "topic-edit",
@@ -342,7 +354,7 @@ describe("runMessageAction core send routing", () => {
       ]) {
         const run = runMessageAction({
           cfg: {
-            channels: { telegram: { botToken: "123:test" } },
+            channels: { telegram: { botToken: "123:test", actions: { sticker: true } } },
             tools: { message: { crossContext } },
           },
           action: scenario.action ?? "send",
