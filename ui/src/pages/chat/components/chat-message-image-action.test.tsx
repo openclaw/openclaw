@@ -46,12 +46,13 @@ function mountAction(source: string) {
   return { view, onOpenImage, action: () => action!() };
 }
 
-it("opens a catalog image tapped before its preview arrives and offers Retry only after a failure", async () => {
+it("opens a catalog image tapped before its preview arrives from that preview, without Retry while loading", async () => {
   stubObjectUrls(() => "blob:release-diagram");
-  const served = createDeferred<void>();
+  const served = createDeferred();
+  // Only the row's preview is served; a separate larger rendition would fail.
   const fetch = vi.fn(async () => {
     await served.promise;
-    return imageResponse();
+    return fetch.mock.calls.length === 1 ? imageResponse() : new Response("busy", { status: 503 });
   });
   vi.stubGlobal("fetch", fetch);
   const { view, onOpenImage, action } = mountAction(managedSource("release-diagram"));
@@ -74,7 +75,7 @@ it("opens a catalog image tapped before its preview arrives and offers Retry onl
   }
 });
 
-it("ends a tapped open when the preview fails and offers Retry for that failure", async () => {
+it("ends a tapped open when the preview fails and retries that image on Retry", async () => {
   const fetch = vi.fn(async () => new Response("missing", { status: 404 }));
   vi.stubGlobal("fetch", fetch);
   const { view, onOpenImage, action } = mountAction(managedSource("missing"));
@@ -83,6 +84,11 @@ it("ends a tapped open when the preview fails and offers Retry for that failure"
     await waitForSolid(() => expect(action().reason).toBe("Couldn’t load this image. Try again."));
     expect(action()).toMatchObject({ pending: false, onOpen: undefined });
     expect(action().onRetry).toBeTypeOf("function");
+    expect(onOpenImage).not.toHaveBeenCalled();
+    const requests = fetch.mock.calls.length;
+    action().onRetry?.();
+    await waitForSolid(() => expect(fetch.mock.calls.length).toBeGreaterThan(requests));
+    await waitForSolid(() => expect(action().reason).toBe("Couldn’t load this image. Try again."));
     expect(onOpenImage).not.toHaveBeenCalled();
   } finally {
     view.unmount();

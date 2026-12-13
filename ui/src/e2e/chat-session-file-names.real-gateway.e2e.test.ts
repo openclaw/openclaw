@@ -464,7 +464,25 @@ suite.define(() => {
           expect(note.below).toBe(true);
           expect(note.rowWidth).toBeGreaterThan(250);
         }
+        // Retry must start another load: the row passes through loading before failing again.
+        const missingButton = missing.getByRole("button", { name: "Image (2 of 2)", exact: true });
+        await missingButton.evaluate((button) => {
+          const states: string[] = [];
+          new MutationObserver(() => states.push(button.getAttribute("aria-busy") ?? "")).observe(
+            button,
+            { attributeFilter: ["aria-busy"] },
+          );
+          Object.assign(button, { busyStates: states });
+        });
         await missing.getByRole("button", { name: "Retry Image (2 of 2)", exact: true }).click();
+        await expect
+          .poll(() =>
+            missingButton.evaluate((button) => {
+              const states = (button as HTMLElement & { busyStates: string[] }).busyStates;
+              return states.includes("true") && states.at(-1) === "false";
+            }),
+          )
+          .toBe(true);
         await missingError.waitFor();
         expect(
           await missing

@@ -1,3 +1,4 @@
+import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource } from "../../../app/browser-http.ts";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { resolveSafeExternalUrl } from "../../../lib/open-external-url.ts";
@@ -29,6 +30,7 @@ async function loadGalleryImage(
   opts: ImageRenderOptions | undefined,
   retryFailed: boolean,
   original = false,
+  renditionWidth: ChatImageRenditionWidth = chatImageRenditionWidth("viewer"),
 ): Promise<ImageLightboxItem | null> {
   let src: string | null;
   let release: (() => void) | undefined;
@@ -41,7 +43,7 @@ async function loadGalleryImage(
         ? "full"
         : managedImageInlineVariant(image),
       retryFailed,
-      chatImageRenditionWidth("viewer"),
+      renditionWidth,
     );
     src = resource.value ?? (await resource.pending) ?? null;
     if (!src || !isChatMediaResourceCurrent(resource)) {
@@ -60,7 +62,7 @@ async function loadGalleryImage(
       opts,
       image.fileName,
       original ? undefined : "thumbnail",
-      chatImageRenditionWidth("viewer"),
+      renditionWidth,
     );
   }
   const safeSrc = resolveSafeExternalUrl(src, window.location.href, { allowDataImage: true });
@@ -115,42 +117,18 @@ export function withMessageImageGallery(
   };
 }
 
-function presentMessageImage(
-  img: ImageBlock,
-  opts: ImageRenderOptions | undefined,
-  item: ImageLightboxItem,
-  requestVersion: number | undefined,
-) {
-  const gallery = opts?.galleryImages?.(img);
-  const nextItem = { ...item, width: img.width, height: img.height };
-  if (gallery && gallery.items.length > 1 && gallery.index >= 0) {
-    nextItem.gallery = {
-      index: gallery.index,
-      items: gallery.items.map(({ image, messageId }) => {
-        // Unidentified siblings (a live stream) must not borrow the opener's media scope.
-        const options = messageId === opts?.messageId ? opts : { ...opts, messageId };
-        return (retryFailed = false) => loadGalleryImage(image, options, retryFailed);
-      }),
-    };
-  }
-  if (requestVersion === undefined) {
-    opts?.onOpenImage?.(nextItem);
-  } else {
-    opts?.onOpenImage?.(nextItem, requestVersion);
-  }
-}
-
-/** Opens an image selected before its preview arrived once its viewer image loads. */
+/** Opens an image selected before its preview arrived once the row's preview loads. */
 export function openPendingMessageImage(img: ImageBlock, opts: ImageRenderOptions | undefined) {
   if (opts?.mediaReadAllowed === false || !opts?.onOpenImage) {
     return;
   }
   const requestVersion = opts.onRequestOpenImage?.();
-  // A failed load opens nothing; the row reports that failure from its own admission.
-  void loadGalleryImage(img, opts, false)
-    .then((item) => {
-      if (item) {
-        presentMessageImage(img, opts, item, requestVersion);
+  // The viewer upgrades from this preview as an immediate open does; a failed preview opens nothing.
+  void loadGalleryImage(img, opts, false, false, chatImageRenditionWidth("inline"))
+    .then((preview) => {
+      if (preview) {
+        openMessageImage(img, preview.src, opts, requestVersion);
+        preview.release?.();
       }
     })
     .catch(() => {});
@@ -160,6 +138,7 @@ export function openMessageImage(
   img: ImageBlock,
   previewUrl: string,
   opts: ImageRenderOptions | undefined,
+  requestVersion = opts?.onRequestOpenImage?.(),
 ) {
   if (opts?.mediaReadAllowed === false) {
     return;
@@ -171,9 +150,26 @@ export function openMessageImage(
     return;
   }
   const title = imageTitle(img);
-  const requestVersion = opts?.onRequestOpenImage?.();
+  const gallery = opts?.galleryImages?.(img);
   const onOpenImage = opts?.onOpenImage;
-  const open = (item: ImageLightboxItem) => presentMessageImage(img, opts, item, requestVersion);
+  const open = (item: ImageLightboxItem) => {
+    const nextItem = { ...item, width: img.width, height: img.height };
+    if (gallery && gallery.items.length > 1 && gallery.index >= 0) {
+      nextItem.gallery = {
+        index: gallery.index,
+        items: gallery.items.map(({ image, messageId }) => {
+          // Unidentified siblings (a live stream) must not borrow the opener's media scope.
+          const options = messageId === opts?.messageId ? opts : { ...opts, messageId };
+          return (retryFailed = false) => loadGalleryImage(image, options, retryFailed);
+        }),
+      };
+    }
+    if (requestVersion === undefined) {
+      onOpenImage?.(nextItem);
+    } else {
+      onOpenImage?.(nextItem, requestVersion);
+    }
+  };
   const managed = img.url === undefined || isManagedOutgoingMediaSource(img.url);
   if (onOpenImage) {
     const preview = managed
