@@ -4,7 +4,6 @@ import { UPDATE_RUN_TRUNCATED_STEP } from "./update-run-omission.js";
 import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 import { updateRunStepKey } from "./update-run-step-key.js";
 
-/** Kept apart from update-run-step.ts: the codec import must not reach the Control UI bundle. */
 export function upsertStep(record: UpdateRunRecord, input: UpdateRunStep): void {
   const step = { ...input, step: updateRunStepKey(input.step) };
   if (step.step === UPDATE_RUN_TRUNCATED_STEP) {

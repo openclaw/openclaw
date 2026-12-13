@@ -406,7 +406,6 @@ describe("login gate failure recovery", () => {
     );
   });
 
-  // OCF-495: the Gateway reports a revoked approved role as "role-upgrade".
   it.each([
     {
       requested: ["operator.read", "operator.write"],
@@ -500,7 +499,6 @@ describe("login gate failure recovery", () => {
       "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work devices approve --latest",
     );
     expectText(unsafe, "failure-steps").toContain("if the device matches this browser");
-    // Only the redacted raw-error disclosure may echo the rejected id.
     expectText(unsafe, "hero").not.toContain("touch-owned");
     expectText(unsafe, "failure-steps").not.toContain("touch-owned");
   });

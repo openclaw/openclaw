@@ -226,7 +226,6 @@ describe("device-pair notify persistence", () => {
       addedAtMs: 1,
     };
     const { db } = openOpenClawStateDatabase({ env });
-    // Seed cold rows with absolute expiry; fake host time does not control the writer worker.
     const insert = db.prepare(
       "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES ('device-pair', ?, ?, ?, 1, ?)",
     );
@@ -254,7 +253,6 @@ describe("device-pair notify persistence", () => {
   it.each([false, true])("validates subscriber corruption (selected: %s)", async (selected) => {
     const subscriber: NotifySubscription = { to: "chat-123", mode: "once", addedAtMs: 1 };
     const { db } = openOpenClawStateDatabase({ env });
-    // Corruption is a cold-storage fixture, not an external update to a live cached row.
     const insert = db.prepare(
       "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES ('device-pair', ?, ?, ?, 1, NULL)",
     );

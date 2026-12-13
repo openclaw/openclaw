@@ -71,7 +71,6 @@ function formatEventLoopBits(value: unknown): string | null {
     .join(" ");
 }
 
-/** Render gateway channel status payloads into terminal-friendly lines. */
 export function formatGatewayChannelsStatusLines(payload: Record<string, unknown>): string[] {
   const lines: string[] = [];
   lines.push(theme.success("Gateway reachable."));

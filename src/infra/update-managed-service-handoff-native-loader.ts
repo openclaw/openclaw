@@ -11,7 +11,6 @@ import {
 
 let identity: typeof import("@openclaw/proc-safe/identity") | undefined;
 
-/** The handoff build alone owns this loader beside its staged native package. */
 export function loadFreeBsdProcessIdentityNative(): typeof import("@openclaw/proc-safe/identity") {
   // SAFETY: This adds only an optional unknown field; every defined value is rejected.
   if ((process as NodeJS.Process & { resourcesPath?: unknown }).resourcesPath !== undefined) {
@@ -31,7 +30,6 @@ export function loadFreeBsdProcessIdentityNative(): typeof import("@openclaw/pro
     `proc-safe-freebsd-${process.arch}`,
     "proc-safe-native.node",
   );
-  // A missing private addon must never fall through to an ancestor or NODE_PATH.
   if (
     require.resolve(platformName) !== nativeEntry ||
     fs.realpathSync(nativeEntry) !== nativeEntry
@@ -42,7 +40,6 @@ export function loadFreeBsdProcessIdentityNative(): typeof import("@openclaw/pro
   return (identity = require(entry) as typeof import("@openclaw/proc-safe/identity"));
 }
 
-/** A short-lived reader releases the staged DLL before the helper cleans up. */
 export function readStagedWindowsProcessBirth(
   pid: number,
   env: NodeJS.ProcessEnv,
@@ -81,8 +78,6 @@ export function readStagedWindowsProcessBirth(
         }
       }
     }
-  } catch {
-    // A stage without native support retains its deadline-bounded command fallback.
-  }
+  } catch {}
   return readWindowsProcessStartTimeSync(pid, Math.max(0, deadline - performance.now()), env);
 }

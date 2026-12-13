@@ -43,14 +43,12 @@ async function shownNoticeRoles(
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
-  // Roles of what chat shows; JSON escapes the notice's quotes, so match its unquoted tail.
   return projectChatDisplayMessages(entries.map((entry) => entry.message))
     .filter((message) => JSON.stringify(message).includes(noticeTail))
     .map((message) => message.role);
 }
 
 async function createNoticeFixture() {
-  // The owner conversation runs on a provider with no usable account, like a signed-out one.
   const config = {
     agents: { entries: { main: { model: "openai/gpt-4.1" } } },
     plugins: { enabled: false },
@@ -81,9 +79,7 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     const receipt = expectDefined(handoff.mock.results[0]?.value, "notice receipt");
     const settled = await receipt.settled;
     expect(settled.status).not.toBe("completed");
-    // Shown once, as the posted notice rather than the turn's input.
     expect(await shownNoticeRoles()).toEqual(["assistant"]);
-    // The failed repair turn recorded no input, so the next turn gets the notice as context.
     expect(peekSystemEvents(SESSION)).toEqual([NOTICE]);
   } finally {
     handoff.mockRestore();
@@ -100,7 +96,6 @@ it.each(["session replaced", "job removed"] as const)(
       sessionKey: SESSION,
       context,
     });
-    // Return the actual captured target after invalidating it, without racing the notice writer.
     const capture = vi
       .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
       .mockResolvedValue(target);

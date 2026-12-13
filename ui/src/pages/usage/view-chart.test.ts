@@ -170,7 +170,6 @@ describe("DailyChartCompact", () => {
     }));
     const { container, bars } = renderDailyChart(daily, "cost", stacked ? "by-type" : "total");
     expect(texts(container, ".daily-chart-scale span")).toEqual(labels);
-    // The tallest day reaches the rounded scale maximum, never past it.
     const heights = bars.map((bar) =>
       Number.parseFloat(bar.querySelector<HTMLElement>(".daily-bar")?.style.height ?? ""),
     );
@@ -204,7 +203,6 @@ describe("DailyChartCompact", () => {
       { grow: "300", background: "var(--chart-series-1)" },
       { grow: "100", background: "var(--chart-series-2)" },
     ]);
-    // A provider with no usage that day adds no empty segment.
     expect(segments(bars[1]!)).toEqual([{ grow: "100", background: "var(--chart-series-2)" }]);
     bars[0]!.focus();
     flush();
@@ -260,7 +258,6 @@ describe("DailyChartCompact", () => {
       "40%",
     ]);
     expect(texts(container, ".daily-chart-legend li")).toEqual(["Other83%", "OpenAI17%"]);
-    // Day two has only unattributed usage, not a provider's assigned hue.
     expect(bars[1]?.querySelector<HTMLElement>(".cost-segment")?.style.background).toBe(
       "var(--muted-strong)",
     );

@@ -300,7 +300,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       req,
       res,
       inFlightLimiter: webhookInFlightLimiter,
-      // Bound pre-auth body reads per account; invalid-token limits own client identity.
       inFlightKey: account.accountId,
     });
     if (!requestLifecycle.ok) {
@@ -315,7 +314,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
         body = await readRequestBodyWithLimit(req, {
           maxBytes: PREAUTH_MAX_BODY_BYTES,
           timeoutMs: bodyTimeoutMs === undefined ? PREAUTH_BODY_TIMEOUT_MS : bodyTimeoutMs,
-          // Defer destruction so the rejection owner can flush its response before closing.
           destroyOnLimit: false,
         });
       } catch (err) {
@@ -339,7 +337,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       let parsedRawEvent: SynologyWebhookRawEvent;
       let parsedToken: string | undefined;
       try {
-        // Token precedence is body, query, then headers.
         const contentType = normalizeLowercaseStringOrEmpty(req.headers["content-type"]);
 
         let bodyFields: Record<string, unknown>;
@@ -348,8 +345,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
         } else if (contentType.includes("application/x-www-form-urlencoded")) {
           bodyFields = querystring.parse(body);
         } else {
-          // Fallback for clients with missing/incorrect content-type.
-          // Try JSON first, then form-urlencoded.
           try {
             bodyFields = parseJsonBody(body);
           } catch {
@@ -387,7 +382,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
         resolveRequestClientIp(req, trustedProxies, allowRealIpFallback === true) ??
         req.socket?.remoteAddress ??
         "unknown";
-      // Once a source has exhausted its invalid-token budget, reject all requests in the window.
       if (invalidTokenRateLimiter.isLocked(invalidTokenRateLimitKey)) {
         log?.warn(`Rate limit exceeded for remote IP: ${invalidTokenRateLimitKey}`);
         respondJson(res, 429, { error: "Rate limit exceeded" });
@@ -430,14 +424,12 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       }
 
       if (rateLimiter.isRateLimited(payload.user_id)) {
-        // Keep a separate post-auth budget so authenticated users are still throttled per sender.
         log?.warn(`Rate limit exceeded for user: ${payload.user_id}`);
         respondJson(res, 429, { error: "Rate limit exceeded" });
         return;
       }
       rawEvent = parsedRawEvent;
     } finally {
-      // Only bound the pre-auth request pipeline; async reply delivery is outside webhook ingress.
       requestLifecycle.release();
     }
 
@@ -453,8 +445,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       respondJson(res, 400, { error: admitted.message });
       return;
     }
-    // Only a durably admitted event is acknowledged here; mark the ack so
-    // proxies can distinguish it from other responses.
     res.setHeader(SYNOLOGY_WEBHOOK_ACCEPTED_HEADER, SYNOLOGY_WEBHOOK_ACCEPTED_VALUE);
     res.writeHead(204);
     res.end();

@@ -211,6 +211,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event_name != 'schedule' && inputs.ref || github.sha }}
           fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: "!/*"
+          sparse-checkout-cone-mode: false
 
       - name: Validate selected ref
         id: validate

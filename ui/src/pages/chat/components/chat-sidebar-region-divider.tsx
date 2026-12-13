@@ -20,7 +20,6 @@ export function SidebarRegionDivider(
   const finishResize = () => {
     scheduleLayout(resizeCommit, () => {
       const shell = props.elements?.shell;
-      // Settle the direct resize before re-enabling frame transitions.
       shell?.getBoundingClientRect();
       return () => shell?.removeAttribute("data-sidebar-resizing");
     });
@@ -44,7 +43,6 @@ export function SidebarRegionDivider(
     const panel = surfaces.find((element) => element?.dataset.region === "side" && !element.hidden);
     const primarySize = primary?.getBoundingClientRect()[dimension()] ?? 0;
     const panelSize = panel?.getBoundingClientRect()[dimension()] ?? props.column[dimension()];
-    // Grid columns mirror in RTL; divider ratios follow physical left/top movement.
     const panelBeforeMain =
       dock() !== "bottom" &&
       (dock() === "left") !== (getComputedStyle(shell ?? props.host).direction === "rtl");
@@ -66,7 +64,6 @@ export function SidebarRegionDivider(
       onResize-start={beginResize}
       onResize-end={finishResize}
       onResize={(event: CustomEvent<{ splitRatio: number }>) => {
-        // Keyboard resize emits resize/end without a pointer resize-start.
         beginResize();
         const bounds = props.elements?.shell.getBoundingClientRect();
         const regionSize =

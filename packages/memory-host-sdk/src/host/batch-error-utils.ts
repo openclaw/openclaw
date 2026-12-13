@@ -3,13 +3,10 @@ import type { EmbeddingBatchOutputLine } from "./batch-output.js";
 import { getBatchResponseError } from "./batch-response-error.js";
 import { formatErrorMessage } from "./error-utils.js";
 
-// Extracts provider batch error text from output and unavailable error files.
-
 const BATCH_ERROR_DETAIL_MAX_CHARS = 500;
 const BATCH_ERROR_DETAIL_TRUNCATED_SUFFIX = "... [truncated]";
 const EMBEDDING_BATCH_UNAVAILABLE_CODE = "embedding_batch_unavailable";
 
-/** Signals that a provider cannot run the configured embedding batch operation. */
 export class EmbeddingBatchUnavailableError extends Error {
   readonly code = EMBEDDING_BATCH_UNAVAILABLE_CODE;
 
@@ -30,13 +27,11 @@ export function isEmbeddingBatchUnavailableError(error: unknown): boolean {
   }
 }
 
-/** Return the first useful error message from batch output lines. */
 export function extractBatchErrorMessage(lines: EmbeddingBatchOutputLine[]): string | undefined {
   const first = lines.find((line) => line.error?.message || getBatchResponseError(line.response));
   return first?.error?.message || getBatchResponseError(first?.response);
 }
 
-/** Redact and bound provider-controlled batch diagnostics before logging them. */
 export function formatBatchErrorDetail(detail: string | undefined): string | undefined {
   if (!detail) {
     return undefined;
@@ -48,7 +43,6 @@ export function formatBatchErrorDetail(detail: string | undefined): string | und
   });
 }
 
-/** Format a failed error-file read without hiding the underlying read problem. */
 export function formatUnavailableBatchError(err: unknown): string | undefined {
   const message = formatBatchErrorDetail(formatErrorMessage(err));
   return message ? `error file unavailable: ${message}` : undefined;

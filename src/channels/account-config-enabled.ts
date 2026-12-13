@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 
-/** Reads an operator's explicit disable without resolving an operational account. */
 export function isChannelAccountExplicitlyDisabled(params: {
   cfg: OpenClawConfig;
   channel: string;

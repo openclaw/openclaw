@@ -97,7 +97,6 @@ it.each([0, 1])(
 it("bounds catalog payloads while preserving ordinary thread/list results", async () => {
   const parse = vi.spyOn(messageDecoder, "parseCodexAppServerMessage");
   const harness = createHarness();
-  // Stay below the 8 MiB frame cap while exercising worker-side projection.
   const large = "unused native history ".repeat(80_000);
   const thread = {
     id: "bounded-metadata",

@@ -139,8 +139,6 @@ it("serves session reads during provider reload and publishes the successor poli
         awaitGateBeforeSettlement(stopping.promise, reload, "reload did not stop the old provider"),
         signal,
       );
-      // The old provider is stopping and the reload is pending: session reads answer at once
-      // from the retained catalog without the retired provider's policy.
       expect(await withinTest(describe(), signal)).toMatchObject({ session: { key } });
       const during = await withinTest(list(), signal);
       expect(during.defaults.thinkingDefault).not.toBe("low");

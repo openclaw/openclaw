@@ -1,4 +1,3 @@
-// Attempt-notification tests cover Codex app-server abort marker parsing.
 import { describe, expect, it } from "vitest";
 import { isCodexTurnAbortMarkerNotification } from "./attempt-notifications.js";
 import type { CodexServerNotification } from "./protocol.js";

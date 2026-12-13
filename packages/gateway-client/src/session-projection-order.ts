@@ -29,8 +29,6 @@ export function insertSessionProjectionEntry(
         !entry.identity.isImported &&
         readRecord(readRecord(entry.message)?.["__openclaw"])?.steerTargetRunId === runId);
     if (sequence !== undefined && sequence !== null) {
-      // Replies and optimistic steers can arrive before the original prompt is
-      // persisted. Keep them after it; durable sequence still wins over ownership.
       const before: SessionProjectionEntry[] = [];
       const dependents: SessionProjectionEntry[] = [];
       for (const entry of entries.slice(0, nextIndex)) {

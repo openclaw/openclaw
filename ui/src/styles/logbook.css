@@ -157,7 +157,6 @@
 }
 
 .logbook-card__header:focus-visible {
-  /* Keep the full outline above the expanded image in the next grid row. */
   z-index: 1;
 }
 
@@ -425,7 +424,6 @@
 
 .logbook-standup__body {
   font-size: 13px;
-  /* Reading text keeps macOS stem darkening; app chrome stays antialiased via body. */
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }

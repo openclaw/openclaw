@@ -18,7 +18,6 @@ export class MissingUsageTranscriptsError extends WorkerTaskError {
 }
 
 const logger = createSubsystemLogger("usage-cost-cache");
-// Archive names are immutable, so one warning per file and process stays actionable without flooding.
 const reportedUnreadableFiles = new Set<string>();
 
 export async function refreshCostUsageCacheForAgent(params: {
@@ -89,7 +88,6 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (params.maxFiles !== undefined) {
         break;
       }
-      // Files a batch could not reach keep their place ahead of files not yet listed.
       sessionFiles ??= [];
       sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);

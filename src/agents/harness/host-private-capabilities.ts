@@ -23,7 +23,6 @@ import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
-/** Translation for current bundled sinks; this fact grants no input authority. */
 export type ReplyQueueInputAdapter = "human-and-question-permission" | "legacy-question-category";
 
 const replyQueueInputAdapters = new WeakMap<object, ReplyQueueInputAdapter>();
@@ -32,7 +31,6 @@ const replyInputChannel = resolveGlobalSingleton(Symbol.for("openclaw.replyInput
   Symbol("replyInputChannel"),
 );
 
-/** Retain human ingress separately from the turn's potentially redirected reply route. */
 export function bindReplyInputChannel(input: object, channel: string | undefined): void {
   Object.assign(input, { [replyInputChannel]: channel });
 }
@@ -47,14 +45,12 @@ const sharedGatewayOwnerSources = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
-/** Only the Gateway authentication owner records a shared UI source. */
 export function bindSharedGatewayOwnerRunAuthority(authority: AdmittedRunOperatorAuthority): void {
   if (authority.source) {
     sharedGatewayOwnerSources.add(authority.source);
   }
 }
 
-/** Attribution alone cannot attest shared-credential authentication. */
 export function isSharedGatewayOwnerRunAuthority(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): boolean {
@@ -65,7 +61,6 @@ export function isSharedGatewayOwnerRunAuthority(
   );
 }
 
-/** Keep adapter metadata on the existing host owner without changing its public shape. */
 export function bindReplyQueueInputAdapter<T extends object>(
   owner: T,
   adapter: ReplyQueueInputAdapter,
@@ -89,14 +84,11 @@ export type AgentHarnessTtsProvenanceTransfer = <T extends object>(
   eligibleMediaUrls: readonly string[],
 ) => T;
 
-/** The question owner batches these source-bound reads with its final session authorization. */
 export type PreparedQuestionCallerRead = {
   reads: readonly SessionEntryWorkerRead[];
   prepareCurrent: () => Promise<void>;
-  /** Shipped synchronous dispatcher callbacks only; never invoke from a worker grant. */
   assertLegacyCurrent?: () => void;
   assertPrepared: (reads: readonly PreparedSessionEntryWorkerRead[]) => void;
-  /** Retain owner-held policy facts; final checks never acquire a durable reader. */
   retainCurrent: () => { assertCurrent: () => void; release: () => void };
 };
 
@@ -132,7 +124,6 @@ export function readQuestionDispatchCapability(assertCurrent?: QuestionDispatchC
   return assertCurrent ? questionDispatchCapabilities.get(assertCurrent) : undefined;
 }
 
-/** Preserve reservation refusal tracking on every final policy check. */
 export function bindQuestionDispatchGuard(
   assertCurrent: () => void,
   authority: QuestionInputAuthority | undefined,
@@ -204,7 +195,6 @@ export function prepareQuestionGatewayDispatch(
   };
 }
 
-/** Internal continuation input supplies caller policy, never replacement execution settings. */
 export type ReplyToolAuthorityContinuation = Readonly<{
   kind: "continuation";
   caller: Omit<ReplyToolAuthorityOverlay, "traceAuthorized" | "allowCollaborativeSteering">;
@@ -221,7 +211,6 @@ export type ReplyToolAuthorityCaller =
 
 export type ReplyToolAuthorityCallerBinding = {
   assertCurrent(): void;
-  /** Classify continuation before compatibility, retaining the selected live owner. */
   continuationKind?:
     | "verified-profile"
     | "shared-owner"
@@ -243,7 +232,6 @@ const callerReadPreparers = new WeakMap<object, CallerBindingSelector>();
 export type PreparedToolAuthorityRead = {
   reads: readonly SessionEntryWorkerRead[];
   assertPrepared: (reads: readonly PreparedSessionEntryWorkerRead[]) => void;
-  /** Ordinary legacy queue admission only; never call from a worker grant. */
   assertLegacyCurrent: () => void;
   retainCurrent?: PreparedQuestionCallerRead["retainCurrent"];
 };
@@ -291,8 +279,6 @@ export async function capturePreparedToolAuthorityReads(
   preparation.assertCurrent();
   return {
     reads: scope.reads,
-    // Known wrappers retain their own reads even when a dependency still needs
-    // synchronous compatibility outside worker admission.
     assertCompatibility:
       !scope.complete || !scope.reads.length ? preparation.compatAssertCurrent : undefined,
   };
@@ -305,7 +291,6 @@ export function bindReplyToolAuthorityCallerRead(
   callerReadPreparers.set(projector, select);
 }
 
-/** Select one policy owner before delivery preparation can yield to a successor attempt. */
 export function captureReplyToolAuthorityCallerBinding(
   projector: object | undefined,
   caller: ReplyToolAuthorityCaller | undefined,
@@ -388,7 +373,6 @@ function assertQuestionCompatibilityCurrent(
   assertActive();
 }
 
-/** Compose captured policy reads with the question owner's final synchronous admission. */
 export async function prepareQuestionInputAuthority(authority: QuestionInputAuthority) {
   const preparation = authority.toolAuthorityPreparation;
   if (!preparation) {
@@ -469,8 +453,6 @@ export async function prepareQuestionInputAuthority(authority: QuestionInputAuth
       preparation.compatAssertCurrent();
       assertLegacyReads();
     });
-  // Partial captures retain their opaque released guard; captured legacy reads
-  // run during preparation or transport compatibility, never inside a grant.
   const assertCurrent = supported
     ? assertActive
     : () => {
@@ -513,7 +495,6 @@ export async function prepareQuestionCallerAuthority(
 
 export type PreparedQuestionAnswerAuthority = Readonly<{
   sessionKey: string;
-  /** Host-admitted viewer identity, never a transport sender label. */
   requesterProfileId?: string;
   questionAnswerPrincipalKey?: string | null;
   assertActive: () => void;
@@ -532,7 +513,6 @@ const questionAnswerCapabilities = new WeakMap<
   PreparedQuestionAnswerAuthority
 >();
 
-/** Retain the creator's prepared policy; a matching hash alone never grants authority. */
 export function createAgentQuestionAnswerAuthority(params: {
   sessionKey: string;
   requesterProfileId?: string;
@@ -575,7 +555,6 @@ export function registerAgentHarnessQuestionAnswerAuthority(
   questionAnswerCapabilities.set(hostCapabilities, authority);
 }
 
-/** An explicit host carrier cannot fall back to an unrelated ambient creator. */
 export function resolveAgentQuestionAnswerAuthority(
   hostCapabilities?: AgentHarnessHostCapabilities,
 ): PreparedQuestionAnswerAuthority | undefined {
@@ -606,7 +585,6 @@ const retainedBeforeToolCallRunners = new WeakMap<
   () => RetainedBeforeToolCallRunner | undefined
 >();
 
-/** Retain issued policy without importing the capability constructor and its tool graph. */
 export function retainBeforeToolCallForNativeHookRelay(
   runBeforeToolCall: AgentHarnessHostCapabilities["runBeforeToolCall"],
 ): RetainedBeforeToolCallRunner | undefined {
@@ -643,7 +621,6 @@ export function registerAgentHarnessScheduledToolProjectionCapability(params: {
   });
 }
 
-/** Resolves a private issuer only for the exact authoritative plugin owner. */
 export function resolveAgentHarnessScheduledToolProjectionCapability(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
   ownerPluginId: string;
@@ -663,7 +640,6 @@ export function registerAgentHarnessTtsProvenanceTransferCapability(params: {
   });
 }
 
-/** Resolves private TTS delivery transfer only for the exact authoritative plugin owner. */
 export function resolveAgentHarnessTtsProvenanceTransferCapability(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
   ownerPluginId: string;

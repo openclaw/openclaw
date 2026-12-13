@@ -24,8 +24,6 @@ import type {
 } from "./types.js";
 
 function routeGates(state: NormalizedIngressState): AccessGraphGate[] {
-  // Route gates run first because a matched route can block dispatch before sender,
-  // command, or mention policy needs to evaluate.
   return state.routeFacts.map((route) => ({
     id: route.id,
     phase: "route",
@@ -38,8 +36,6 @@ function routeGates(state: NormalizedIngressState): AccessGraphGate[] {
 }
 
 function routeSenderEmptyGate(state: NormalizedIngressState): AccessGraphGate | null {
-  // deny-when-empty route sender policy means the route matched but has no sender list to
-  // authorize against, so it becomes an explicit route block.
   const route = state.routeFacts.find(
     (fact) =>
       fact.senderPolicy === "deny-when-empty" &&
@@ -80,8 +76,6 @@ function commandGate(params: {
     };
   }
   const useAccessGroups = command.useAccessGroups ?? true;
-  // Command authorization combines owner and group allowlists after authentication policy so
-  // command control cannot be granted by identifiers the current policy rejects.
   const owner = applyIdentifierAuthenticationPolicy(
     params.state.allowlists.commandOwner,
     params.policy,
@@ -157,7 +151,6 @@ function eventGate(params: {
     return eventResult(true, "event_authorized");
   }
   if (authMode === "origin-subject") {
-    // Origin-subject mode is used for callbacks tied to a prior message/user identity.
     if (!params.state.event.hasOriginSubject) {
       return eventResult(false, "origin_subject_missing");
     }
@@ -178,8 +171,6 @@ function eventGate(params: {
       },
     };
   }
-  // Command-auth events, such as button or slash command callbacks, inherit the command gate
-  // result instead of re-checking the sender allowlist.
   const gate = authMode === "command" ? params.commandGate : params.senderGate;
   return eventResult(gate.allowed, gate.allowed ? "event_authorized" : "event_unauthorized");
 }
@@ -235,7 +226,6 @@ function activationGate(params: {
     },
   });
   if (!activation || !mentionFacts) {
-    // Without activation policy or mention facts, sender/event authorization is enough.
     return activationResult({
       shouldSkip: false,
       effectiveWasMentioned:
@@ -286,8 +276,6 @@ export function decideChannelIngress(
     return decide(routeBlock, "drop", "block");
   }
 
-  // Some channels want mention gating before sender checks so unmentioned room chatter can
-  // short-circuit without exposing sender allowlist diagnostics.
   const activationBeforeSender =
     policy.activation?.order === "before-sender" && !policy.activation.allowTextCommands
       ? activationGate({
@@ -307,7 +295,6 @@ export function decideChannelIngress(
     state.conversationKind === "direct"
       ? senderGateForDirect({ state, policy })
       : senderGateForGroup({ state, policy });
-  // Event auth mode can relax or tighten how sender gates affect non-message events.
   const eventModeSender = applyEventAuthModeToSenderGate({ state, senderGate: sender });
   gates.push(eventModeSender);
   if (!eventModeSender.allowed) {

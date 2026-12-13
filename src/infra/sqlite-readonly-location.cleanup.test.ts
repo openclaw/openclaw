@@ -298,7 +298,6 @@ it("does not throw when the onCleanupFailure callback itself throws", async () =
   const { ownedRoot, prepared } = fixture(false, () => {
     throw new Error("callback exploded");
   });
-  // Mock removal rather than relying on platform-dependent chmod denial.
   vi.spyOn(fs, "rmSync").mockImplementation(() => {
     throw busyError();
   });
@@ -366,7 +365,6 @@ it.each(["rmdir", "lstat"])(
       await (syscall === "rmdir"
         ? expect(read).resolves.toBe("private synthetic snapshot")
         : expect(read).rejects.toThrow(`SQLite snapshot cleanup failed: ${ownedRoot}`));
-      // Either way the failure is reported once and the copy waits for a later sweep.
       expect(report).toHaveBeenCalledOnce();
       expect(fs.existsSync(prepared.location)).toBe(true);
     }
@@ -407,7 +405,6 @@ it.each([false, true])(
     const remove = fs.rmSync;
     const failDataRemoval: typeof fs.rmSync = (target, options) => {
       if (String(target) === ownedRoot) {
-        // A recursive rm may unlink metadata before reaching a busy data file.
         for (const token of tokens) {
           remove(token, { force: true });
         }

@@ -1,8 +1,6 @@
 import { MAX_HISTORY_DIFF_FIELDS } from "./prompt-cache-history.js";
 import type { ProviderPromptState } from "./provider-prompt-state.js";
 
-// Output caps bound the completion, not the prompt that provider prefix caches key on.
-// Completions routes re-clamp the cap from the remaining context budget on most requests.
 const OUTPUT_CAP_PARAMETERS = new Set(["max_tokens", "max_completion_tokens", "max_output_tokens"]);
 
 function describeProviderFields(
@@ -73,7 +71,6 @@ export function describeProviderPrefix(
     const fields = item ? `.${describeProviderFields(item, after.messageFields[index])}` : "";
     prefix = `${continuation ? "wire-input" : "message"}:${index}${fields}`;
   } else if (!segment && before.tail !== undefined) {
-    // A growing tail cannot establish equality of its earlier messages from one digest.
     prefix =
       before.messageCount !== after.messageCount
         ? `unverified-after:${before.messageDigests.length / 32}`
@@ -93,6 +90,5 @@ export function describeProviderPrefix(
   ]
     .filter(Boolean)
     .join(",");
-  // A delta request's wire input is not its logical conversation prefix.
   return `${continuation ? "continuation:" : ""}${details}`;
 }

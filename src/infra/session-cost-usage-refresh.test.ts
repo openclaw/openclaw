@@ -72,7 +72,6 @@ vi.mock("./session-cost-usage-aggregation.js", async (importOriginal) => ({
   refreshCostUsageCacheForAgent: vi.fn(),
 }));
 
-// Fixture teardown must join refresh work before its files are removed.
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => onTestFinished(cleanup)),
 );
@@ -93,7 +92,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
       });
       refresh.mockResolvedValueOnce("busy");
       try {
-        // A full refresh request starts the busy retry ladder.
         request();
         await tick(0, 1);
         for (const [index, delayMs] of [
@@ -104,7 +102,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
         }
         await tick(4_999, 10);
         await vi.advanceTimersByTimeAsync(1);
-        // Schedule the next batch outside the timer tick, regardless of filesystem timing.
         fullRefresh.resolve("refreshed");
         await fullRefresh.promise;
         await tick(0, 12);
@@ -116,7 +113,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
         expectNoTimers();
         await expectStale(params);
       } finally {
-        // Complete queued work even if an assertion failed before the final retry.
         refresh.mockResolvedValue("refreshed");
         fullRefresh.resolve("refreshed");
         await fullRefresh.promise;
@@ -359,8 +355,6 @@ async function withRefreshFixture(
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     const fixture = makeRefreshFixture(agentId, sessionFiles);
     try {
-      // Prepare real admission before fake time controls the refresh deadlines.
-      // A missing shared-state file requires an asynchronous filesystem probe on every batch.
       openOpenClawStateDatabase();
       await readAgentDeletionJournalStatusInWorker(agentId);
       if (fakeTimers) {
@@ -607,8 +601,6 @@ test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as c
         ? loadSummary({ config, agentId, startMs: 0, endMs: Date.now() })
         : read(files[0], { maxPublicationWaitMs: 100 }),
     );
-    // Observe rejection immediately; scope cancellation must not become an
-    // unhandled rejection while the fake clock advances other work.
     const result = Promise.allSettled([reading]);
     await tick(0, 1);
     if (phase === "rollback") {
@@ -796,7 +788,6 @@ test("bounds pending backfill batches and preserves queued rebuilds across a bus
   });
   await scope.track(async () => request({ rebuildRows: [rebuild] }));
   await tick(0, 1);
-  // The first completed batch yields before admitting the next one.
   await tick(1, 2);
   expect(refresh.mock.calls[0]?.[0].rebuildRows).toEqual([rebuild]);
   expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual(pending.slice(0, 50));
