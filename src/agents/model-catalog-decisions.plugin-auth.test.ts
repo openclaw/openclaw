@@ -12,8 +12,37 @@ import {
   row as model,
   snapshot as catalogSnapshot,
 } from "./model-catalog-fixtures.test-support.js";
+import { setPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
 
 describe("catalog plugin OAuth refresh", () => {
+  it.each([true, false])(
+    "uses a worker-published OAuth refresh capability when the picker plugin is not loaded (%s)",
+    (canRefresh) => {
+      mockRouteResolverFactory(routeResolverFactory(null));
+      const entry = model("acme", "acme-pro");
+      const snapshot = catalogSnapshot([entry]);
+      const store = authStore({ "acme:user": oauth("acme", Date.now() - 60_000) });
+      setPreparedModelFullCatalogAuth(snapshot, {
+        authStore: store,
+        authModes: {},
+        providerAuthLabels: new Map(),
+        oauthRefreshProviders: canRefresh ? ["acme"] : [],
+      });
+      const prepared = createModelCatalogDecisions({
+        cfg: {},
+        agentId: "main",
+        workspaceDir: undefined,
+        snapshot,
+        metadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [{ id: "acme", providers: ["acme"] }],
+        }),
+        pluginRegistry: harnessRegistry("codex"),
+        preparedAuthStore: store,
+      });
+      expect(prepared.evaluateEntry(entry).availability === true).toBe(canRefresh);
+    },
+  );
+
   it.each([
     ["owns OAuth refresh", true],
     ["does not own OAuth refresh", false],
