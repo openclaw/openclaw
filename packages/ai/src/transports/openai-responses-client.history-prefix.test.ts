@@ -130,12 +130,20 @@ it.each([true, false])(
         ]);
       }
       messages.push(answer, userMessage("Back to high.", 4));
-      expect((await send()).stopReason).toBe("stop");
+      const high = await send();
+      expect(high.stopReason).toBe("stop");
       expect(requests[3]?.input).not.toContainEqual(
         expect.objectContaining({ type: "configuration_update" }),
       );
       expect(requests[3]?.input).not.toContainEqual(deadline);
       expect(requests[3]?.reasoning).toMatchObject({ effort: "high" });
+      messages.push(high, userMessage("Persistent again.", 5));
+      expect((await send(new PersistentResponsesTurn())).stopReason).toBe("stop");
+      const replay = requests[4]?.input;
+      assert(Array.isArray(replay));
+      expect(replay.slice(-2)).toMatchObject([{ type: "configuration_update" }, { role: "user" }]);
+      expect(replay).not.toContainEqual(deadline);
+      expect(replay.filter((item) => item.type === "configuration_update")).toHaveLength(1);
     } finally {
       configureAiTransportHost(host);
       cleanupSessionResources(sessionId);
@@ -181,14 +189,14 @@ it("replays Persistent timing around encrypted reasoning after hosted search and
     },
   });
   try {
-    const send = async (messages: Context["messages"]) => {
+    const send = async (messages: Context["messages"], persistent = true) => {
       const stream = createOpenAIResponsesTransportStreamFn();
       const options = {
         apiKey: "synthetic-history-key",
         sessionId,
         ...writerState(sessionId),
         transport: "sse",
-        persistentReasoning: new PersistentResponsesTurn(),
+        persistentReasoning: persistent ? new PersistentResponsesTurn() : undefined,
       } satisfies OpenAIResponsesOptions;
       return (await stream(astra, { messages }, options)).result();
     };
@@ -210,6 +218,24 @@ it("replays Persistent timing around encrypted reasoning after hosted search and
       ...clock,
       expect.objectContaining({ role: "assistant", content: answer.content }),
       expect.objectContaining({ role: "user" }),
+    ]);
+    const history = [first, JSON.parse(saved), userMessage("Switch to high.", 3)];
+    const high = await send(history, false);
+    expect(high.stopReason).toBe("stop");
+    expect(requests[2]?.input).not.toContainEqual(deadline);
+    cleanupSessionResources(sessionId);
+    const transcript = JSON.stringify([...history, sanitizeTranscriptMessage(high)]);
+    const reopened: Context["messages"] = JSON.parse(transcript);
+    const resumed = await send([...reopened, userMessage("Resume.", 4)]);
+    expect(resumed.stopReason).toBe("stop");
+    expect(requests[3]?.input).toMatchObject([
+      { role: "user" },
+      wireReasoning,
+      { role: "assistant" },
+      { role: "user" },
+      { role: "assistant" },
+      { type: "configuration_update" },
+      { role: "user" },
     ]);
   } finally {
     configureAiTransportHost(host);

@@ -12,6 +12,7 @@ import {
   type SessionResourceOwner,
 } from "../session-resources.js";
 import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
+import { isTimingItem } from "./openai-responses-input-replay.js";
 import {
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
@@ -764,22 +765,22 @@ export class PersistentResponsesTurn {
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
     if (!request.previous_response_id && this.#transitionIndex === undefined) {
-      const deadline = input.findIndex(
-        (item: unknown) => isRecord(item) && item.type === "reasoning_deadline",
-      );
-      const user = input.findLastIndex(
-        (item, index) =>
-          (deadline < 0 || index < deadline) && "role" in item && item.role === "user",
-      );
-      if (
-        user > 0 &&
-        input.some(
-          (item, index) =>
-            index < user &&
-            (("role" in item && item.role === "assistant") || item.type === "function_call"),
-        )
-      ) {
-        this.#transitionIndex = user;
+      // Keep the start of the uninterrupted Persistent run. A fixed-effort
+      // reply has no timing and ends the run, even after transcript reload.
+      let timed = false;
+      let replied = false;
+      for (const [index, item] of input.entries()) {
+        if ("role" in item && item.role === "user") {
+          if (replied && !timed) {
+            this.#transitionIndex = index;
+          }
+          timed = false;
+          replied = false;
+        } else if (isTimingItem(item)) {
+          timed = true;
+        } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+          replied = true;
+        }
       }
     }
     if (this.#transitionIndex === undefined) {
@@ -797,7 +798,9 @@ export class PersistentResponsesTurn {
       reasoning: this.reasoning,
       tools: { add: [{ definition: { type: "clock" } }] },
     };
-    return { ...base, input: input.toSpliced(this.#transitionIndex, 0, update) };
+    const start = this.#transitionIndex;
+    const history = input.slice(0, start).filter((item) => !isTimingItem(item));
+    return { ...base, input: [...history, update, ...input.slice(start)] };
   }
 
   recordCompaction(messages: readonly Message[]) {
