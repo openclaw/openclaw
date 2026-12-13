@@ -270,8 +270,6 @@ export async function generatePostgresSchemas(
     }
     const data = catalogs[name]!;
     if (name === "agent") {
-      // SQLite permits extra indexes on downgrade; PostgreSQL v47 seals exact catalogs.
-      // Adopt this index with the next natural agent migration, preserving v47 DDL.
       if (OPENCLAW_AGENT_SCHEMA_VERSION >= AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION) {
         for (const item of data.objects) {
           if (
@@ -281,7 +279,7 @@ export async function generatePostgresSchemas(
             item.sql = null;
             item.category = "same-version SQLite index";
             item.reason =
-              "Same-version additive SQLite index; PostgreSQL adoption waits for the next agent migration so existing v47 catalog seals remain compatible.";
+              "Same-version additive SQLite index; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
             data.tables.find((table) => table.name === item.table)!.indexes--;
           }
         }
