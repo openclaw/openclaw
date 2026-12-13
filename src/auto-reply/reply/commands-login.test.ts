@@ -26,7 +26,6 @@ vi.mock("../../gateway/model-auth-refresh.js", () => ({
 }));
 
 const { handleLoginCommand } = await import("./commands-login.js");
-// Cold handler imports are setup work, not part of the login authorization deadline.
 await import("./commands-core.js");
 await import("./commands-handlers.runtime.js");
 

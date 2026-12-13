@@ -715,7 +715,6 @@ describe("chat metadata dispatch authority", () => {
             "Metadata ended before cleanup failed",
           );
           if (firstFailure === "cleanup") {
-            // A separate worker round trip remains usable while the failed reader joins its child.
             await patchSessionEntryCore(sibling, () => ({ label: "still available" }));
             expect(events).toEqual([]);
             expect(respond).not.toHaveBeenCalled();

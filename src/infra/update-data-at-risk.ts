@@ -21,22 +21,14 @@ import { UpdateRecoveryRequiredError } from "./update-run-recovery-schema.js";
 const UPDATE_INTERRUPTED_RESTORE_DOCS_URL =
   "https://docs.openclaw.ai/cli/update/repair-and-recovery#interrupted-state-restore";
 
-/**
- * Owns the answer to "is the state on disk consistent with the installed version?" for
- * a recorded data-at-risk mark. `update-run-data-at-risk.ts` owns the mark and receipt.
- */
 export type UpdateStateVerification =
   | { status: "consistent"; detail: string }
   | {
       status: "inconsistent" | "unverifiable";
       detail: string;
-      /** One sentence naming the command that makes progress from this state. */
       nextAction: string;
-      /** State is newer than the installed build: an update to a build that supports it is the fix. */
       newerState?: true;
-      /** Doctor's maintenance settles it: an unfinished migration or writers it waits out. */
       finishable?: true;
-      /** Rollback leftovers beside agent databases could not be looked for. */
       leftoversUnchecked?: true;
     };
 
@@ -44,19 +36,12 @@ function retryRepair(formatCommand: (command: string) => string): string {
   return `retry \`${formatCommand("openclaw update repair")}\` once that reason is cleared.`;
 }
 
-/** Name the first database and count the rest, so a finding stays readable in one warning. */
 function listFindings(findings: readonly string[]): string {
   return findings.length > 1
     ? `${findings[0]} (and ${findings.length - 1} more)`
     : (findings[0] ?? "");
 }
 
-/**
- * A database rollback moves each migrated database aside as `<db>.migrated-<run>` beside
- * its own file before it restores the backup. Check beside the shared database and every
- * registered agent database, wherever it lives. A path the system cannot inspect is
- * reported as unchecked, never as absent.
- */
 function findRollbackLeftover(
   databasePaths: readonly string[],
   runId: string,
@@ -126,7 +111,6 @@ function classify(
       `${database.kind} database ${database.path} could not be read: ${database.reason}`,
   );
   if (unreadable.length > 0 && (pending.length > 0 || schemas.incompatible.length > 0)) {
-    // Nothing is deferred or continued past while part of the state could not be read.
     return {
       status: "unverifiable",
       detail: `${listFindings(unreadable)}; and ${listFindings([
@@ -137,7 +121,6 @@ function classify(
     };
   }
   if (schemas.incompatible.length > 0 && pending.length > 0) {
-    // Neither an update nor Doctor can finish while one store is ahead and another behind.
     return {
       status: "inconsistent",
       detail: `${listFindings(schemas.incompatible.map(describeAhead))}; and ${listFindings(pending.map(describeBehind))}`,
@@ -149,7 +132,6 @@ function classify(
       status: "inconsistent",
       newerState: true,
       detail: listFindings(schemas.incompatible.map(describeAhead)),
-      // The installed build cannot open newer state; a build that supports it can.
       nextAction: `run \`${formatCommand("openclaw update")}\` to a version that supports it, or restore the pre-update backup.`,
     };
   }
@@ -174,32 +156,20 @@ function classify(
   };
 }
 
-/**
- * Is the state on disk consistent with the installed build? Read-only and safe beside a
- * live Gateway: recovery admission reads rows, and the runtime schema preflight reads
- * headers and schema shape in one native read transaction without copying a database.
- */
 export async function verifyUpdateStateConsistency(params: {
   env: NodeJS.ProcessEnv;
   formatCommand: (command: string) => string;
-  /** The recorded marks being checked; some name evidence a schema check cannot see. */
   marks?: readonly RecordedDataAtRisk[];
-  /**
-   * This run's Doctor maintenance has since held exclusive state and agent ownership, so
-   * no writer the marked run left behind can still hold the state.
-   */
   writersExcluded?: true;
   signal?: AbortSignal;
 }): Promise<UpdateStateVerification> {
   const databasePath = path.resolve(resolveOpenClawStateSqlitePath(params.env));
-  // A completed rollback keeps its displaced files on purpose; only other runs' count.
   const rollbackRuns = (params.marks ?? []).filter(({ databaseRestored }) => !databaseRestored);
   const probes = (paths: readonly string[]) =>
     rollbackRuns.flatMap(({ runId }) => {
       const probe = findRollbackLeftover(paths, runId);
       return probe ? [{ runId, ...probe }] : [];
     });
-  // Leftovers are checked before anything else, so no other verdict can skip past one.
   const agentPaths = rollbackRuns.length > 0 ? readAgentDatabasePaths(params.env) : [];
   const found = probes([databasePath, ...(agentPaths ?? [])]);
   const leftover = found.find(({ unchecked }) => !unchecked);
@@ -210,8 +180,6 @@ export async function verifyUpdateStateConsistency(params: {
   if (agentPaths && found.length === 0) {
     return verdict;
   }
-  // Unchecked leftovers are never deferred or continued past: anything that can start or
-  // restart the Gateway refuses on them. Another finding is kept beside that fact.
   const unchecked = agentPaths
     ? `${found[0]?.file} could not be inspected, so that database rollback leftover is unchecked`
     : "the agent database registry could not be read, so database rollback leftovers beside agent databases are unchecked";
@@ -241,7 +209,6 @@ async function checkStateEvidence(
         nextAction: retryRepair(params.formatCommand),
       };
     }
-    // Its message names the retained directory and the recovery page.
     return {
       status: "inconsistent",
       detail: `a state restore did not finish: ${formatErrorMessage(error)}`,
@@ -250,8 +217,6 @@ async function checkStateEvidence(
   }
   let schemas: OpenClawDatabaseSchemaPreflight;
   try {
-    // Runtime purpose with source reads: one native read transaction in a child,
-    // never a copy of a database a live Gateway may be writing.
     schemas = await preflightOpenClawDatabaseSchemas(
       {
         env: params.env,
@@ -271,7 +236,6 @@ async function checkStateEvidence(
   }
   const verdict = classify(schemas, params.formatCommand);
   if (verdict.status !== "consistent") {
-    // A schema finding explains why recovery rows may be unreadable, so it reports first.
     return verdict;
   }
   try {
@@ -291,9 +255,7 @@ async function checkStateEvidence(
       nextAction: retryRepair(params.formatCommand),
     };
   }
-  // Checked last, so evidence a state check can see is never hidden behind a deferral.
   if (!params.writersExcluded && params.marks?.some(({ mark }) => mark === "active-mutation")) {
-    // Schemas cannot show whether writers exited; Doctor's ownership admission can.
     return {
       status: "unverifiable",
       detail:

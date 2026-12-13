@@ -65,7 +65,6 @@ it.each(["server_error", "rate_limit_exceeded"])(
       },
       async (state) => {
         installPrivateUpdateHandoffStore(state.root);
-        // Exercise the terminal handoff, not the inner provider retry budget.
         await fs.mkdir(path.join(state.workspaceDir, ".openclaw"), { recursive: true });
         await fs.writeFile(
           path.join(state.workspaceDir, ".openclaw", "settings.json"),

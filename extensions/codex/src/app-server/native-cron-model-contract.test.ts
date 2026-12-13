@@ -9,8 +9,6 @@ async function readBundledModelShellTypes(binary: string): Promise<unknown[]> {
   const marker = Buffer.from('{\n  "models": [');
   let buffer = Buffer.alloc(0);
   let found = false;
-  // Codex models-manager/src/lib.rs embeds models.json verbatim with include_str!.
-  // Its top-level closing brace is unindented; prompt newlines are JSON escapes.
   for await (const chunk of createReadStream(binary)) {
     buffer = Buffer.concat([buffer, chunk]);
     if (!found) {

@@ -23,15 +23,12 @@ import {
   withoutUpdateCampaign,
 } from "./update-status-state.js";
 
-/** Projects scheduler facts independently of optional checkout discovery. */
 export function getGatewayUpdateSchedule(
   cfg: OpenClawConfig,
   channel: UpdateChannel,
 ): UpdateScheduleState {
   const schedule = getUpdateSchedule();
 
-  // Read policy, not discovery success. External supervision must not rewrite
-  // the authored auto-update preference, and status must never clear a campaign.
   const campaign = currentUpdateCheckLifecycle().campaign?.getState();
   const facts =
     schedule &&
@@ -55,7 +52,6 @@ export function getGatewayUpdateSchedule(
     : result;
 }
 
-/** Refreshes read-only checkout and immutable-generation facts used by update.status. */
 export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Promise<void> {
   const cfg = getConfig();
   const lifecycle = currentUpdateCheckLifecycle();
@@ -96,7 +92,6 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
         status.error ||
         (channel === "dev" && status.installKind === "unknown") ||
         resolveGitScheduleStatus(status, installReceipt, root)?.status === "unavailable";
-      // A failed remote fetch does not invalidate freshly read local Git identity.
       const identityUnavailable =
         status.error ||
         status.installKind === "unknown" ||
@@ -108,8 +103,6 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
             currentVersion: VERSION,
             ...status,
           }).channel;
-      // Repair failed discovery and invalidate generation facts when the adopted
-      // installation or prepared receipt changes, including loss of ownership.
       if (
         (lifecycle.installStatus?.status.error && !status.error) ||
         (!status.error &&
@@ -136,14 +129,11 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
         if (refreshedChannel !== channel) {
           retireUpdateTarget(next, lifecycle.campaign, lifecycle);
         } else {
-          // A failed observation alone cannot revoke the last announced campaign.
           publishSchedule(next);
         }
         throw new Error("The latest Dev update could not be checked. Try again.");
       }
       if (refreshedChannel !== "dev" || status.installKind !== "git") {
-        // A package check preserves supported package availability, never a
-        // target or campaign owned by a Git checkout that no longer exists.
         if (status.installKind === "package" && schedule?.target?.kind !== "git") {
           if (schedule?.channel !== refreshedChannel) {
             setUpdateAvailableCache({

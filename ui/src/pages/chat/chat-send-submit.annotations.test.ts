@@ -94,9 +94,17 @@ describe("handleSendChat browser annotation context", () => {
     },
   );
 
-  it.each(["selection"])(
+  it.each(["selection", "indented-code", "indented-code-blank-lines"])(
     "preserves %s annotations across remote commands until the next actual model prompt",
     async (kind) => {
+      const indentedBody = "    return 'hello'";
+      const blankLineBody = ["    value = 1", "    return value"];
+      const selectionText =
+        kind === "indented-code"
+          ? `def greet():\n${indentedBody}`
+          : kind === "indented-code-blank-lines"
+            ? `def greet():\n${blankLineBody.join("\n\n")}`
+            : "Review the deployment checklist.";
       const annotation: ChatAttachment =
         kind === "browser"
           ? createBrowserAnnotationAttachment("remote", "Review the annotated page")
@@ -104,14 +112,14 @@ describe("handleSendChat browser annotation context", () => {
               id: "selection-remote",
               mimeType: "text/plain",
               fileName: "selection-annotation.txt",
-              dataUrl: `data:text/plain;base64,${Buffer.from("Selected text:\nReview the deployment checklist.").toString("base64")}`,
+              dataUrl: `data:text/plain;base64,${Buffer.from(`Selected text:\n${selectionText}`).toString("base64")}`,
               selectionAnnotation: {
-                text: "Review the deployment checklist.",
+                text: selectionText,
                 comment: "Is this still current?",
                 sessionKey: "agent:main",
                 messageId: "assistant-1",
                 start: 0,
-                end: 32,
+                end: selectionText.length,
               },
             };
       const document = createStagedAttachment("remote-document");
@@ -139,9 +147,12 @@ describe("handleSendChat browser annotation context", () => {
       expect(modelPrompt.message).toBe(
         kind === "browser"
           ? "Review the annotated page\n\nExplain the highlighted issue"
-          : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
+          : kind === "indented-code"
+            ? `> def greet&#40;\\)\\:\n>\n>     ${indentedBody}\n\nIs this still current?\n\nExplain the highlighted issue`
+            : kind === "indented-code-blank-lines"
+              ? `> def greet&#40;\\)\\:\n>\n>     ${blankLineBody[0]}\n>\n>     ${blankLineBody[1]}\n\nIs this still current?\n\nExplain the highlighted issue`
+              : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
       );
-      // Selection comments are message text, never an uploaded file.
       expect(modelPrompt.attachments).toEqual(
         kind === "browser" ? [expect.objectContaining({ mimeType: "image/png" })] : undefined,
       );
@@ -273,8 +284,6 @@ describe("handleSendChat browser annotation context", () => {
         pendingSettingsPatches: { "agent:main": settingsPatch.promise },
       });
 
-      // Browser annotations prepend model text; Home snapshots remain separate
-      // and retain their original value through navigation, delivery, and retry.
       const expected =
         source === "home"
           ? "🔎 @Alex Use the marked area"

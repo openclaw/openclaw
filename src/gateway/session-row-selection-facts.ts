@@ -3,7 +3,6 @@ import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { readSessionListSelectionFacts } from "./session-list-target.js";
 
-/** Accepted selection facts exclude replaceable display graphs. */
 export type SelectionRow = {
   key: string;
   agentId: string;
@@ -15,7 +14,6 @@ export type SelectionRow = {
   selectionFactsRevision?: object;
 };
 
-// Search and live-run queries bypass retained partitions; display facts publish separately.
 const presentationFields = new Set<string>([
   "activeWriterRunId",
   "activitySummary",

@@ -89,7 +89,6 @@ it("shrinks oversized wire pages and retains the working limit for later refresh
   expect(limits).toEqual([16, 8, 8, 8]);
   limits.length = 0;
   native[19]!.name = "Refreshed";
-  // The next completed snapshot belongs to the refresh, not the initial walk.
   const refreshed = createDeferred<void>();
   const register = state.register;
   state.register = async (key, value) => {
@@ -98,7 +97,6 @@ it("shrinks oversized wire pages and retains the working limit for later refresh
       refreshed.resolve();
     }
   };
-  // Unrelated shared startup must not gate this catalog's refresh assertions.
   const unrelatedStartup = createDeferred<void>();
   const startup = ownCodexStartup(
     getSharedCodexAppServerClientState().startup,

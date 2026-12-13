@@ -27,7 +27,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
-import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
+import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
@@ -72,7 +72,6 @@ import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
 registerChatSessionEnglish();
 
-// Catalog panes have no live run; stable empty inputs preserve their transcript cache.
 const emptyTranscriptItems: [] = [];
 
 export class ChatPaneRuntime extends ChatPaneLayoutRender {
@@ -218,7 +217,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state,
       sessionParticipationBlocked,
       onDenied: (reason) => this.publishHeaderError(reason, undefined, true),
-      onAbort: () => void state.handleAbortChat({ preserveDraft: true }),
       onRewind: (entryId) => this.rewindToMessage(entryId),
       onFork: (entryId) => this.forkFromMessage(entryId),
     });
@@ -316,7 +314,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       dictationEligible()
         ? persistence.dictationRecovery(dictationSessionId, dictationEligible)
         : undefined;
-    // Placement progress explains its gate; other gates need a reason or a banner.
     const disabledReason = nativeConversation
       ? (selectedSession?.sendDisabledReason ??
         (sessionParticipationBlocked ? t("chat.sessionSharing.readOnlyNotice") : null))
@@ -347,7 +344,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
         ? (placementComposer.failedUnavailableMessage ?? null)
         : null);
-    // Offline sending stays available for the outbox; this band explains pending recovery.
     const offlinePendingReason = state.connected ? null : pendingReason;
     const composerAvailability = {
       canCompose: composerAccess && available,
@@ -388,7 +384,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
-      // Ends with cachedSessionStatePending(); live overflow keeps its entrance fade.
       restoring: Boolean(cachedSession),
       onTranscriptAnnouncementRef: this.registerTranscriptAnnouncement,
       onComposerShellRef: this.registerComposerShell,
@@ -505,7 +500,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         state.connected && state.client && !mentionsUnsupported && !sessionParticipationBlocked
           ? {
               client: state.client,
-              // Separately hydrated session-list metadata must not cancel an active query.
               ownerKey: JSON.stringify([state.connectionEpoch, selfProfileId]),
               params: { sessionKey: state.sessionKey, agentId: currentAgentId },
               ...this.sessionMentionInvitationProps(),
@@ -606,8 +600,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),
       onRefresh: this.refreshHistory,
       onHistoryIntent: (event) => this.handleTranscriptHistoryIntent(event),
-      // Lazy SVG sizing can resize a committed row; re-enter the scroll owner
-      // so an active follow lock stays pinned to the latest message.
       onAssistantAttachmentLoaded: () => scheduleChatScroll(state),
       getDraft: () => state.chatMessage,
       mediaOwner: state,
@@ -659,14 +651,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
       queuedEdit: createChatPaneQueuedEditProps(state, sessionParticipationBlocked),
-      goalRecovery: chatGoalRecovery(state),
+      goalPending: chatGoalPending(state),
       onGoalAction: bindChatGoalActions(state, selectedSession?.goal, isCurrentAgent),
       goalDraftMode: state.chatGoalDraftMode ?? null,
       currentSessionId: state.currentSessionId,
-      onGoalDraftModeChange: (mode) => {
-        state.chatGoalDraftMode = mode;
-        state.handleChatDraftChange(state.chatMessage);
-      },
+      onGoalDraftModeChange: this.chatState.setGoalDraftMode,
       onGoalSubmit: nativeConversation
         ? (draft, submissionAction) => submitChatGoalDraft(state, draft, submissionAction)
         : undefined,
@@ -729,7 +718,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         detailsActions: {
           ...this.captureProgressCardActions(canWriteProgressCard),
           progressCardRefresh: detailsProgressRefresh,
-          // Hydrated cards precede both hello and composer action readiness.
           progressCardRefreshReserved: !state.connected || canWriteProgressCard,
         },
         observerDigest,

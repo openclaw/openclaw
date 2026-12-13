@@ -28,7 +28,6 @@ type SignalPersistedReplyContext =
 
 const { memoryReplyContexts } = signalReplyAuthorState;
 const replyContextWrites = new KeyedAsyncQueue();
-// The plugin runtime child logger only writes the file log; operators read the console.
 const replyAuthorLog = createSubsystemLogger("signal/reply-author-state");
 
 function openSignalReplyAuthorStore() {
@@ -137,7 +136,6 @@ export async function registerSignalReplyContext(params: {
   body?: string | null;
   media?: readonly MediaPlaceholderTextFact[] | null;
   sourceTimestamp?: number | null;
-  /** Set only after OpenClaw successfully sends this message. */
   sentByOpenClaw?: true;
 }): Promise<void> {
   const store = openSignalReplyAuthorStore();
@@ -184,7 +182,6 @@ export async function registerSignalReplyContext(params: {
         error: String(error),
       });
     }
-    // The plugin serializes its own writes; foreign writes during this read/write are best effort.
     memoryReplyContexts.set(key, { ...next, expiresAt });
     pruneMemoryReplyContexts(registeredAt);
   });

@@ -443,7 +443,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     const onInputNotice = vi.fn();
     const { client, respond } = createAudioAppendClient();
     const { transport } = await startRelay(client, { onStatus, onInputNotice });
-    // 4096 samples at 24 kHz is ~171 ms; a 3 s budget admits 17 in-flight frames.
     const samples = new Float32Array(4096);
     for (let index = 0; index < 40; index += 1) {
       pumpMicrophone(samples);

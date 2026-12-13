@@ -91,7 +91,6 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(onReconnectScheduled).toHaveBeenCalledExactlyOnceWith(0);
     await vi.advanceTimersByTimeAsync(0);
     expect(wsInstances).toHaveLength(2);
-    // The immediate replacement spends no backoff attempt; a failing one backs off as usual.
     wsInstances[1]!.emitClose(1006, "lost connection");
     await vi.advanceTimersByTimeAsync(799);
     expect(wsInstances).toHaveLength(2);
@@ -274,12 +273,10 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     const client = createClient();
     client.start();
     const ws = getLatestWebSocket();
-    // A stalled Gateway main thread has not answered the HTTP upgrade yet.
     await vi.advanceTimersByTimeAsync(5_000);
     expect(client.needsWakeReconnect).toBe(false);
 
     ws.emitClose(1006, "");
-    // Waiting out reconnect backoff is a valid wake reason.
     expect(client.needsWakeReconnect).toBe(true);
   });
 

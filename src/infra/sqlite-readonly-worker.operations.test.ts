@@ -610,7 +610,6 @@ it("retires idle readers under memory pressure and reopens for later reads", asy
     const first = lastChild();
     expect(first.exitCode).toBeNull();
     channel("openclaw.memory.critical").publish(true);
-    // Both callers select while native retirement is still joining the old slot.
     const successors = Promise.all([readFromPool(), readFromPool()]);
     await expect.poll(() => first.exitCode, { timeout: 5_000 }).toBe(0);
     await sessions[0]!.closed;
