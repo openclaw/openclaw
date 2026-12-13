@@ -418,7 +418,7 @@ async function fixture(
           : promptSession();
       },
     });
-  const prepareRequest = async () => {
+  const prepareRequest = async (streamOptions: Parameters<StreamFn>[2] = {}) => {
     if (!boundary) {
       throw new Error("Expected a request boundary");
     }
@@ -430,7 +430,7 @@ async function fixture(
         messages: await session.agent.convertToLlm(session.messages),
         tools: session.agent.state.tools,
       },
-      {},
+      streamOptions,
     );
   };
   return { session, sessionManager, events, onModelRequest, onCompacted, submit, prepareRequest };
@@ -494,6 +494,33 @@ describe("warm text compaction at the request boundary", () => {
       if (retry === "measured") {
         expect(f.onModelRequest.mock.calls[1]?.[4]?.contextTokens).toBe(6_101);
       }
+    },
+  );
+
+  it.each([
+    ["ollama", 1_200, 3_000, 1],
+    ["ollama", 3_000, 1_200, 0],
+    ["anthropic-messages", 3_000, 1_200, 1],
+    ["google-generative-ai", 3_000, 1_200, 1],
+  ] as const)(
+    "reserves the reply with custom thinking budgets on %s (%i to %i)",
+    async (api, limit, maxTokens, count) => {
+      const history = SessionManager.inMemory();
+      await history.appendMessageAsync({
+        role: "user",
+        content: "Check the result. ".repeat(172),
+        timestamp: 1,
+      });
+      const f = await fixture({
+        history,
+        model: { ...model, api, reasoning: true, maxTokens: limit },
+      });
+      f.session.agent.state.tools[0]!.description = "Read a record. ".repeat(1_400);
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      await f.prepareRequest({ maxTokens, reasoning: "low", thinkingBudgets: { low: 1_024 } });
+      expect(compact).toHaveBeenCalledTimes(count);
     },
   );
 

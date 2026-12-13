@@ -382,8 +382,9 @@ export function createRequestBoundaryCompaction(params: {
         : (model.compactionOutputTokens ?? model.maxTokens);
     const maxOutputTokens = resolveCompletionTokenReservation(
       model,
-      options?.thinkingBudgets || !requestedMaxTokens ? defaultOutputTokens : requestedMaxTokens,
+      requestedMaxTokens || defaultOutputTokens,
       options?.reasoning,
+      options?.thinkingBudgets,
     );
     if (
       !requestAnchor &&
