@@ -2,39 +2,30 @@
 
 ## Build, test and prove
 
-- Run, drive, test and prove changes on the simulator with the [iOS E2E skill](../../.agents/skills/ios-e2e/SKILL.md).
+- Prove changes on the simulator with [iOS E2E](../../.agents/skills/ios-e2e/SKILL.md).
 - Swift checks: `scripts/lint-swift.sh ios`; `scripts/format-swift.sh ios`. Changed non-Swift files (including TypeScript): `node scripts/run-format.mts --check --no-error-on-unmatched-pattern -- <files>`.
-- Strings changed, including a `String(localized:)` reused from a new file: `pnpm native:i18n:baseline`, then `pnpm native:i18n:verify` prints `changed=false`. Commit only `apps/.i18n/native-source.json`; the locale refresh regenerates `Localizable.xcstrings` and locale JSON after merge.
+- String changes, including new-file reuse of `String(localized:)`: run `pnpm native:i18n:baseline`, then require `changed=false` from `pnpm native:i18n:verify`. Commit only `apps/.i18n/native-source.json`. Locale refresh owns generated translations.
 
 ## UI / Typography
 
-- iOS SwiftUI text should use branded typography helpers, not bare system fonts. Use `OpenClawType` in `apps/ios/Sources/**`, `OpenClawChatTypography` in shared chat UI, `WatchClawType` in watch UI, and `OpenClawActivityType` in Live Activity UI.
-- Apply branded fonts at the rendered text/control boundary when practical: `Text`, `Label`, `Button` labels, picker options, menu items, alert text/buttons, row titles/subtitles, placeholder overlays, chips, badges, and toolbar actions. Do not rely on distant parent `.font(...)` inheritance for user-visible text when a local modifier is cheap and clear.
-- Avoid shorthand controls like `Button("Title")`, `Link("Title", ...)`, `TextField("Placeholder", ...)`, and `SecureField("Placeholder", ...)` when they make typography or placeholder styling implicit. Prefer explicit label builders with branded `Text`/`Label`.
-- Secure-field placeholders need both branded visual styling and accessibility semantics. If using an overlay placeholder, keep the actual field semantically named with `.accessibilityLabel(...)` and hide the decorative placeholder from accessibility.
-- System font modifiers are acceptable for SF Symbol `Image(systemName:)` sizing, not for user-visible text unless a platform control makes branded typography impossible. If an exception is intentional, keep it narrow and explain why.
-- The typography scanner in `apps/ios/Tests/OpenClawTypographyTests.swift` enforces this rule across iOS sources (no per-surface pins to update); when touching iOS text surfaces, run the focused typography test.
+- Style text at the control, not a distant parent. Use `OpenClawType` for iOS, `OpenClawChatTypography` for shared chat, `WatchClawType` for watch and `OpenClawActivityType` for Live Activities.
+- Prefer explicit branded labels and placeholders. For secure overlays, name the field with `.accessibilityLabel(...)` and hide decorative text from accessibility.
+- System fonts only for SF Symbol sizing or unavoidable platform exceptions. Explain each exception. For text changes run `apps/ios/Tests/OpenClawTypographyTests.swift`.
 
 ## Concurrency
 
-- Callbacks handed to Apple or third-party APIs must be `@Sendable` unless the API guarantees main-queue delivery. In `@MainActor` code, a closure literal passed to a callback parameter that is not `@Sendable` inherits main-actor isolation, and Swift 6 traps when the API calls it on another queue, as happened with the speech-permission callback. Write `{ @Sendable ... in }` or build the closure in a `nonisolated` function, and hop back with `Task { @MainActor in ... }`. The SDK header states whether a callback is `NS_SWIFT_SENDABLE` and which queue calls it.
-- Permission prompts go through `PermissionRequestBridge`: it checks the request is still current right before the OS prompt starts, resumes exactly once, and resumes on cancel. Apple's async permission APIs hop off the main actor before starting the prompt, which breaks that check.
+- Unless the API guarantees the main queue, pass `@Sendable` callbacks to Apple and third parties. Use `{ @Sendable ... in }` or a `nonisolated` builder, then `Task { @MainActor in ... }`. Swift 6 traps on inherited actor isolation off queue.
+- Use `PermissionRequestBridge` for OS prompts. Check the request is still current and start the callback API synchronously on the main actor. Apple’s async APIs can leave the actor between the check and the prompt. Resume once, even on cancellation.
 
 ## Secrets
 
-- Tokens, passwords, setup/bootstrap codes and keys go through `GenericPasswordKeychainStore` (or the file-protected device credential store in OpenClawKit), never `UserDefaults`, `@AppStorage`, `@SceneStorage` or plain files. Hold a secret typed into a field in `@State` until it is saved to the Keychain; persistent view storage can leak setup codes.
+- Hold input in `@State` until saved. Store secrets, including setup codes, only in `GenericPasswordKeychainStore` or OpenClawKit's protected device credential store. Never use `UserDefaults`, `@AppStorage`, `@SceneStorage` or plain files.
 
 ## Licenses Screen
 
-- Maintain the Settings Licenses screen when iOS app dependencies change.
-- Bundled license files live in `apps/ios/Resources/Licenses/`.
-- License files: UTF-8 `.txt`, each named after the dependency (`WebRTC.txt`).
-- Do not add OpenClaw, OpenClaw Foundation, or other first-party/self-owned license entries. The screen is for third-party/open-source dependency acknowledgements.
-- When adding, removing, or upgrading iOS dependencies, audit whether `apps/ios/Resources/Licenses/` needs updates.
-- When adding, removing, or replacing redistributed font binaries under `apps/ios/Sources/Fonts/`, update `apps/ios/THIRD_PARTY_FONTS.md` with immutable upstream source URLs and SHA-256 checksums for each bundled file.
-- Keep license detail bodies rendered as verbatim monospace text.
-- Keep Licenses in Settings > About for offline access, and on the Dashboard's This iPhone/This iPad page through the native bridge.
-- When changing license loading or presentation, update `apps/ios/Tests/LicenseDocumentLoaderTests.swift` and `apps/ios/Tests/SwiftUIRenderSmokeTests.swift`, then run focused iOS tests.
+- On dependency changes, audit `apps/ios/Resources/Licenses/`. Include third parties only. Use one UTF-8 `.txt` per dependency (`WebRTC.txt`). Show verbatim monospace text offline in Settings → About and through the native bridge on Dashboard → This iPhone/This iPad.
+- Changes to `apps/ios/Sources/Fonts/`: record each bundled file's immutable source URL and SHA-256 in `apps/ios/THIRD_PARTY_FONTS.md`.
+- Loading or display changes: update `apps/ios/Tests/LicenseDocumentLoaderTests.swift` and `apps/ios/Tests/SwiftUIRenderSmokeTests.swift`, then run focused iOS tests.
 
 ## App Store and TestFlight Releases
 

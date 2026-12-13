@@ -25,7 +25,6 @@ import {
   type ResolvedSqliteReadScope,
 } from "./session-accessor.sqlite-scope.js";
 
-/** Publish committed archives through the caller's canonical physical owner and live authority. */
 export function publishSessionStateArchivesInWorker(params: {
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "databaseAgentId" | "env" | "ownerStorePath"> & {
     path: string;

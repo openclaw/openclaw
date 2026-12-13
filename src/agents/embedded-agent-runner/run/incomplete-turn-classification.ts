@@ -57,6 +57,7 @@ export type IncompleteTurnAttempt = Pick<
   | "toolMetas"
 > &
   Partial<Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">> & {
+    answerSegments?: readonly { textEnd?: number }[];
     keptAnswer?: CompletedAssistantAnswer;
   };
 
@@ -68,8 +69,12 @@ function readAssistantSnapshotText(message: AgentMessage): string {
 
 export function hasComposedVisibleAnswerAfterSettledTools(params: {
   assistantTexts: readonly string[];
+  answerSegments?: readonly { textEnd?: number }[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
 }): boolean {
+  const currentAssistantTexts = params.assistantTexts.slice(
+    params.answerSegments?.at(-1)?.textEnd ?? 0,
+  );
   // Prior turns cannot explain this attempt's visible subscription text.
   const latestUserIndex = params.messagesSnapshot.findLastIndex(
     (message) => message.role === "user",
@@ -80,7 +85,7 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
     return Boolean(parsed.mediaUrls?.length || parsed.audioAsVoice);
   };
   if (
-    params.assistantTexts.some(hasMediaOutput) ||
+    currentAssistantTexts.some(hasMediaOutput) ||
     currentMessages.some(
       (message) =>
         message.role === "assistant" && hasMediaOutput(resolveRawAssistantAnswerText(message)),
@@ -92,7 +97,7 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
     (message) => message.role === "toolResult",
   );
   if (lastToolResultIndex < 0) {
-    return params.assistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
+    return currentAssistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
   }
   const commentaryTexts = new Set(
     currentMessages.slice(0, lastToolResultIndex).map(readAssistantSnapshotText),
@@ -115,7 +120,7 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
       commentaryTexts.add(readAssistantSnapshotText(message));
     }
   }
-  return params.assistantTexts.some((text) => {
+  return currentAssistantTexts.some((text) => {
     const trimmed = parseReplyDirectives(text).text.trim();
     return trimmed.length > 0 && !commentaryTexts.has(trimmed);
   });
@@ -126,6 +131,9 @@ export function countSettledTurnDeliveryPayloads(params: {
   payloads: EmbeddedAgentRunResult["payloads"];
   attempt: IncompleteTurnAttempt;
 }): number {
+  const currentAssistantTexts = params.attempt.assistantTexts.slice(
+    params.attempt.answerSegments?.at(-1)?.textEnd ?? 0,
+  );
   // A completed answer the subscriber kept for a later silent stop is this turn's answer, even
   // though it precedes the tool results that settled after it.
   const hasComposedVisibleAnswer =
@@ -135,6 +143,9 @@ export function countSettledTurnDeliveryPayloads(params: {
     params.attempt.settledTurnFinalizationContext && !hasComposedVisibleAnswer;
   return (params.payloads ?? []).filter((payload) => {
     const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputAnswer === true) {
+      return false;
+    }
     const syntheticFallback =
       payload.isError === true &&
       Object.keys(payload).every((key) => key === "text" || key === "isError") &&
@@ -163,7 +174,7 @@ export function countSettledTurnDeliveryPayloads(params: {
     return (
       hasNonTextDelivery ||
       (payload.isReasoning !== true &&
-        (!text || !params.attempt.assistantTexts.some((candidate) => candidate.trim() === text)))
+        (!text || !currentAssistantTexts.some((candidate) => candidate.trim() === text)))
     );
   }).length;
 }

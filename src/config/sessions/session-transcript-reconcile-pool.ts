@@ -62,7 +62,6 @@ export function isSessionTranscriptReconcileWorkerPoolClosing(): boolean {
   return runtime.stopped;
 }
 
-/** Track the complete owner, including parent writes and native lease release. */
 export function runSessionTranscriptReconcileOperation<T>(
   run: (operation: SessionTranscriptReconcileOperation) => Promise<T>,
   owner?: { agentId: string; path: string },
@@ -89,8 +88,8 @@ export function runSessionTranscriptReconcileOperation<T>(
       owner &&
       registerOpenClawAgentDatabaseAsyncResource({
         ...owner,
+        retireBeforeIdleWriter: true,
         revoke: () => controller.abort(new Error("Session transcript reconciliation was revoked")),
-        // Failed indexing is advisory; unreleased durable leases still prevent deletion.
         close: () =>
           promise.then(
             () => undefined,
@@ -100,10 +99,8 @@ export function runSessionTranscriptReconcileOperation<T>(
     completion.resolve(
       run({
         signal: controller.signal,
-        // Give another agent a turn after one session, without another admission queue.
         shouldYield: () => runtime.operations.size > 1,
         startTask: (input) => {
-          // Native exit may require a release task after the agent owner revokes new work.
           if (input.mode === "release") {
             return startReconcileWorkerTask(input);
           }
@@ -139,8 +136,6 @@ export async function finishSessionTranscriptReconcileTask<T>({
     if (!terminalReceived) {
       task.controller.abort();
     }
-    // A handler may initiate settlement. Join it here, outside that handler, before releasing
-    // the independent lease; native exit and cleanup messages must not replace this task.
     await handlingMessage;
     if (terminalReceived) {
       worker.postMessage({ type: "release" }, []);
@@ -174,7 +169,6 @@ export async function finishSessionTranscriptReconcileTask<T>({
       `Transcript lease cleanup incomplete; restart OpenClaw before deleting this agent: ${toStringifiedError(error).message}`,
       { cause: error },
     );
-    // If native cleanup itself fails, its durable lease requires restart/Doctor; do not replay it.
     throw outcome.ok
       ? failure
       : new AggregateError([outcome.error, failure], failure.message, { cause: failure });
@@ -191,7 +185,6 @@ export async function finishSessionTranscriptReconcileTask<T>({
   return outcome.value;
 }
 
-/** Close admission first; accepted owners may still dispatch their lease-release tasks. */
 export function closeSessionTranscriptReconcileWorkerPool(): Promise<void> {
   if (runtime.closing) {
     return runtime.closing;
@@ -254,7 +247,6 @@ async function startReconcileWorkerTask(
   const sourceIdentity =
     input.mode === "disk" ? readDatabasePathIdentitySync(input.path).key : undefined;
   if (input.mode === "disk" && owner.context.admission.identity.key.startsWith("path:")) {
-    // Finish canonical first creation before publishing a task that could claim an agent lease.
     const { runOpenClawStateWorkerOperation } =
       await import("../../state/openclaw-state-worker-store.js");
     await runOpenClawStateWorkerOperation(owner.context, async () => undefined, {
@@ -268,7 +260,6 @@ async function startReconcileWorkerTask(
     maxWorkers: MAX_WORKERS,
   }));
   const { port1: port, port2 } = new MessageChannel();
-  // Owner revocation stops new publication, not settlement of an already-dispatched plan.
   const controller = new AbortController();
   runtime.tasks.set(controller, `transcript:${input.mode}:${input.leaseId} (${input.path})`);
   const closed = new Promise<void>((resolve) => {
@@ -311,7 +302,6 @@ async function startReconcileWorkerTask(
     poolCompletion = racePromiseWithAbortSignal(
       () =>
         runWithSqliteDatabaseAdmissionTurn(input.mode === "disk" ? [input.path] : [], () => {
-          // Cancel queued admission, but join native settlement once the task is dispatched.
           abort[Symbol.dispose]();
           controller.signal.throwIfAborted();
           const execution = createDeferredCore();

@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { registerTurnObject, runWithTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import {
@@ -20,6 +21,7 @@ import {
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
@@ -35,6 +37,7 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
+import { resolveRunCensusTrigger } from "../run-census-trigger.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness, isBuiltInOpenClawAgentHarness } from "./builtin-openclaw.js";
@@ -47,9 +50,11 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
+  describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
+  type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
@@ -219,7 +224,12 @@ export async function runAgentHarnessAttempt(
   params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   nativeSessionRuntime?: import("../embedded-agent-runner/run/model-setup.js").PreparedNativeSessionRuntime,
 ): Promise<EmbeddedRunAttemptResult> {
-  assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+  const nativeOwnsAccessProgram =
+    nativeSessionRuntime?.auth === "native" &&
+    nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
+  if (!nativeOwnsAccessProgram) {
+    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+  }
   let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
   } = params;
@@ -322,6 +332,7 @@ export async function runAgentHarnessAttempt(
             }
           : prepared,
         async (attempt) => {
+          registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
             // Prepared turns can outlive agent consent; the live config owner
             // must still authorize native work after all asynchronous setup.
@@ -336,10 +347,12 @@ export async function runAgentHarnessAttempt(
             }
           }
           attempt.hostCapabilities?.assertActive();
-          assertOperatorAccessProgramAllowed(
-            readRunOperatorAuthority(params),
-            params.cyberAccessProgram,
-          );
+          if (!nativeOwnsAccessProgram) {
+            assertOperatorAccessProgramAllowed(
+              readRunOperatorAuthority(params),
+              params.cyberAccessProgram,
+            );
+          }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
           }
@@ -446,6 +459,7 @@ export async function runAgentHarnessAttempt(
             harness,
             params,
           );
+          let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
             : await preparePluginHarnessParams(
@@ -459,15 +473,21 @@ export async function runAgentHarnessAttempt(
                   ? (nativeSessionRuntime.modelRef ?? null)
                   : undefined,
                 pluginAttempt.setToolPolicyScope,
+                (policies) => {
+                  toolPolicies = policies;
+                },
               );
           const effectiveAttemptParams =
             hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
               ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
               : preparedParams;
+          const preparedToolPolicies = toolPolicies;
           assertPluginHarnessConversationToolPolicySupport(
             harness,
             effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
               !nativePermissionsConsented,
+            preparedToolPolicies &&
+              (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
           );
           // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(
@@ -512,7 +532,31 @@ export async function runAgentHarnessAttempt(
           );
         }),
       );
-    ({ result, assembly } = await runWithContextEngineAssemblyAttempt(run));
+    ({ result, assembly } = await runWithTurnObjectCensus(
+      harness.id === "codex" ? "codex" : selection.builtIn ? "embedded" : undefined,
+      resolveRunCensusTrigger(internalParams),
+      undefined,
+      () => {
+        if (harness.id === "codex") {
+          registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
+        }
+        return runWithContextEngineAssemblyAttempt(run);
+      },
+      ({ result: attemptResult }) => {
+        const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
+        if (
+          terminal.aborted ||
+          terminal.timedOut ||
+          (!terminal.cleanupYieldAborted && attemptResult.lastAssistant?.stopReason === "aborted")
+        ) {
+          return "aborted";
+        }
+        return terminal.failed || attemptResult.lastAssistant?.stopReason === "error"
+          ? "error"
+          : "ok";
+      },
+      internalParams.abortSignal,
+    ));
   } finally {
     pluginAttempt.closeHostCapabilities();
   }
@@ -686,6 +730,10 @@ async function withoutInternalHarnessAuthority(
     attempt: params,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
+    nativeTools:
+      harness.executionEnvironment === "host-only"
+        ? harness.conversationToolPolicyNativeTools
+        : undefined,
     pluginId:
       ownerPluginId ??
       (() => {

@@ -7,7 +7,6 @@ import { recoverOrphanedAgentInitializationInWorker } from "./template-initializ
 import { isRecoverableOrphanedTemplateInitialization } from "./template-initialization-state.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** The canonical Template admission, not an arbitrary session, owns agent readiness. */
 export function assertAgentInitializationComplete(
   entry: InternalSessionEntry | undefined,
   agentId?: string,

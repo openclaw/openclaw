@@ -1,4 +1,3 @@
-/** Legacy marker codec retained only for artifacts, migration, and plugin SDK compatibility. */
 import path from "node:path";
 
 export type SqliteSessionFileMarker = {
@@ -8,7 +7,6 @@ export type SqliteSessionFileMarker = {
 };
 
 const SQLITE_SESSION_FILE_MARKER_RE = /^sqlite:([^:]+):([^:]+):(.*)$/;
-// Match the formatter's native absolute paths; a POSIX ID ending in :x is not a drive.
 const SQLITE_POSIX_SESSION_FILE_MARKER_RE = /^sqlite:([^:]+):(.+?):(\/.*)$/;
 const SQLITE_WINDOWS_SESSION_FILE_MARKER_RE = /^sqlite:([^:]+):(.+):([a-zA-Z]:[/\\].*|\\\\.*)$/;
 

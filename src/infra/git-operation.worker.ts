@@ -72,7 +72,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "workspace.manifest.local":
             case "workspace.manifest.capture":
             case "workspace.manifest.base-refresh":
-            case "workspace.manifest.equal":
             case "workspace.manifest.snapshot":
             case "workspace.manifest.document":
             case "workspace.manifest.initial":
@@ -160,7 +159,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "worktree.eviction-repositories":
             case "worktree.git-size":
             case "worktree.checkout-transition-size":
-            case "worktree.directory-size":
               return import("../agents/worktrees/git-worktree-operations.runtime.js").then(
                 ({ executeGitWorktreeOperation }) => executeGitWorktreeOperation(command),
               );

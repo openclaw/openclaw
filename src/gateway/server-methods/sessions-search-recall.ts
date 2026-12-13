@@ -211,23 +211,35 @@ export async function searchRecallSessionTranscripts(params: {
       );
     };
   };
-  const filter = (target: SessionStoreTarget, keys: string[]) =>
-    withReadySessionRows(
+  const filter = (target: SessionStoreTarget, keys: string[]) => {
+    const queries = Array.from(new Set(keys), (key) => ({ ...target, key }));
+    return withReadySessionRows(
       projection,
-      () => keys.map((key) => ({ ...target, key })),
+      () => queries,
       (read) =>
         projection.withExactEntrySelection((select) => {
           const allows = prepareAuthorization(read, select);
-          return keys.map((key) => allows(target, key));
+          if (queries.length === keys.length) {
+            return keys.map((key) => allows(target, key));
+          }
+          const allowed = new Set<string>();
+          for (const { key } of queries) {
+            if (allows(target, key)) {
+              allowed.add(key);
+            }
+          }
+          return keys.map((key) => allowed.has(key));
         }),
       metadata,
     );
+  };
   const limit = params.limit ?? 10;
   for (let attempt = 0; attempt < 2; attempt++) {
     const { targets, revision } = await measureSessionSearchPhase("visibilityMs", prepareTargets);
     const pages: Array<{
       target: SessionStoreTarget;
       page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
+      keys: Set<string>;
     }> = [];
     for (const target of targets) {
       const page = await searchSessionTranscripts(
@@ -235,20 +247,16 @@ export async function searchRecallSessionTranscripts(params: {
         undefined,
         (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
       );
-      pages.push({ target, page });
+      pages.push({ target, page, keys: new Set(page.hits.map((hit) => hit.sessionKey)) });
     }
+    const queries = pages.flatMap(({ target, keys }) =>
+      Array.from(keys, (key) => ({ ...target, key })).filter(
+        ({ key }) => !isIncognitoSessionKey(key) && key !== "unknown",
+      ),
+    );
     const published = await withReadySessionRows(
       projection,
-      () =>
-        pages.flatMap(({ target, page }) =>
-          page.hits
-            .filter((hit) => !isIncognitoSessionKey(hit.sessionKey) && hit.sessionKey !== "unknown")
-            .map((hit) => ({
-              agentId: target.agentId,
-              storePath: target.storePath,
-              key: hit.sessionKey,
-            })),
-        ),
+      () => queries,
       (read) => {
         // Worker pages and their counts belong to the same disclosure facts as the response.
         if (revision !== projection.disclosureRevision) {
@@ -256,11 +264,10 @@ export async function searchRecallSessionTranscripts(params: {
         }
         const authorizedPages = projection.withExactEntrySelection((select) => {
           const allows = prepareAuthorization(read, select);
-          return pages.filter(({ target, page }) => {
+          return pages.filter(({ target, keys }) => {
             let allowed = true;
-            for (const hit of page.hits) {
-              // A later hit can still report a canonical-key collision after a denial.
-              allowed = allows(target, hit.sessionKey) && allowed;
+            for (const key of keys) {
+              allowed = allows(target, key) && allowed;
             }
             return allowed;
           });

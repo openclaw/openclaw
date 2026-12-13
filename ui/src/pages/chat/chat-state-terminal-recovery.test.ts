@@ -98,7 +98,59 @@ describe("terminal reply recovery", () => {
     return { prompt, persistedReply, request, state };
   }
 
+  it("hashes a delivered reply once without requesting recovery", () => {
+    const runId = "delivered-final";
+    const { state, request } = fixture(runId, "Finish", []);
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    event(state, { runId, state: "final", message: assistant("Done") })();
+    expect(encode.mock.calls.filter(([text]) => text === JSON.stringify("Done"))).toHaveLength(1);
+    expect(request).not.toHaveBeenCalled();
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+  });
+
   it.each([
+    [
+      "media",
+      { role: "assistant", content: [{ type: "image", url: "data:image/png;base64,aW1hZ2U=" }] },
+    ],
+    ["silent text", assistant("NO_REPLY")],
+  ] as const)("does not recover a replayed %s final", (_kind, message) => {
+    const runId = "replayed-final";
+    const { state, request } = fixture(runId, "Finish", []);
+    const finish = event(state, { runId, state: "final", message });
+    finish();
+    finish();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "checks notice-only reply recovery with persisted ID: %s",
+    async (persisted) => {
+      const runId = "notice-final";
+      const { request, state, persistedReply } = fixture(
+        runId,
+        "Finish",
+        assistant("Done").content,
+      );
+      const content = [
+        { type: "text", text: "Status", openclawStatusNotice: true },
+        { type: "thinking", thinking: "Pending" },
+      ];
+      const message = persisted ? reply(runId, content) : { role: "assistant", content };
+      event(state, { runId, state: "final", message })();
+      if (persisted) {
+        expect(request).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(state.chatMessages).toContainEqual(persistedReply));
+        expect(request).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each([
+    ["whitespace", assistant("   "), true],
     ["omitted", undefined, true],
     ["null", null, true],
     ["retired while idle", retired("Saved reply"), false],

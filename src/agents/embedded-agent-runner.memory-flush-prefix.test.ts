@@ -275,7 +275,7 @@ it.each([
           expect(requests).toHaveLength(3);
           return;
         }
-        expect(source!.prompt_cache_key).toBe(sessionId + ":0");
+        expect(source!.prompt_cache_key).toMatch(/^openclaw-[0-9a-f]{32}$/);
         expect(flush.prompt_cache_key).toBe(source!.prompt_cache_key);
         expect(JSON.stringify(flush.tools)).toBe(JSON.stringify(source!.tools));
         expect(JSON.stringify(flush.messages.slice(0, source!.messages.length))).toBe(

@@ -35,4 +35,5 @@
 # OPENCLAW_EXEC_SCRIPT (owner-approved 2026-11-29) carries agent exec scripts outside shell argv so pgrep -f cannot match them.
 # Managed Git builds now set the existing script-side OPENCLAW_UPDATE_RESTART_CMD handoff in production source.
 # OPENCLAW_RESTART_SCRIPT carries the legacy Windows Gateway's batch helper path into cmd.exe.
-473
+# OPENCLAW_GITHUB_LAUNCH (#218703) identifies a managed command's launch credential by checksum, so its gh and git can use a rotated token without overriding one the command chose.
+474

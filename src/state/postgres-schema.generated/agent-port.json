@@ -226,6 +226,19 @@
       ]
     },
     {
+      "name": "trajectory_archive_runs",
+      "identities": []
+    },
+    {
+      "name": "trajectory_archive_state",
+      "identities": [
+        {
+          "column": "singleton",
+          "autoIncrement": false
+        }
+      ]
+    },
+    {
       "name": "trajectory_runtime_events",
       "identities": []
     },
@@ -396,6 +409,21 @@
       "identities": []
     },
     {
+      "name": "session_transcript_fts_data",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "block",
+          "type": "BLOB"
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
       "name": "session_transcript_fts_docsize",
       "columns": [
         {
@@ -420,21 +448,6 @@
         {
           "name": "v",
           "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "session_transcript_fts_data",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "block",
-          "type": "BLOB"
         }
       ],
       "pk": [],
@@ -478,41 +491,41 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        33546,
-        33729
+        34764,
+        34947
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        30650,
-        30897
+        31868,
+        32115
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        30433,
-        30648
+        31651,
+        31866
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        30899,
-        31275
+        32117,
+        32493
       ]
     }
   ],
   "preData": [
     0,
-    31517
+    32208
   ],
   "postData": [
-    31517,
-    47874
+    32208,
+    49258
   ]
 }

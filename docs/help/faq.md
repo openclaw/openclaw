@@ -36,11 +36,12 @@ topic. The triage ladder stays on this page; open the page that matches your que
     ```
     Fast local summary: OS + update, Gateway/service reachability, agents/sessions, provider config + runtime issues (when the Gateway is reachable).
   </Step>
-  <Step title="Pasteable report (safe to share)">
+  <Step title="Review the diagnostic report">
     ```bash
     openclaw status --all
     ```
-    Read-only diagnosis with a log tail (tokens redacted).
+    This read-only report includes a log tail. Auth tokens are redacted, but hostnames, agent names, and local paths can remain.
+    Before sharing, copy only the section needed for support, review it, and remove identifying details.
   </Step>
   <Step title="Daemon + port state">
     ```bash

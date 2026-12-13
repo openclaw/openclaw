@@ -21,6 +21,7 @@ import {
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
   carryPendingGroupHistory,
+  retainQueuedHistory,
   preserveAmbientOverflowContext,
   preview,
 } from "./ambient-context.js";
@@ -260,6 +261,7 @@ export function enqueueFollowupRun(
       queue.wake();
     }
     if (!options.steerCandidate) {
+      retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
     return true;
@@ -509,6 +511,7 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
+    retainQueuedHistory(run);
     reapplyDeferredOverflow(queue);
     queue.dispatchEnabled = true;
     queue.wake();
@@ -531,6 +534,7 @@ export function reserveSteerCandidate(
       if (!consume) {
         // A settled negative handoff explicitly requests queued execution. Merely
         // remembering the steering callback must leave the mailbox dormant.
+        retainQueuedHistory(run);
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);

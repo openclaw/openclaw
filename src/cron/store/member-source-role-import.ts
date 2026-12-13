@@ -11,7 +11,6 @@ import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-polic
 import { parseCronStreamSandboxTarget } from "../stream-sandbox-target.js";
 import type { CronStoredJob } from "../types.js";
 
-/** Payload, native stream, and sandbox targets retain independent captured grants. */
 export function importLegacyCronMemberSources(
   job: CronStoredJob,
   input: LegacyOpenClawIdMemberRoleImport,
@@ -32,9 +31,7 @@ export function importLegacyCronMemberSources(
           },
         };
       }
-    } catch {
-      // Malformed authority remains unavailable, not repaired from fresh admission.
-    }
+    } catch {}
   }
   const stream = normalizeGatewayOperatorRecoverySnapshot(job.streamOperatorSource);
   if (stream && isDeepStrictEqual(stream, job.streamOperatorSource)) {

@@ -33,7 +33,6 @@ const requestSchema = z.union(
         kind: z.enum(["app", "plugin", "skill"]).optional(),
       })
       .strict(),
-    // npm caps package names at 214 characters.
     z.object({ plugin: z.string().trim().min(1).max(214) }).strict(),
   ],
   {
@@ -42,7 +41,6 @@ const requestSchema = z.union(
   },
 );
 
-// Search ranks descriptions too. Inspect a page of candidates before applying the chat card cap.
 const APP_TITLE_SEARCH_LIMIT = 20;
 
 function pluginCards(
@@ -83,7 +81,6 @@ export async function resolveClawHubRecommendations(params: {
   let cards: ClawHubRecommendation[] = [];
   let appReplyText: string | undefined;
   if ("plugin" in request) {
-    // The plugin detail route answers 404 for unknown names and for packages that are not plugins.
     const found = await Promise.all([
       fetchClawHubPluginDetail({ packageName: request.plugin }),
       listManagedPlugins({ config: params.config }),
@@ -112,7 +109,6 @@ export async function resolveClawHubRecommendations(params: {
       return unavailable;
     }
     const [catalog, local] = found;
-    // The registry resolves aliases for this request and returns at most one app.
     const appName =
       request.kind === "app" ? (catalog.connections?.[0]?.app.name ?? query) : undefined;
     const title =
@@ -127,7 +123,6 @@ export async function resolveClawHubRecommendations(params: {
           (item) =>
             item.isOfficial &&
             (!title ||
-              // With no published title ClawHub sends the literal package name as displayName.
               (item.displayName !== item.packageName &&
                 title.test(normalizedAppName(item.displayName)))),
         )

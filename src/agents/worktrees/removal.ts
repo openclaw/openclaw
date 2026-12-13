@@ -376,8 +376,16 @@ async function removeSettledManagedWorktree(
             ["rev-parse", "--verify", `${snapshotRef}^{commit}`],
             gitOptions,
           );
+    const branchRef = `refs/heads/${record.branch}`;
     const deletionOptions =
-      snapshot && snapshotRef && !params.exactState
+      snapshot &&
+      snapshotRef &&
+      !params.exactState &&
+      (await git.require(
+        record.repoRoot,
+        ["for-each-ref", `--merged=${snapshot}`, "--format=%(refname)", branchRef],
+        gitOptions,
+      )) === branchRef
         ? await prepareSnapshotBranchDeletion(record, snapshotRef, snapshot, gitOptions)
         : undefined;
     if (

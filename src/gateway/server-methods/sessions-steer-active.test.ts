@@ -355,7 +355,7 @@ it("never replays retained active-only input during restart recovery", async () 
   if (!input) {
     throw new Error("Missing retained input");
   }
-  const retained = await captureSessionQueuedInputsForRestart(f.scope);
+  const retained = await captureSessionQueuedInputsForRestart(f.scope, [f.scope]);
   retained.preserve();
   input.finish("interrupted", "restart-unrecoverable");
   await input.settled?.();

@@ -113,7 +113,7 @@ export type PrepareReplyAgentTurnParams<TConfigured> = {
   claimSource?: () => Promise<SessionControllerMailboxClaim | undefined>;
   onOperationOwned?: (operation: ReplyOperation) => boolean | void;
   configure?: (config: OpenClawConfig) => Promise<TConfigured> | TConfigured;
-  signalRunStart?: () => Promise<void>;
+  signalRunStart?: (turn?: AdmittedFollowupTurn) => Promise<void>;
 };
 
 export type PreparedReplyAgentTurn<TConfigured> =

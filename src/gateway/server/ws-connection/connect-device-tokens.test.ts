@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as tokens from "../../../infra/device-pairing-tokens.js";
+import { captureGatewayAuthPolicy } from "../../auth-policy.js";
 import {
   completeGatewayConnectDeviceTokens,
   createGatewayConnectDeviceTokenPreparation,
@@ -15,6 +16,11 @@ it("fences person-bound credential publication when the profile row ends", async
     Parameters<typeof completeGatewayConnectDeviceTokens>[0] = {
     role: "operator",
     authResult: { ok: true, user: "person@example.test" },
+    authMethod: "tailscale",
+    authPolicy: captureGatewayAuthPolicy(
+      {},
+      { role: "operator", authMethod: "tailscale", verifiedIdentity: "person@example.test" },
+    ),
     device: {
       id: "device",
       publicKey: "key",
@@ -23,7 +29,8 @@ it("fences person-bound credential publication when the profile row ends", async
       nonce: "nonce",
     },
     isControlUi: false,
-    isBrowserOperatorUi: false,
+    isBrowserOperatorUi: true,
+    isNativeAppUi: false,
     isWebchat: false,
     trustedProxyAuthOk: false,
     sessionUsesSharedGatewayAuth: false,
@@ -35,7 +42,7 @@ it("fences person-bound credential publication when the profile row ends", async
   const context: Parameters<typeof createGatewayConnectDeviceTokenPreparation>[0] = {
     configSnapshot: { gateway: { openclawId: { enabled: true }, roles: { definitions: {} } } },
     hasBrowserOriginHeader: false,
-    handler: { ingressAttribution: { kind: "direct" } },
+    handler: { ingressAttribution: { kind: "direct" }, clients: [] },
   };
   const issue = vi.spyOn(tokens, "ensureDeviceToken").mockImplementation(async (params) => {
     expect(params.isIssuanceCurrent?.()).toBe(true);

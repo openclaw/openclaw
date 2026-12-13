@@ -100,6 +100,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["talk.session.steer", { fields: ["sessionKey"], profileIndependent: true }],
   ["talk.session.appendAudio", { profileIndependent: true }],
   ["talk.session.close", { profileIndependent: true }],
+  ["talk.dictation.recovery", { fields: ["sessionKey"], required: true, profileIndependent: true }],
   // Voice Call forks requesterSessionKey into the call's session and reports back to it. The
   // call's own sessionKey keeps the direct-key check: the plugin creates that session itself.
   ["voicecall.initiate", { fields: ["requesterSessionKey"] }],

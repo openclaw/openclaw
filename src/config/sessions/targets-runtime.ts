@@ -5,7 +5,6 @@ import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-r
 import type { SessionStoreTarget } from "./targets-collision.js";
 import { listConfiguredSessionStoreAgentIds } from "./targets-configured-agents.js";
 
-/** Discover configured and retired stores in the existing read worker. */
 export async function resolveAllAgentSessionStoreTargetsAsync(
   cfg: OpenClawConfig,
   options: {
@@ -42,7 +41,6 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
   );
 }
 
-/** Resolve the reaper's roster through the same discovery owner as session reads. */
 export async function listKnownSessionStoreAgentIdsAsync(
   cfg: OpenClawConfig,
   options: { env?: NodeJS.ProcessEnv } = {},
@@ -58,12 +56,12 @@ export async function listKnownSessionStoreAgentIdsAsync(
   );
 }
 
-/** Keep unavailable storage distinct from an absent owner; callers must not infer deletion. */
 export async function resolveExistingAgentSessionStoreTargetsAsync(
   cfg: OpenClawConfig,
   agentId: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<readonly Readonly<SessionStoreTarget>[]> {
-  const request = prepareSessionStoreTargetInventory(cfg, [agentId]);
+  const request = prepareSessionStoreTargetInventory(cfg, [agentId], env);
   return prepareSessionStoreTargetInventoryRead(request).withRead(async (inventory) => {
     const selected = inventory.agents[0];
     if (

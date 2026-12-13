@@ -25,7 +25,6 @@ const observed = vi.hoisted(() => ({
   lookup: vi.fn<() => boolean>(),
   close: vi.fn<() => void>(),
   run: vi.fn<(input: unknown, options: WorkerTaskOptions<unknown>) => Promise<unknown>>(),
-  // Import-time pools are drained even when a name filter skips every test.
   closeResources: vi.fn<(key?: string) => Promise<void>>().mockResolvedValue(undefined),
   deferredRun: undefined as
     | ((prepare: () => unknown, options: { inputBytes?: number }) => Promise<unknown>)
@@ -138,7 +137,6 @@ vi.mock("../../state/openclaw-agent-db-readonly-scope.js", () => ({
     }
   },
 }));
-// Keep the history fixture's fake pool out of the process-wide disk-scan singleton.
 vi.mock("./disk-budget-runtime.js", () => ({
   measureSessionPhysicalDiskUsage: () => {
     throw new Error("Disk scans are forbidden in these pure controls");
