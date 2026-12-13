@@ -106,7 +106,7 @@ const PAGE_STYLES = [
   --warn-subtle: color-mix(in srgb, var(--warn) 12%, transparent);
   --danger-subtle: color-mix(in srgb, var(--danger) 10%, transparent);
   --info-subtle: color-mix(in srgb, var(--info) 10%, transparent);
-  --accent-fill-hover: color-mix(in srgb, var(--accent-fill) 86%, black);
+  --accent-fill-hover: color-mix(in srgb, var(--accent-fill) 86%, #000);
   --selection-bg: #5a7593;
   --selection-fg: #ffffff;
 }
@@ -375,6 +375,25 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .doc-item-meta { font-size: var(--text-xs); color: var(--muted); }
 .doc-item-meta.has-open { color: var(--warn); }
+.ingest {
+  display: flex;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-2);
+}
+.ingest input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: var(--text-sm);
+  padding: 4px 8px;
+  color: var(--text-strong);
+  background: var(--field-bg);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+.ingest input::placeholder { color: var(--muted); opacity: 1; }
+.ingest button { flex: none; padding: 4px 8px; font-size: var(--text-sm); }
+.ingest-error { margin: 0 0 var(--space-2); }
 `,
   `
 .toolbar {
@@ -663,6 +682,12 @@ ${ICON_SPRITE}
       <h2 id="documents-heading">Documents</h2>
       <button type="button" id="documents-refresh" class="icon-btn" aria-label="Refresh documents" title="Refresh documents">${icon("i-refresh")}</button>
     </div>
+    <form class="ingest" id="ingest-form">
+      <label class="visually-hidden" for="ingest-path">File path</label>
+      <input id="ingest-path" name="path" type="text" placeholder="File path to review" autocomplete="off" spellcheck="false"/>
+      <button type="submit" id="ingest-submit">Ingest</button>
+    </form>
+    <p class="field-error ingest-error" data-slot="ingest-error" aria-live="assertive"></p>
     <div class="region" data-region="documents" data-state="loading" aria-labelledby="documents-heading" aria-busy="true">
       <p class="region-note" data-slot="loading">Loading documents\u2026</p>
       <p class="region-note" data-slot="empty" hidden>No documents yet. Ingest a file to start a review.</p>

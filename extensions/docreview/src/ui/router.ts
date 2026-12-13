@@ -172,6 +172,19 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
         sendJson(res, 200, { documents: withStatus });
         return;
       }
+      if (route === "/api/ingest" && method === "POST") {
+        // The page opens a review for a file inside the configured roots; the
+        // same resolveWithinRoots check as chat ingress refuses everything else
+        // with a named error.
+        const body = await readJsonBody(req);
+        const { document, revision } = await service().ingestFromPath({ path: str(body, "path") });
+        sendJson(res, 200, {
+          documentId: document.id,
+          name: document.name,
+          revisionId: revision.id,
+        });
+        return;
+      }
       if (route === "/api/review" && method === "GET") {
         const documentId = url.searchParams.get("documentId") ?? "";
         const snapshot = await service().snapshot(documentId);

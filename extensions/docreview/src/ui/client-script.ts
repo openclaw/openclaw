@@ -51,10 +51,14 @@ export const REVIEW_PAGE_SCRIPT = `
 
   function api(path, options) {
     return fetch(BASE + path, options).then(function (response) {
-      return response.json().then(
-        function (body) { return { ok: response.ok, body: body }; },
-        function () { return { ok: false, body: { error: "The server sent no JSON." } }; }
-      );
+      var status = response.status;
+      return response.text().then(function (text) {
+        var body = null;
+        if (text.length > 0) {
+          try { body = JSON.parse(text); } catch (error) { body = null; }
+        }
+        return { ok: response.ok, status: status, body: body };
+      });
     });
   }
   function post(path, payload) {
@@ -64,10 +68,24 @@ export const REVIEW_PAGE_SCRIPT = `
       body: JSON.stringify(payload)
     });
   }
+  // Status first: a gateway 401/403 body names neither the cause nor the way
+  // out, so the page states both itself.
+  var AUTH_ERRORS = {
+    401: "Not signed in for this request (HTTP 401). Open OpenReview from the signed-in " +
+      "Control UI tab over HTTPS/Tailscale Serve or loopback; a plain-HTTP LAN origin " +
+      "cannot carry the tab's read grant.",
+    403: "The Gateway refused this action (HTTP 403): the signed-in session lacks the " +
+      "scope it needs. Sign in as an operator and retry from the Control UI tab."
+  };
   function errorOf(result, fallback) {
-    return result && result.body && typeof result.body.error === "string"
-      ? result.body.error
-      : fallback;
+    if (result && AUTH_ERRORS[result.status]) { return AUTH_ERRORS[result.status]; }
+    if (result && result.body && typeof result.body.error === "string" && result.body.error.length > 0) {
+      return result.body.error;
+    }
+    if (result && typeof result.status === "number" && result.status >= 400) {
+      return "The request failed with HTTP " + result.status + ".";
+    }
+    return fallback;
   }
   function networkError() { return "Network error. Check the Gateway and try again."; }
 
@@ -157,6 +175,38 @@ export const REVIEW_PAGE_SCRIPT = `
     }, function () {
       el("documents-refresh").disabled = false;
       setRegion("documents", "error", networkError());
+    });
+  }
+
+  function ingest() {
+    var input = el("ingest-path");
+    var error = slot("ingest-error");
+    error.textContent = "";
+    var path = input.value.trim();
+    if (path.length === 0) {
+      error.textContent = "Enter the absolute path of a file to review.";
+      input.focus();
+      return;
+    }
+    var button = el("ingest-submit");
+    button.disabled = true;
+    button.textContent = "Ingesting\\u2026";
+    post("/api/ingest", { path: path }).then(function (result) {
+      button.disabled = false;
+      button.textContent = "Ingest";
+      if (!result.ok) {
+        error.textContent = errorOf(result, "Could not ingest the file.");
+        input.focus();
+        return;
+      }
+      input.value = "";
+      status("Ingested " + result.body.name + ".");
+      loadDocuments();
+      navigate(result.body.documentId);
+    }, function () {
+      button.disabled = false;
+      button.textContent = "Ingest";
+      error.textContent = networkError();
     });
   }
 
@@ -852,6 +902,10 @@ export const REVIEW_PAGE_SCRIPT = `
     el("writeback").addEventListener("click", writeBack);
     el("speech").addEventListener("change", saveSpeechMode);
     el("documents-refresh").addEventListener("click", loadDocuments);
+    el("ingest-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      ingest();
+    });
     el("verdict-record").addEventListener("click", recordVerdict);
     each(document.querySelectorAll("[data-export]"), function (button) {
       button.addEventListener("click", function () { exportReview(button.dataset.export); });

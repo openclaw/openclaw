@@ -44,6 +44,9 @@ Second slice (this change):
 - the annotated PDF copy through `pdf-lib` (see below);
 - chat ingress as a Gateway method (`docreview.ingest.link`) and an agent tool
   (`docreview_ingest`) that turn a handed-over file into a review link;
+- an ingest form on the page (`POST /api/ingest`) that opens a file inside the configured
+  roots as a review and selects it, and a named, actionable error when the Gateway refuses
+  a page request (HTTP 401/403) instead of an empty list;
 - retention enforcement for speech sessions.
 
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
@@ -105,6 +108,12 @@ already holds the gateway token can POST to the write endpoints (`/api/annotatio
 `/api/triage`, ...). This is a conscious property of this slice — the page runs in a browser
 that carries the token, not an operator scope — so it is documented here rather than worked
 around. Narrowing the HTTP surface to operator scopes is stage-2 work.
+
+The page stays honest about that boundary: a 401 or 403 from the Gateway renders as a named
+error that points at the signed-in Control UI tab in a secure context (HTTPS/Tailscale Serve
+or loopback), never as an empty document list; the empty list stays its own state. The
+ingest form accepts only paths that resolve inside `fileRoots` — the same
+`resolveWithinRoots` check as chat ingress — and names the refusal otherwise.
 
 ## Data
 

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DocReviewService } from "../service.js";
 import { createReviewHttpHandler } from "./router.js";
 
@@ -113,6 +113,10 @@ describe("OpenReview Control UI route", () => {
     expect(html).toContain("#/review/");
     expect(html).toContain('"/api/verdict"');
     expect(html).toContain('"/api/export');
+    // The ingest form is the page's own way to open a review.
+    expect(html).toContain('id="ingest-form"');
+    expect(html).toContain('data-slot="ingest-error"');
+    expect(html).toContain('"/api/ingest"');
   });
 
   it("embeds the deep-link id for the canonical parameter and the review alias", async () => {
@@ -127,6 +131,52 @@ describe("OpenReview Control UI route", () => {
     );
     expect(hostile.body()).not.toContain("</script><script>alert(1)");
     expect(hostile.body()).toContain("\\u003c/script");
+  });
+
+  it("loads the review named by the deep link when the page script runs", async () => {
+    const { JSDOM } = await import("jsdom");
+    const deepLink = BASE + "/?documentId=" + encodeURIComponent(documentId);
+    const html = (await call("GET", deepLink)).body();
+    const requested: string[] = [];
+    const review = {
+      document: { id: documentId, name: "notes.txt", format: "text" },
+      revisionId: "rev_original",
+      annotations: [],
+      revisions: [],
+      speechMode: "off",
+      text: "Der Vertrag laeuft bis Dezember.\n",
+    };
+    const dom = new JSDOM(html, {
+      url: "http://127.0.0.1" + deepLink,
+      runScripts: "dangerously",
+      beforeParse(window) {
+        Object.defineProperty(window, "fetch", {
+          value: (input: unknown) => {
+            requested.push(String(input));
+            const payload = String(input).includes("/api/review") ? review : { documents: [] };
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              text: () => Promise.resolve(JSON.stringify(payload)),
+            });
+          },
+        });
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(requested).toContain(
+          BASE + "/api/review?documentId=" + encodeURIComponent(documentId),
+        );
+        const region = dom.window.document.querySelector('[data-region="review"]');
+        expect(region?.getAttribute("data-state")).toBe("ready");
+      });
+      expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
+        "notes.txt",
+      );
+    } finally {
+      dom.window.close();
+    }
   });
 
   it("lists documents with status counts and reads one review with its speech mode", async () => {
@@ -202,6 +252,35 @@ describe("OpenReview Control UI route", () => {
       BASE + "/api/export?documentId=" + documentId + "&format=xml",
     );
     expect(unknown.status()).toBe(400);
+  });
+
+  it("ingests a file inside the roots from the page", async () => {
+    const file = path.join(root, "zweiter-entwurf.md");
+    await fs.writeFile(file, "# Zweiter Entwurf\n");
+    const created = await call("POST", BASE + "/api/ingest", { path: file });
+    expect(created.status()).toBe(200);
+    const payload = created.json() as { documentId: string; name: string; revisionId: string };
+    expect(payload.name).toBe("zweiter-entwurf.md");
+    expect(payload.revisionId).toBeTruthy();
+    const list = await call("GET", BASE + "/api/documents");
+    const documents = (list.json() as { documents: { id: string }[] }).documents;
+    expect(documents.map((entry) => entry.id)).toContain(payload.documentId);
+  });
+
+  it("refuses ingest outside the configured roots with a named error", async () => {
+    const outside = path.join(path.dirname(root), "ausserhalb.txt");
+    await fs.writeFile(outside, "not reviewable\n");
+    const refused = await call("POST", BASE + "/api/ingest", { path: outside });
+    expect(refused.status()).toBe(400);
+    expect((refused.json() as { error: string }).error).toContain(
+      "outside the configured ingestion roots",
+    );
+    const list = await call("GET", BASE + "/api/documents");
+    expect((list.json() as { documents: unknown[] }).documents).toHaveLength(1);
+    const missing = await call("POST", BASE + "/api/ingest", {
+      path: path.join(root, "fehlt.txt"),
+    });
+    expect(missing.status()).toBe(404);
   });
 
   it("runs write-back from the page", async () => {
