@@ -220,10 +220,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const sameRequester = previous.source.snapshot.profileId === fresh?.snapshot.profileId;
   // Devices share their account's profile, so only the exact device listing that holds the
   // grant may refresh it; another device or a reapproval of the same one keeps the original.
-  const sameDevice = isSameOpenClawIdTunnelPrincipal(
-    previous.source.snapshot.openclawIdPrincipal,
-    fresh?.snapshot.openclawIdPrincipal,
-  );
+  const sameDevice =
+    isDeepStrictEqual(previous.source.snapshot.device, fresh?.snapshot.device) &&
+    isSameOpenClawIdTunnelPrincipal(
+      previous.source.snapshot.openclawIdPrincipal,
+      fresh?.snapshot.openclawIdPrincipal,
+    );
   if (sameRequester && !controlOnly) {
     // Changing what runs authorizes the new task under the editing device, as recreating it would.
     return params.capture;

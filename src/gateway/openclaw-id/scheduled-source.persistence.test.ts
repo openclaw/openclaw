@@ -29,7 +29,12 @@ import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
-import { expectCurrent, recoveryFixture } from "../operator-run-recovery.test-support.js";
+import {
+  expectCurrent,
+  pairedOperator,
+  persistDevices,
+  recoveryFixture,
+} from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { cronHandlers } from "../server-methods/cron.js";
 import {
@@ -654,6 +659,103 @@ it.each(["member", "owner"] as const)(
     });
   },
 );
+
+it("keeps an unchanged Save bound to the original ordinary pairing", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const context = createContext();
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const firstDevice = pairedOperator();
+    const secondDevice = { ...pairedOperator(), deviceId: "second-device" };
+    const first = await recoveryFixture(stateDir, profile.id, {
+      context,
+      device: firstDevice,
+      scopes: ["operator.write"],
+    });
+    const second = await recoveryFixture(stateDir, profile.id, { context, device: secondDevice });
+    second.client.internal = {
+      ...second.client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    persistDevices(stateDir, [firstDevice, secondDevice], "both");
+    const scheduler = createTestGatewayScheduler();
+    const cron = new CronService({
+      storePath: path.join(stateDir, "cron", "jobs.json"),
+      scheduler,
+      cronEnabled: false,
+      defaultAgentId: "main",
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      enqueueSystemEvent() {},
+      runIsolatedAgentJob: async () => ({ status: "ok" }),
+    });
+    context.cron = cron;
+    try {
+      const job = await cron.add(
+        {
+          name: "Paired work",
+          enabled: false,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Original", toolsAllow: [] },
+          delivery: { mode: "none" },
+        },
+        {
+          createdActor: { type: "human", source: "profile", id: profile.id },
+          operatorSource: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: "first-pairing",
+            snapshot: first.snapshot,
+          },
+        },
+      );
+      const capture = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: secondDevice.deviceId, role: "operator" },
+        () => true,
+      );
+      try {
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch: { name: job.name, payload: job.payload } },
+          { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
+        );
+        const saved = expectDefined(await cron.readJob(job.id), "unchanged paired job");
+        expect(saved.operatorSource).toEqual(job.operatorSource);
+        persistDevices(stateDir, [secondDevice], "both");
+        await expect(
+          restoreGatewayOperatorSource({
+            snapshot: expectDefined(saved.operatorSource, "original pairing").source.snapshot,
+            context,
+            assertCurrent() {},
+          }),
+        ).rejects.toThrow();
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch: { payload: { kind: "agentTurn", message: "Changed explicitly" } } },
+          { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
+        );
+        const edited = expectDefined(await cron.readJob(job.id), "new executable consent");
+        expect(edited.operatorSource?.source.snapshot.device).toEqual(second.snapshot.device);
+        const restored = await restoreGatewayOperatorSource({
+          snapshot: expectDefined(edited.operatorSource, "second pairing").source.snapshot,
+          context,
+          assertCurrent() {},
+        });
+        restored.release();
+      } finally {
+        capture.release();
+      }
+    } finally {
+      cron.stop();
+      await scheduler.stop();
+    }
+  });
+});
 
 it.each(["agentTurn", "script"] as const)(
   "renews an expired %s source without changing its definition or scope ceiling",

@@ -487,8 +487,7 @@ extension OpenClawChatView {
                     scroll: self.scroll,
                     load: self.loadOlderHistory)
                 .onAppear {
-                    let history = self.listHistory
-                    self.scroll.readingPosition.listCells = { history.cells }
+                    self.scroll.readingPosition.listHistory = self.listHistory
                     self.scroll.readingPosition.seekPrependRow = { id in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
@@ -498,7 +497,7 @@ extension OpenClawChatView {
                 .onDisappear {
                     self.scroll.readingPosition.endOlderPageLanding()
                     self.scroll.readingPosition.seekPrependRow = nil
-                    self.scroll.readingPosition.listCells = nil
+                    self.scroll.readingPosition.listHistory = nil
                 }
             }
             #else
