@@ -4,6 +4,7 @@ import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   createSidebarContentRecorder,
   loadedSidebarContent,
@@ -469,4 +470,41 @@ describe("session workspace file reference resolution", () => {
     );
     expect(listFiles).not.toHaveBeenCalled();
   });
+  it.each(["workspace", "session"] as const)(
+    "reports a vanished root-less %s Files selection instead of opening a same-name file",
+    async (origin) => {
+      const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(
+        async (sessionKey, path) => {
+          if (path !== "archive/report.md") {
+            throw missingFileError();
+          }
+          return {
+            sessionKey,
+            file: textFile(path, "# Archive", { workspacePath: path, hash: "hash" }),
+          };
+        },
+      );
+      const listFiles = vi.fn().mockResolvedValue({
+        ...searchListing("report.md", {
+          entries: [{ path: "archive/report.md", name: "report.md", kind: "file" }],
+        }),
+        root: undefined,
+      });
+      const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+
+      createSessionWorkspaceProps(state).onOpenFile("report.md", origin);
+
+      await vi.waitFor(() =>
+        expect(state.sessionWorkspaceState?.previews.at(-1)?.content).toEqual({
+          kind: "unavailable",
+          message: "session file not found",
+        }),
+      );
+      expect(getFile.mock.calls.map(([, path]) => path)).toEqual(["report.md"]);
+      expect(listFiles).not.toHaveBeenCalledWith(
+        "agent:main:current",
+        expect.objectContaining({ search: "report.md" }),
+      );
+    },
+  );
 });

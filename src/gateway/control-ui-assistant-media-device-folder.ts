@@ -28,7 +28,7 @@ type WorkerContext = Pick<
   "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
 >;
 
-function folderPath(folder: DeviceFolder) {
+function folderPath(folder: Pick<DeviceFolder, "path">) {
   return path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
 }
 
@@ -43,10 +43,10 @@ export function resolveDeviceFolderMediaSource(source: string, folder: DeviceFol
   return folderPath(folder).resolve(folder.path, source);
 }
 
-export function deviceFolderAssetPath(
+export function liveWorkspaceAssetPath(
   documentPath: string,
   relativePath: string,
-  folder: DeviceFolder,
+  folder: Pick<DeviceFolder, "path">,
 ): string | undefined {
   const document =
     folderPath(folder) === path.win32 ? documentPath.replaceAll("\\", "/") : documentPath;
@@ -76,7 +76,7 @@ export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): 
 
 export function deviceFolderHomeReference(
   source: string,
-  folder: DeviceFolder,
+  folder: Pick<DeviceFolder, "path">,
 ): string | undefined {
   const separator = folderPath(folder) === path.win32 ? /^~(?:$|[\\/])/ : /^~(?:$|\/)/;
   return separator.test(source) ? source : undefined;

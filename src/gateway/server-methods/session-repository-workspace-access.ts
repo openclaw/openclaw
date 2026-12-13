@@ -341,6 +341,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
   };
   return {
     kind: "active" as const,
+    workspaceDir: folder.path,
     assertCurrent,
     inspect,
     [Symbol.dispose]: release,
@@ -497,6 +498,7 @@ export async function resolveRepositoryWorkspaceAccess(
     };
     return {
       kind: "active" as const,
+      workspaceDir: placement.remoteWorkspaceDir,
       assertCurrent: () => assertCurrent(repository.revision),
       repository,
       [Symbol.dispose]: release,

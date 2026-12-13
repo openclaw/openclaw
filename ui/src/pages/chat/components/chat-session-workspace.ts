@@ -94,6 +94,7 @@ function openFile(
     intent?: "navigate";
     messageEntryId?: string;
     relativeTo?: WorkspaceFileLinkTarget["relativeTo"];
+    searchBareName?: boolean;
   } = {},
 ) {
   const requestPath = opts.requestPath ?? path;
@@ -126,6 +127,7 @@ function openFile(
             draftContext,
             gatewayUrl,
             relativeTo: opts.relativeTo,
+            searchBareName: opts.searchBareName,
           },
           () => refreshSessionWorkspace(state, true),
         ),
@@ -158,6 +160,7 @@ export function openSessionWorkspaceFile(
   state: SessionWorkspaceHost,
   target: WorkspaceFileLinkTarget,
   disposition?: "pinned" | "preview",
+  reference: "chat" | "exact" = "chat",
 ) {
   const document = target.relativeTo;
   const source = document?.sessionFileSource;
@@ -193,6 +196,7 @@ export function openSessionWorkspaceFile(
     disposition,
     messageEntryId: source?.messageEntryId ?? target.messageEntryId,
     relativeTo: document,
+    searchBareName: reference === "chat" && !document,
   });
 }
 

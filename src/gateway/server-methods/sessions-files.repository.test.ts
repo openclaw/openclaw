@@ -527,6 +527,16 @@ it.runIf(process.platform !== "win32")(
         content: Buffer.from("body { color: teal; }\n").toString("base64"),
       }),
     ]);
+    writeFile("index.html", '<link rel="stylesheet" href="%5Cstyle.css">');
+    writeFile("\\style.css", "body { color: navy; }\n");
+    writeFile("style.css", "body { color: maroon; }\n");
+    const root = await files.ok("assets", { path: "index.html", refs: ["%5Cstyle.css"] });
+    expect(root.assets).toEqual([
+      expect.objectContaining({
+        ref: "%5Cstyle.css",
+        content: Buffer.from("body { color: navy; }\n").toString("base64"),
+      }),
+    ]);
   },
 );
 

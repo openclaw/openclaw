@@ -1,4 +1,4 @@
-import { posix, resolve as resolvePath, win32 } from "node:path";
+import { resolve as resolvePath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
@@ -29,8 +29,8 @@ import {
 } from "../artifact-download-grants.js";
 import {
   deviceFolderAbsolutePath,
-  deviceFolderAssetPath,
   deviceFolderRelativePath,
+  liveWorkspaceAssetPath,
 } from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
@@ -80,7 +80,6 @@ import {
   listSessionWorkspaceFiles,
   setSessionWorkspaceFile,
 } from "./workspace-files.js";
-import { literalWorkspaceRelativePath } from "./workspace-fs.js";
 
 async function handleSessionFilesRead(
   options: GatewayRequestHandlerOptions,
@@ -155,10 +154,6 @@ async function handleSessionFilesRead(
           : value;
       };
       const deviceFolder = source.entry?.deviceFolder;
-      const repositoryAssetPath = deviceFolder
-        ? (document: string, relative: string) =>
-            deviceFolderAssetPath(document, relative, deviceFolder)
-        : undefined;
       let retainedRepository: SessionWorkspaceAccess;
       try {
         assertCurrent();
@@ -173,6 +168,11 @@ async function handleSessionFilesRead(
         const repository = loaded.repository;
         retainedRepository = repository;
         assertCurrent();
+        const repositoryAssetPath =
+          repository?.kind === "active"
+            ? (document: string, relative: string) =>
+                liveWorkspaceAssetPath(document, relative, { path: repository.workspaceDir })
+            : undefined;
         // HTML assets: device folders read original bytes in download windows; repositories stay inline.
         const repositoryAssets = (assertAssetCurrent: () => void) =>
           repository?.kind === "active" && deviceFolder
@@ -193,18 +193,7 @@ async function handleSessionFilesRead(
               }
             : repository
               ? {
-                  repositoryAssetPath:
-                    repositoryAssetPath ??
-                    (repository.kind === "active"
-                      ? (document: string, relative: string) => {
-                          const asset = posix.join(posix.dirname(document), relative);
-                          return posix.isAbsolute(asset) ||
-                            win32.isAbsolute(asset) ||
-                            asset.split("/").includes("..")
-                            ? undefined
-                            : literalWorkspaceRelativePath(asset);
-                        }
-                      : undefined),
+                  repositoryAssetPath,
                   repositoryFile: async (assetPath: string) => {
                     const result =
                       repository.kind === "stored"
