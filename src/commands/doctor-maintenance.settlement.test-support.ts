@@ -191,7 +191,8 @@ vi.mock("./doctor-gateway-services.js", () => ({
   maybeRepairGatewayServiceConfig: boundary.repair,
 }));
 vi.mock("./doctor-prompter.js", () => ({ createDoctorPrompter: () => ({}) }));
-vi.mock("../cli/update-cli/update-command-service-plan.js", () => ({
+vi.mock("../cli/update-cli/update-command-service-plan.js", async (original) => ({
+  ...(await original<typeof import("../cli/update-cli/update-command-service-plan.js")>()),
   resolveUpdatedGatewayRestartPort: async () => 18789,
 }));
 vi.mock("../cli/daemon-cli/restart-health.js", async () => ({
