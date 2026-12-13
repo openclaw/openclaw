@@ -17,7 +17,15 @@ if (isMainThread) {
   assert(
     Number.isSafeInteger(count) &&
       count > 0 &&
-      ["single", "group", "originals", "memory", "batch", "conversation"].includes(mode),
+      [
+        "single",
+        "group",
+        "grouped-uploads",
+        "originals",
+        "memory",
+        "batch",
+        "conversation",
+      ].includes(mode),
   );
   const worker = new Worker(new URL(import.meta.url), {
     workerData: { count, mode, originalMiB: Number(process.argv[4]) },
@@ -201,7 +209,8 @@ async function measure() {
     await mkdir(path.join(workspaceDir, "memory"), { recursive: true });
     const expected = new Set();
     const width = mode === "memory" ? 4 : 8;
-    const groupSize = mode === "batch" ? 16 : mode === "group" ? count : 1;
+    const grouped = mode === "group" || mode === "grouped-uploads";
+    const groupSize = mode === "batch" ? 16 : grouped ? count : 1;
     const loadBefore = loadavg();
     const cpu = process.cpuUsage();
     const start = performance.now();
@@ -318,7 +327,7 @@ async function measure() {
         final: true,
       }));
       const originals = [];
-      if (group.length > 1 && storage.attachMany) {
+      if (mode === "grouped-uploads") {
         originals.push(...(await storage.attachMany(chunks, access)));
       } else {
         for (const chunk of chunks) {
@@ -387,7 +396,7 @@ async function measure() {
       }
       return;
     }
-    if (mode === "group") {
+    if (grouped) {
       const receipts = await storage.createClaims(inputs, access, "agent");
       assert.equal(receipts.length, count);
       assert(
@@ -422,13 +431,21 @@ async function measure() {
     const tree = git("rev-parse", "HEAD^{tree}");
     assert.equal(git("diff", "--name-only", "HEAD", "--", "private"), "");
     const committed = new Set(
-      git("ls-tree", "-rz", "--name-only", "HEAD", "--", "private/claims").split("\0"),
+      git("ls-tree", "-rz", "--name-only", "HEAD", "--", "private").split("\0"),
     );
     const hash = createHash("sha256");
     for (const record of claims.toSorted((a, b) => a.path.localeCompare(b.path))) {
       assert(committed.has(`private/${record.path}`), `Missing claim in HEAD: ${record.path}`);
       const raw = await readFile(path.join(config.root, "private", record.path), "utf8");
       assert.equal(raw, record.raw);
+      for (const evidence of record.metadata.evidence) {
+        assert(
+          committed.has(`private/${evidence.path}`),
+          `Missing original in HEAD: ${evidence.path}`,
+        );
+        const bytes = await readFile(path.join(config.root, "private", evidence.path));
+        assert.equal(createHash("sha256").update(bytes).digest("hex"), evidence.sha256);
+      }
       hash.update(JSON.stringify([record.path, raw]));
     }
     console.log(
@@ -451,7 +468,7 @@ async function measure() {
     const reader = new DatabaseSync(config.statePath, { readOnly: true });
     try {
       const published = reader.prepare(
-        mode === "group"
+        grouped
           ? `SELECT m.receipt, owner.receipt AS checkpoint FROM mutations m
            JOIN claim_publications_v1 c ON c.scope=m.scope AND c.request=m.request
            JOIN mutations owner ON owner.scope=c.scope AND owner.request=c.publication
