@@ -217,7 +217,6 @@ it("refuses commit when its owner retires during the worker filesystem observati
   const initial = await seed();
   const refusal = new Error("workspace owner retired during filesystem lookup");
   let current = true;
-  // The transaction observation runs first; hold the committing observation.
   const blocked = filesystemBlock.arm(dir, 2);
   const pending = merge(dir, milestone, 2_000, {
     assertCurrent: () => {
@@ -294,7 +293,6 @@ it("keeps captured first-writer setup milestones across queued merges and reopen
   next.setupCompletedAt = "2026-07-17T02:00:00.000Z";
   const second = merge(dir, next, 3_000);
   try {
-    // Release the slow observation once its follower is queued or has already overtaken it.
     await withinTest(release.promise, signal);
     expect((await first).setupCompletedAt).toBe(completedAt);
     expect((await second).setupCompletedAt).toBe(completedAt);
@@ -395,7 +393,6 @@ it.each([false, true])("prepares bootstrap without SQL: completed=%s", async (co
   expect(files.find((file) => file.name === "AGENTS.md")?.content).toContain(
     "Synthetic agent instructions.",
   );
-  // Preparation treats read errors as incomplete setup, so success alone is insufficient.
   expect(files.some((file) => file.name === "BOOTSTRAP.md")).toBe(!completed);
 });
 
