@@ -500,6 +500,97 @@ it("keeps the default-agent warning off JSON stdout and preserves an empty tool 
   });
 });
 
+const declaredJob = {
+  id: "job-1",
+  name: "first",
+  description: "old text",
+  sessionTarget: "isolated",
+  sessionKey: "agent:main:one",
+  wakeMode: "now",
+};
+
+async function addDeclared(
+  result: Record<string, unknown>,
+  ...args: string[]
+): Promise<{ stdout: string; stderr: string }> {
+  resetGatewayMock();
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.add" ? result : defaultGatewayMock(method, opts, params),
+  );
+  await parse([
+    "cron",
+    "add",
+    "--declaration-key",
+    "repro",
+    "--cron",
+    "0 0 2 2 *",
+    "--agent",
+    "main",
+    "--message",
+    "new message",
+    "--no-deliver",
+    "--json",
+    ...args,
+  ]);
+  return { stdout: stdoutText(), stderr: defaultRuntime.error.mock.calls.flat().join("\n") };
+}
+
+it("warns when a keyed add leaves explicit options on the existing job unapplied", async () => {
+  const result = { created: false, updated: true, job: declaredJob };
+  const { stdout, stderr } = await addDeclared(
+    result,
+    "--name",
+    "second",
+    "--description",
+    "new text",
+    "--session",
+    "session:other",
+    "--session-key",
+    "agent:main:two",
+    "--wake",
+    "next-heartbeat",
+  );
+  expect(JSON.parse(stdout)).toEqual(result);
+  expect(stderr).toContain("--declaration-key matched existing job job-1");
+  for (const kept of [
+    '--name (kept "first")',
+    '--description (kept "old text")',
+    '--session (kept "isolated")',
+    '--session-key (kept "agent:main:one")',
+    '--wake (kept "now")',
+  ]) {
+    expect(stderr).toContain(kept);
+  }
+  expect(stderr).toContain("openclaw automations edit job-1");
+});
+
+it.each([
+  { created: false, updated: false, job: { ...declaredJob, wakeMode: "next-heartbeat" } },
+  { created: true, job: { ...declaredJob, name: "second" } },
+])("does not warn for matching, omitted or newly created keyed options (%j)", async (result) => {
+  const { stderr } = await addDeclared(result, "--name", "first", "--session", "isolated");
+  expect(stderr).not.toContain("--declaration-key matched");
+});
+
+it.each([
+  { args: ["--session-key", "agent:main:one"], kept: '--session (kept "isolated")' },
+  { args: [], kept: undefined },
+])("compares keyed --session current as the Gateway resolves it (%j)", async ({ args, kept }) => {
+  const { stderr } = await addDeclared(
+    { created: false, updated: true, job: declaredJob },
+    "--name",
+    "first",
+    "--session",
+    "current",
+    ...args,
+  );
+  if (kept) {
+    expect(stderr).toContain(kept);
+  } else {
+    expect(stderr).not.toContain("--declaration-key matched");
+  }
+});
+
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-05-25T00:00:00.000Z"));

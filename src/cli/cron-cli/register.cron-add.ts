@@ -1,9 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveCronCurrentSessionTarget } from "../../cron/session-target.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -38,6 +40,43 @@ import {
 } from "./shared.js";
 import { normalizeCronSessionTargetOption, parseCronThreadIdOption } from "./thread-id-shared.js";
 import { readCronPayloadScript, readCronTriggerScript } from "./trigger-options.js";
+
+const DECLARATION_UNRECONCILED_FIELDS = {
+  "--name": "name",
+  "--description": "description",
+  "--session": "sessionTarget",
+  "--session-key": "sessionKey",
+  "--wake": "wakeMode",
+} as const;
+
+function warnUnappliedDeclarationOptions(
+  res: unknown,
+  requested: ReadonlyArray<
+    readonly [keyof typeof DECLARATION_UNRECONCILED_FIELDS, string | undefined]
+  >,
+): void {
+  if (!isRecord(res) || res.created !== false || !isRecord(res.job)) {
+    return;
+  }
+  const job = res.job;
+  const unapplied = requested.flatMap(([flag, value]) => {
+    if (value === undefined) {
+      return [];
+    }
+    const stored = job[DECLARATION_UNRECONCILED_FIELDS[flag]];
+    return stored === value ? [] : [`${flag} (kept ${JSON.stringify(stored ?? null)})`];
+  });
+  if (unapplied.length === 0) {
+    return;
+  }
+  const jobId = typeof job.id === "string" ? job.id : "<jobId>";
+  defaultRuntime.error(
+    theme.warn(
+      `--declaration-key matched existing job ${jobId}; these options were not applied: ${unapplied.join(", ")}. ` +
+        `Use \`openclaw automations edit ${jobId}\` to change them.`,
+    ),
+  );
+}
 
 export function registerCronStatusCommand(cron: Command) {
   addGatewayClientOptions(
@@ -410,6 +449,20 @@ export function registerCronAddCommand(cron: Command) {
 
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
+            if (declarationKey) {
+              warnUnappliedDeclarationOptions(res, [
+                ["--name", name],
+                ["--description", description],
+                [
+                  "--session",
+                  sessionSource === "cli"
+                    ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
+                    : undefined,
+                ],
+                ["--session-key", sessionKey],
+                ["--wake", cmd.getOptionValueSource("wake") === "cli" ? wakeMode : undefined],
+              ]);
+            }
             await warnIfCronSchedulerDisabled(opts);
           } catch (err) {
             handleCronCliError(err);
