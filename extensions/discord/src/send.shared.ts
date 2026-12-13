@@ -1,7 +1,6 @@
 import { PollLayoutType } from "discord-api-types/payloads/v10";
 import type { RESTAPIPoll } from "discord-api-types/rest/v10";
 import type { APIChannel } from "discord-api-types/v10";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   extensionForMime,
@@ -125,6 +124,12 @@ function isDiscordUploadTooLargeError(err: unknown) {
     err instanceof DiscordError &&
     (err.discordCode === DISCORD_UPLOAD_TOO_LARGE || err.status === DISCORD_UPLOAD_TOO_LARGE_STATUS)
   );
+}
+
+function buildDiscordUploadTooLargeFallbackText(text: string) {
+  return text.trim()
+    ? `${text}\n\n[${DISCORD_UPLOAD_TOO_LARGE_NOTICE}]`
+    : DISCORD_UPLOAD_TOO_LARGE_NOTICE;
 }
 
 async function buildDiscordSendError(
@@ -345,34 +350,20 @@ type DiscordMediaSendParams = DiscordTextSendParams &
     mediaUrl: string;
     filename?: string;
     maxBytes?: number;
+    onMissingFile: (error: MediaFetchError) => Promise<never>;
   };
 
 async function sendDiscordMedia(params: DiscordMediaSendParams) {
-  const sendWithoutFile = (notice: string) =>
-    sendDiscordChunks({
-      ...params,
-      text: params.text.trim() ? `${params.text}\n\n[${notice}]` : notice,
-      components: undefined,
-      embeds: undefined,
-    });
   const media = await loadOutboundMediaFromUrl(params.mediaUrl, {
     maxBytes: params.maxBytes,
     mediaAccess: params.mediaAccess,
     mediaLocalRoots: params.mediaLocalRoots,
     mediaReadFile: params.mediaReadFile,
-  }).catch(async (error: unknown) => {
-    if (!(error instanceof MediaFetchError) || error.status !== 404 || !params.text.trim()) {
-      throw error;
+  }).catch((error: unknown) => {
+    if (error instanceof MediaFetchError && error.status === 404) {
+      return params.onMissingFile(error);
     }
-    const notice = "File not found. Send a working link or attach the file directly.";
-    const sent = await sendWithoutFile(notice);
-    if (!sent.platformMessageIds.length) {
-      throw error;
-    }
-    throw createChannelPartialDeliveryError(new Error(notice), {
-      messageIds: sent.platformMessageIds,
-      visibleReplySent: true,
-    });
+    throw error;
   });
   const resolvedFileName =
     params.filename?.trim() ||
@@ -385,7 +376,13 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
       if (!isDiscordUploadTooLargeError(error)) {
         throw error;
       }
-      return sendWithoutFile(DISCORD_UPLOAD_TOO_LARGE_NOTICE);
+      // The multipart request is all-or-nothing. Attachment-coupled presentation must not accompany text fallback.
+      return sendDiscordChunks({
+        ...params,
+        text: buildDiscordUploadTooLargeFallbackText(params.text),
+        components: undefined,
+        embeds: undefined,
+      });
     },
   });
 }

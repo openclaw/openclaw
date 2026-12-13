@@ -550,15 +550,19 @@ it.each([
   });
 });
 
-it("posts a linked caption once and reports partial delivery when its file is missing", async () => {
-  const { send, postMock } = sendHarness(["answer"]);
-  const onDeliveryResult = vi.fn();
+function missingFile() {
   vi.mocked(loadWebMedia).mockRejectedValueOnce(
     new MediaFetchError("http_error", "missing", { status: 404 }),
   );
+  return { mediaUrl: "https://example.org/missing.pdf" };
+}
+
+it("posts a linked caption once and reports partial delivery when its file is missing", async () => {
+  const { send, postMock } = sendHarness(["answer"]);
+  const onDeliveryResult = vi.fn();
   await expect(
     send("Answer", {
-      mediaUrl: "https://example.org/missing.pdf",
+      ...missingFile(),
       reply: { messageId: "prompt", scope: "first" },
       onDeliveryResult,
     }),
@@ -569,6 +573,38 @@ it("posts a linked caption once and reports partial delivery when its file is mi
     message_reference: { message_id: "prompt" },
   });
   expect(onDeliveryResult.mock.calls[0]?.[0].receipt.parts[0].kind).toBe("text");
+});
+
+it("keeps the forum starter and the full caption in one thread on a missing file", async () => {
+  const { send, postMock } = sendHarness([], ChannelType.GuildForum);
+  queue(
+    postMock,
+    { id: "thread", message: { id: "starter" } },
+    { id: "middle", channel_id: "thread" },
+    { id: "tail", channel_id: "thread" },
+  );
+  const ids = ["starter", "middle", "tail"];
+  await expect(send("a".repeat(4000) + "end", missingFile())).rejects.toMatchObject({
+    deliveryResult: {
+      threadId: "thread",
+      messageIds: ids,
+      receipt: { threadId: "thread", platformMessageIds: ids },
+    },
+  });
+  expect(postMock).toHaveBeenCalledTimes(3);
+  expect(requestPath(postMock, 2)).toBe(Routes.channelMessages("thread"));
+  expect(requestBody(postMock, 2).content).toContain("end\n\n[File not found.");
+});
+
+it("reports the accepted caption chunk when a later missing-file post fails", async () => {
+  const { send, postMock } = sendHarness(["accepted"]);
+  const error = httpError(400);
+  postMock.mockRejectedValueOnce(error);
+  await expect(send("a".repeat(2500), missingFile())).rejects.toMatchObject({
+    cause: error,
+    deliveryResult: { messageIds: ["accepted"], receipt: { platformMessageIds: ["accepted"] } },
+  });
+  expect(postMock).toHaveBeenCalledTimes(2);
 });
 
 it.each([
