@@ -656,6 +656,9 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
   await expect(check("lancedb")).resolves.toMatchObject({
     completed: [],
     lanceDbStatus: "unavailable",
+    nextAction: expect.stringContaining(
+      "Already imported: 1 file. LanceDB memories were skipped. Import them in the owner’s private chat outside the sandbox.",
+    ),
   });
   f.context.sandboxed = false;
   await expect(
@@ -860,6 +863,22 @@ it("copies whole saved rows on the first import and leaves published rows alone 
 });
 
 it.each([
+  [
+    "The flight was canceled. The hotel closed on March 2, 2022.",
+    "2022-03-02",
+    undefined,
+    "The airline called off the flight.",
+    "The hotel closed on March 2, 2022.",
+    "airline",
+  ],
+  [
+    "The team canceled its flight. The team closed the hotel on March 2, 2022.",
+    "2022-03-02",
+    undefined,
+    "The team called off its flight.",
+    "The team closed the hotel on March 2, 2022.",
+    "flight",
+  ],
   ["The Orchard committee met on the second of March, 2022.", "2022-03-02", "2022-03-02"],
   [
     "The Orchard committee met on the second of March, 2022.",
@@ -1016,7 +1035,14 @@ it.each([
   ["The Orchard committee met on the last Friday of March 2022.", undefined, undefined],
 ] as const)(
   "retains the cited words and reports an unresolved date when needed: %s / %s",
-  async (quote, proposed, expected, shortened?: string, citation?: string | null) => {
+  async (
+    quote,
+    proposed,
+    expected,
+    shortened?: string,
+    citation?: string | null,
+    query = "Orchard",
+  ) => {
     const statement = shortened ?? quote;
     const { f, work, run, check, hits, readSource } = await registerMemoryImport(() => ({
       entries: [],
@@ -1043,7 +1069,7 @@ it.each([
       },
     };
     await expect(run(input)).resolves.toMatchObject({ completed: ["MEMORY.md"], saved: 1 });
-    const [hit] = await hits("Orchard");
+    const [hit] = await hits(query);
     const view = await f.ui("record_detail", {
       id: hit.record.id,
       metadataView: "full",

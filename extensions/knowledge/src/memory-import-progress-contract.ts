@@ -465,6 +465,32 @@ function workspaceDateEvidence(
       spans.push({ start: index, end: index + segment.length });
     }
   }
+  const first = spans[0];
+  function supportsParaphrase() {
+    if (!first || !tag) {
+      return false;
+    }
+    const { index, segment } = sentences.containing(first.start)!;
+    const end = index + segment.length;
+    const cited = tag(eventText(excerpt, source, first.start, first.end));
+    if (first.end > end || cited.has("#Verb * #Noun * #Verb")) {
+      return false;
+    }
+    const nouns = (text: ReturnType<PhraseTagger>) =>
+      words(text.match("#Noun").not("(#Pronoun|#Possessive|#Date)").text())
+        .split(" ")
+        .filter(Boolean);
+    const claimWords = new Set(assertion.split(" "));
+    if (!nouns(cited).some((term) => claimWords.has(term))) {
+      return false;
+    }
+    const passage = new Set(eventWords(excerpt, source).split(" "));
+    const selected = new Set(eventWords(excerpt, source, index, end).split(" "));
+    return nouns(tag(eventText(statement, body))).every(
+      (term) => !passage.has(term) || selected.has(term),
+    );
+  }
+  const paraphrase = clause && !literalEvent ? supportsParaphrase() : undefined;
   function supports(
     value: string,
     field: ClaimDateField,
@@ -507,22 +533,19 @@ function workspaceDateEvidence(
         }
         continue;
       }
-      if (clause && !literalEvent) {
-        matched = true;
-        continue;
-      }
       const bound =
-        event === assertion ||
-        local.some((date) => {
-          const sentence = sentences.containing(date.start)!;
-          return (
-            binds(excerpt.slice(Math.max(start, sentence.index), date.start), false) ||
-            binds(
-              excerpt.slice(date.end, Math.min(end, sentence.index + sentence.segment.length)),
-              true,
-            )
-          );
-        });
+        paraphrase ??
+        (event === assertion ||
+          local.some((date) => {
+            const sentence = sentences.containing(date.start)!;
+            return (
+              binds(excerpt.slice(Math.max(start, sentence.index), date.start), false) ||
+              binds(
+                excerpt.slice(date.end, Math.min(end, sentence.index + sentence.segment.length)),
+                true,
+              )
+            );
+          }));
       if (bound) {
         matched = true;
       } else if (clause) {
@@ -534,10 +557,9 @@ function workspaceDateEvidence(
     }
     return missingEvent || (!clause && !literalEvent) ? "need-clause" : false;
   }
-  const first = spans[0];
   const quoted =
     clause && first ? source.filter((d) => d.start >= first.start && d.end <= first.end) : [];
-  return { body, quoted, supports, clause };
+  return { body, quoted, supports, clause: paraphrase === false ? excerpt : clause };
 }
 
 export function importClaimDates<

@@ -493,7 +493,9 @@ export class MemoryScribeWork {
             : lanceDbRecovery["migration-required"],
           failed:
             "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database.",
-          unavailable: "LanceDB memories were skipped in this conversation.",
+          unavailable: this.savedMemoriesPending
+            ? "LanceDB memories were skipped. Import them in the owner’s private chat outside the sandbox."
+            : "LanceDB memories were skipped in this conversation.",
         }[this.lanceDbStatus]
       : undefined;
     const issues = [
@@ -502,7 +504,9 @@ export class MemoryScribeWork {
         : missing.length
           ? `This run did not finish checking ${missing.join(", ")}.`
           : undefined,
-      uncheckedLanceDb ? "This run did not check the selected LanceDB memories." : undefined,
+      uncheckedLanceDb && !this.lanceDbStatus
+        ? "This run did not check the selected LanceDB memories."
+        : undefined,
       lanceDbIssue && !failure?.includes(lanceDbIssue) ? lanceDbIssue : undefined,
     ]
       .filter(Boolean)
@@ -541,7 +545,9 @@ export class MemoryScribeWork {
     return [
       failure ?? "Scribe status: needs attention —",
       summary,
-      checkFailure || /\b(?:and retry|then retry|start the import again)\b/i.test(failure ?? "")
+      checkFailure ||
+      this.lanceDbStatus === "unavailable" ||
+      /\b(?:and retry|then retry|start the import again)\b/i.test(failure ?? "")
         ? undefined
         : "Start the import again.",
     ]
