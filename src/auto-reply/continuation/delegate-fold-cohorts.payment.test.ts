@@ -4524,6 +4524,13 @@ describe("fold payment across the state and agent databases", () => {
     // Reopen + recovery + replay + 2nd recovery: durable amountUnknown hold MUST survive without charging.
     vi.setSystemTime(Date.now() + 120_000);
     await restart();
+
+    // Control (2): later live 700 on the EXACT SAME incarnation MUST NEVER fill the missing amount
+    // or charge 700 on replay (closes replay misattribution).
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: childKey, storePath },
+      { inputTokens: 700, outputTokens: 0 },
+    );
     await prepareSubagentContinuationAccounting({
       enabled: true,
       childSessionKey: childKey,
@@ -4538,8 +4545,147 @@ describe("fold payment across the state and agent databases", () => {
     });
     await restart();
 
+    // Control (1): child that fails BEFORE its first LLM call (`outcome: error`, counters absent)
+    // -> durable amountUnknown HOLD, no debit, no credit (never infer zero from failure status).
+    const errChild = "agent:main:subagent:r14-prellm-err-child";
+    const errReq = "agent:main:subagent:r14-prellm-err-req";
+    const errRun = "run-r14-prellm-err";
+    const errChildCohort = continuationFoldEventCohortId(errChild, errRun);
+    const errReqCohort = continuationFoldRequesterCohortId(errChild, errRun);
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: errChild, storePath },
+      {
+        sessionId: "sess-r14-err",
+        lifecycleRevision: "rev-r14-err-1",
+        continuationChainId: "chain-r14-err",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(errReq);
+    const errRec = createSubagentRegistrationRecord(
+      {
+        runId: errRun,
+        childSessionKey: errChild,
+        childAgentId: "main",
+        sessionEntry: {
+          sessionId: "sess-r14-err",
+          lifecycleRevision: "rev-r14-err-1",
+          continuationChainId: "chain-r14-err",
+        },
+        requesterSessionKey: errReq,
+        requesterDisplayKey: errReq,
+        task: "[continuation:chain-hop:2] work",
+        cleanup: "keep",
+      },
+      {
+        now: Date.now() - 1_000,
+        generation: 1,
+        lifecycleGeneration: "gen-r14-err",
+        childAgentId: "main",
+      },
+    );
+    const errNow = Date.now();
+    const errPlanned = subagentTerminalTransition.complete(
+      {
+        options: {
+          getRuntimeConfig: () => ({}),
+          suppressAnnounceForSteerRestart: () => false,
+        },
+        newerGenerationOwnsSession: () => false,
+      } as never,
+      {
+        runId: errRun,
+        endedAt: errNow,
+        outcome: { status: "error", error: "pre-llm-boot-failure" },
+        reason: "subagent-error",
+        triggerCleanup: true,
+      },
+      errRec,
+      {
+        now: errNow,
+        suppressSessionEffects: false,
+        structuredOutput: undefined,
+        capture: undefined,
+      },
+    );
+    expect(errPlanned?.entry.completion?.usage).toBeUndefined();
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: errChild,
+      childRunId: errRun,
+      childSessionIdentity: errPlanned?.entry.childSessionIdentity,
+      requesterSessionKey: errReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+
+    // Control (3): existing `unpaid` cohort + matching-incarnation replay with absent usage
+    // -> MUST transition BOTH existing unpaid child & paired requester rows to `held` (preserving 500).
+    const unpaidChild = "agent:main:subagent:r14-existing-unpaid-child";
+    const unpaidReq = "agent:main:subagent:r14-existing-unpaid-req";
+    const unpaidRun = "run-r14-existing-unpaid";
+    const unpaidChildCohort = continuationFoldEventCohortId(unpaidChild, unpaidRun);
+    const unpaidReqCohort = continuationFoldRequesterCohortId(unpaidChild, unpaidRun);
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: unpaidChild, storePath },
+      {
+        sessionId: "sess-r14-unpaid",
+        lifecycleRevision: "rev-r14-unpaid-1",
+        continuationChainId: "chain-r14-unpaid",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(unpaidReq);
+    const unpaidReqEntry = expectDefined(entry(unpaidReq), "unpaid req entry");
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: unpaidChild,
+      cohortId: unpaidChildCohort,
+      amount: 500,
+      records: [],
+      targetSessionId: "sess-r14-unpaid",
+      targetChainId: "chain-r14-unpaid",
+      targetLifecycleRevision: "rev-r14-unpaid-1",
+      requesterCohort: {
+        cohortId: unpaidReqCohort,
+        ownerSessionKey: unpaidReq,
+        targetSessionId: unpaidReqEntry.sessionId,
+        targetChainId: unpaidReqEntry.continuationChainId,
+      },
+      now: Date.now(),
+    });
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: unpaidChild,
+      childRunId: unpaidRun,
+      childSessionIdentity: {
+        sessionId: "sess-r14-unpaid",
+        continuationChainId: "chain-r14-unpaid",
+        lifecycleRevision: "rev-r14-unpaid-1",
+      },
+      requesterSessionKey: unpaidReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+
     const held = await listContinuationFoldCohorts({ states: ["held"] });
     const byId = new Map(held.map((c) => [c.cohortId, c]));
+    // Absent usage + later live 700 replay: held amountUnknown, zero 700 charge.
     expect(byId.get(childCohortId)).toMatchObject({
       state: "held",
       amountUnknown: true,
@@ -4555,5 +4701,23 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(childKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
     expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(reqKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+
+    // Pre-LLM error with absent counters: held amountUnknown, no debit, no credit.
+    expect(byId.get(errChildCohort)).toMatchObject({
+      state: "held",
+      amountUnknown: true,
+      targetSessionId: "sess-r14-err",
+      targetChainId: "chain-r14-err",
+      targetLifecycleRevision: "rev-r14-err-1",
+    });
+    expect(byId.get(errReqCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(errChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(errReq)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Existing unpaid pair + matching-incarnation absent-usage replay: BOTH transitioned to held (preserving 500), zero charges.
+    expect(byId.get(unpaidChildCohort)).toMatchObject({ state: "held", amount: 500 });
+    expect(byId.get(unpaidReqCohort)).toMatchObject({ state: "held", amount: 500 });
+    expect(entry(unpaidChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(unpaidReq)?.continuationChainTokens).toBe(BASE_TOKENS);
   });
 });
