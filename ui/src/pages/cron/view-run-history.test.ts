@@ -175,6 +175,42 @@ describe("cron view run history", () => {
     expect(copied?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
   });
 
+  it("omits a run error that duplicates the summary while keeping distinct and standalone errors", async () => {
+    const repeated = "The report source is unavailable.";
+    const container = await renderView({
+      runs: [
+        createRun({
+          ts: 3,
+          status: "error",
+          summary: `  ${repeated}\n`,
+          error: repeated,
+          deliveryStatus: "unknown",
+          deliveryError: repeated,
+        }),
+        createRun({
+          ts: 2,
+          status: "error",
+          summary: "Collected partial metrics.",
+          error: "Upstream timed out.",
+        }),
+        createRun({
+          ts: 1,
+          status: "error",
+          error: "Token expired.",
+        }),
+      ],
+    });
+    const [duplicate, distinct, standalone] = container.querySelectorAll(".cron-run-entry");
+    expect(duplicate?.textContent?.split(repeated)).toHaveLength(2);
+    expect(duplicate?.querySelector(".cron-run-entry__error")).toBeNull();
+    expect(duplicate?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
+    expect(entryText(duplicate, "facts")).not.toContain("Unknown");
+    expect(entryText(distinct, "summary")).toBe("Collected partial metrics.");
+    expect(entryText(distinct, "error")).toBe("Upstream timed out.");
+    expect(standalone?.querySelector(".cron-run-entry__summary")).toBeNull();
+    expect(entryText(standalone, "error")).toBe("Token expired.");
+  });
+
   it("formats run token counts and durations in the rendered entry", async () => {
     const container = await renderView({
       runs: [
