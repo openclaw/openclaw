@@ -82,11 +82,8 @@ export function needsContinuationElectionCheck(entry: SubagentRunRecord): boolea
   if (entry.continuationElectionPending === true) {
     return true;
   }
-  const terminal = entry.completion?.terminalReply;
-  const text =
-    terminal?.disposition === "visible"
-      ? terminal.text
-      : (entry.completion?.resultText ?? entry.delivery?.payload?.roundOneReply);
+  const terminal = entry.completion?.terminalReply ?? entry.delivery?.payload?.terminalReply;
+  const text = terminal?.disposition === "visible" ? terminal.text : entry.completion?.resultText;
   return typeof text === "string" && stripContinuationSignal(text).signal?.kind === "delegate";
 }
 
