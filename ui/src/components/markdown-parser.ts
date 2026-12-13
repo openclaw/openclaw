@@ -1,6 +1,5 @@
 import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
-import { markdownFileLinkDestination } from "../../../packages/markdown-core/src/file-link-destination.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
 import { fileKindForPath, shortestFileLabels } from "./file-kind.ts";
@@ -303,8 +302,9 @@ export function createMarkdownParser(): MarkdownItParser {
           ) {
             let decodedHref = href;
             try {
-              const fileHref = markdownFileLinkDestination(href);
-              const url = fileHref ? new URL(fileHref) : undefined;
+              const url = /^(?:file:|sandbox:\/(?!\/))/i.test(href)
+                ? new URL(href.replace(/^sandbox:/i, "file://"))
+                : undefined;
               decodedHref = decodeURIComponent(
                 url && /^(localhost)?$/i.test(url.hostname)
                   ? url.pathname.replace(/^\/(?=[A-Za-z]:\/)/, "")

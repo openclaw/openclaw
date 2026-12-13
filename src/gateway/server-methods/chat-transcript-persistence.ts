@@ -200,21 +200,36 @@ export function buildAssistantDisplayRewrite(params: {
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
       const mediaBySource = params.mediaBySource;
-      const restorableLink = (
-        segment: NonNullable<ReturnType<typeof splitMediaFromOutput>["segments"]>[number],
-      ) =>
-        segment.type === "media" &&
-        segment.fileLink !== undefined &&
-        mediaBySource
-          .get(normalizeMediaReferenceForComparison(segment.url))
-          ?.every((media) => media.type === "attachment_error") === true;
+      const isUnsupportedFile = (source: string) => {
+        const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
+        return (
+          group !== undefined &&
+          group.length > 0 &&
+          group.every(
+            (media) =>
+              media.type === "attachment_error" &&
+              transcriptEventRecord(media.attachment)?.code === "unsupported-format",
+          )
+        );
+      };
+      const keptLinks = new Set<string>();
       const parsed = splitMediaFromOutput(block.text);
       const segments =
-        (parsed.segments?.some(restorableLink)
-          ? splitMediaFromOutput(block.text, { preserveTrailingWhitespace: true }).segments
+        (parsed.segments?.some(
+          (segment) => segment.type === "media" && isUnsupportedFile(segment.url),
+        )
+          ? splitMediaFromOutput(block.text, {
+              keepFileLink: (destination) => {
+                const keep = isUnsupportedFile(destination);
+                if (keep) {
+                  keptLinks.add(normalizeMediaReferenceForComparison(destination));
+                }
+                return keep;
+              },
+            }).segments
           : parsed.segments) ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
-      const hasManagedSlot = segments.some(
+      const hasManagedSlot = (parsed.segments ?? []).some(
         (segment) =>
           segment.type === "media" &&
           params.mediaBySource?.has(normalizeMediaReferenceForComparison(segment.url)),
@@ -228,40 +243,34 @@ export function buildAssistantDisplayRewrite(params: {
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
         // Use selected source associations, never positional guesses after normalization.
         // Aliases and duplicate directives consume one prepared group only once.
-        let pendingText = "";
-        const flushText = () => {
-          const text = sanitizeAssistantDisplayText(pendingText.replace(/^[ \t]+|[ \t]+$/g, ""), {
-            preserveBoundaries: true,
-          });
-          if (text) {
-            const { textSignature: _textSignature, ...rest } = block;
-            content.push({ ...rest, text });
-          }
-          pendingText = "";
-        };
         for (const segment of segments) {
-          if (segment.type !== "media") {
-            pendingText += segment.text;
-            continue;
-          }
-          const group = mediaBySource.get(normalizeMediaReferenceForComparison(segment.url));
-          const restoreLink = restorableLink(segment);
-          if (restoreLink) {
-            pendingText += segment.fileLink;
-          } else {
-            flushText();
-          }
-          for (const sourceBlock of group ?? []) {
-            const media = preparedBlocks.get(sourceBlock);
-            if (media && !consumedDisplay.has(media)) {
-              if (!restoreLink) {
+          if (segment.type === "media") {
+            const group = params.mediaBySource.get(
+              normalizeMediaReferenceForComparison(segment.url),
+            );
+            for (const sourceBlock of group ?? []) {
+              const media = preparedBlocks.get(sourceBlock);
+              if (media && !consumedDisplay.has(media)) {
                 content.push(media);
+                consumedDisplay.add(media);
               }
+            }
+          } else {
+            const text = sanitizeAssistantDisplayText(segment.text, { preserveBoundaries: true });
+            if (text) {
+              const { textSignature: _textSignature, ...rest } = block;
+              content.push({ ...rest, text });
+            }
+          }
+        }
+        for (const source of keptLinks) {
+          for (const sourceBlock of mediaBySource.get(source) ?? []) {
+            const media = preparedBlocks.get(sourceBlock);
+            if (media) {
               consumedDisplay.add(media);
             }
           }
         }
-        flushText();
         seenText.add(parsed.text);
         matchingText.forEach((candidate) => consumedDisplay.add(candidate));
         continue;

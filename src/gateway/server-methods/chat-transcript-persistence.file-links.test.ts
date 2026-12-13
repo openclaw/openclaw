@@ -3,12 +3,15 @@ import type { ReplyMediaFailureCode } from "../../auto-reply/reply-payload.js";
 import { applyPreparedReplyMedia } from "../../auto-reply/reply/reply-media-paths.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { buildAssistantReplyContent } from "./chat-assistant-content.js";
+import type { AssistantDisplayContentBlock } from "./chat-assistant-content.js";
 import { buildAssistantDisplayRewrite } from "./chat-transcript-persistence.js";
 
 const page = "file:///ws/hello.html";
+const other = "file:///ws/other.html";
 const data = "file:///ws/data.csv";
+const chart = "file:///ws/chart.png";
 const sentData = {
   type: "image",
   artifactId: "artifact_managed_data",
@@ -16,44 +19,63 @@ const sentData = {
   alt: "data.csv",
   mimeType: "image/png",
 };
+const chartNotSaved = {
+  type: "attachment_error",
+  attachment: { code: "delivery-failed", kind: "image", label: "chart.png" },
+};
 
-async function display(authored: string, failures: Record<string, ReplyMediaFailureCode>) {
-  const parsed = splitMediaFromOutput(authored);
+async function display(
+  authored: string,
+  failures: Record<string, ReplyMediaFailureCode>,
+  managed: Record<string, AssistantDisplayContentBlock> = {},
+) {
   const failed = Object.entries(failures);
   const payload = applyPreparedReplyMedia(
-    { text: parsed.text, mediaUrls: failed.map(([source]) => source) },
+    { text: splitMediaFromOutput(authored).text, mediaUrls: failed.map(([source]) => source) },
     failed.map(([source, code]) => ({
       source,
-      outcome: {
-        failure: { code, kind: "document", label: source.split("/").at(-1) ?? source },
-      },
+      outcome: { failure: { code, kind: "document", label: source.split("/").at(-1) ?? source } },
     })),
   );
-  const sent = parsed.mediaUrls?.includes(data) && !failures[data];
-  const { persistedAssistantContent, mediaBySource } = await buildAssistantReplyContent({
+  const reply = await buildAssistantReplyContent({
     sessionKey: "agent:main:webchat:direct:user",
     payloads: [payload],
   });
-  if (sent) {
-    mediaBySource.set(normalizeMediaReferenceForComparison(data), [sentData]);
+  const mediaBySource = new Map(reply.mediaBySource);
+  for (const [source, block] of Object.entries(managed)) {
+    mediaBySource.set(normalizeMediaReferenceForComparison(source), [block]);
   }
-  return buildAssistantDisplayRewrite({
-    message: { role: "assistant", content: [{ type: "text", text: authored }] },
-    displayContent: [...(persistedAssistantContent ?? []), ...(sent ? [sentData] : [])],
-    mediaBySource,
-  })[ASSISTANT_DISPLAY_CONTENT_FIELD];
+  return readAssistantDisplayContent(
+    buildAssistantDisplayRewrite({
+      message: { role: "assistant", content: [{ type: "text", text: authored }] },
+      displayContent: [...(reply.persistedAssistantContent ?? []), ...Object.values(managed)],
+      mediaBySource,
+    }),
+  );
 }
 
-it("keeps a file link the attachment policy cannot send as a link in chat", async () => {
-  const authored = `Created [\`hello.html\`](${page}) — [Open](${page}).`;
-  expect(await display(authored, { [page]: "unsupported-format" })).toEqual([
-    { type: "text", text: authored },
-  ]);
-});
+it.each<[string, string[]]>([
+  [`Created [\`hello.html\`](${page}) — [Open](${page}).`, [page]],
+  [`[Open](${page})\n## Results\n\nDone.`, [page]],
+  [`[One](${page})  [Two](${other})`, [page, other]],
+  ["[Open](sandbox:/ws/hello.html)", [page]],
+])(
+  "keeps file links the attachment policy cannot send as authored: %s",
+  async (authored, sources) => {
+    const failures = Object.fromEntries(
+      sources.map((source): [string, ReplyMediaFailureCode] => [source, "unsupported-format"]),
+    );
+    expect(await display(authored, failures)).toEqual([{ type: "text", text: authored }]);
+  },
+);
 
 it("keeps an unsendable link beside a sent attachment at its authored position", async () => {
   expect(
-    await display(`See [Page](${page}) and [Data](${data}).`, { [page]: "unsupported-format" }),
+    await display(
+      `See [Page](${page}) and [Data](${data}).`,
+      { [page]: "unsupported-format" },
+      { [data]: sentData },
+    ),
   ).toEqual([
     { type: "text", text: `See [Page](${page}) and` },
     sentData,
@@ -66,25 +88,35 @@ it("keeps an unsendable link when a sibling file could not be found", async () =
     [page]: "unsupported-format",
     [data]: "file-not-found",
   });
-  expect(shown).toContainEqual(expect.objectContaining({ text: `See [Page](${page}) and` }));
+  expect(shown.slice(0, 2)).toEqual([
+    { type: "text", text: `See [Page](${page}) and` },
+    { type: "text", text: "." },
+  ]);
   expect(shown.filter((block) => block.type === "attachment_error")).toEqual([
     expect.objectContaining({ attachment: expect.objectContaining({ code: "file-not-found" }) }),
   ]);
   expect(JSON.stringify(shown)).not.toContain(data);
 });
 
-it("keeps rejected media directives out of the restored text", async () => {
-  const shown = await display(`[Page](${page})\nMEDIA:media://inbound/image.png?token=value`, {
-    [page]: "unsupported-format",
-  });
-  expect(shown).toEqual([{ type: "text", text: `[Page](${page})` }]);
+it("reports a supported file that could not be saved instead of restoring its link", async () => {
+  const shown = await display(
+    `See [Page](${page}) and [Chart](${chart}).`,
+    { [page]: "unsupported-format" },
+    { [chart]: chartNotSaved },
+  );
+  expect(shown).toEqual([
+    { type: "text", text: `See [Page](${page}) and` },
+    chartNotSaved,
+    { type: "text", text: "." },
+  ]);
 });
 
-it("keeps a sandbox link the attachment policy cannot send", async () => {
-  const authored = "[Open](sandbox:/ws/hello.html)";
-  expect(await display(authored, { [page]: "unsupported-format" })).toEqual([
-    { type: "text", text: authored },
-  ]);
+it("keeps rejected media directives out of the restored text", async () => {
+  expect(
+    await display(`[Page](${page})\nMEDIA:media://inbound/image.png?token=value`, {
+      [page]: "unsupported-format",
+    }),
+  ).toEqual([{ type: "text", text: `[Page](${page})` }]);
 });
 
 it("still reports a linked file that could not be found", async () => {

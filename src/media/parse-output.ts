@@ -37,7 +37,6 @@ type ParsedMediaOutputSegment =
   | {
       type: "media";
       url: string;
-      fileLink?: string;
     };
 
 const FILE_URL_PREFIX_RE = /^file:(?:\/\/)?/i;
@@ -533,15 +532,7 @@ export function splitMediaOutput(
             ? mediaMatch.destination
             : (selectedTarget ?? target);
           media.push(mediaTarget);
-          segments.push(
-            mediaMatch.fileLink
-              ? {
-                  type: "media",
-                  url: mediaTarget,
-                  fileLink: line.slice(mediaMatch.start, mediaMatch.end),
-                }
-              : { type: "media", url: mediaTarget },
-          );
+          segments.push({ type: "media", url: mediaTarget });
         } else {
           const original = line.slice(mediaMatch.start, mediaMatch.end);
           segmentPieces.push(original);

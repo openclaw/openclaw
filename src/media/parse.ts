@@ -12,6 +12,8 @@ export function splitMediaFromOutput(
     extractMediaDirectives?: boolean;
     preserveTrailingWhitespace?: boolean;
     markdownImageAllowlist?: readonly string[];
+    /** Keeps selected file links, including any nested image, as authored text. */
+    keepFileLink?: (destination: string) => boolean;
     /** Observes accepted audio directives after media extraction. */
     onAudioDirective?: () => void;
   } = {},
@@ -44,7 +46,7 @@ export function splitMediaFromOutput(
                 return false;
               }
               end = span.end;
-              return true;
+              return !("fileLink" in span && options.keepFileLink?.(span.destination));
             });
           },
           allowlist: options.markdownImageAllowlist,
