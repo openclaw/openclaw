@@ -17,6 +17,25 @@ import { decodeCronStreamOperatorSource } from "./stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronJobState } from "./types.js";
 
+export function validScribeReaderGrant(declarationKey: unknown, payload: Record<string, unknown>) {
+  if (payload.scribeReaders === undefined) {
+    return payload.kind !== "readerAgentTurn";
+  }
+  return (
+    typeof declarationKey === "string" &&
+    declarationKey.startsWith("knowledge:scribe:knowledge:") &&
+    (payload.kind === "agentTurn" || payload.kind === "readerAgentTurn") &&
+    isRecord(payload.scribeReaders) &&
+    payload.toolsAllowExact === true &&
+    Array.isArray(payload.toolsAllow) &&
+    payload.toolsAllow.every(
+      (name) =>
+        typeof name === "string" &&
+        (name === "skills_read" || name.startsWith("knowledge_") || name.includes("__")),
+    )
+  );
+}
+
 const CRON_STATE_TIMESTAMP_FIELDS = [
   "nextRunAtMs",
   "scheduleActivatedAtMs",
@@ -258,7 +277,7 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  if (storedKind === "readerAgentTurn" && !isRecord(payloadRecord.scribeReaders)) {
+  if (!validScribeReaderGrant(candidate.declarationKey, payloadRecord)) {
     return "invalid-payload";
   }
   if (storedKind === "exactAgentTurn" && payloadRecord.toolsAllowExact !== true) {
