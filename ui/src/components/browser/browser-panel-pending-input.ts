@@ -2,6 +2,7 @@
 export class BrowserPanelPendingInput {
   private refreshTimer: number | undefined;
   private wheelTimer: number | undefined;
+  private wheelFlight: Promise<boolean> | undefined;
   private inspectTimer: number | undefined;
   private wheelDeltaX = 0;
   private wheelDeltaY = 0;
@@ -17,6 +18,7 @@ export class BrowserPanelPendingInput {
     clearTimeout(this.wheelTimer);
     clearTimeout(this.inspectTimer);
     this.wheelTimer = undefined;
+    this.wheelFlight = undefined;
     this.inspectTimer = undefined;
     this.wheelDeltaX = 0;
     this.wheelDeltaY = 0;
@@ -43,23 +45,31 @@ export class BrowserPanelPendingInput {
     deltaX: number,
     deltaY: number,
     delayMs: number,
-    flush: (deltaX: number, deltaY: number) => void,
+    flush: (deltaX: number, deltaY: number) => Promise<boolean> | undefined,
   ): void {
     this.wheelDeltaX += deltaX;
     this.wheelDeltaY += deltaY;
     if (this.wheelTimer !== undefined) {
       return;
     }
-    this.wheelTimer = window.setTimeout(() => {
+    const timer = window.setTimeout(async () => {
+      // Keep collecting deltas while a slow live scroll is in flight.
+      if (this.wheelFlight) {
+        await this.wheelFlight;
+        if (this.wheelTimer !== timer) {
+          return;
+        }
+      }
       this.wheelTimer = undefined;
       const pendingDeltaX = this.wheelDeltaX;
       const pendingDeltaY = this.wheelDeltaY;
       this.wheelDeltaX = 0;
       this.wheelDeltaY = 0;
       if (pendingDeltaX !== 0 || pendingDeltaY !== 0) {
-        flush(pendingDeltaX, pendingDeltaY);
+        this.wheelFlight = flush(pendingDeltaX, pendingDeltaY);
       }
     }, delayMs);
+    this.wheelTimer = timer;
   }
 
   queueInspection(delayMs: number, current: () => boolean, inspect: () => void): void {
