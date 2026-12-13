@@ -305,21 +305,28 @@ describe("Control UI performance budgets", () => {
     expect(renamed.startup.js.servedGzipBytes).not.toBe(base.startup.js.gzipBytes);
     expect(formatReport(renamed)).toContain(`served ${renamed.startup.js.servedGzipBytes} B gzip`);
     const digest = createHash("sha256").update("changed").digest("hex");
+    const plugin = (prefix: string, revision: string, extra = "") => {
+      const root = `${prefix}plugins/example/${revision}`;
+      return buildFixture(
+        "AbC_d-12",
+        `const p={pluginId:"example",revision:"${revision}",bundledDistribution:{packageName:"demo",packageVersion:"1"},entry:"${root}/index.mjs",styles:["${root}/style.css"],imports:[]};${extra}`,
+      ).startup.js;
+    };
     for (const prefix of ["", "/assets/", "/openclaw/assets/"]) {
-      const plugin = (revision: string) =>
-        buildFixture(
-          "AbC_d-12",
-          `const plugin={pluginId:"example",revision:"${revision}",entry:"${prefix}plugins/example/${revision}/index.js"};`,
-        ).startup.js;
-      const original = plugin("a".repeat(64));
-      const revised = plugin(digest);
+      const original = plugin(prefix, "a".repeat(64));
+      const revised = plugin(prefix, digest);
       expect(revised.gzipBytes).toBe(original.gzipBytes);
       expect(revised.brotliBytes).toBe(original.brotliBytes);
       expect(revised.servedGzipBytes).not.toBe(original.servedGzipBytes);
     }
-    const ordinary = (value: string) =>
-      buildFixture("AbC_d-12", `const digest="${value}";`).startup.js.gzipBytes;
-    expect(ordinary(digest)).toBeGreaterThan(ordinary("a".repeat(64)));
+    for (const text of [
+      digest,
+      `plugins/manual/${digest}/data.json`,
+      `plugins/example/${digest}/index.mjs`,
+    ]) {
+      const ordinary = (value: string) => plugin("", digest, `const text="${value}";`).gzipBytes;
+      expect(ordinary(text)).toBeGreaterThan(ordinary(text.replace(digest, "0".repeat(64))));
+    }
     const identity = buildFixture("87654321", "", false);
     expect(identity.startup.js.gzipBytes).toBe(base.startup.js.gzipBytes);
     expect(identity.startup.js.brotliBytes).toBe(base.startup.js.brotliBytes);
