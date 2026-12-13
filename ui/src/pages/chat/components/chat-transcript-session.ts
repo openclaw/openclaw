@@ -32,6 +32,7 @@ export type TranscriptCallbacks = {
   getComposerFloat?: () => HTMLElement | null;
   getComposerActivityLayout?: () => ComposerActivityLayout | null;
   onViewportResize?: () => void;
+  deferInitialReveal?: () => boolean | void;
   /** Explicit keys report direction; undefined reconciles geometry or neutral contact. */
   onReaderScroll?: (towardEnd?: boolean) => void;
   /** Plain End uses the pane's manual Latest action and its follow policy. */
@@ -64,7 +65,6 @@ type TranscriptSearchProjection = { query: string; empty: boolean } | null;
 
 export type TranscriptProjectionSource = {
   messages: readonly unknown[];
-  showToolCalls: boolean;
   search: TranscriptSearchProjection;
 };
 
@@ -80,8 +80,6 @@ export type ChatTranscriptSession = {
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
   readonly liveAnnouncementText: string;
   readonly canFollowEnd: boolean;
-  /** Retain the visible message through a structural change inside its existing row. */
-  preserveReaderPosition(): void;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(
     rows: readonly TranscriptRow<T>[],

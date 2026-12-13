@@ -210,9 +210,16 @@ export function createCatalogInputError(
     owner = owner.properties[key];
     supplied = isRecord(supplied) && Object.hasOwn(supplied, key) ? supplied[key] : undefined;
   }
+  const choiceGuidance =
+    issue?.allowedValues &&
+    location === issue.valuePath?.join(".") &&
+    isRecord(owner) &&
+    typeof owner.description === "string"
+      ? ` ${owner.description}`
+      : "";
   return markToolContractFailure(
     new ToolInputError(
-      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${hint}${guidance}`,
+      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${choiceGuidance}${hint}${guidance}`,
     ),
     "input_contract",
     {

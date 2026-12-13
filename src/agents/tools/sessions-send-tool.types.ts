@@ -32,6 +32,7 @@ export type SessionsSendToolOptions = {
   inheritedToolPolicySource?: "sender";
   agentChannel?: string;
   requesterOrigin?: DeliveryContext;
+  currentConversationOrigin?: import("../../gateway/mcp-grant-store.js").McpCurrentConversationOrigin;
   sandboxed?: boolean;
   config?: OpenClawConfig;
   callGateway?: AgentToolGatewayRequestCaller;

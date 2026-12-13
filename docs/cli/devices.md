@@ -150,8 +150,12 @@ matching `ws:`/`wss:` pairing endpoints.
 
 Join codes preserve the context path of a fully qualified `publicUrl`: for
 `https://pair.example/extra`, the join URL begins with
-`https://pair.example/extra/j/`. The device-pair plugin's `/pair` command instead
-retains its historical origin-only WebSocket endpoint, `wss://pair.example`.
+`https://pair.example/extra/j/`. The Gateway reserves bare `/j` and 22-character
+join-code paths only at the root, configured context paths, or context paths
+advertised by outstanding join codes. Other paths containing a `j` segment
+continue to hooks, plugins, canvas, or the Control UI without consuming the
+join-code rate limit. The device-pair plugin's `/pair` command instead retains its
+historical origin-only WebSocket endpoint, `wss://pair.example`.
 
 [Cloud node enrollment](/gateway/cloud-workers) uses the same resolver with an
 explicit public-ingress preference: the pairing-specific override still wins,
@@ -241,7 +245,7 @@ A non-admin paired-device caller can revoke only its **own** device token. Revok
 - For paired-device token sessions, cross-device management (`remove`, `rename`, `rotate`, `revoke`) is self-only unless the caller has `operator.admin`.
 - While OpenClaw ID is on, `remove` and `revoke` refuse a browser that connects through OpenClaw ID, including one that signed out: "This browser connects through OpenClaw ID. Manage access on the Access page." Removing it as a device would be undone by its next sign-in. Remove the person on the **Access** page, or your own owner browser under **Signed-in devices** in the account menu, to end its access. `clear` keeps these browsers and reports how many it kept. Nodes, local browsers and every other pairing are unaffected. With OpenClaw ID off, these browsers are ordinary devices again.
 - Token rotation returns a new token (sensitive) — treat it like a secret.
-- If pairing scope is unavailable on local loopback and no explicit `--url` is passed, `list` can read local pairing state. Approval never writes around a running Gateway: use an authorized device or shared Gateway credentials, or stop the Gateway through its service owner and rerun the exact approval command. When the local Gateway is stopped, `list` reads the existing state and `approve` holds exclusive offline ownership through the write and cleanup. Explicit URLs and uncertain request outcomes never replay locally.
+- If pairing scope is unavailable on local loopback and no explicit `--url` is passed, `list` can read local pairing state. Approval never writes around a running Gateway: use an authorized device or shared Gateway credentials, or stop the Gateway through its service owner and rerun the exact approval command. When the local Gateway is stopped, `list` reads the existing state and `approve` holds exclusive offline ownership through the write and cleanup. Neither offline command needs a Gateway token or password. Explicit URLs and uncertain request outcomes never replay locally.
 
 ## Token drift recovery checklist
 

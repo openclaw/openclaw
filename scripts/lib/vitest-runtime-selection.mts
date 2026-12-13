@@ -110,6 +110,7 @@ const runtimeOnlyUnitFiles = new Set([
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",
+  "test/codex-project-move.integration.test.ts",
   "test/codex-web-search-native.integration.test.ts",
   "test/codex-web-search-policy.integration.test.ts",
   "test/conversation-tools.codex.integration.test.ts",

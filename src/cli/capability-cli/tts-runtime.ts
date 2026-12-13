@@ -179,7 +179,6 @@ async function injectTtsAuthProfileApiKey(params: {
   const auth = await resolveApiKeyForProviderCore({
     provider: providerId,
     cfg,
-    credentialPrecedence: "profile-first",
   }).catch(() => undefined);
   if (!auth?.apiKey || auth.mode !== "api-key") {
     return cfg;
@@ -307,10 +306,14 @@ export async function runTtsVoices(providerRaw?: string) {
   const prefsPath = await resolveTtsPrefsPathAsync(config);
   const provider =
     normalizeOptionalString(providerRaw) || (await getTtsProviderAsync(config, prefsPath));
+  const effectiveCfg = await injectTtsAuthProfileApiKey({ cfg, provider });
+  if (effectiveCfg !== cfg) {
+    pinRuntimeConfigSnapshot(effectiveCfg);
+  }
   return await listSpeechVoices({
     provider,
-    cfg,
-    config,
+    cfg: effectiveCfg,
+    config: resolveTtsConfig(effectiveCfg),
   });
 }
 

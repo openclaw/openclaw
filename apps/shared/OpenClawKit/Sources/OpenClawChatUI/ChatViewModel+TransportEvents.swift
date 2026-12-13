@@ -143,7 +143,7 @@ extension OpenClawChatViewModel {
         // refetch it, since this pass also stands in for health recovery's fetch.
         if !history.applied { self.scheduleProgressCardFetch(for: session) }
         async let catalogs: Void = self.refreshCatalogsAfterRecovery(session: session)
-        async let composer: Void = self.loadComposerCapabilities(force: true)
+        async let composer: Void = self.loadComposerCapabilities()
         await self.pollHealthIfNeeded(force: true, sessionSnapshot: session)
         _ = await (catalogs, composer)
     }
@@ -602,10 +602,9 @@ extension OpenClawChatViewModel {
         if chat.state == "delta", let runID = explicitRunID {
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
-            self.adoptRun(
-                runId: runID,
-                bufferedText: OpenClawChatEventText.assistantText(from: chat) ?? "")
-            if let text = OpenClawChatEventText.assistantText(from: chat), !text.isEmpty {
+            let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
+            self.adoptRun(runId: runID, bufferedText: text)
+            if !text.isEmpty {
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: .answering, seq: nil))
             }
             return nil

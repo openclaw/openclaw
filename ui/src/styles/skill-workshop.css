@@ -1062,6 +1062,17 @@
     grid-template-areas: "actions";
   }
 
+  /* Native app embeds keep the hub tabs, so their row cannot also hold the
+   * learning state; the full-width control gets the row below the tabs. */
+  .content-header.hub-page-header--stacked.plugins-hub-header.sw-hub-header:not(
+      .hub-page-header--untabbed
+    ) {
+    grid-template-areas:
+      "title title"
+      "tabs tabs"
+      "actions actions";
+  }
+
   /* Keep the page heading accessible when the learning state replaces its row. */
   .sw-hub-header .hub-page-header__title {
     position: absolute;

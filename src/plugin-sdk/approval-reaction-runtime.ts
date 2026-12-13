@@ -13,7 +13,6 @@ import {
 } from "../infra/exec-approval-reply.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
-import type { createChannelApprovalAuth } from "./approval-auth-helpers.js";
 import type {
   ApprovalResolveResult,
   resolveApprovalOverGateway,
@@ -23,6 +22,7 @@ import {
   buildApprovalPendingReplyPayload,
   buildPluginApprovalPendingReplyPayload,
 } from "./approval-renderers.js";
+import type { ChannelApprovalCapability } from "./channel-contract.js";
 import { isApprovalNotFoundError } from "./error-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
 export { shouldSuppressLocalNativeExecApprovalPrompt } from "./approval-native-helpers.js";
@@ -120,9 +120,11 @@ export async function settleApprovalReaction(params: {
     senderId: string;
   };
   approvers: readonly string[];
-  authorizeActorAction: ReturnType<
-    typeof createChannelApprovalAuth
-  >["approvalAuth"]["authorizeActorAction"];
+  authorizeActorAction: (
+    input: Parameters<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>[0],
+  ) =>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorActionAsync"]>>;
   loadResolver: () => Promise<typeof resolveApprovalOverGateway>;
   clearTarget: () => void | Promise<void>;
   onResolved: (result: ApprovalResolveResult) => void;
@@ -137,7 +139,7 @@ export async function settleApprovalReaction(params: {
     );
     return "denied";
   }
-  if (!params.authorizeActorAction({ ...request, action: "approve" }).authorized) {
+  if (!(await params.authorizeActorAction({ ...request, action: "approve" })).authorized) {
     logVerboseMessage?.(`${channel}: approval reaction denied id=${approvalId} sender=${senderId}`);
     return "denied";
   }

@@ -49,7 +49,6 @@ describe("fingerprintCodexThreadConfig", () => {
 
   it.each<{ setting: string; patch: JsonObject }>([
     { setting: "requested model provider", patch: { requestedModelProvider: "custom" } },
-    { setting: "native multi-agent generation", patch: { model: "gpt-5.6-luna" } },
     { setting: "named permissions profile", patch: { permissions: "read-only" } },
   ])("invalidates reuse when $setting changes", ({ patch }) => {
     expect(fingerprintCodexThreadConfig({ ...request, ...patch }, "openai:personal")).not.toBe(

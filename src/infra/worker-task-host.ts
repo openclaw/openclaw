@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types";
 import { MessageChannel } from "node:worker_threads";
 import type { WorkerTaskHost } from "@openclaw/worker-runtime";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -64,6 +65,25 @@ const diagnosticTaskKinds = new Set([
   "session-target-inventory",
   "combined-store-topology",
 ]);
+
+const diagnosticUsageOperations = new Set([
+  "inventory",
+  "summary",
+  "sessions",
+  "overview",
+  "overview-sql",
+  "latency",
+  "refresh",
+]);
+
+// Read only cloned data fields. Diagnostics must not call getters or proxy traps.
+function taskField(input: unknown, key: string): unknown {
+  if (input === null || typeof input !== "object" || isProxy(input)) {
+    return undefined;
+  }
+  const field = Object.getOwnPropertyDescriptor(input, key);
+  return field?.enumerable ? field.value : undefined;
+}
 
 const prepareResources = createLazyRuntimeModule(() => import("./temp-artifact-cleanup.js"));
 const admissions = resolveGlobalSingleton(
@@ -198,19 +218,22 @@ export function createWorkerTaskHost(
         );
     },
     describeTask(url, input, diagnosticOperation) {
+      const worker = workerRequestKind(url);
       if (diagnosticOperation !== undefined) {
         const operation = diagnosticTaskKinds.has(diagnosticOperation)
           ? diagnosticOperation
           : classifyWorkerRequest(diagnosticOperation);
-        return `${workerRequestKind(url)}.${operation}`;
+        return `${worker}.${operation}`;
       }
-      // Inspect a data property only: diagnostics must not execute an input getter.
-      const kind: unknown =
-        input !== null && typeof input === "object"
-          ? Object.getOwnPropertyDescriptor(input, "kind")?.value
-          : undefined;
+      const kind = taskField(input, "kind");
+      if (worker === "sessionTranscript" && kind === "usage-cost") {
+        const usage = taskField(taskField(input, "operation"), "kind");
+        if (typeof usage === "string" && diagnosticUsageOperations.has(usage)) {
+          return `${worker}.${kind}.${usage}`;
+        }
+      }
       const operation = typeof kind === "string" && diagnosticTaskKinds.has(kind) ? kind : "task";
-      return `${workerRequestKind(url)}.${operation}`;
+      return `${worker}.${operation}`;
     },
     receiveMessage: receiveWorkerMemoryPort,
     observeResourceReply: () => recordWorkerMessage("resource", "from_worker"),

@@ -16,7 +16,7 @@ import {
   WORKER_GATEWAY_TOOL_METHODS,
   WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
-} from "./worker-gateway-tool.js";
+} from "./worker-gateway-tool-schemas.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "./worker-model-observation.js";
 import {
   WORKER_PROTOCOL_MAX_FEATURES,
@@ -422,6 +422,7 @@ const WorkerLiveToolPayloadSchema = Type.Union([
     ...WorkerLiveToolCommonProperties,
     phase: Type.Literal("start"),
     args: Type.Unknown(),
+    parentToolCallId: Type.Optional(WorkerProviderIdSchema),
   }),
   closedObject({
     ...WorkerLiveToolCommonProperties,

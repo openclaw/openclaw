@@ -2,6 +2,7 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import type { MentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -228,7 +229,7 @@ test("delivers a committed human mention once through authenticated chat.send", 
   const accepted = await sender.request<{ runId: string }>("chat.send", request);
   releaseProvider.resolve();
   await withinTest(inboxChanged.promise, signal);
-  const inbox = await bobClient.request<{ items: { messageId: string }[] }>("mentions.list", {});
+  const inbox = await bobClient.request<MentionsListResult>("mentions.list", {});
   expect(inbox.items).toHaveLength(1);
   expect(inbox.items[0]).toMatchObject({
     sessionKey: target,
@@ -236,11 +237,13 @@ test("delivers a committed human mention once through authenticated chat.send", 
     excerpt: request.message,
     messageId: expect.stringMatching(/\S/),
   });
+  const sessionTitle = "Renamed after mention";
+  await sender.request("sessions.patch", { key: target, label: sessionTitle });
   const replay = await sender.request<{ runId: string }>("chat.send", request);
   expect(replay.runId).toBe(accepted.runId);
-  expect((await bobClient.request<{ items: unknown[] }>("mentions.list", {})).items).toEqual(
-    inbox.items,
-  );
+  expect((await bobClient.request<MentionsListResult>("mentions.list", {})).items).toEqual([
+    { ...inbox.items[0], sessionTitle },
+  ]);
   expect(await sender.request("agent.wait", { runId: "mention-seed" }, { signal })).toMatchObject({
     status: "ok",
   });

@@ -1,4 +1,5 @@
 import type { AssistantMessage, StreamFn } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   OpenAIResponsesWebSocketPreDispatchError,
@@ -8,9 +9,10 @@ import {
 import { safeDebugValue } from "./openai-responses-debug.js";
 import {
   createResponsesStreamWithRecovery,
+  hasRecoveryOutput,
   isInvalidEncryptedContentError,
   isResponsesItemConflict,
-  readResponsesRecoveryEvent,
+  readResponsesRecoveryFailure,
   resolveNextResponsesEncryptedContentAttempt,
 } from "./openai-responses-replay-internal.js";
 import {
@@ -25,6 +27,7 @@ type RecoveryParams = Parameters<typeof createResponsesStreamWithRecovery>[0];
 export function createRecoverableResponsesWebSocketStream<
   TRequest extends OpenAIResponsesRequestParams,
 >(params: {
+  model: RecoveryParams["model"];
   trackedWebSocketStream: AsyncIterable<unknown>;
   websocket: {
     request: Record<string, unknown>;
@@ -63,8 +66,9 @@ export function createRecoverableResponsesWebSocketStream<
       let outputObserved = false;
       try {
         for await (const event of trackedWebSocketStream) {
-          const { failure, hasResponseOutput } = readResponsesRecoveryEvent(event);
-          outputObserved ||= hasResponseOutput;
+          const record = isRecord(event) ? event : undefined;
+          outputObserved ||= hasRecoveryOutput(record);
+          const failure = readResponsesRecoveryFailure(record);
           if (isResponsesItemConflict(failure) && !outputObserved && output.content.length === 0) {
             throw new OpenAIResponsesWebSocketSafeRetryError(
               "item_conflict",
@@ -97,7 +101,11 @@ export function createRecoverableResponsesWebSocketStream<
       } catch (error) {
         if (error instanceof OpenAIResponsesWebSocketSafeRetryError) {
           if (isResponsesServiceTierRejection(error)) {
-            const nextTier = nextResponsesServiceTier(websocket.request.service_tier, error);
+            const nextTier = nextResponsesServiceTier(
+              websocket.request.service_tier,
+              error,
+              params.model,
+            );
             if (
               !nextTier ||
               outputObserved ||

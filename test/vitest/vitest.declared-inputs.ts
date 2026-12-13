@@ -21,6 +21,14 @@ const stateCorpusTests = ["test/state-upgrade.e2e.test.ts"];
 
 const historicalFixtureInputs = [
   [
+    "test/fixtures/sqlite/telegram-home-bindings-pre-218155.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
+  [
+    "test/fixtures/sqlite/telegram-home-bindings-v2026.12.7.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
+  [
     "test/fixtures/sqlite/openclaw-agent-schema-v21.sql",
     [
       ...agentV24Tests,
@@ -101,7 +109,12 @@ export const vitestDeclaredInputs = [
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",
   ],
   ["test/scripts/package-mac-app.test.ts", "scripts/apple-release-source-check.sh"],
+  ["test/scripts/plugin-clawhub-new-workflow.test.ts", ".github/actions/git-owner/owner.py"],
   ["test/scripts/plugin-clawhub-new-workflow.test.ts", "scripts/lib/materialize-pinned-cli.sh"],
+  [
+    "test/scripts/plugin-clawhub-new-workflow.test.ts",
+    "scripts/plugin-release-branch-admission.py",
+  ],
   ["test/scripts/pr-crabbox-gate-publisher.test.ts", "scripts/crabbox-untrusted-bootstrap.sh"],
   ["test/scripts/release-approval-workflows.test.ts", "scripts/openclaw-npm-publish.sh"],
   [

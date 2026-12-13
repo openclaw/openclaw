@@ -61,6 +61,8 @@ final class ChatCompletedMarkdownCache {
     private let sourceByteLimit: Int
     private var entries: [ChatMarkdownPreparation.Input: ChatMarkdownRenderSnapshot] = [:]
     private var insertionOrder: [ChatMarkdownPreparation.Input] = []
+    private var protectedOrder: [ChatMarkdownPreparation.Input] = []
+    private var protectedSourceBytes = 0
     private var sourceBytes = 0
 
     init(entryLimit: Int = 512, sourceByteLimit: Int = 512 * 1024) {
@@ -74,14 +76,36 @@ final class ChatCompletedMarkdownCache {
     {
         let cost = input.byteCount
         guard input.isComplete, self.entryLimit > 0, cost <= self.sourceByteLimit else { return create() }
-        if let cached = self.entries[input] { return cached }
+        if let cached = self.entries[input] {
+            if let index = self.protectedOrder.firstIndex(of: input) {
+                self.protectedOrder.remove(at: index)
+            } else {
+                self.insertionOrder.removeAll { $0 == input }
+                self.protectedSourceBytes += cost
+            }
+            self.protectedOrder.append(input)
+            while self.protectedOrder.count > max(1, self.entryLimit / 4) ||
+                self.protectedSourceBytes > self.sourceByteLimit / 4
+            {
+                let oldest = self.protectedOrder.removeFirst()
+                self.protectedSourceBytes -= oldest.byteCount
+                self.insertionOrder.append(oldest)
+            }
+            return cached
+        }
         let snapshot = create()
         // Source bytes do not bound decoded bitmaps. Keep inline image snapshots mounted-only.
         guard snapshot.images.isEmpty else { return snapshot }
         var evicted = 0
         while self.entries.count >= self.entryLimit || self.sourceBytes + cost > self.sourceByteLimit {
-            let oldest = self.insertionOrder[evicted]
-            evicted += 1
+            let oldest: ChatMarkdownPreparation.Input
+            if evicted < self.insertionOrder.count {
+                oldest = self.insertionOrder[evicted]
+                evicted += 1
+            } else {
+                oldest = self.protectedOrder.removeFirst()
+                self.protectedSourceBytes -= oldest.byteCount
+            }
             self.entries.removeValue(forKey: oldest)
             self.sourceBytes -= oldest.byteCount
         }

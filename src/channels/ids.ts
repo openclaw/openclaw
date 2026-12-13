@@ -1,5 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { listBundledChannelCatalogEntries } from "./bundled-channel-catalog-read.js";
+import { findBundledChannelCatalogMetadata } from "./bundled-channel-catalog-read.js";
 import { GENERATED_BUNDLED_CHANNEL_IDS } from "./bundled-channel-ids.generated.js";
 
 export type ChatChannelId = string;
@@ -49,9 +49,7 @@ export function findChatChannelLabel(raw?: string | null): string | undefined {
 
 function normalizeRuntimeBundledChatChannelId(normalized: string): ChatChannelId | null {
   return (
-    listBundledChannelCatalogEntries().find(
-      (entry) => entry.id === normalized || entry.aliases.includes(normalized),
-    )?.id ?? null
+    normalizeOptionalLowercaseString(findBundledChannelCatalogMetadata(normalized)?.id) ?? null
   );
 }
 

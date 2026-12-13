@@ -1,6 +1,6 @@
 # Android app
 
-Visual PR evidence: follow the shared [PR visual-proof standard](../../.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof); it does not apply to Google Play/store-release screenshots.
+Use [PR visual proof](../../.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof) except for store screenshots.
 
 ## Google Play Releases
 
@@ -14,11 +14,6 @@ Visual PR evidence: follow the shared [PR visual-proof standard](../../.agents/s
 
 ## Licenses Screen
 
-- Maintain the Settings-tab Licenses screen when Android app dependencies change.
-- Bundled license files live in `apps/android/THIRD_PARTY_LICENSES/openclaw/licenses/`.
-- License files: UTF-8 `.txt`, each named after the dependency (`Manrope.txt`).
-- Do not add OpenClaw, OpenClaw Foundation, or other first-party/self-owned license entries. The screen is for third-party/open-source dependency acknowledgements.
-- When adding, removing, or upgrading Android dependencies, audit whether `apps/android/THIRD_PARTY_LICENSES/openclaw/licenses/` needs updates.
-- Keep license detail bodies rendered as verbatim monospace text.
-- Keep the Settings `Licenses` section at the bottom of Settings, after `Account`, with a single `Licenses` row and no row subtitle unless product direction changes.
-- When changing license loading or presentation, update `apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt`, then run focused Android validation.
+- On dependency changes, audit `apps/android/THIRD_PARTY_LICENSES/openclaw/licenses/`. Include third parties only. Use one UTF-8 `.txt` per dependency (`Manrope.txt`). Show verbatim monospace text.
+- Unless product direction changes, end Settings after Account with one Licenses section and row, no subtitle.
+- Loading or display changes: update `apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt` and run focused Android validation.

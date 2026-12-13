@@ -63,6 +63,15 @@ export function settleSessionControllerSourceInjectionOrder(
   input.injectionOrder.settle(consumed);
 }
 
+export function notifySessionControllerInputSteering(input: SessionControllerInput): void {
+  emitSessionLifecycleEvent({
+    sessionKey: input.mailbox.key,
+    agentId: input.mailbox.owner.target?.agentId,
+    reason: "agent.input.steering",
+    scope: "runtime",
+  });
+}
+
 /** Retains an early source through the exact native outcome, not just its ACK. */
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
@@ -72,7 +81,11 @@ export function beginSessionControllerSourceInjection(
     input.source?.operatorAuthority?.participationCeiling !== undefined ||
     (input.phase !== "preparing" && input.phase !== "waiting") ||
     (input.injectionAttempted &&
-      !(options.retryWithdrawnSteer && input.steerNow && input.custody.enqueued)) ||
+      !(
+        options.retryWithdrawnSteer &&
+        (input.steerNow || input.steer) &&
+        input.custody.enqueued
+      )) ||
     input.injection ||
     input.claim ||
     input.withdrawalHolds ||
@@ -213,14 +226,10 @@ export function beginSessionControllerSourceInjection(
         // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        pending.accepted = true;
         input.steerNow = steerNow ?? input.steerNow;
         // Accepted input changes the chat's pending rows without a transcript append.
-        emitSessionLifecycleEvent({
-          sessionKey: input.mailbox.key,
-          agentId: input.mailbox.owner.target?.agentId,
-          reason: "agent.input.steering",
-          scope: "runtime",
-        });
+        notifySessionControllerInputSteering(input);
       }
     },
     finish,
@@ -304,6 +313,8 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     return;
   }
   markSessionControllerInputRetiring(input);
+  input.steer = undefined;
+  input.steerOutcome = undefined;
   input.steerNow = undefined;
   if (
     input.cancelling ||

@@ -206,7 +206,9 @@ describe("TemplateUpload", () => {
     );
     view.button("Import").click();
     await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toContain("The agent was added"),
+      expect(view.getByRole("alert").textContent).toBe(
+        "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+      ),
     );
     expect(gateway.navigate).not.toHaveBeenCalled();
     view.button("Retry opening chat").click();

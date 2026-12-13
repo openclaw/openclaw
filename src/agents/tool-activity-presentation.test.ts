@@ -21,26 +21,22 @@ const drain = (owner: ToolActivityPresentation) => [...owner.drain()].map((item)
 describe("live activity nesting", () => {
   it("marks only a visible target of a running dispatcher as a replacement", () => {
     const owner = new ToolActivityPresentation();
-    const item = (id: string, status: AgentItemEventData["status"] = "running") =>
-      ({
-        itemId: `tool:${id}`,
-        toolCallId: id,
-        title: "Read",
-        status,
-      }) satisfies AgentItemEventData;
+    const base = { phase: "start", kind: "tool", title: "Read", status: "running" } as const;
+    const item = (id: string): AgentItemEventData => ({
+      ...base,
+      itemId: `tool:${id}`,
+      toolCallId: id,
+    });
     owner.start("dispatcher", undefined, "tool:dispatcher");
     owner.start("target", "dispatcher");
     owner.start("independent");
-
     const hidden = { ...item("target"), hideFromChannelProgress: true };
     expect(owner.forChannel(hidden)).toBe(hidden);
-    expect(owner.forChannel(item("independent"))).toEqual(item("independent"));
-    expect(owner.forChannel(item("dispatcher"))).toEqual(item("dispatcher"));
-    expect(owner.forChannel(item("target"))).toMatchObject({
-      replacesProgressItemId: "tool:dispatcher",
-    });
+    expect(owner.forChannel(item("independent")).replacesProgressItemId).toBeUndefined();
+    expect(owner.forChannel(item("dispatcher")).replacesProgressItemId).toBeUndefined();
+    expect(owner.forChannel(item("target")).replacesProgressItemId).toBe("tool:dispatcher");
     complete(owner, "dispatcher");
-    expect(owner.forChannel(item("target"))).toEqual(item("target"));
+    expect(owner.forChannel(item("target")).replacesProgressItemId).toBeUndefined();
   });
 
   it("links late parents and publishes each hidden wrapper once", () => {

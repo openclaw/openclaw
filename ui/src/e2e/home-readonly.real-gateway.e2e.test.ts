@@ -194,7 +194,7 @@ suite.define(() => {
           );
           await writeFile(path.join(suite.artifactDir, "after.png"), frame.png);
         }
-        await dock.getByRole("button", { name: "Open Home full page", exact: true }).click();
+        await dock.getByRole("link", { name: /^Open .+ chat$/ }).click();
         await reader
           .locator("openclaw-chat-page")
           .getByText(message, { exact: true })
@@ -212,7 +212,12 @@ suite.define(() => {
           HOME_PANEL_TOGGLE_EVENT,
         );
         await expect(rpc(reader, "chat.history", { sessionKey: homeKey })).rejects.toThrow();
-        await dock.getByText(/^This Home is unavailable\./).waitFor({ state: "visible" });
+        await dock
+          .getByText(
+            "OpenClaw couldn’t open Home. Choose New session or open another session from Sessions.",
+            { exact: true },
+          )
+          .waitFor({ state: "visible" });
         expect(
           await dock.getByRole("textbox", { name: "Chat composer", exact: true }).count(),
         ).toBe(0);

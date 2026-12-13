@@ -130,6 +130,11 @@ export async function buildContextEngineCompactionSessionTarget(params: {
     ? await readSessionEntrySummariesInWorker({
         agentId: marker.agentId,
         storePath: marker.storePath,
+        sessionId: marker.sessionId,
+        sessionKeys: candidateSessionKey
+          ? [resolveSqliteSessionKey(candidateSessionKey, marker.agentId)]
+          : [],
+        fields: [],
       })
     : [];
   const suppliedEntry = markerEntries.find(
@@ -345,6 +350,7 @@ export async function prepareInitialSessionWriter(params: {
   // attempting to acquire an admission that their enclosing mutation excludes.
   await assertAbsent();
   const admission = await beginSessionEffect({
+    producer: "embedded-session-bootstrap",
     agentId: ownerTarget.agentId,
     scope: presence.storePath,
     identities: [ownerTarget.sessionKey, presence.sessionKey, ownerTarget.sessionId],

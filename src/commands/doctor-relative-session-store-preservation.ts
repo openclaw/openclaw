@@ -7,7 +7,7 @@ import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/k
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 
-type PendingState = Pick<DB, "context_engine_turn_outbox" | "session_goal_operations">;
+type PendingState = Pick<DB, "context_engine_turn_outbox">;
 
 /** A retired store must have no independent owner still settling work against it. */
 export function readRelativeStorePreservationState(
@@ -24,20 +24,6 @@ export function readRelativeStorePreservationState(
   ) {
     refuse(
       "pending context-engine advancements need to drain through their original Gateway before recovery",
-    );
-  }
-  const goalOperation = executeSqliteQueryTakeFirstSync(
-    database.db,
-    pending
-      .selectFrom("session_goal_operations")
-      .select("expires_at")
-      .where("expires_at", ">", Date.now())
-      .orderBy("expires_at", "desc")
-      .limit(1),
-  );
-  if (goalOperation) {
-    refuse(
-      `goal-operation receipts prevent delayed goal recreation until ${new Date(goalOperation.expires_at).toISOString()}; retain the old store until that time before retrying`,
     );
   }
   if (readSessionTranscriptArchiveResetInventory(database).length > 0) {

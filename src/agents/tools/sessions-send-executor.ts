@@ -15,6 +15,7 @@ import {
   lookupFailedOperationMessage,
   sessionOwnershipLookupFailure,
 } from "../../plugin-sdk/session-visibility-internal.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
@@ -626,6 +627,7 @@ export async function executeSessionsSend(
           mode,
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
+          currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
           // A parent's guidance belongs in its busy child's current run; a queued turn would
@@ -659,11 +661,20 @@ export async function executeSessionsSend(
             });
           },
         };
+        const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
           callerOwnsCompletion:
-            opts?.completionOwner === "caller" || access.basis === "scoped-grant",
+            opts?.completionOwner === "caller" ||
+            access.basis === "scoped-grant" ||
+            Boolean(
+              ownChild &&
+              pluginOwner &&
+              targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
+              pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
+              pluginOwner.childSessionKey === resolvedKey,
+            ),
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,

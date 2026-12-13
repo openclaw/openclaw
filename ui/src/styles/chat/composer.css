@@ -118,6 +118,10 @@
   white-space: normal;
 }
 
+.agent-chat__composer-status-dismiss {
+  margin-inline-start: auto;
+}
+
 .agent-chat__composer-status-icon {
   display: grid;
   flex: 0 0 var(--chat-composer-footer-icon-size, 16px);

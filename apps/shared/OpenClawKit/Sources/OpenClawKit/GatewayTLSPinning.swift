@@ -397,10 +397,10 @@ public enum GatewayTLSStore {
 
     @discardableResult
     public static func clearFingerprint(stableID: String) -> Bool {
-        guard let account = self.keychainAccount(stableID: stableID) else { return false }
-        let removedCanonical = self.deleteFingerprint(account: account)
-        let removedLegacy = self.clearSafeLegacyFingerprint(stableID: stableID)
-        let removed = removedCanonical && removedLegacy
+        guard let account = self.keychainAccount(stableID: stableID),
+              self.clearSafeLegacyFingerprint(stableID: stableID)
+        else { return false }
+        let removed = self.deleteFingerprint(account: account)
         if removed {
             self.firstUseClaims.withLock { $0[stableID] = nil }
         }
@@ -429,7 +429,6 @@ public enum GatewayTLSStore {
         guard let account = self.keychainAccount(stableID: stableID) else { return .unavailable }
         switch self.readCanonicalFingerprint(account: account) {
         case let .value(fingerprint):
-            _ = self.clearSafeLegacyFingerprint(stableID: stableID)
             return .value(fingerprint)
         case .unavailable:
             return .unavailable

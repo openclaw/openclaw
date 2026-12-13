@@ -129,11 +129,14 @@ export function emitTrackedItemEvent(
     ctx.state.itemStartedCount += 1;
   }
   // Reply liveness and channel delivery still consume every original callback.
-  emitToolActivityEvent(
-    ctx,
-    { stream: "item", data: itemData },
-    itemData.phase !== "update" || emitLiveUpdate,
-  );
+  if (itemData.phase !== "update" || emitLiveUpdate) {
+    emitToolActivityEvent(ctx, { stream: "item", data: itemData });
+  } else {
+    emitAgentEventCallbackBestEffort(ctx, {
+      stream: "item",
+      data: ctx.state.toolActivityPresentation.forChannel(itemData),
+    });
+  }
 }
 
 export function emitAgentEventCallbackBestEffort(
@@ -151,23 +154,19 @@ type ActivityWithoutOwner<T = Parameters<typeof emitAgentActivityEvent>[0]> = T 
   ? Omit<T, "runId" | "sessionKey">
   : never;
 
-export function emitToolActivityEvent(
-  ctx: ToolHandlerContext,
-  event: ActivityWithoutOwner,
-  emitLiveUpdate = true,
-): void {
-  if (emitLiveUpdate) {
-    emitAgentActivityEvent({
-      runId: ctx.params.runId,
-      ...(ctx.params.sessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
-      ...event,
-    });
-  }
-  const data =
-    event.stream === "item"
-      ? ctx.state.toolActivityPresentation.forChannel(event.data)
-      : event.data;
-  emitAgentEventCallbackBestEffort(ctx, { stream: event.stream, data });
+export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWithoutOwner): void {
+  emitAgentActivityEvent({
+    runId: ctx.params.runId,
+    ...(ctx.params.sessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
+    ...event,
+  });
+  emitAgentEventCallbackBestEffort(ctx, {
+    stream: event.stream,
+    data:
+      event.stream === "item"
+        ? ctx.state.toolActivityPresentation.forChannel(event.data)
+        : event.data,
+  });
 }
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {

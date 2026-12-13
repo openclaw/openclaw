@@ -7,6 +7,7 @@ import {
 } from "../../lib/cron/index.ts";
 import type { CronState } from "../../lib/cron/types.ts";
 import type { GatewayMethodOperatorScope } from "../../lib/gateway-methods.ts";
+import { showToast } from "../../lib/toast.ts";
 
 export type AgentCronRead = {
   scope: CronState;
@@ -136,7 +137,14 @@ export function createAgentCronPresenter(deps: {
       return undefined;
     }
     command = status = summary = null;
-    const admitted = read((current) => runCronJob(current, jobId));
+    const lifetime = retirement;
+    const admitted = read((current) =>
+      runCronJob(current, jobId, (message) => {
+        if (retirement === lifetime && deps.currentState() === scope) {
+          showToast({ severity: "error", message });
+        }
+      }),
+    );
     const receipt = {
       ...admitted,
       completion: admitted.completion.then(() => getCronFeedback(scope, "cronError") ?? undefined),

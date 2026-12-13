@@ -40,6 +40,7 @@ import type {
   MemoryIndexManagerPurpose,
 } from "./manager-registry.js";
 import {
+  matchesPublishedSettings,
   resolveMemoryIndexProviderIdentities,
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -257,6 +258,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   protected async adoptPublishedFallbackProviderIfMatched(
     indexState?: MemoryRetrievalIndexState,
+    releaseReadGeneration?: () => Promise<void>,
   ): Promise<boolean> {
     if (this.fallbackFrom || !this.provider) {
       return false;
@@ -276,12 +278,14 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
           ...identity,
           documentPrefix: this.settings.inputFormat?.document,
         }).some(
-          ({ model, providerKey }) => model === meta.model && providerKey === meta.providerKey,
+          ({ model, providerKey }) =>
+            model === meta.model && matchesPublishedSettings(providerKey, meta.providerKey),
         )
       : identity.provider.model === meta.model;
     if (!matches) {
       return false;
     }
+    await releaseReadGeneration?.();
     const activated = await this.activateFallbackProvider(
       "published memory index uses the configured fallback provider",
     );
@@ -406,7 +410,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         this.embeddingBootstrapFailure !== undefined &&
         !this.provider &&
         this.getCachedEmbeddingAvailability() === null;
-      if (!bootstrapRetryDue) {
+      if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
         return;
       }

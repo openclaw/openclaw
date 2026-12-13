@@ -80,7 +80,7 @@ function deliveryHarness(params: Omit<Params, "session" | "runId"> = {}) {
 }
 
 describe("tool result ordering", () => {
-  it("shows one dispatched tool row while the target runs and after it finishes", async () => {
+  it("retires accepted dispatcher wrappers before the provider turn ends", async () => {
     const deleteCurrent = vi.fn();
     const draft = createChannelProgressDraftCompositor({
       active: true,
@@ -91,28 +91,29 @@ describe("tool result ordering", () => {
       update: () => true,
       deleteCurrent,
     });
+    const expectRow = (status: string) => [
+      expect.objectContaining({ toolName: "sessions_spawn", status }),
+    ];
     const wrapperVisible = createDeferred();
     const childVisible = createDeferred();
-    let wrapperCompletionObserved = false;
+    const release = createDeferred();
+    const wrapperCompleted = createDeferred();
     const onAgentEvent = createAgentRunEventHandler({
       turn: {
         sessionCtx: {},
         typingSignals: { signalToolStart: async () => {} },
         opts: {
           onItemEvent: async (item: Parameters<typeof draft.pushItemEvent>[0]) => {
-            const shown = await draft.pushItemEvent(item);
+            await draft.pushItemEvent(item);
             if (item.phase === "start") {
               (item.itemId === "tool:outer-spawn" ? wrapperVisible : childVisible).resolve();
-            }
-            if (
+            } else if (
               item.itemId === "tool:outer-spawn" &&
               item.status === "completed" &&
-              !item.hideFromChannelProgress &&
-              !item.suppressChannelProgress
+              !(item.hideFromChannelProgress || item.suppressChannelProgress)
             ) {
-              wrapperCompletionObserved = true;
+              wrapperCompleted.resolve();
             }
-            return shown;
           },
         },
       } as AgentTurnParams,
@@ -147,17 +148,10 @@ describe("tool result ordering", () => {
       childSessionKey: "agent:main:subagent:00000000-0000-4000-8000-000000002633",
       expectsCompletionMessage: true,
     });
-    const release = createDeferred();
     registerHeadlessToolSearchCatalog({
       catalogRef: h.catalogRef,
       tools: [
-        {
-          ...createStubTool("sessions_spawn"),
-          execute: async () => {
-            await release.promise;
-            return receipt;
-          },
-        },
+        { ...createStubTool("sessions_spawn"), execute: () => release.promise.then(() => receipt) },
       ],
     });
     const dispatcher = expectDefined(
@@ -165,22 +159,21 @@ describe("tool result ordering", () => {
       "dispatcher",
     );
     const args = { id: "sessions_spawn", args: { label: "Verify fixture" } };
-    const run = h.subscription.runToolLifecycle({
-      toolName: dispatcher.name,
-      toolCallId: "outer-spawn",
-      args,
-      execute: async (started) => {
-        started();
-        await wrapperVisible.promise;
-        await draft.start();
-        return dispatcher.execute("outer-spawn", args);
-      },
-    });
+    let run: ReturnType<typeof dispatcher.execute> | undefined;
     try {
+      run = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-spawn",
+        args,
+        execute: async (started) => {
+          started();
+          await wrapperVisible.promise;
+          await draft.start();
+          return dispatcher.execute("outer-spawn", args);
+        },
+      });
       await Promise.race([childVisible.promise, run]);
-      expect(draft.getSnapshot().lines).toEqual([
-        expect.objectContaining({ toolName: "sessions_spawn", status: "running" }),
-      ]);
+      expect(draft.getSnapshot().lines).toEqual(expectRow("running"));
       expect(deleteCurrent).not.toHaveBeenCalled();
       release.resolve();
       const result = await run;
@@ -202,12 +195,8 @@ describe("tool result ordering", () => {
           hideFromChannelProgress: true,
         }),
       );
-      await vi.waitFor(() => {
-        expect(wrapperCompletionObserved).toBe(true);
-        expect(draft.getSnapshot().lines).toEqual([
-          expect.objectContaining({ toolName: "sessions_spawn", status: "completed" }),
-        ]);
-      });
+      await wrapperCompleted.promise;
+      expect(draft.getSnapshot().lines).toEqual(expectRow("completed"));
       expect(h.subscription.getItemLifecycle()).toEqual({
         startedCount: 2,
         completedCount: 2,

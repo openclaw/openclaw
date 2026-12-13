@@ -155,6 +155,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "pluginMetadataReaders": {
+    "nativeMetadata": {
+      "owner": "src/plugins/plugin-metadata-snapshot-required.ts",
+      "start": "lazy",
+      "retire": "Load the canonical metadata module on the first required read. Retain its native module graph for the host isolate lifetime; no child process is started.",
+      "memory": { "scope": "process-rss", "expectedMiB": 576 }
+    }
+  },
   "pluginModelCatalogRead": {
     "pooledReads": {
       "owner": "src/agents/plugin-model-catalog-read.ts",

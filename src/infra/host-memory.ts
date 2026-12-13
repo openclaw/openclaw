@@ -95,18 +95,41 @@ function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): Process
   // libuv reads the leaf too (a delegated mount's unmapped path), but counts file cache as used.
   const leaf = view?.verified ? readLeafCgroupMemory(view) : undefined;
   // An ordinary leaf without memory files, such as the root cgroup, keeps libuv's host reading.
-  if (leaf && (view?.delegated || leaf.availableBytes !== undefined)) {
-    return leaf;
+  const memory =
+    leaf && (view?.delegated || leaf.availableBytes !== undefined)
+      ? leaf
+      : {
+          limitBytes: process.constrainedMemory(),
+          availableBytes: readProcessAvailableMemoryBytes(),
+        };
+  for (const directory of view?.verified ? view.directories : []) {
+    if (directory === view?.leaf) {
+      continue;
+    }
+    const limit = Math.min(
+      readCgroupV2Number(directory, "memory.high", view?.overmounts) ?? Infinity,
+      readCgroupV2Number(directory, "memory.max", view?.overmounts) ?? Infinity,
+    );
+    if (!Number.isFinite(limit)) {
+      continue;
+    }
+    memory.limitBytes = Math.min(memory.limitBytes || Infinity, limit);
+    // Shared ancestors include sibling charges; the tightest headroom need not own the lowest cap.
+    const current = readCgroupV2Number(directory, "memory.current", view?.overmounts);
+    memory.availableBytes =
+      current === undefined || memory.availableBytes === undefined
+        ? undefined
+        : Math.min(
+            memory.availableBytes,
+            Math.max(0, limit - cgroupV2WorkingSetBytes(directory, current, view?.overmounts)),
+          );
   }
-  return {
-    limitBytes: process.constrainedMemory(),
-    availableBytes: readProcessAvailableMemoryBytes(),
-  };
+  return memory;
 }
 
 /**
- * The process memory limit and the headroom left in it. A cgroup-v2 leaf counts its working
- * set, so inactive file cache the kernel reclaims on demand is available, not used.
+ * The process memory limit and headroom bounded by each visible cgroup-v2 ancestor's own
+ * working set, so inactive file cache the kernel reclaims on demand is available, not used.
  */
 export function readProcessMemory(): ProcessMemory {
   return readProcessMemoryIn(readProcessCgroupV2View());
@@ -363,8 +386,8 @@ export function captureCgroupV2WorkingSetReader(): (() => number | undefined) | 
   };
 }
 
-// The process pressure reader covers the leaf. Sibling usage belongs to each shared ancestor,
-// so compare its own charge with its own reclaim or hard limit.
+// The allowance's minimum limit and headroom can belong to different cgroups. Keep each
+// shared ancestor's pressure ratio relative to its own reclaim or hard limit.
 function isCgroupV2AncestorPressured(view: ReturnType<typeof readCgroupV2View>): boolean {
   if (!view?.verified) {
     return false;

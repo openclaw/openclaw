@@ -1,7 +1,8 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { WorkerProviderError } from "../../plugins/capability-provider.types.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
@@ -111,6 +112,111 @@ it("refills capacity after an attached cloud node never reconnects", async () =>
     vi.useRealTimers();
     await recovering;
   }
+});
+
+it("keeps an admitted refill within capacity when the consumed reserve starts cleanup", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  f.config.cloudWorkers!.preparedPool = { maxTotal: 1 };
+  const effects = lifecycle();
+  const service = effects.service();
+  await service.setHumanPresence(false);
+  const consumed = await f.attach(f.reserves()[0]!);
+  const prepare = f.provider.prepareProvision!;
+  f.provider.prepareProvision = async (profile, operationId, options) => {
+    const allocate = await prepare(profile, operationId, options);
+    return async () => {
+      await f.store.requestDestroy({
+        environmentId: consumed.environmentId,
+        state: consumed.state,
+      });
+      options!.assertCurrent!();
+      return allocate();
+    };
+  };
+  await service.setHumanPresence(false);
+  expect(
+    f.reserves().filter((row) => row.state === "ready"),
+    JSON.stringify(f.reserves().map((row) => ({ state: row.state, error: row.lastError }))),
+  ).toHaveLength(1);
+  expect(effects.allocate).toHaveBeenCalledTimes(2);
+  expect(effects.warn).not.toHaveBeenCalled();
+});
+
+it.for(["destroy", "destroyUnattached"] as const)(
+  "%s records reserve cancellation and aborts a stalled download before joining provisioning",
+  async (method, { signal }) => {
+    installStandingPolicy(f.config);
+    f.developmentProfile.readyWorkers = 1;
+    const effects = lifecycle();
+    const download = f.gate();
+    const cancelled = f.gate();
+    const prepare = f.provider.prepareProvision!;
+    let downloadSignal: AbortSignal | undefined;
+    f.provider.prepareProvision = async (profile, operationId, options) => {
+      const allocate = await prepare(profile, operationId, options);
+      return async () => {
+        downloadSignal = options!.signal;
+        downloadSignal!.addEventListener("abort", () => cancelled.entered.resolve(), {
+          once: true,
+        });
+        download.entered.resolve();
+        await download.release.promise;
+        downloadSignal!.throwIfAborted();
+        return allocate();
+      };
+    };
+    const service = effects.service();
+    const running = service.setHumanPresence(false);
+    f.operations.add(running);
+    await awaitGateBeforeSettlement(download.entered.promise, running, "Download not reached");
+    const reserve = f.reserves()[0]!;
+    const destroying = service[method](reserve.environmentId);
+    try {
+      await withinTest(cancelled.entered.promise, signal);
+      expect(downloadSignal?.aborted).toBe(true);
+      expect(f.store.get(reserve.environmentId)?.destroyRequestedAtMs).toBe(f.nowMs);
+      expect(effects.destroy).not.toHaveBeenCalled();
+    } finally {
+      download.release.resolve();
+      await Promise.allSettled([running, destroying]);
+    }
+    expect(f.store.get(reserve.environmentId)?.state).toBe("destroyed");
+    expect(effects.destroy).toHaveBeenCalledOnce();
+    f.provider.prepareProvision = prepare;
+    await service.setHumanPresence(false);
+    expect(f.reserves().filter((row) => row.state === "ready")).toHaveLength(1);
+  },
+);
+
+it("retires a reserve after a stalled download fails and refills on the next pool pass", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  const effects = lifecycle();
+  const download = f.gate();
+  const prepare = f.provider.prepareProvision!;
+  f.provider.prepareProvision = async (_profile, operationId) => async () => {
+    download.entered.resolve();
+    await download.release.promise;
+    throw WorkerProviderError.cleanupComplete(
+      "lease:" + operationId,
+      new Error("Cloud worker bootstrap download stalled. Reprovision the worker"),
+    );
+  };
+  const service = effects.service();
+  const running = service.setHumanPresence(false);
+  f.operations.add(running);
+  await awaitGateBeforeSettlement(download.entered.promise, running, "Download not reached");
+  const reserve = f.reserves()[0]!;
+  download.release.resolve();
+  await running;
+  expect(f.store.get(reserve.environmentId)).toMatchObject({
+    state: "failed",
+    lastError: expect.stringContaining("download stalled"),
+  });
+  f.provider.prepareProvision = prepare;
+  await service.setHumanPresence(false);
+  expect(f.reserves().filter((row) => row.state === "ready")).toHaveLength(1);
 });
 
 it.each(["active", "unknown", "destroyed", "unavailable"] as const)(

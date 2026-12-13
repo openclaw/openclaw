@@ -33,7 +33,6 @@ import {
 } from "./session-request-agent.js";
 import {
   definedSessionRowFields,
-  freezeSessionRow,
   sessionRowId,
   sameSessionRowFacts,
   sessionRowsRevision,
@@ -69,6 +68,7 @@ import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
 } from "./session-utils-display.js";
+import { readSessionRowYieldWait } from "./session-utils-row.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
 type PersonalPinOrder = ReadonlyMap<string, number> | null;
@@ -179,18 +179,40 @@ export function prepareSessionRowPublication(
   const view = prepareSessionRowPublicationView(projection);
   let activeRuns: Map<VisibleActiveSessionRunProjector, ActiveRunStates> | undefined;
   let subagentRuns: SessionRowReadView["state"]["rowContext"]["subagentRuns"] | undefined;
+  let execution:
+    | { revision: object; candidates: ReadonlySet<string>; ancestors: ReadonlySet<string> }
+    | undefined;
+  const executionAncestors = (candidates: ReadonlySet<string>) => {
+    const revision = projection.state.revision;
+    if (execution?.revision !== revision || execution.candidates !== candidates) {
+      execution = {
+        revision,
+        candidates,
+        ancestors: readExecutionAncestorIds(projection, candidates),
+      };
+    }
+    return execution.ancestors;
+  };
   return (client?: GatewayClient | null, projectRun?: VisibleActiveSessionRunProjector) => {
-    const recipient = prepareSessionRowRecipient(read, client, view, legacyPins);
+    const recipient = prepareSessionRowRecipient(
+      read,
+      client,
+      view,
+      legacyPins,
+      projection.memberAccess,
+    );
     let presentation: ReturnType<typeof prepareProjectedSessionPresentation> | undefined;
     return {
-      getAudienceKey() {
-        // Fixed-domain prefixes keep the opaque sharing key intact without re-encoding it.
-        return `${recipient.omitSharedPins ? 1 : 0}:${recipient.presentFastMode("ultrafast") === true ? 0 : 1}:${recipient.publicationState?.factsRevision ?? ""}:${recipient.sharing.getCacheKey()}`;
-      },
+      getAudienceKey: recipient.sharing.getCacheKey,
+      displayVariant:
+        Number(recipient.omitSharedPins) * 2 +
+        Number(recipient.presentFastMode("ultrafast") === true),
+      factsRevision: recipient.publicationState?.factsRevision,
       // Event fanout needs display structures only on an audience miss, after live authority.
       getPresentation() {
         if (subagentRuns?.revision !== recipient.rowContext.subagentRuns.revision) {
           subagentRuns = recipient.rowContext.subagentRuns.atTime(now);
+          execution = undefined;
         }
         let runStates = projectRun && activeRuns?.get(projectRun);
         if (projectRun && !runStates) {
@@ -205,7 +227,7 @@ export function prepareSessionRowPublication(
           recipient,
           runStates,
           subagentRuns,
-          (candidates) => readExecutionAncestorIds(projection, candidates),
+          executionAncestors,
         ));
       },
     };
@@ -217,16 +239,17 @@ function prepareSessionRowRecipient(
   client?: GatewayClient | null,
   publication?: PublicationView,
   legacyPins = usesLegacySessionPins,
+  memberAccess = projection.memberAccess,
 ) {
-  const { state, sharing } = prepareSessionRowSharing(projection, client);
-  const { cfg, policyConfig, rowContext } = state;
+  const { cfg, policyConfig, rowContext } = projection.state;
   return {
     cfg,
     policyConfig,
     rowContext,
     presentFastMode: prepareSessionFastModePresentation(client),
     publicationState: publication?.(),
-    sharing,
+    sharing: prepareSessionRowSharing(policyConfig, client ?? null),
+    memberAccess,
     omitSharedPins: client !== undefined && !legacyPins(client),
   };
 }
@@ -283,9 +306,11 @@ export function prepareProjectedSessionPresentation(
     (activeRuns ??= new Map()).set(record.generation, state);
     return state;
   };
+  const sharingTarget = (row: records.MaterializedRow) =>
+    toProjectedSessionSharingTarget(row, row.membership, recipient.memberAccess);
   const target = (query: records.Lookup) => {
     const record = projection.describe(query);
-    return record ? toProjectedSessionSharingTarget(record) : null;
+    return record ? sharingTarget(record) : null;
   };
   const profile = gatewayClientSessionCreator(client ?? null);
   const profiles = rowContext.userProfileIdentityById;
@@ -467,9 +492,15 @@ export function prepareProjectedSessionPresentation(
   const present = (
     record: records.MaterializedRow,
     options: PresentationOptions,
+    requireReadable?: "readable",
   ): GatewaySessionRow | null => {
-    const backgroundProcessActivity = readBackgroundActivity(
-      record.materialized.source.backgroundProcessScope,
+    const readableTarget = requireReadable ? sharingTarget(record) : undefined;
+    if (readableTarget && !sharing.canReadTarget(readableTarget)) {
+      return null;
+    }
+    const yieldWait = readSessionRowYieldWait(
+      record.materialized,
+      readBackgroundActivity(record.materialized.source.backgroundProcessScope),
     );
     const run = active(record);
     const preparedFacts = record.facts?.present();
@@ -591,9 +622,10 @@ export function prepareProjectedSessionPresentation(
       facts[21] = run?.runIds?.length;
       // A changed child fact retires timestamped views even when the aggregate stays equal.
       facts[22] = childActivity.revision;
-      facts[23] = backgroundProcessActivity.count;
-      facts[24] = backgroundProcessActivity.waiting;
-      facts.length = 25;
+      facts[23] = yieldWait.background.count;
+      facts[24] = yieldWait.background.waiting;
+      facts[25] = yieldWait.subagent;
+      facts.length = 26;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -609,7 +641,7 @@ export function prepareProjectedSessionPresentation(
           facts,
           views: new Map(),
           previousViews,
-          target: toProjectedSessionSharingTarget(record),
+          target: readableTarget ?? sharingTarget(record),
         };
         publicationState.rows.set(record.materialized, published);
         publicationState.previousViews.set(
@@ -620,7 +652,7 @@ export function prepareProjectedSessionPresentation(
       }
     }
     const views = published?.views;
-    const value = published?.target ?? toProjectedSessionSharingTarget(record);
+    const value = published?.target ?? readableTarget ?? sharingTarget(record);
     const recipientView =
       client === undefined
         ? undefined
@@ -678,7 +710,7 @@ export function prepareProjectedSessionPresentation(
       childActivity,
       preparedFacts,
       preparedRunState: temporal,
-      backgroundProcessActivity,
+      yieldWait,
     });
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
@@ -731,7 +763,7 @@ export function prepareProjectedSessionPresentation(
     }
     if (views && signature !== undefined) {
       // Shared-fact replies never send this raw row; encode only at the wire boundary.
-      const snapshot = freezeSessionRow(definedSessionRowFields(row), previous?.row);
+      const snapshot = definedSessionRowFields(row, { previous: previous?.row });
       const view = { facts: recipientFacts, row: snapshot };
       retainSessionRowView(views, signature, view);
       recipientFacts = [];
@@ -749,12 +781,16 @@ export function prepareProjectedSessionPresentation(
     sharing,
     target,
     canReadLinkedEntry: entryFilter ? canReadLinkedEntry : undefined,
-    present(captured: records.MaterializedRow, options = DEFAULT_PRESENTATION_OPTIONS) {
+    present(
+      captured: records.MaterializedRow,
+      options = DEFAULT_PRESENTATION_OPTIONS,
+      requireReadable?: "readable",
+    ) {
       const record = projection.describe(
         { agentId: captured.agentId, key: captured.key, storePath: captured.storeTarget.storePath },
         captured,
       );
-      return record ? present(record, options) : null;
+      return record ? present(record, options, requireReadable) : null;
     },
     select(
       opts: SessionsListParams,

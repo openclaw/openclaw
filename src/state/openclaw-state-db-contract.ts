@@ -99,6 +99,7 @@ export const LAZY_ADDITIVE_STATE_TABLES = [
   "device_pairing_browser_requests",
   "skill_workshop_changes",
   "skill_workshop_activity",
+  "session_inbox",
   "worker_environment_ssh_fallback_ports",
   "worker_session_placement_moves",
 ] as const;
@@ -111,6 +112,7 @@ export const LAZY_ADDITIVE_STATE_INDEXES = [
   "secret_store_entries_live_idx",
   "skill_workshop_changes_cursor_id_idx",
   "idx_skill_workshop_changes_agent_time",
+  "idx_session_inbox_open",
 ] as const;
 /** Maximum time one synchronous SQLite call may wait for a lock. */
 export const OPENCLAW_SQLITE_BUSY_TIMEOUT_MS = 5_000;

@@ -121,10 +121,9 @@ export class ToolActivityPresentation {
       return activity;
     }
     const parent = this.nodes.get(activity.toolCallId)?.parent;
-    if (parent?.dispatcherItemId && !parent.call) {
-      return { ...activity, replacesProgressItemId: parent.dispatcherItemId };
-    }
-    return activity;
+    return parent?.dispatcherItemId && !parent.call
+      ? { ...activity, replacesProgressItemId: parent.dispatcherItemId }
+      : activity;
   }
 
   *drain(): Iterable<AgentItemEventData> {

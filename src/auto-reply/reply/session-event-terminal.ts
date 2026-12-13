@@ -31,11 +31,20 @@ export function resolveSessionEventTerminalOutcome(params: {
   failure?: Error | string;
   genericFailure?: string;
   terminalOutcome?: AgentRunTerminalOutcome;
+  previouslyCommitted?: true;
 }): {
   failure: Error | string | undefined;
   terminalOutcome: AgentRunTerminalOutcome;
   status: SessionEventOutcome["status"];
 } {
+  // A producer retry acknowledges an input, not the original execution's outcome.
+  if (params.previouslyCommitted) {
+    return {
+      failure: undefined,
+      terminalOutcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({ phase: "end" }),
+      status: "completed",
+    };
+  }
   const { operation, signal, genericFailure } = params;
   let { failure, terminalOutcome } = params;
   const result = operation?.result;
@@ -110,6 +119,7 @@ type SessionEventReadmissionFacts = {
   adopted: boolean;
   started: boolean;
   conversationResultCommitted?: true;
+  previouslyCommitted?: true;
   delivery: { delivered: boolean; deliveryAttempted: boolean; deliveryAmbiguous: boolean };
   abandoned: boolean;
 };
@@ -134,7 +144,13 @@ function resolveSessionEventReadmissionKind(
   signal: AbortSignal,
   solePrivateExec: boolean,
 ): "config" | "reconnect" | "operator" | undefined {
-  if (facts.started || facts.delivery.deliveryAttempted || signal.aborted || facts.abandoned) {
+  if (
+    facts.previouslyCommitted ||
+    facts.started ||
+    facts.delivery.deliveryAttempted ||
+    signal.aborted ||
+    facts.abandoned
+  ) {
     return undefined;
   }
   // A policy publication that rejected an unstarted occurrence re-admits it under the
@@ -293,6 +309,7 @@ export async function settleSessionEventAttempt(params: {
     !next &&
     facts.inputSettled &&
     !facts.started &&
+    !facts.previouslyCommitted &&
     !facts.conversationResultCommitted &&
     !facts.delivery.delivered &&
     !facts.delivery.deliveryAttempted &&
@@ -339,6 +356,7 @@ export async function settleSessionEventAttempt(params: {
     };
   }
   if (
+    !facts.previouslyCommitted &&
     (options.preserveOccurrenceOnRejection || (!privateExec && unavailable)) &&
     !facts.adopted &&
     !facts.started

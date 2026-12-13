@@ -12,7 +12,6 @@ import {
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
 } from "../config/sessions/session-entry-provenance.js";
-import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -91,6 +90,8 @@ export type SessionListFilterParams = {
   cfg: OpenClawConfig;
   entries: (archived: SessionsListParams["archived"]) => Iterable<SessionEntryPair>;
   entriesSorted?: boolean;
+  sharedPinRank?: SessionPinRank;
+  agentScoped?: boolean;
   personalPinRank?: SessionPinRank;
   personalPins?: ReadonlyMap<string, number>;
   getTarget: SessionListTargetLookup;
@@ -249,7 +250,8 @@ export function filterSessionEntries(
   const spawnedBy = typeof opts.spawnedBy === "string" ? opts.spawnedBy : "";
   const label = normalizeOptionalString(opts.label) ?? "";
   const boardFace = opts.boardFace;
-  const agentFilter = typeof opts.agentId === "string" ? normalizeAgentId(opts.agentId) : "";
+  const agentFilter =
+    !params.agentScoped && typeof opts.agentId === "string" && normalizeAgentId(opts.agentId);
   // Excluded rows must not participate in search or ownership resolution.
   const titleSearch = search && normalizeSessionSearchTitleFromLiteral(search);
   const titlesOnly = opts.searchTitlesOnly === true;
@@ -384,7 +386,7 @@ export function filterSessionEntries(
           return false;
         }
         // Derived model aliases are not agent-key matches.
-        if (!searchAgentKey) {
+        if (!searchAgentKey && (!entry.modelProvider?.trim() || !entry.model?.trim())) {
           const subagentRun = getRowContext().subagentRuns.getSessionDisplayFacts(storeKey);
           // These are exactly the persisted inputs consumed by the identity resolver.
           const modelKey = JSON.stringify([
@@ -451,6 +453,15 @@ export function filterSessionEntries(
     params.entriesSorted === true &&
     opts.sortBy === "activity" &&
     !params.personalPins?.size;
+  const searchBeforeDisclosure =
+    params.entryFilter !== undefined &&
+    !opts.involvingProfileId &&
+    !searchRunState &&
+    !opts.subagentView &&
+    opts.snoozedOnly !== true &&
+    !params.personalPins?.size
+      ? matchesSearch
+      : undefined;
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -486,14 +497,14 @@ export function filterSessionEntries(
       (opts.excludeDock === true && selection.isDock) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
       (!includeGlobal && storeKey === "global") ||
-      (!includeUnknown && storeKey === "unknown")
+      (!includeUnknown && storeKey === "unknown") ||
+      (agentFilter && storeKey !== "global" && target.agentId !== agentFilter) ||
+      selection.isPhantom
     ) {
       continue;
     }
-    if (agentFilter && storeKey !== "global" && target.agentId !== agentFilter) {
-      continue;
-    }
-    if (selection.isPhantom) {
+    const earlySearch = searchBeforeDisclosure && (titlesOnly || searchModels === false);
+    if (earlySearch && !searchBeforeDisclosure(key, entry, target)) {
       continue;
     }
     if (!opts.involvingProfileId && params.entryFilter?.(key, entry, target) === false) {
@@ -521,22 +532,22 @@ export function filterSessionEntries(
         continue;
       }
     }
-    if (
-      entry.snoozedUntil !== undefined &&
-      entry.snoozedUntil > now &&
-      params.personalPins?.has(key)
-    ) {
-      activityExpiresAt = Math.min(activityExpiresAt, entry.snoozedUntil - 1);
+    const snoozedUntil = entry.snoozedUntil ?? 0;
+    if (opts.snoozedOnly === true && snoozedUntil <= now) {
+      continue;
+    }
+    if (snoozedUntil > now && (opts.snoozedOnly === true || params.personalPins?.has(key))) {
+      activityExpiresAt = Math.min(activityExpiresAt, snoozedUntil - 1);
     }
     if (
       opts.pinned !== undefined &&
       (params.personalPinRank
         ? params.personalPinRank(pair) > 0
-        : entry.pinnedAt !== undefined && isPinnableSessionEntry(storeKey, entry)) !== opts.pinned
+        : selection.pinnedAt !== undefined) !== opts.pinned
     ) {
       continue;
     }
-    if (matchesSearch && !matchesSearch(key, entry, target)) {
+    if (!earlySearch && matchesSearch && !matchesSearch(key, entry, target)) {
       continue;
     }
     if (activeMinutes !== undefined) {
@@ -552,14 +563,6 @@ export function filterSessionEntries(
       // Facets include candidates absent from the selected person or returned page.
       activityExpiresAt = Math.min(activityExpiresAt, expiresAt);
     }
-    const effectiveOwner = projectOwner(entry, identities, cfg, configuredAgentIds)?.actor;
-    if (
-      profileRelation?.relationship === "owned" &&
-      (effectiveOwner?.identity?.type !== "profile" ||
-        effectiveOwner.identity.id !== profileRelation.profileId)
-    ) {
-      continue;
-    }
     if (profileRelation?.relationship === "created") {
       const createdProfileId = sessionCreatorProfileId(entry.createdActor);
       if (
@@ -570,6 +573,14 @@ export function filterSessionEntries(
       }
     }
     if (profileRelation?.relationship === "involving" && !relationKeys?.has(key)) {
+      continue;
+    }
+    const effectiveOwner = projectOwner(entry, identities, cfg, configuredAgentIds)?.actor;
+    if (
+      profileRelation?.relationship === "owned" &&
+      (effectiveOwner?.identity?.type !== "profile" ||
+        effectiveOwner.identity.id !== profileRelation.profileId)
+    ) {
       continue;
     }
     // Facets and selectors describe readable sessions, not private profile activity.
@@ -646,6 +657,7 @@ export function filterSessionEntries(
       }
     }
     if (
+      ownerFirstActorId &&
       effectiveOwner?.identity?.type === "profile" &&
       effectiveOwner.identity.id === ownerFirstActorId &&
       (!window || ownerEntries.length < window.ownerLimit)

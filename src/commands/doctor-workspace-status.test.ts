@@ -182,7 +182,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       }),
     ]);
     expect(findings[0]?.fixHint).not.toContain("openclaw plugins update");
-    expect(findings[0]?.fixHint).not.toContain("openclaw gateway restart");
+    expect(findings[0]?.fixHint).not.toContain("openclaw gateway stop");
   });
 
   it("collects compatibility warnings and plugin diagnostics", async () => {

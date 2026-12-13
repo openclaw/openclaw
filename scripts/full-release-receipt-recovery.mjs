@@ -626,8 +626,8 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     {
       verifyPayloads: true,
       ...(authenticatedPayloads ? { authenticatedPayloads } : {}),
-      // Large Docker bodies may need the full transfer budget; metadata stays capped at 60s.
-      dockerArchiveTimeoutMs: 4 * 60_000,
+      // Stream large Docker archives within the recovery job budget without extending metadata requests.
+      dockerArchiveTimeoutMs: 10 * 60_000,
       expectedPackage: {
         fileName: binding.package.fileName,
         sha256: binding.package.packageSha256,
@@ -1090,6 +1090,12 @@ async function main() {
       }),
     );
     const source = receiptRecoverySourceRequest(verified.admission, producer);
+    // Admission reads the authenticated candidate tree as Git objects, not as executable code.
+    execFileSync(
+      "git",
+      ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", source.candidateSha],
+      { cwd: env.GITHUB_WORKSPACE, stdio: "inherit", timeout: 180_000 },
+    );
     writeFileSync(join(directory, "source-request.json"), JSON.stringify(source));
     const result = execFileSync(
       process.execPath,

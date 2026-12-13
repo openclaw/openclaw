@@ -181,7 +181,9 @@ suite.define(() => {
       await actions
         .getByRole("button", { name: "Ask OpenClaw", exact: true })
         .waitFor({ timeout: 3000 });
-      await actions.getByRole("switch", { name: "Linear" }).waitFor();
+      // Until the account connects, Sign in stands in for the Enabled switch.
+      await actions.getByRole("button", { name: "Sign in to linear-mcp", exact: true }).waitFor();
+      expect(await actions.getByRole("switch", { name: "Linear" }).count()).toBe(0);
       if (captureUiProof) {
         await page.screenshot({
           animations: "disabled",
@@ -518,7 +520,9 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}settings/plugins/${manifest.id}#configuration`);
         if (readOnly) {
           // A read-scope config.get carries no plugin config, so no form of defaults is shown.
-          await page.getByText("These settings are managed by Gateway operators.").waitFor();
+          await page
+            .getByText("These settings require Gateway admin access. Ask an admin for help.")
+            .waitFor();
           expect(await page.locator(".plugin-editor").count()).toBe(0);
           expect(await gateway.getRequests("config.set")).toHaveLength(0);
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
@@ -973,9 +977,12 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/plugins`);
       await page.getByRole("tab", { name: "Advanced", exact: true }).click();
       // A read-scope config.get carries no plugin load paths or entry config: no default form.
-      const managed = page.getByText("These settings are managed by Gateway operators.", {
-        exact: true,
-      });
+      const managed = page.getByText(
+        "These settings require Gateway admin access. Ask an admin for help.",
+        {
+          exact: true,
+        },
+      );
       await managed.waitFor();
       expect(
         await page.locator(".settings-row__title").getByText("Plugin system enabled").count(),

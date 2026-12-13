@@ -408,6 +408,7 @@ export type CronServiceState = {
   readSnapshot?: {
     storeRevision: number;
     source: CronJob[] | undefined;
+    rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
     lists: {
       filteredJobs: CronJob[];
@@ -604,7 +605,7 @@ export function emitCronDefinitionChanges(
   if (!previousJobs || !state.deps.onDefinitionChange) {
     return;
   }
-  let historyChanged = false;
+  let inventoryChanged = false;
   const previousById = new Map(previousJobs.map((job) => [job.id, job]));
   const publish = (previous: CronJob | undefined, next: CronJob | undefined) => {
     try {
@@ -629,7 +630,9 @@ export function emitCronDefinitionChanges(
         throw nextRevision;
       }
       if (previousRevision === nextRevision) {
-        historyChanged ||= previous.state.oneShotEnded !== next.state.oneShotEnded;
+        inventoryChanged ||=
+          previous.state.oneShotEnded !== next.state.oneShotEnded ||
+          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
         continue;
       }
     }
@@ -638,8 +641,7 @@ export function emitCronDefinitionChanges(
   for (const previous of previousById.values()) {
     publish(previous, undefined);
   }
-  // Recovery changes list membership without changing any definition. Refresh the inventory once.
-  if (historyChanged) {
+  if (inventoryChanged) {
     publish(undefined, undefined);
   }
 }
@@ -705,6 +707,7 @@ export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
   | "operatorSourceExecutionRevision"
+  | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "commitGuard"

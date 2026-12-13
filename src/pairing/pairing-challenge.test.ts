@@ -50,15 +50,24 @@ it("notifies and replies only when creating a request, preserving metadata and c
   );
 });
 
-it("captures reply errors through onReplyError", async () => {
-  const error = new Error("send failed");
-  const onReplyError = vi.fn();
-  await issue("9999", {
-    onReplyError,
-    sendPairingReply: () => Promise.reject(error),
-  });
-  expect(onReplyError).toHaveBeenCalledExactlyOnceWith(error);
-});
+it.each([true, false])(
+  "captures reply errors through onReplyError when created=%s",
+  async (created) => {
+    const error = new Error("send failed");
+    const onReplyError = vi.fn();
+    await issue(
+      "9999",
+      {
+        upsertPairingRequest: async () =>
+          created ? { code: "9999", created } : { code: "", created, refused: "queue-full" },
+        onReplyError,
+        sendPairingReply: () => Promise.reject(error),
+      },
+      created,
+    );
+    expect(onReplyError).toHaveBeenCalledExactlyOnceWith(error);
+  },
+);
 
 it("does not block pairing replies when pairing-request hooks fail or stall", async () => {
   const throwingHook = vi.fn(() => {

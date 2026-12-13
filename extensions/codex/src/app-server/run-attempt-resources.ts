@@ -345,9 +345,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           assertCurrent: assertRegistrationCurrent,
           assertCurrentAsync: assertParentSessionCurrent,
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
-          retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-          retainParentThread: (protectedThreadId) =>
-            protectCodexAppServerLiveThread(client, protectedThreadId),
+          retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
+          retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
           claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
@@ -546,7 +545,9 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           let bindingReleased = false;
           try {
             bindingReleased =
-              !isIncognitoSessionKey(params.sessionKey) || (await clearThreadBinding(thread));
+              !isIncognitoSessionKey(params.sessionKey) ||
+              thread.lifecycle.preserveExistingBinding === true ||
+              (await clearThreadBinding(thread));
           } finally {
             if (bindingReleased || thread.liveThreadOwnership) {
               await releaseThreadSubscription();

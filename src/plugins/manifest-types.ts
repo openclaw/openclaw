@@ -188,6 +188,7 @@ export type PluginManifestActivation = {
   onProviders?: string[];
   /** Agent harness runtime ids that should include this plugin in activation/load plans. */
   onAgentHarnesses?: string[];
+  agentHarnessesUseProviderId?: true;
   /** Command ids that should include this plugin in activation/load plans. */
   onCommands?: string[];
   /** Channel ids that should include this plugin in activation/load plans. */

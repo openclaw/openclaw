@@ -4,7 +4,7 @@ import type {
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
 import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
-import type { ChatGoalRecovery } from "../../../lib/chat/chat-types.ts";
+import type { ChatGoalPending } from "../../../lib/chat/chat-types.ts";
 import type { SessionProgressCardRefreshState } from "../../../lib/session-progress-cards.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
@@ -23,7 +23,7 @@ export type ChatActivityPillsProps = {
     value: SessionGoal;
     /** Confirmed direct execution, never queued/submitted/accepted Resume alone. */
     executionConfirmed: boolean;
-    recovery?: ChatGoalRecovery;
+    pending?: ChatGoalPending;
     onOpen: OpenActivity;
   };
   progress?: {

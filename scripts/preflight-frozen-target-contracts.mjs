@@ -487,6 +487,7 @@ async function planWorkflowAdmission(input) {
     sourcePaths.add("src/cli/update-cli/update-command-git.ts");
     sourcePaths.add("src/cli/update-cli/update-command-target.ts");
     sourcePaths.add("src/infra/update-global.ts");
+    sourcePaths.add("src/update/run.ts");
   }
   if (allow) {
     for (const consumer of consumers) {

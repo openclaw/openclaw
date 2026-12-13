@@ -1503,13 +1503,19 @@ describe("openclaw test instance", () => {
     "profile-legacy-refuse",
     "startup-no-advice",
     "startup-warning",
-  ])("does not classify %s as an explained legacy migration refusal", async (action) => {
+  ])("does not classify %s as an explained legacy migration refusal", async (action, context) => {
     const { instance, readAttempts } = await createFakeGateway(action);
     if (action === "profile-legacy-refuse") {
       instance.env.OPENCLAW_PROFILE = "different-fixture";
     }
-    const error = await instance.startGateway().catch((failure: unknown) => failure);
+    const { restoreClock } = freezePolicyClock(context.signal);
+    const error = await trackOperation(instance.startGateway())
+      .catch((failure: unknown) => failure)
+      .finally(restoreClock);
     expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("gateway exited before readiness"),
+    });
     expect(error).not.toBeInstanceOf(GatewayStartupRefusedError);
     expect(await readAttempts()).toHaveLength(1);
   });

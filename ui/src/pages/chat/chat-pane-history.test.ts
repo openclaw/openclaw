@@ -198,7 +198,7 @@ it.each(["pending", "resolved"] as const)(
   },
 );
 
-it("keeps the accepted steer and live tail visible while pane refresh is pending", () => {
+it("keeps the accepted steer and live tail visible while pane refresh is pending", async () => {
   const history = createDeferred<ChatHistoryResult>();
   const request = vi.fn(() => history.promise);
   const client = { request } as unknown as GatewayBrowserClient;
@@ -249,11 +249,11 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
     ),
   );
   const liveExpected = ["Start.", "Steer.", "Saved. Working."];
+  expect(renderedText(state)).toEqual(liveExpected);
+  pane.render();
+  const read = pane.chatProps!.onRefresh();
 
   try {
-    expect(renderedText(state)).toEqual(liveExpected);
-    pane.render();
-    pane.chatProps!.onRefresh();
     expect(renderedText(state)).toEqual(liveExpected);
     expect([...state.toolStreamById.values()]).toMatchObject([
       {
@@ -264,6 +264,7 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
   } finally {
     state.connected = false;
     history.resolve({ messages: [] });
+    await read;
   }
 });
 
@@ -424,7 +425,7 @@ it("keeps a retry outcome when a tail refresh retires an earlier-history action"
   await tail;
   held.resolve(historyPage());
   await older;
-  expect(pane.history.olderError?.message).toContain("refreshed");
+  expect(pane.history.olderError?.message).toBe("Loading earlier messages was interrupted.");
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
 });
 
@@ -846,9 +847,7 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
   expect(pane.historyAutoLoadBlocked).toBe(true);
-  expect(pane.history.olderError?.message).toBe(
-    "History refreshed before this page loaded. Try again.",
-  );
+  expect(pane.history.olderError?.message).toBe("Loading earlier messages was interrupted.");
   await loadChatHistory(state);
 
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);

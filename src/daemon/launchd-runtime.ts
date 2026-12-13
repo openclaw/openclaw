@@ -677,7 +677,7 @@ export async function hasInstalledLaunchAgentDefinition(
 
 export async function readLaunchAgentRuntime(
   env: Record<string, string | undefined>,
-  opts?: Pick<GatewayServiceEnvArgs, "timeoutMs">,
+  opts?: Pick<GatewayServiceReadOptions, "timeoutMs" | "requireLoaded">,
 ): Promise<GatewayServiceRuntime> {
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
@@ -715,6 +715,7 @@ export async function readLaunchAgentRuntime(
   return {
     status: probe.state,
     state: parsed.state,
+    ...(opts?.requireLoaded && probe.state === "stopped" && probe.idle ? { subState: "idle" } : {}),
     pid: parsed.pid,
     lastExitStatus: parsed.lastExitStatus,
     lastExitReason: parsed.lastExitReason,
@@ -769,6 +770,7 @@ type LaunchAgentProbeResult =
     }
   | {
       state: "stopped";
+      idle?: true;
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
@@ -798,12 +800,22 @@ export async function probeLaunchAgentState(
       runtime,
       runs,
       arguments: programArguments,
+      fields,
+      propertyTokens,
     } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
+    const idle =
+      runtime.state === "not running" &&
+      !fields.has("pid") &&
+      propertyTokens?.includes("keepalive") === false &&
+      !["semaphores", "event triggers", "run interval", "sockets", "endpoints"].some((key) =>
+        fields.has(key),
+      );
     return {
       state: running ? "running" : "stopped",
+      ...(idle ? { idle: true as const } : {}),
       runtime,
       runs,
       ...(programArguments?.length ? { programArguments } : {}),

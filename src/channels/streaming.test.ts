@@ -670,32 +670,23 @@ const reasoningRow = (text: string) => ({
   label: "Reasoning",
 });
 
-it.each(["failed", "blocked"] as const)(
-  "shows a %s dispatcher after row replacement",
-  async (status) => {
-    const progress = createReasoningProgress({ toolProgress: true });
-    const prepared = { kind: "tool", name: "read", title: "Read", status: "running" };
-    const dispatcher = { ...prepared, itemId: "tool:dispatcher" };
-    try {
-      await progress.pushItemEvent(dispatcher);
-      await progress.pushItemEvent({
-        ...prepared,
-        itemId: "tool:target",
-        replacesProgressItemId: dispatcher.itemId,
-      });
-      await progress.pushItemEvent(dispatcher);
-      expect(progress.getSnapshot().lines).toEqual([
-        expect.objectContaining({ id: "tool:target" }),
-      ]);
-      await progress.pushItemEvent({ ...dispatcher, status, phase: "end" });
-      expect(progress.getSnapshot().lines).toContainEqual(
-        expect.objectContaining({ id: dispatcher.itemId, status }),
-      );
-    } finally {
-      progress.cancel();
-    }
-  },
-);
+it.each(["failed", "blocked"] as const)("shows %s dispatcher after replacement", async (status) => {
+  const progress = createReasoningProgress({ toolProgress: true });
+  const base = { kind: "tool", name: "read", title: "Read", status: "running" };
+  const dispatcher = { ...base, itemId: "tool:dispatcher" };
+  const target = { ...base, itemId: "tool:target", replacesProgressItemId: dispatcher.itemId };
+  try {
+    await progress.pushItemEvent(dispatcher);
+    await progress.pushItemEvent(target);
+    await progress.pushItemEvent(dispatcher);
+    const lines = () => progress.getSnapshot().lines;
+    expect(lines()).toEqual([expect.objectContaining({ id: target.itemId })]);
+    await progress.pushItemEvent({ ...dispatcher, status, phase: "end" });
+    expect(lines()).toContainEqual(expect.objectContaining({ id: dispatcher.itemId, status }));
+  } finally {
+    progress.cancel();
+  }
+});
 
 it("keeps the reasoning burst open when its own projection is admitted as a line", async () => {
   const progress = createReasoningProgress({ toolProgress: true, maxLines: 8 });

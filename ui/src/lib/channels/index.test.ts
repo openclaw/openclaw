@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
@@ -497,11 +498,10 @@ describe("channels controller DM pairing", () => {
     expect(listCount).toBe(1);
 
     approvalResult.resolve(approved);
-    await approval;
+    await expect(approval).resolves.toEqual(approved);
 
     expect(channels.state.pairingSnapshot?.requests).toEqual([]);
-    await expect(channels.state.pairingRead?.completion).resolves.toBe("refresh unavailable");
-    expect(channels.state.pairingError).toBeNull();
+    expect(channels.state.pairingLoading).toBe(false);
   });
 
   it("does not let a pre-approval list restore the resolved request", async () => {
@@ -518,14 +518,10 @@ describe("channels controller DM pairing", () => {
     const channels = createStaticChannelCapability(request);
 
     const staleRefresh = channels.refreshPairing();
-    const staleReceipt = channels.state.pairingRead!;
     await channels.refreshPairing();
-    expect(channels.state.pairingRead).toBe(staleReceipt);
     expect(listCount).toBe(1);
     const approval = channels.approvePairing(approvalParams);
-    await expect(staleReceipt.completion).resolves.toBeNull();
     await vi.waitFor(() => expect(listCount).toBe(2));
-    expect(channels.state.pairingRead).not.toBe(staleReceipt);
     freshList.resolve(emptyPairing);
     await approval;
 
@@ -536,19 +532,13 @@ describe("channels controller DM pairing", () => {
   });
 
   it.each(["disconnect", "authorization", "dispose"] as const)(
-    "settles a retired pairing read before its transport responds after %s",
+    "retires pairing loading and drops late data after %s",
     async (change) => {
       const pending = createDeferred<ChannelsPairingListResult>();
       const request = vi.fn().mockReturnValue(pending.promise);
       const { channels, update, setScopes } = createHarness(request, ["operator.pairing"]);
       const refresh = channels.refreshPairing();
-      const receipt = channels.state.pairingRead!;
-      let settled = false;
-      void receipt.completion.then(() => {
-        settled = true;
-      });
-      await Promise.resolve();
-      expect(settled).toBe(false);
+      expect(channels.state.pairingLoading).toBe(true);
 
       if (change === "disconnect") {
         update({ phase: "reconnecting" });
@@ -557,7 +547,6 @@ describe("channels controller DM pairing", () => {
       } else {
         channels.dispose();
       }
-      await expect(receipt.completion).resolves.toBeNull();
       expect(channels.state.pairingLoading).toBe(false);
       pending.resolve(pendingPairing);
       await refresh;
@@ -624,7 +613,7 @@ describe("channel refresh sequencing", () => {
       const initialRead = channels.state.channelsRead!;
 
       emitEvent("config.changed");
-      emitEvent("config.changed");
+      channels.invalidateStatus();
       emitEvent("config.changed");
       expect(request).toHaveBeenCalledOnce();
       const probe =
@@ -634,6 +623,8 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsRead).toBe(initialRead);
       try {
         pending.resolve(createChannelsSnapshot("before save"));
+        await pending.promise;
+        expect(channels.state.channelsSnapshot).toBeNull();
         await refresh;
 
         expect(channels.state.channelsSnapshot).toBe(configured);
@@ -686,6 +677,53 @@ describe("channel refresh sequencing", () => {
     },
   );
 
+  it.each(["offline", "missing scope: operator.read"])(
+    "only publishes permission errors from an invalidated status read: %s",
+    async (message) => {
+      const cached = createChannelsSnapshot("cached");
+      const pending = createDeferred<ChannelsStatusSnapshot>();
+      const latest = createDeferred<ChannelsStatusSnapshot>();
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(cached)
+        .mockReturnValueOnce(pending.promise)
+        .mockReturnValueOnce(latest.promise);
+      const { channels, emitEvent } = createHarness(request);
+      await channels.refresh();
+      const refresh = channels.refresh();
+      const receipt = channels.state.channelsRead!;
+      channels.invalidateStatus();
+      emitEvent("config.changed");
+      pending.reject(
+        message === "offline"
+          ? new Error(message)
+          : new GatewayProtocolRequestError({
+              code: "FORBIDDEN",
+              message,
+              details: {
+                code: "MISSING_SCOPE",
+                missingScope: "operator.read",
+                requiredScopes: ["operator.read"],
+              },
+            }),
+      );
+      const error = await receipt.completion;
+      expect(channels.state.channelsRead).not.toBe(receipt);
+      expect(channels.state.channelsError).toBe(error);
+      if (message === "offline") {
+        expect(error).toBeNull();
+        expect(channels.state.channelsSnapshot).toBe(cached);
+      } else {
+        expect(error).toContain("read access to channel status");
+        expect(channels.state.channelsSnapshot).toBeNull();
+      }
+      latest.reject(new Error("latest failure"));
+      await refresh;
+      expect(channels.state.channelsError).toBe("latest failure");
+      await expect(channels.state.channelsRead!.completion).resolves.toBe("latest failure");
+    },
+  );
+
   it("shows the read-access denial without asking the Gateway for channel status", async () => {
     const request = vi.fn(async (_method: string) => createChannelsSnapshot("refused"));
     const { channels } = createHarness(request, ["operator.sessions.read", "operator.pairing"]);
@@ -695,7 +733,7 @@ describe("channel refresh sequencing", () => {
     expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
     expect(channels.state.channelsSnapshot).toBeNull();
     expect(channels.state.channelsError).toBe(
-      "Couldn’t view channel status. Ask an admin to grant read access.",
+      "This connection doesn’t have read access to channel status. Ask the person who manages your access to grant it.",
     );
   });
 

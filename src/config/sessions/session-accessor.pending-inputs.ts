@@ -78,6 +78,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
@@ -314,6 +315,80 @@ export function stageSessionPendingInput(
   });
 }
 
+export async function recordFailedSessionInput(
+  input: TranscriptEntryAnchor | SessionPendingInputReceipt,
+  runId: string,
+  lifecycleGeneration: string,
+  assertCurrent: () => void,
+) {
+  const guard = () => {
+    assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+    assertCurrent();
+  };
+  const idempotencyKey = `${runId}:user`;
+  let target: TranscriptEntryAnchor | (PendingInputScope & { inputId: string });
+  if ("entryId" in input) {
+    target = input;
+  } else {
+    const owner = receiptOwners.get(input);
+    if (
+      !owner?.consumed ||
+      !owner.agentId ||
+      owner.idempotencyKey !== idempotencyKey ||
+      owner.lifecycleGeneration !== lifecycleGeneration
+    ) {
+      return;
+    }
+    target = {
+      inputId: owner.inputId,
+      agentId: owner.agentId,
+      sessionKey: owner.sessionKey,
+      sessionId: owner.sessionId,
+      storePath: owner.databasePath,
+      sessionActor: owner.sessionActor,
+    };
+  }
+  const store = await preparePendingInputStore(target, guard);
+  try {
+    const identity = { sessionKey: store.sessionKey, sessionId: target.sessionId, idempotencyKey };
+    const saved = await store.read({ ...identity, kind: "stage", trackCompletion: true });
+    if (saved.kind !== "stage" || !saved.current || saved.previous) {
+      return;
+    }
+    const { existing, committed } = saved;
+    let requestHash: string;
+    if (existing) {
+      if (
+        !existing.consumed_event_id ||
+        ("entryId" in target
+          ? existing.consumed_event_id !== target.entryId
+          : existing.input_id !== target.inputId)
+      ) {
+        return;
+      }
+      requestHash = existing.request_hash;
+    } else {
+      if (!("entryId" in target) || committed?.messageId !== target.entryId) {
+        return;
+      }
+      requestHash = preparePendingInputRequest({ runId, message: committed.message }).requestHash;
+    }
+    await store.mutate(
+      {
+        ...identity,
+        kind: "complete",
+        runId,
+        requestHash,
+        lifecycleGeneration,
+        outcome: { status: "error", reason: "failed" },
+      },
+      guard,
+    );
+  } finally {
+    await store.release();
+  }
+}
+
 async function stagePreparedPendingInput(
   scope: PendingInputScope,
   options: PendingInputStageOptions,
@@ -381,7 +456,9 @@ async function stagePreparedPendingInput(
         previous.outcome,
       );
     }
-    const assertUnowned = (row = existing) => {
+    const assertUnowned = (
+      row: Parameters<typeof hasRegisteredSessionPendingInputOwner>[1] | undefined = existing,
+    ) => {
       if (row && hasRegisteredSessionPendingInputOwner(store.workerDatabasePath, row)) {
         throw new SessionPendingInputCustodyError(
           "Pending input is already admitted; wait for its current turn",

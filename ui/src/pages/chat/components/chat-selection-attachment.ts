@@ -2,10 +2,36 @@ import type { ChatAttachment, ChatSelectionAnnotation } from "../../../lib/chat/
 import {
   generateAttachmentId,
   registerChatAttachmentPayload,
+  releaseChatAttachmentPayloads,
 } from "../attachment-payload-store.ts";
 import { admitAttachmentFiles } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import { encodeTextAsDataUrl } from "./chat-attachment-text.ts";
+import { stagedAttachmentBytes } from "./chat-attachments.ts";
+
+export function stageChatSelectionComment(
+  annotation: ChatSelectionAnnotation,
+  props: ChatAttachmentControlsProps,
+): boolean {
+  if (!props.onAttachmentsChange) {
+    return false;
+  }
+  const current = currentAttachments(props);
+  const attachment = createChatSelectionAttachment(
+    annotation,
+    props,
+    stagedAttachmentBytes(props, current),
+  );
+  if (!attachment) {
+    return false;
+  }
+  if (props.onAttachmentsChange([...current, attachment]) === false) {
+    releaseChatAttachmentPayloads([attachment]);
+    return false;
+  }
+  return true;
+}
 
 export function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotation): string {
   return [

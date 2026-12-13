@@ -9,21 +9,45 @@ final class ChatMessageReactionState {
         let sessionID: String
     }
 
-    struct WriteKey: Hashable {
-        let messageID: String
-        let emoji: String
+    @MainActor
+    @Observable
+    final class Message {
+        var summaries: [OpenClawChatReactionSummary] = []
+        var error: String?
+        var pendingEmojis: Set<String> = []
+        @ObservationIgnored var writeTail: Task<Void, Never>?
+        @ObservationIgnored var revision: UInt64 = 0
+
+        func updateSummaries(_ summaries: [OpenClawChatReactionSummary]) {
+            guard self.summaries != summaries else { return }
+            self.summaries = summaries
+        }
     }
 
-    var summaries: [String: [OpenClawChatReactionSummary]] = [:]
-    var errors: [String: String] = [:]
-    var writes: Set<WriteKey> = []
-    @ObservationIgnored var writeTails: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var messages: [String: Message] = [:]
     var lease: OpenClawChatReactionsRouteLease?
     var target: Target?
-    @ObservationIgnored var revisions: [String: UInt64] = [:]
     @ObservationIgnored var readUpdates: [String: [OpenClawChatReactionSummary]]?
     let refreshID = UUID()
     @ObservationIgnored var refreshTask: Task<Void, Never>?
+
+    func message(_ id: String) -> Message {
+        if let message = self.messages[id] { return message }
+        let message = Message()
+        self.messages[id] = message
+        return message
+    }
+
+    func applySnapshot(_ summaries: [String: [OpenClawChatReactionSummary]]) {
+        let active = self.messages.compactMap { id, message in
+            !message.summaries.isEmpty || !message.pendingEmojis.isEmpty ? id : nil
+        }
+        for id in Set(active).union(summaries.keys) {
+            let message = self.message(id)
+            message.revision &+= 1
+            message.updateSummaries(summaries[id] ?? [])
+        }
+    }
 }
 
 extension OpenClawChatViewModel {
@@ -39,17 +63,17 @@ extension OpenClawChatViewModel {
         guard let target = self.reactionState.target, self.isCurrentReactionTarget(target),
               let messageID = self.savedReactionMessageID(message)
         else { return [] }
-        return self.reactionState.summaries[messageID] ?? []
+        return self.reactionState.message(messageID).summaries
     }
 
     public func isReactionPending(for message: OpenClawChatMessage, emoji: String) -> Bool {
         message.transcriptMessageID.map {
-            self.reactionState.writes.contains(.init(messageID: $0, emoji: emoji))
+            self.reactionState.message($0).pendingEmojis.contains(emoji)
         } ?? false
     }
 
     public func reactionError(for message: OpenClawChatMessage) -> String? {
-        message.transcriptMessageID.flatMap { self.reactionState.errors[$0] }
+        message.transcriptMessageID.flatMap { self.reactionState.message($0).error }
     }
 
     public func canReact(to message: OpenClawChatMessage) -> Bool {
@@ -75,24 +99,25 @@ extension OpenClawChatViewModel {
               let lease = self.reactionState.lease
         else { return }
         let state = self.reactionState
-        let key = ChatMessageReactionState.WriteKey(messageID: messageID, emoji: emoji)
-        guard state.writes.insert(key).inserted else { return }
-        let remove = self.messageReactions(for: message).contains { summary in
+        let reactions = state.message(messageID)
+        guard !reactions.pendingEmojis.contains(emoji) else { return }
+        reactions.pendingEmojis.insert(emoji)
+        let remove = reactions.summaries.contains { summary in
             summary.emoji == emoji && summary.identities.contains { $0.id == lease.access.userID }
         }
-        let previous = state.writeTails[messageID]
+        let previous = reactions.writeTail
         let task = Task { [weak self] in
             defer {
-                state.writes.remove(key)
-                if !state.writes.contains(where: { $0.messageID == messageID }) {
-                    state.writeTails[messageID] = nil
+                reactions.pendingEmojis.remove(emoji)
+                if reactions.pendingEmojis.isEmpty {
+                    reactions.writeTail = nil
                 }
             }
             await previous?.value
             guard let self, await lease.isCurrent(), self.reactionState === state, self.canReact(to: message)
             else { return }
-            state.errors[messageID] = nil
-            let revision = state.revisions[messageID, default: 0]
+            reactions.error = nil
+            let revision = reactions.revision
             do {
                 let result = try await lease.set(
                     sessionKey: target.session.key,
@@ -104,18 +129,18 @@ extension OpenClawChatViewModel {
                       self.isCurrentReactionTarget(target),
                       self.savedReactionMessageID(message) != nil,
                       result.messageID == messageID,
-                      state.revisions[messageID, default: 0] == revision
+                      reactions.revision == revision
                 else { return }
-                state.summaries[messageID] = result.reactions
+                reactions.updateSummaries(result.reactions)
                 state.readUpdates?[messageID] = result.reactions
             } catch {
                 guard await lease.isCurrent(), self.reactionState === state,
                       self.isCurrentReactionTarget(target), self.savedReactionMessageID(message) != nil
                 else { return }
-                state.errors[messageID] = error.localizedDescription
+                reactions.error = error.localizedDescription
             }
         }
-        state.writeTails[messageID] = task
+        reactions.writeTail = task
         await task.value
     }
 
@@ -163,9 +188,10 @@ extension OpenClawChatViewModel {
         else { return }
         self.syncSessionReactions()
         guard let target = self.reactionState.target, self.isCurrentReactionTarget(target) else { return }
-        self.reactionState.revisions[event.messageID, default: 0] &+= 1
+        let message = self.reactionState.message(event.messageID)
+        message.revision &+= 1
         self.reactionState.readUpdates?[event.messageID] = event.reactions
-        self.reactionState.summaries[event.messageID] = event.reactions
+        message.updateSummaries(event.reactions)
     }
 
     private var reactionSessionID: String? {
@@ -222,13 +248,7 @@ extension OpenClawChatViewModel {
             else { return }
             // Events committed after the read began outrank its older snapshot.
             let merged = result.reactions.merging(self.reactionState.readUpdates ?? [:]) { _, new in new }
-            // The snapshot also supersedes pending writes for messages it omits.
-            let messageIDs = Set(self.reactionState.summaries.keys).union(merged.keys)
-                .union(self.reactionState.writes.map(\.messageID))
-            for messageID in messageIDs {
-                self.reactionState.revisions[messageID, default: 0] &+= 1
-            }
-            self.reactionState.summaries = merged
+            state.applySnapshot(merged)
         } catch {
             guard await lease.isCurrent(),
                   self.reactionState === state,

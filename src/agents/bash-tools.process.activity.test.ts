@@ -76,7 +76,8 @@ it("retains output time through finalization after 2,000 other processes complet
       await other.wait();
     }
     const log = await processTool.execute("log", { action: "log", sessionId: run.session.id });
-    expect(log.details).toMatchObject({ lastOutputAt: 21_000, idleMs: 5_000 });
+    expect(log.details).toMatchObject({ status: "running", waitingForInput: false });
+    expect(run.session.processActivity?.lastOutputAtMs).toBe(21_000);
     expect(run.session.finalizing).toBe(true);
   } finally {
     extinction.resolve();

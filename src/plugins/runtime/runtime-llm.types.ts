@@ -20,6 +20,7 @@ export type LlmCompleteUsage = {
 type LlmCompleteCommonParams = {
   /** Model ref (e.g. "anthropic/claude-sonnet-4-6"); defaults to the target agent's configured model. */
   model?: string;
+  useUtilityModel?: boolean;
   /** Advisory output limit; runtime owners without an equivalent control may ignore it. */
   maxTokens?: number;
   /** Advisory sampling hint; runtime owners without an equivalent control may ignore it. */

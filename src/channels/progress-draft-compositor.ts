@@ -375,11 +375,9 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return true;
   };
 
-  const removeLine = (lineId: string) =>
-    toolRuns?.remove(lines, lineId) ?? removeChannelProgressDraftLine(lines, lineId);
-
   const clearLine = async (lineId: string) => {
-    const nextLines = removeLine(lineId);
+    const nextLines =
+      toolRuns?.remove(lines, lineId) ?? removeChannelProgressDraftLine(lines, lineId);
     if (nextLines === lines) {
       return false;
     }
@@ -411,12 +409,11 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       return false;
     }
     const progressLine = typeof line === "object" ? line : normalized;
-    // Keep the dispatcher's lifecycle available to work trackers without reviving its draft row.
     if (
       typeof progressLine === "object" &&
       progressLine.id &&
       replacedProgressItemIds.has(progressLine.id) &&
-      (progressLine.status === "running" || progressLine.status === "completed")
+      (!progressLine.status || ["running", "completed"].includes(progressLine.status))
     ) {
       return false;
     }
@@ -432,12 +429,12 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       (isChannelProgressPriorityLine(progressLine) ||
         (typeof progressLine === "object" && progressLine.status?.toLowerCase() === "failed"));
     const shouldStartImmediately = shouldStoreLine && isChannelProgressAttentionLine(progressLine);
-    // Replace the wrapper and admit the target together, even on a one-line draft.
     const replacesId = shouldStoreLine ? options?.replacesProgressItemId : undefined;
     let previous = lines;
     if (replacesId && !replacedProgressItemIds.has(replacesId)) {
       replacedProgressItemIds.add(replacesId);
-      previous = removeLine(replacesId);
+      previous =
+        toolRuns?.remove(lines, replacesId) ?? removeChannelProgressDraftLine(lines, replacesId);
     }
     const nextLines = shouldStoreLine ? mergeLine(progressLine, previous) : lines;
     const lineChanged = nextLines !== lines;

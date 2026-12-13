@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 
@@ -87,6 +88,75 @@ extension ChatSessionsCodingTests {
 }
 
 struct ChatSessionsCodingTests {
+    @Test func `history visits valid session metadata keys once`() throws {
+        let fields = Set(["key", "agentId", "hasActiveRun", "activeRunIds", "reasoningLevel"])
+        let reads = Mutex<[String: Int]>([:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .custom { path in
+            let key = path[path.count - 1]
+            if path.count == 2, path[0].stringValue == "sessionInfo", fields.contains(key.stringValue) {
+                reads.withLock { $0[key.stringValue, default: 0] += 1 }
+            }
+            return key
+        }
+        let payload = try decoder.decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+        {"sessionKey":"main","messages":[],"sessionInfo":{
+          "key":"main","agentId":"main","hasActiveRun":false,"activeRunIds":[],"reasoningLevel":"off",
+          "label":"Field notes","updatedAt":5,"repository":{"url":"https://example.com/project.git"},
+          "worktree":{"repoRoot":"/projects/notes"}
+        }}
+        """#.utf8))
+        let counts = reads.withLock { $0 }
+        print("sessionInfo common-key visits: \(counts)")
+        #expect(counts == Dictionary(uniqueKeysWithValues: fields.map { ($0, 1) }))
+        #expect(payload.sessionInfo?.key == "main")
+        #expect(payload.sessionInfo?.agentId == "main")
+        #expect(payload.sessionInfo?.hasActiveRun == false)
+        #expect(payload.sessionInfo?.activeRunIds == [])
+        #expect(payload.sessionInfo?.reasoningLevel == "off")
+        #expect(payload.sessionRow?.label == "Field notes")
+        #expect(payload.sessionRow?.updatedAt == 5)
+        #expect(payload.sessionRow?.repository?["url"]?.stringValue == "https://example.com/project.git")
+        #expect(payload.sessionRow?.worktree?.repoRoot == "/projects/notes")
+    }
+
+    @Test func `history preserves partial metadata and rejects malformed shared fields`() throws {
+        let decoder = JSONDecoder()
+        for rowFields in ["", #""key":null,"#, #""key":"main","label":7,"#] {
+            let payload = try decoder.decode(OpenClawChatHistoryPayload.self, from: Data("""
+            {"sessionKey":"main","sessionInfo":{\(rowFields)
+              "agentId":"main","hasActiveRun":false,"activeRunIds":["run-1"],"reasoningLevel":"off"}}
+            """.utf8))
+            #expect(payload.sessionRow == nil)
+            #expect(payload.sessionInfo?.agentId == "main")
+            #expect(payload.sessionInfo?.hasActiveRun == false)
+            #expect(payload.sessionInfo?.activeRunIds == ["run-1"])
+            #expect(payload.sessionInfo?.reasoningLevel == "off")
+        }
+        for field in ["", #", "sessionInfo":null"#] {
+            let payload = try decoder.decode(OpenClawChatHistoryPayload.self, from: Data("""
+            {"sessionKey":"main"\(field)}
+            """.utf8))
+            #expect(payload.sessionInfo == nil && payload.sessionRow == nil)
+        }
+        let empty = try decoder.decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+        {"sessionKey":"main","sessionInfo":{"key":"main"}}
+        """#.utf8))
+        #expect(empty.sessionInfo?.key == "main" && empty.sessionRow?.key == "main")
+        #expect(empty.sessionInfo?.hasActiveRun == nil && empty.sessionInfo?.activeRunIds == nil)
+        #expect(empty.sessionInfo?.agentId == nil && empty.sessionInfo?.reasoningLevel == nil)
+        for field in [
+            #""key":7"#, #""agentId":7"#, #""hasActiveRun":7"#,
+            #""activeRunIds":"run-1""#, #""reasoningLevel":7"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(OpenClawChatHistoryPayload.self, from: Data("""
+                {"sessionKey":"main","sessionInfo":{\(field)}}
+                """.utf8))
+            }
+        }
+    }
+
     private struct ExecutorProbe: Decodable, Sendable {
         let decodedOnMainThread: Bool
         let mainActorRespondedDuringDecode: Bool

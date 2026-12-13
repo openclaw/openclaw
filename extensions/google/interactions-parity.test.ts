@@ -1,4 +1,6 @@
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleProvider } from "./provider-registration.js";
 
@@ -157,6 +159,160 @@ describe("Google Interactions provider parity", () => {
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
+  it("preserves a plan allowance decision and reset without rotating to an API key", async () => {
+    vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: {
+            code: 429,
+            message: "Request cannot be served.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "PlanTokensPerMonth" }],
+              },
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1051200s" },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const streamFn = select(model);
+    assert(streamFn);
+    const result = await (
+      await streamFn(model, context, { apiKey: JSON.stringify({ token: "synthetic-plan-token" }) })
+    ).result();
+    expect(result.retryAfterMs).toBe(1_051_200_000);
+    expect(
+      buildGoogleProvider().formatUserFacingError?.({
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+      }),
+    ).toBe(
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect",
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toContain("/interactions:createPerUserQuota");
+  });
+
+  it.each([
+    {
+      status: 400,
+      error: {
+        code: "invalid_request",
+        message: "Model gemini-2.5-flash is not supported for per-user quota requests.",
+      },
+      expectedCode: "google_plan_not_on_plan",
+      expectedCopy: "This model or feature isn't included in your Google AI Ultra plan.",
+    },
+    {
+      status: 429,
+      error: {
+        code: 429,
+        message: "Request cannot be served.",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            violations: [{ quotaId: "PlanTokensPerMonth", quotaValue: "0" }],
+          },
+        ],
+      },
+      expectedCode: "google_plan_not_on_plan",
+      expectedCopy: "This model or feature isn't included in your Google AI Ultra plan.",
+    },
+    ...["invalid_request", "failed_precondition", 400].map((code) => ({
+      status: 400,
+      error: { code, message: "User location is not supported for the API use." },
+      expectedCode: "google_plan_region_unsupported",
+      expectedCopy: "Google AI Ultra plan access isn't available in your region.",
+    })),
+  ])(
+    "preserves a terminal plan refusal without paid-key rotation: $expectedCode",
+    async (testCase) => {
+      vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ error: testCase.error }, { status: testCase.status }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const streamFn = select(model);
+      assert(streamFn);
+      const result = await (
+        await streamFn(model, context, {
+          apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+        })
+      ).result();
+      expect(result.errorCode).toBe(testCase.expectedCode);
+      expect(result.errorType).toBeUndefined();
+      const provider = buildGoogleProvider();
+      const failure = {
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+        status: testCase.status,
+      };
+      expect(provider.classifyFailoverReason?.(failure)).toBe("route_unavailable");
+      const copy = provider.formatUserFacingError?.(failure);
+      expect(copy).toContain(testCase.expectedCopy);
+      expect(copy).not.toContain("allowance");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      message: "Request had insufficient authentication scopes.",
+      code: "google_plan_scope_missing",
+    },
+    {
+      message: "OAuth client is not authorized.",
+      code: "google_plan_client_disabled",
+    },
+    { message: "Permission denied.", code: "403" },
+  ])("preserves plan auth failure metadata: $code", async ({ message, code }) => {
+    await withOpenClawTestState({ label: "google-plan-auth", applyEnv: true }, async () => {
+      try {
+        vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+        const fetch = vi.fn(async () =>
+          Response.json(
+            { error: { code: 403, message, status: "PERMISSION_DENIED" } },
+            { status: 403, headers: { "Retry-After": "60" } },
+          ),
+        );
+        vi.stubGlobal("fetch", fetch);
+        const streamFn = select(model);
+        assert(streamFn);
+        const result = await (
+          await streamFn(model, context, {
+            apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+          })
+        ).result();
+        expect(result.errorCode).toBe(code);
+        expect(result.errorMessage).toContain(message);
+        expect(result.retryAfterMs).toBe(60_000);
+        expect(fetch).toHaveBeenCalledOnce();
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  });
+
+  it("does not classify API-key service-disabled errors as plan auth failures", async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ error: { message: "SERVICE_DISABLED" } }, { status: 403 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const streamFn = select(model);
+    assert(streamFn);
+    const result = await (await streamFn(model, context, { apiKey: "synthetic-api-key" })).result();
+    expect(result.errorCode).not.toBe("google_plan_client_disabled");
+    expect(result.errorMessage).toContain("SERVICE_DISABLED");
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["none", "none"],
     ["required", "any"],
@@ -233,26 +389,29 @@ describe("Google Interactions provider parity", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("never rotates a key after the stream has started", async () => {
-    vi.stubEnv("GEMINI_API_KEYS", "gemini-key-2");
-    const fetch = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(
-          'data: {"event_type":"step.delta","delta":{"type":"text","text":"partial"}}\n\ndata: {"event_type":"error","error":{"message":"HTTP 429 rate limited"}}\n\n',
-          { headers: { "content-type": "text/event-stream" } },
-        ),
-      );
-    vi.stubGlobal("fetch", fetch);
-    const streamFn = select(model);
-    assert(streamFn);
-    const stream = await streamFn(model, context, { apiKey: "gemini-key-1" });
-    const events = [];
-    for await (const event of stream) {
-      events.push(event.type);
-    }
-    expect(events).toEqual(["start", "text_start", "text_delta", "error"]);
-    expect((await stream.result()).content).toEqual([{ type: "text", text: "partial" }]);
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
+  it.each(["gemini-key-1", JSON.stringify({ token: "synthetic-plan-token" })])(
+    "never replays after the stream has started (%s)",
+    async (apiKey) => {
+      vi.stubEnv("GEMINI_API_KEYS", "gemini-key-2");
+      const fetch = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(
+            'data: {"event_type":"step.delta","delta":{"type":"text","text":"partial"}}\n\ndata: {"event_type":"error","error":{"message":"HTTP 503 unavailable"}}\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        );
+      vi.stubGlobal("fetch", fetch);
+      const streamFn = select(model);
+      assert(streamFn);
+      const stream = await streamFn(model, context, { apiKey });
+      const events = [];
+      for await (const event of stream) {
+        events.push(event.type);
+      }
+      expect(events).toEqual(["start", "text_start", "text_delta", "error"]);
+      expect((await stream.result()).content).toEqual([{ type: "text", text: "partial" }]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
 });

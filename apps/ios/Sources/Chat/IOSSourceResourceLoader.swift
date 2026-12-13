@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
@@ -25,7 +26,7 @@ actor IOSSourceResourceLoader {
         await self.loader(ifCurrentRoute: route)?.loadContext()
     }
 
-    func loadFavicon(host: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
+    func loadFavicon(host: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> CGImage? {
         await self.loader(ifCurrentRoute: route)?.loadFavicon(host: host)
     }
 
@@ -98,24 +99,56 @@ actor IOSSourceResourceLoader {
         agentID: String?,
         ifCurrentRoute route: GatewayNodeSessionRoute) async -> OpenClawChatMediaData?
     {
+        try? await self.inboundImage(
+            source,
+            original: original,
+            compactThumbnail: compactThumbnail,
+            sessionKey: sessionKey,
+            agentID: agentID,
+            ifNoneMatch: nil,
+            ifCurrentRoute: route)
+    }
+
+    func inboundImage(
+        _ source: String,
+        original: Bool,
+        compactThumbnail: Bool,
+        sessionKey: String,
+        agentID: String?,
+        ifNoneMatch: String?,
+        ifCurrentRoute route: GatewayNodeSessionRoute) async throws -> OpenClawChatMediaData?
+    {
         let previewURL = compactThumbnail ? OpenClawChatInboundMedia.tileThumbnailURL : OpenClawChatInboundMedia
             .thumbnailURL
         let buildURL = original ? OpenClawChatInboundMedia.originalURL : previewURL
         guard let connection = await connectionProvider(),
               let context = await loadContext(ifCurrentRoute: route),
-              let url = buildURL(source, context, sessionKey, agentID),
-              let (data, response) = try? await request(
-                  url: url,
-                  maximumBytes: original
-                      ? OpenClawChatInboundMedia.maximumOriginalBytes
-                      : OpenClawChatInboundMedia.maximumThumbnailBytes,
-                  connection: connection,
-                  route: route),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let mimeType = response.mimeType?.lowercased(), mimeType.hasPrefix("image/"),
-              !data.isEmpty
-        else { return nil }
-        return OpenClawChatMediaData(data: data, mimeType: mimeType)
+              let url = buildURL(source, context, sessionKey, agentID) else { return nil }
+        let (data, response) = try await request(
+            url: url,
+            maximumBytes: original
+                ? OpenClawChatInboundMedia.maximumOriginalBytes
+                : OpenClawChatInboundMedia.maximumThumbnailBytes,
+            connection: connection,
+            route: route,
+            ifNoneMatch: ifNoneMatch)
+        guard let http = response as? HTTPURLResponse else { return nil }
+        if !original, http.statusCode == 404 {
+            guard let originalURL = OpenClawChatInboundMedia.originalURL(
+                source: source, context: context, sessionKey: sessionKey, agentID: agentID) else { return nil }
+            let (_, originalResponse) = try await request(
+                url: originalURL,
+                maximumBytes: OpenClawChatInboundMedia.maximumOriginalBytes,
+                connection: connection,
+                route: route,
+                method: "HEAD")
+            guard (originalResponse as? HTTPURLResponse)?.statusCode == 404 else { return nil }
+        }
+        guard http.statusCode == 200
+        else { throw IOSMediaArtifactLoader.LoadError.requestFailed(statusCode: http.statusCode) }
+        guard let mimeType = response.mimeType?.lowercased(), mimeType.hasPrefix("image/"),
+              !data.isEmpty else { return nil }
+        return OpenClawChatMediaData(data: data, mimeType: mimeType, etag: http.value(forHTTPHeaderField: "ETag"))
     }
 
     func supportsVideoUpload(_ route: GatewayNodeSessionRoute) async -> Bool {
@@ -307,13 +340,17 @@ actor IOSSourceResourceLoader {
         url: URL,
         maximumBytes: Int,
         connection: IOSMediaArtifactLoader.Connection,
-        route: GatewayNodeSessionRoute) async throws -> (Data, URLResponse)
+        route: GatewayNodeSessionRoute,
+        method: String = "GET",
+        ifNoneMatch: String? = nil) async throws -> (Data, URLResponse)
     {
         guard let authorization = await gateway.httpResourceAuthorization(ifCurrentRoute: route),
               authorization.url == connection.config.url
         else { throw CancellationError() }
         var request = URLRequest(url: url)
+        request.httpMethod = method
         request.timeoutInterval = 15
+        if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         request.setValue("application/json, image/*", forHTTPHeaderField: "Accept")
         let ingress = connection.config.ingressAuthorization
         let headers: [String: String] = if let ingress {

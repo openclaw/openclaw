@@ -22,6 +22,7 @@ import {
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
+  filterStringRecord,
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
   parseBooleanValue,
@@ -44,7 +45,6 @@ const ELEVENLABS_TTS_MODELS = [
   "eleven_flash_v2_5",
   "eleven_flash_v2",
   "eleven_turbo_v2_5",
-  "eleven_monolingual_v1",
 ] as const;
 
 type ElevenLabsTtsRequestParams = {
@@ -142,6 +142,8 @@ async function elevenLabsTTS(params: ElevenLabsTtsRequestParams): Promise<Buffer
 
 function normalizeElevenLabsTtsModelId(value: string | undefined): string | undefined {
   switch (value) {
+    case "eleven_monolingual_v1":
+      return DEFAULT_ELEVENLABS_MODEL_ID;
     case "eleven_turbo_v2_5":
       return "eleven_flash_v2_5";
     case "eleven_turbo_v2":
@@ -209,7 +211,7 @@ function normalizeElevenLabsProviderConfig(rawConfig: Record<string, unknown>) {
       path: "tts.providers.elevenlabs.apiKey",
     }),
     baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(raw?.baseUrl)),
-    voiceId: trimToUndefined(raw?.voiceId) ?? DEFAULT_ELEVENLABS_VOICE_ID,
+    voiceId: trimToUndefined(raw?.voiceId),
     modelId:
       normalizeElevenLabsTtsModelId(trimToUndefined(raw?.modelId)) ?? DEFAULT_ELEVENLABS_MODEL_ID,
     seed: normalizeElevenLabsSeed(raw?.seed),
@@ -257,7 +259,7 @@ function resolveElevenLabsTtsRequest(
     text: req.text,
     apiKey,
     baseUrl: config.baseUrl,
-    voiceId: trimToUndefined(overrides.voiceId) ?? config.voiceId,
+    voiceId: trimToUndefined(overrides.voiceId) ?? config.voiceId ?? DEFAULT_ELEVENLABS_VOICE_ID,
     modelId: normalizeElevenLabsTtsModelId(trimToUndefined(overrides.modelId)) ?? config.modelId,
     outputFormat: options.outputFormat,
     seed: normalizeElevenLabsSeed(overrides.seed) ?? config.seed,
@@ -370,7 +372,7 @@ export function buildElevenLabsSpeechProvider({
       const talkVoiceSettings = asOptionalRecord(talkProviderConfig.voiceSettings);
       const resolvedTalkApiKey =
         talkProviderConfig.apiKey === undefined
-          ? resolveElevenLabsApiKey()
+          ? resolveElevenLabsApiKey(base.apiKey)
           : normalizeResolvedSecretInputString({
               value: talkProviderConfig.apiKey,
               path: "talk.providers.elevenlabs.apiKey",
@@ -383,6 +385,7 @@ export function buildElevenLabsSpeechProvider({
           : { baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(talkProviderConfig.baseUrl)) }),
         ...definedSettings({
           voiceId: trimToUndefined(talkProviderConfig.voiceId),
+          voiceAliases: filterStringRecord(talkProviderConfig.voiceAliases),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
           outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),

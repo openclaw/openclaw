@@ -38,6 +38,7 @@ import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "./gateway-state-owner-errors.js";
+import { hasSqliteWorkerSchemaMaintenance } from "./sqlite-worker-operation-scope.js";
 import { inspectStaleLockOwner } from "./stale-lock-file.js";
 
 const ownerInspections = new AsyncLocalStorage<{ deadOwner?: { path: string; raw: string } }>();
@@ -113,6 +114,9 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   }
   if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
     throw new StateDatabaseAccessError(unavailable);
+  }
+  if (hasSqliteWorkerSchemaMaintenance(databasePath)) {
+    return;
   }
   // Ordinary SQLite access does not reclaim the owner or borrow schema custody.
   // Unknown namespaces retain maintenance contention without probing a local PID.

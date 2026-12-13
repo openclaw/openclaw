@@ -9,6 +9,10 @@ import {
 } from "./worker-operation-registry.js";
 
 const loaders = {
+  devicePairingJoin: () =>
+    import("../infra/device-pairing-join-code.worker.js").then(
+      (m) => m.devicePairingJoinReadOperations,
+    ),
   durableProcess: () =>
     import("../agents/bash-durable-process-store.js").then((m) => m.durableProcessReadOperations),
   workerEnvironments: () =>

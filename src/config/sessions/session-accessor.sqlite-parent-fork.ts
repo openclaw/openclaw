@@ -376,6 +376,23 @@ function generateEntryId(existingIds: Set<string>): string {
   return id;
 }
 
+export function hasCommittedParentFork(existing: unknown, expected: unknown): boolean {
+  if (existing === undefined) {
+    return false;
+  }
+  if (
+    isRecord(existing) &&
+    isRecord(expected) &&
+    existing.type === "session" &&
+    existing.id === expected.id &&
+    typeof existing.parentSession === "string" &&
+    existing.parentSession === expected.parentSession
+  ) {
+    return true;
+  }
+  throw new Error("Parent fork target already contains another transcript");
+}
+
 export function buildForkedChildTranscriptEvents(params: {
   parentSessionFile: string;
   source: ParentForkSourceTranscript;

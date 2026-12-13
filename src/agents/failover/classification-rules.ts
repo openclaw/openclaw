@@ -12,7 +12,12 @@ import {
   isRateLimitErrorMessage,
   isTooManyConcurrentRequestsErrorMessage,
 } from "./message-patterns.js";
-import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
+import type {
+  FailoverClassification,
+  FailoverReason,
+  FailoverSignal,
+  ProviderFailoverReason,
+} from "./signal.js";
 const NO_BODY_HTTP_WRAPPER_RE =
   /^(?:no body(?: response)?|no response body|status code \(no body\))$/i;
 const REDACTION_DESTROYED_BODY_RE =
@@ -182,10 +187,15 @@ export function classifyFailoverReasonFrom402Text(
 export function toReasonClassification(reason: FailoverReason): FailoverClassification {
   return { kind: "reason", reason };
 }
-export function toPluginClassification(reason: FailoverReason): FailoverClassification {
+export function toPluginClassification(
+  classification: ProviderFailoverReason,
+): FailoverClassification {
+  const reason = typeof classification === "string" ? classification : classification.reason;
   return reason === "context_overflow"
     ? { kind: "context_overflow" }
-    : toReasonClassification(reason);
+    : typeof classification === "string"
+      ? toReasonClassification(reason)
+      : { kind: "reason", reason, retryDelaysMs: classification.retryDelaysMs };
 }
 export function failoverReasonFromClassification(
   classification: FailoverClassification | null,
@@ -248,11 +258,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification(classify402Message(message));
   }
   if (status === 429) {
-    // Only quota classifications refine HTTP 429. A generic provider fallback
-    // such as timeout must not erase its billing or rate-limit semantics.
     if (
       opts?.preserveProviderSignalClassification &&
-      (messageReason === "billing" || messageReason === "rate_limit")
+      (messageReason === "billing" ||
+        messageReason === "rate_limit" ||
+        messageReason === "route_unavailable")
     ) {
       return messageClassification;
     }
@@ -291,13 +301,14 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification("auth");
   }
   if (status === 408) {
-    return toReasonClassification("timeout");
+    return messageReason === "timeout" ? messageClassification : toReasonClassification("timeout");
   }
   if (status === 410) {
     // Generic 410/no-body responses behave like transport failures, not session expiry.
     if (
       PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
-      messageReason === "model_not_found"
+      messageReason === "model_not_found" ||
+      messageReason === "timeout"
     ) {
       return messageClassification;
     }
@@ -314,7 +325,9 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification("model_not_found");
   }
   if (status === 529) {
-    return toReasonClassification("overloaded");
+    return messageReason === "overloaded"
+      ? messageClassification
+      : toReasonClassification("overloaded");
   }
   if (status === 499 || (status >= 500 && status < 600)) {
     // Gateways can wrap a deterministic request rejection in a 5xx response.
@@ -326,11 +339,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    return toReasonClassification(
+    const reason =
       status === 499 || status === 504 || status === 522 || status === 524
         ? "timeout"
-        : "server_error",
-    );
+        : "server_error";
+    return messageReason === reason ? messageClassification : toReasonClassification(reason);
   }
   if (status === 400 || status === 422) {
     // 400/422 are ambiguous: inspect the payload first so provider-specific
