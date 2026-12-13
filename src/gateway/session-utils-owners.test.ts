@@ -106,9 +106,10 @@ afterEach(() => {
   getUserProfileDisplay.mockClear();
 });
 
-it.each([true, false])(
-  "filters subagent sessions before pagination and people facets when excludeSubagents is %s",
-  async (excludeSubagents) => {
+it.each([false, true, "keys"] as const)(
+  "filters subagent sessions before pagination and people facets with filter %s",
+  async (filter) => {
+    const excludeSubagents = filter === true;
     const store: Record<string, SessionEntry> = {
       "agent:main:dashboard:grouped": session("grouped-conversation", 7, {
         spawnedBy: "agent:main:discussion",
@@ -140,9 +141,27 @@ it.each([true, false])(
       cfg: { agents: { entries: { main: {} } } },
       storePath: "/tmp/openclaw-session-activity-subagents",
       store,
-      opts: { excludeSubagents, includePeople: true, limit: 2 },
+      opts: {
+        ...(filter === "keys" ? { excludeSubagentKeys: true } : { excludeSubagents }),
+        includePeople: true,
+        limit: 2,
+      },
     });
 
+    if (filter === "keys") {
+      expect(keys(result)).toEqual(["agent:main:dashboard:grouped", "agent:main:legacy-child"]);
+      expect(result).toMatchObject({
+        totalCount: 5,
+        peopleSessionCount: 5,
+        nextOffset: 2,
+        hasMore: true,
+      });
+      expect(result.people?.map((person) => [person.identity.id, person.sessionCount])).toEqual([
+        ["profile-ada", 4],
+        ["profile-bob", 1],
+      ]);
+      return;
+    }
     expect(keys(result)).toEqual(
       excludeSubagents
         ? ["agent:main:dashboard:grouped", "agent:main:discussion"]

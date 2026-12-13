@@ -75,6 +75,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeUnknown",
     "configuredAgentsOnly",
     "excludeSubagents",
+    "excludeSubagentKeys",
     "excludeCron",
     "excludeSystem",
     "hasBoard",

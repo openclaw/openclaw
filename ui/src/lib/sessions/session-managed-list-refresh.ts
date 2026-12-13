@@ -19,6 +19,7 @@ import {
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
   sessionListReadNeedsEventRefresh,
+  supportsWorkerKeyFilter,
   type ManagedSessionList,
   type ManagedSessionListRefresh,
   type ObservedSessionList,
@@ -372,6 +373,9 @@ export function createSessionManagedListRefresh(
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
+    if (params.excludeSubagentKeys !== undefined && !supportsWorkerKeyFilter(host.snapshot())) {
+      delete params.excludeSubagentKeys;
+    }
     const key = sessionListRequestKey(params);
     let read = [...entry.reads].find(
       (candidate) =>

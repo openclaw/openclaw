@@ -31,6 +31,16 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
+  it("omits the worker filter when the Gateway has not advertised it", async () => {
+    const request = vi.fn().mockResolvedValue(resultFor("main", 1));
+    const { sessions, watch } = rosterFixture(request);
+    const query = { agentId: "main", source: "sidebar" as const, excludeSubagentKeys: true };
+    watch(query);
+    await sessions.refreshList({ ...query, force: true });
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+  });
+
   it("shares the initial child list across sidebar and chat observers", async () => {
     const initial = createDeferred<SessionsListResult>();
     const result = sessionsResult([{ key: "agent:main:child", kind: "direct" }]);
