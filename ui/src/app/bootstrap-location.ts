@@ -15,6 +15,10 @@ import {
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import {
+  homeSessionRequiresConfirmation,
+  resolveHomeSession,
+} from "../lib/sessions/home-session.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
@@ -26,7 +30,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
-import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import { newSessionLocationFromSearch, newSessionSearch } from "../pages/new-session/location.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type {
   ApplicationContext,
@@ -39,7 +43,7 @@ import { loadGatewaySessionSelection } from "./settings.ts";
 
 // Saved selection only fills an implicit landing. Agent paths and plugin slug
 // candidates remain explicit, even before Gateway hello registers plugin tabs.
-function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
+export function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
   return (
     isDefaultChatLanding(location, basePath) &&
     !/^\/chat\/main\/?$/u.test(location.pathname.slice(basePath.length))
@@ -85,17 +89,11 @@ export function resolveBootstrapModelCatalogTarget(
     const agentId = newSessionLocationFromSearch(location.search).agentId;
     return agentId ? { agentId } : {};
   }
-  const selection = loadGatewaySessionSelection(gatewayUrl);
   if (routeIdFromPath(location.pathname, basePath) === "model-providers") {
-    return selection.selectedAgentId ? { agentId: selection.selectedAgentId } : {};
+    const { selectedAgentId } = loadGatewaySessionSelection(gatewayUrl);
+    return selectedAgentId ? { agentId: selectedAgentId } : {};
   }
-  const initial = normalizeInitialApplicationLocation(
-    location,
-    basePath,
-    selection.sessionKey,
-    selection.selectedAgentId ?? "",
-  );
-  const target = sessionRefFromPath(initial.pathname, basePath);
+  const target = sessionRefFromPath(location.pathname, basePath);
   if (target?.kind === "literal") {
     return { agentId: target.agentId, sessionKey: target.sessionKey };
   }
@@ -111,11 +109,6 @@ export function resolveBootstrapModelCatalogTarget(
       shortId: target.shortId,
       ...(target.slugHint ? { slugHint: target.slugHint } : {}),
     };
-  }
-  if (isDefaultChatLanding(location, basePath)) {
-    const agentId =
-      parseAgentSessionKey(selection.sessionKey)?.agentId ?? selection.selectedAgentId;
-    return { sessionKey: selection.sessionKey, ...(agentId ? { agentId } : {}) };
   }
   return undefined;
 }
@@ -282,8 +275,24 @@ export async function resolveInitialApplicationLocation(params: {
       // prevents a reconnect from installing state the replacement never confirmed.
       return resolveInitialApplicationLocation(params);
     }
-    if (resolved && !resolved.ok) {
-      sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
+  }
+
+  const savedSessionMissing = resolved?.ok === false;
+  if (savedSessionMissing) {
+    sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
+  }
+  const homeSnapshot = params.gateway.snapshot;
+  if ((isMain || savedSessionMissing) && homeSessionRequiresConfirmation(homeSnapshot)) {
+    const available = await resolveHomeSession(homeSnapshot, { sessionKey, agentId, mainKey });
+    params.signal.throwIfAborted();
+    if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
+      return resolveInitialApplicationLocation(params);
+    }
+    if (!available) {
+      return {
+        ...locationForRoute("new-session", params.basePath),
+        search: newSessionSearch(agentId),
+      };
     }
   }
 
