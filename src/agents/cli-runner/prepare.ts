@@ -103,7 +103,7 @@ import {
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
-import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-system-prompt.js";
+import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
