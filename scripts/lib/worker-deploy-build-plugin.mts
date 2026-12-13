@@ -43,19 +43,20 @@ const QUICKJS_UNUSED_IMPORTS = [
   "  createPluginRuntimeProcessEntrypoint,\n  resolveRuntimeWorkerUrl,\n",
 ] as const;
 const QUICKJS_WASM_LOADER = new RegExp(
-  `  const resolve = createRequire(import.meta.url).resolve;
-  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
-  const compile = async (asset: string, sourceSpecifier: string) => {
-    const binary = sourceExecution
-      ? resolve(sourceSpecifier)
-      : new URL(\`../assets/\${asset}\`, codeModeWorkerUrl());
-    return WebAssembly.compile(await readFile(binary));
-  };
-  const [wasmModule, encoding] = await Promise.all([
-    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),
-    compile("encoding.so", "quickjs-wasi/encoding.so"),
-  ])`
-    .split("\n")
+  [
+    "  const resolve = createRequire(import.meta.url).resolve;",
+    "  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);",
+    "  const compile = async (asset: string, sourceSpecifier: string) => {",
+    "    const binary = sourceExecution",
+    "      ? resolve(sourceSpecifier)",
+    "      : new URL(`../assets/${asset}`, codeModeWorkerUrl());",
+    "    return WebAssembly.compile(await readFile(binary));",
+    "  };",
+    "  const [wasmModule, encoding] = await Promise.all([",
+    '    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),',
+    '    compile("encoding.so", "quickjs-wasi/encoding.so"),',
+    "  ])",
+  ]
     .map(escapeRegExp)
     .join(String.raw`\r?\n(?:[ \t]*(?://[^\r\n]*)?\r?\n)*`),
   "u",
