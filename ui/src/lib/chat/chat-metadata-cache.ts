@@ -133,19 +133,23 @@ export function invalidateChatMetadataForSessionEvent(
 ): void {
   const source = asNullableRecord(payload);
   const changed = readSessionChangedEvent(source);
-  const reason = source?.reason;
-  const catalogChanged = source?.catalogChanged === true;
-  if (!changed && (reason === "delete" || (reason === "cron-bindings-loaded" && !catalogChanged))) {
+  if (
+    !changed &&
+    (source?.reason === "delete" ||
+      (source?.reason === "cron-bindings-loaded" && source.catalogChanged !== true))
+  ) {
     return;
   }
   const session = asNullableRecord(source?.session);
   const agent = session?.agentId ?? source?.agentId;
   const agentId = typeof agent === "string" ? agent : undefined;
   const scope = changed ? { agentId, sessionKey: changed.key } : undefined;
-  const reset = source?.phase === "reset" || reason === "reset";
-  const removed = reason === "delete" || reason === "cleanup";
   const sessionModelRevision =
-    !reset && !removed && typeof session?.sessionModelRevision === "string"
+    source?.phase !== "reset" &&
+    source?.reason !== "reset" &&
+    source?.reason !== "delete" &&
+    source?.reason !== "cleanup" &&
+    typeof session?.sessionModelRevision === "string"
       ? session.sessionModelRevision
       : undefined;
   const matchesCatalog = invalidateModelCatalogCache(
@@ -156,19 +160,32 @@ export function invalidateChatMetadataForSessionEvent(
     },
     sessionDefaults,
   );
-  let delayMs = 0;
-  if (!sessionModelRevision && !catalogChanged && !removed) {
-    if (!scope) {
-      return;
-    }
-    if (!reset) {
-      if (reason === "patch" || reason === "command-metadata") {
-        delayMs = 2_500;
-      } else if (reason !== "create" && reason !== "new" && reason !== "recovery") {
-        return;
-      }
-    }
+  // Native owners without a saved-row revision retain lazy activity invalidation.
+  if (
+    !sessionModelRevision &&
+    source?.catalogChanged !== true &&
+    ((!scope && source?.reason !== "delete" && source?.reason !== "cleanup") ||
+      (source?.phase !== "reset" &&
+        ![
+          "reset",
+          "patch",
+          "command-metadata",
+          "create",
+          "new",
+          "delete",
+          "recovery",
+          "cleanup",
+        ].some((reason) => reason === source?.reason)))
+  ) {
+    return;
   }
+  const delayMs =
+    !sessionModelRevision &&
+    source?.catalogChanged !== true &&
+    source?.phase !== "reset" &&
+    (source?.reason === "patch" || source?.reason === "command-metadata")
+      ? 2_500
+      : 0;
   chatMetadataCache.get(client)?.invalidate(scope, sessionDefaults, {
     sessionOnly: true,
     matchesCatalog,
