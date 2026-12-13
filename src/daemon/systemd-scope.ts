@@ -362,8 +362,7 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
 
 export async function resolveLegacySystemdInstallUnit(
   env: GatewayServiceEnv,
-  environment?: GatewayServiceEnv,
-): Promise<string | undefined> {
+): Promise<SystemdServiceReadTarget | undefined> {
   const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
   if (!legacy || isNodeSystemdEnvironment(env)) {
     return undefined;
@@ -374,9 +373,14 @@ export async function resolveLegacySystemdInstallUnit(
       "The selected service is missing. Try again without specifying a service name.",
     );
   }
-  if (target?.unitName !== legacy) {
-    return undefined;
-  }
+  return target?.unitName === legacy ? target : undefined;
+}
+
+export async function assertLegacySystemdInstallTarget(
+  target: SystemdServiceReadTarget,
+  env: GatewayServiceEnv,
+  environment?: GatewayServiceEnv,
+) {
   const command = await readSystemdGatewayCommand(env, target);
   const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
   if (
@@ -402,7 +406,6 @@ export async function resolveLegacySystemdInstallUnit(
     }
     await fs.access(executable, fs.constants.X_OK);
   }
-  return target.unitName;
 }
 
 function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number | null {

@@ -24,6 +24,7 @@ import {
   readEnvironmentValueSource,
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
+import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import { publishServiceFile } from "./service-stage.js";
 import {
   hasGatewayServiceLauncherOverride,
@@ -53,6 +54,7 @@ import {
   systemdInspectionError,
 } from "./systemd-exec.js";
 import {
+  assertLegacySystemdInstallTarget,
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallUnit,
@@ -208,19 +210,35 @@ async function assertSystemdInstallAllowed(env: GatewayServiceEnv) {
   await assertNoSystemGatewayOwnership(env);
 }
 
-async function prepareSystemdInstall(args: GatewayServiceInstallArgs) {
-  return await withGatewayServiceInstallationRecovery(
+async function withSystemdInstall<T>(
+  args: GatewayServiceInstallArgs,
+  install: (selected: GatewayServiceInstallArgs) => Promise<T>,
+): Promise<T> {
+  const target = await withGatewayServiceInstallationRecovery(
     async () => {
       await assertSystemdAvailable(args.env);
-      const unit = await resolveLegacySystemdInstallUnit(args.env, args.environment);
-      const env = unit ? { ...args.env, OPENCLAW_SYSTEMD_UNIT: unit } : args.env;
-      await assertSystemdInstallAllowed(env);
-      return unit
-        ? { ...args, env, environment: { ...args.environment, OPENCLAW_SYSTEMD_UNIT: unit } }
-        : args;
+      const legacy = await resolveLegacySystemdInstallUnit(args.env);
+      if (!legacy) {
+        await assertSystemdInstallAllowed(args.env);
+      }
+      return legacy;
     },
     async () => false,
   );
+  if (!target) {
+    return await install(args);
+  }
+  const env = { ...args.env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
+  return await withGatewayServiceOperationLock(env, async (assertCurrent) => {
+    await assertLegacySystemdInstallTarget(target, env, args.environment);
+    await assertSystemdInstallAllowed(env);
+    assertCurrent();
+    return await install({
+      ...args,
+      env,
+      environment: { ...args.environment, OPENCLAW_SYSTEMD_UNIT: target.unitName },
+    });
+  });
 }
 
 async function writeSystemdUnit(
@@ -557,17 +575,21 @@ function reportSystemdServicePublication(
 export async function stageSystemdService(
   input: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const args = await prepareSystemdInstall(input);
-  const { unitPath, backedUp } = await writeSystemdUnit(args);
-  await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
-  reportSystemdServicePublication(args.stdout, "Staged systemd service", unitPath, backedUp);
-  return { unitPath };
+  return await withSystemdInstall(input, async (args) => {
+    const { unitPath, backedUp } = await writeSystemdUnit(args);
+    await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
+    reportSystemdServicePublication(args.stdout, "Staged systemd service", unitPath, backedUp);
+    return { unitPath };
+  });
 }
 
 export async function installSystemdService(
   input: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const args = await prepareSystemdInstall(input);
+  return await withSystemdInstall(input, installSelectedSystemdService);
+}
+
+async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
   const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;

@@ -1,9 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveGatewayNativeServiceIdentityConflict } from "./constants.js";
+import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
   assertGatewayServiceUpdateCurrent,
   withGatewayServiceUpdateAuthority,
@@ -89,6 +92,41 @@ async function legacyProfile() {
   };
   return { unit, installArgs, name, legacy, profile, programArguments, stage };
 }
+
+it.skipIf(process.platform !== "linux")(
+  "serializes a legacy profile restart with explicit lifecycle operations",
+  async () => {
+    const { profile, name, legacy, installArgs, programArguments } = await legacyProfile();
+    const entered = createDeferred();
+    const release = createDeferred();
+    native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: legacy });
+    native.active.mockResolvedValue({ ok: true, value: true });
+    native.exec.mockImplementation(async (_, args) => {
+      if (args[0] === "restart") {
+        entered.resolve();
+        await release.promise;
+      }
+      return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
+    });
+    const install = withGatewayServiceOperationLock(profile, () =>
+      installSystemdService({ ...installArgs, env: profile, programArguments }),
+    );
+    await Promise.race([entered.promise, install]);
+    const competing = vi.fn(async () => {});
+    const other = withGatewayServiceOperationLock(
+      { ...profile, OPENCLAW_SYSTEMD_UNIT: name },
+      competing,
+    );
+    try {
+      await setTimeout(150);
+      expect(competing).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await Promise.all([install, other]);
+    }
+    expect(competing).toHaveBeenCalledOnce();
+  },
+);
 
 it("refuses a legacy profile reinstall when the canonical system service exists", async () => {
   const { legacy, stage } = await legacyProfile();
