@@ -161,7 +161,9 @@ export async function waitForChatAbortControllerRemoval(params: {
   });
   const saves = Promise.all(removals).then(() =>
     Promise.allSettled(
-      params.targets.map(({ entry }) => entry.adapter.projectSessionTerminalPersistence),
+      params.targets
+        .map(({ entry }) => entry.adapter.projectSessionTerminalPersistence)
+        .filter((save) => save !== undefined),
     ),
   );
   try {
