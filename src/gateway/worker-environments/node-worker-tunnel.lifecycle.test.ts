@@ -168,9 +168,13 @@ function turnClaim(launchPlan = plan()) {
 }
 
 describe("node worker tunnel lifetime", () => {
-  it("retains a resource-dependent remote source until requester processes settle", async () => {
-    (await currentNodeHost()).requesterProcessStop = 1;
+  it.each([true, false])("settles remote custody (requester=%s)", async (hasRequester) => {
+    if (hasRequester) {
+      (await currentNodeHost()).requesterProcessStop = 1;
+    }
     let retained = true;
+    let truncated = false;
+    let available = true;
     const processCalls: unknown[] = [];
     nodeTransport.invoke = withWorkspaceDrain(async (request) => {
       if (request.command === STOP_ENVIRONMENT) {
@@ -178,12 +182,43 @@ describe("node worker tunnel lifetime", () => {
       }
       expect(request.command).toBe(NODE_WORKER_PROCESSES_COMMAND);
       const input = request.params as {
-        operation: { action: string; runId?: string; requester: { profileId?: string } };
+        operation: { action: string; runId?: string; requester?: { profileId?: string } };
       };
+      expect(request.params).toMatchObject({
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        sessionId: "session-1",
+        placementGeneration: 4,
+        expectedBundleHash: record.bootstrapReceipt!.bundleHash,
+      });
       processCalls.push(input.operation);
+      if (!available) {
+        return { ok: false, error: { code: "UNAVAILABLE" } };
+      }
       if (input.operation.action === "stop-requester") {
         retained = false;
         return { ok: true, payloadJSON: JSON.stringify({ requested: true }) };
+      }
+      if (input.operation.action === "list") {
+        return {
+          ok: true,
+          payloadJSON: JSON.stringify({
+            sessionId: "session-1",
+            processes: [
+              {
+                processId: "process-1",
+                instanceId: "instance-1",
+                name: "retained command",
+                status: retained ? "running" : "completed",
+                startedAt: 1,
+                tail: "",
+                truncated: false,
+                canStop: retained,
+              },
+            ],
+            truncated,
+          }),
+        };
       }
       return {
         ok: true,
@@ -246,7 +281,7 @@ describe("node worker tunnel lifetime", () => {
     const identity = { runId: "run-1", sessionId: placement.sessionId };
     const target: ExecRequestWorkerTarget = {
       runId: identity.runId,
-      requester: { profileId: "person" },
+      ...(hasRequester ? { requester: { profileId: "person" } } : {}),
       placement,
     };
     let ref!: WeakRef<ExecRequestOwner>;
@@ -261,16 +296,42 @@ describe("node worker tunnel lifetime", () => {
     });
     await manager.refreshProcessCustody(binding, () => {});
     await expectLiveObjects([ref], 1);
-    await expect(access.stopLostAccess(() => true, "access-removed")).resolves.toEqual({
-      status: "stopped",
-    });
-    expect(processCalls).toContainEqual({
-      action: "stop-requester",
-      requester: { profileId: "person" },
-      runId: "run-1",
-    });
+    if (hasRequester) {
+      await expect(access.stopLostAccess(() => true, "access-removed")).resolves.toEqual({
+        status: "stopped",
+      });
+      expect(processCalls).toContainEqual({
+        action: "stop-requester",
+        requester: { profileId: "person" },
+        runId: "run-1",
+      });
+    } else {
+      await expect(access.stopLostAccess(() => true, "access-removed")).resolves.toMatchObject({
+        status: "unconfirmed",
+      });
+      retained = false;
+      truncated = true;
+      await manager.refreshProcessCustody(binding, () => {});
+      expect(getExecRequestAccessLossLineage(ref.deref()!).remoteTargets.size).toBe(1);
+      await expect(access.stopLostAccess(() => true, "access-removed")).resolves.toMatchObject({
+        status: "unconfirmed",
+      });
+      truncated = false;
+      available = false;
+      await expect(manager.refreshProcessCustody(binding, () => {})).rejects.toThrow(
+        "Worker process observation unavailable",
+      );
+      expect(getExecRequestAccessLossLineage(ref.deref()!).remoteTargets.size).toBe(1);
+      available = true;
+      expect(processCalls).toEqual(processCalls.map(() => ({ action: "list" })));
+    }
     await manager.refreshProcessCustody(binding, () => {});
     expect(getExecRequestAccessLossLineage(ref.deref()!).remoteTargets.size).toBe(0);
+    if (!hasRequester) {
+      await expect(access.stopLostAccess(() => true, "access-removed")).resolves.toEqual({
+        status: "stopped",
+      });
+    }
     retainedOwners.clear();
     await expectCollected(ref);
     await handle.stop();

@@ -169,8 +169,28 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     const operation = (async () => {
       const absent = new Set<ExecRequestWorkerTarget>();
       const observed = new Map<string, Set<string>>();
+      let requesterlessSettled: boolean | undefined;
       for (const target of targets) {
         if (!target.requester) {
+          if (requesterlessSettled === undefined) {
+            const result = await observeProcesses(
+              {
+                ...binding,
+                expectedBundleHash: entry.expectedBuild.bundleHash,
+                operation: { action: "list" },
+              },
+              current,
+            );
+            if (!("processes" in result) || result.sessionId !== binding.sessionId) {
+              throw new Error("Worker did not return its retained processes");
+            }
+            requesterlessSettled =
+              !result.truncated &&
+              !result.processes.some((process) => process.status === "running");
+          }
+          if (requesterlessSettled) {
+            absent.add(target);
+          }
           continue;
         }
         const requester = target.requester.gatewayAccessGrant
