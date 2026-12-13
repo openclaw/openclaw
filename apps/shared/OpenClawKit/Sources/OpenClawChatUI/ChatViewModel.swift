@@ -10,10 +10,12 @@ let chatUILogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatUI")
 @MainActor
 @Observable
 public final class OpenClawChatViewModel {
+    @ObservationIgnored var cachedLiveReply: (id: UUID?, text: String?)?
     public internal(set) var messages: [OpenClawChatMessage] = [] {
         didSet {
             self.narratedTranscript = nil
             self.olderHistorySourceCounts = nil
+            self.cachedLiveReply = nil
             self.sourcePreviewState.update(self.messages)
         }
     }
