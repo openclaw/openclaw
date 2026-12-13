@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import {
+  createNoisyPngBuffer,
+  createSolidPngBuffer,
+} from "../../../test/helpers/image-fixtures.js";
+import { buildPromptImageFailureNotice } from "../../agents/embedded-agent-runner/run/images.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import type { MediaFact } from "../../media/media-facts.js";
@@ -180,3 +184,111 @@ it("sends device-folder images inline and refuses attachments that would need a 
   ]);
   expect(stageAttachments).not.toHaveBeenCalled();
 });
+
+async function decodeFixture() {
+  const png = createNoisyPngBuffer(64, 64);
+  const fact = async (data: Buffer): Promise<MediaFact> => ({
+    url: `media://inbound/${(await saveMediaBuffer(data, "image/png", "inbound")).id}`,
+    contentType: "image/png",
+  });
+  return {
+    good: () => fact(png),
+    corrupt: () => fact(png.subarray(0, Math.floor(png.length / 2))),
+    goodData: png.toString("base64"),
+  };
+}
+
+const imageData = (parts: unknown) =>
+  (Array.isArray(parts) ? parts : []).flatMap((part) =>
+    part && typeof part === "object" && "type" in part && part.type === "image" && "data" in part
+      ? [part.data]
+      : [],
+  );
+const notices = (parts: unknown) =>
+  (Array.isArray(parts) ? parts : []).filter(
+    (part) =>
+      part &&
+      typeof part === "object" &&
+      "text" in part &&
+      typeof part.text === "string" &&
+      part.text.startsWith("System note:"),
+  );
+
+it.each([
+  { layout: ["good", "corrupt"], indexes: [0] },
+  { layout: ["corrupt", "good"], indexes: [1] },
+  { layout: ["good", "corrupt", "good"], indexes: [0, 2] },
+  { layout: ["corrupt", "corrupt"], indexes: [] },
+] as const)(
+  "device folder keeps decodable images in order and reports undecodable ones ($layout)",
+  async ({ layout, indexes }) => {
+    const images = await decodeFixture();
+    const media = await Promise.all(layout.map((kind) => images[kind]()));
+    const { prepare, stageAttachments } = await mediaFixture("device-folder");
+
+    const prepared = await prepare(media);
+
+    const failed = layout.filter((kind) => kind === "corrupt").length;
+    expect(prepared.imageFactIndexes).toEqual(indexes);
+    expect(imageData(prepared.prompt)).toEqual(indexes.map(() => images.goodData));
+    expect(notices(prepared.prompt)).toEqual([
+      { type: "text", text: buildPromptImageFailureNotice(failed) },
+    ]);
+    expect(stageAttachments).not.toHaveBeenCalled();
+  },
+);
+
+it("still fails a turn whose image source is unavailable alongside an undecodable one", async () => {
+  const images = await decodeFixture();
+  const { prepare } = await mediaFixture("device-folder");
+  const missing: MediaFact = { url: "media://inbound/missing", contentType: "image/png" };
+
+  await expect(prepare([await images.corrupt(), missing])).rejects.toThrow(
+    "could not load 2 image",
+  );
+  await expect(prepare([await images.good(), missing])).rejects.toThrow("could not load 1 image");
+});
+
+it("replays the decodable image without repeating the failure notice", async () => {
+  const images = await decodeFixture();
+  const { prepare } = await mediaFixture("device-folder");
+  const failedTurn = {
+    role: "user",
+    content: [{ type: "text", text: "Read both images" }],
+    timestamp: 1,
+    __openclaw: { media: [await images.good(), await images.corrupt()] },
+  } as AgentMessage;
+  const notice = { type: "text", text: buildPromptImageFailureNotice(1) };
+  const recordedWithNotice = {
+    ...failedTurn,
+    timestamp: 2,
+    content: [{ type: "text", text: "Read both images" }, notice],
+  } as AgentMessage;
+
+  const followUp = await prepare([], [failedTurn, recordedWithNotice]);
+
+  const [plain, noted] = followUp.history.map((message) =>
+    message.role === "user" ? message.content : undefined,
+  );
+  expect(imageData(plain)).toEqual([images.goodData]);
+  expect(notices(plain)).toEqual([]);
+  expect(imageData(noted)).toEqual([images.goodData]);
+  expect(notices(noted)).toEqual([notice]);
+  expect(failedTurn).toHaveProperty("content", [{ type: "text", text: "Read both images" }]);
+});
+
+it.each(["local", "repository"] as const)(
+  "%s managed worker answers decodable images and reports undecodable ones",
+  async (kind) => {
+    const images = await decodeFixture();
+    const f = await mediaFixture(kind);
+
+    const prepared = await f.prepare([await images.good(), await images.corrupt()]);
+
+    expect(prepared.imageFactIndexes).toEqual([0]);
+    expect(imageData(prepared.prompt)).toEqual([images.goodData]);
+    expect(notices(prepared.prompt)).toEqual([
+      { type: "text", text: buildPromptImageFailureNotice(1) },
+    ]);
+  },
+);

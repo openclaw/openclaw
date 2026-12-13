@@ -4,6 +4,7 @@ import path from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import {
+  buildPromptImageFailureNotice,
   detectAndLoadPromptImages,
   hydratePromptMediaMessages,
 } from "../../agents/embedded-agent-runner/run/images.js";
@@ -137,7 +138,14 @@ export async function prepareWorkerTurnMedia(params: {
     mediaImageLayout: recorded ? readPersistedMediaImageLayout(recorded) : undefined,
   });
   assertCurrent();
-  if (currentImages.failedMediaCount) {
+  // As in local turns, images whose stored bytes cannot be decoded are reported to the model;
+  // unreadable sources still fail the turn.
+  const undecodableImages =
+    currentImages.failedMediaReasons?.length &&
+    currentImages.failedMediaReasons.every((reason) => reason === "image processing failed")
+      ? currentImages.failedMediaCount
+      : 0;
+  if (currentImages.failedMediaCount && !undecodableImages) {
     throw new Error(
       `Cloud worker could not load ${currentImages.failedMediaCount} image attachment(s); resend the attachment and retry.`,
     );
@@ -146,7 +154,13 @@ export async function prepareWorkerTurnMedia(params: {
   assertCurrent();
 
   const current = prepareInput(
-    [{ type: "text", text: turn.prompt }, ...currentImages.images],
+    [
+      { type: "text", text: turn.prompt },
+      ...currentImages.images,
+      ...(undecodableImages
+        ? [{ type: "text" as const, text: buildPromptImageFailureNotice(undecodableImages) }]
+        : []),
+    ],
     media,
     modelHasVision,
     currentImages.imageFactIndexes,

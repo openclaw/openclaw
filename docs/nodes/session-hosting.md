@@ -505,7 +505,10 @@ does not remove the existing folder.
 Device-folder sessions cannot move to another device or continue on the Gateway.
 In an open session you can paste, drop, or attach images: the model receives
 them directly, and OpenClaw never writes them into the folder. Images need a
-model with image input. Other file attachments are refused because they would
+model with image input. The Gateway's attachment size limits apply, and the
+images in one message must fit the worker's 25 MiB input frame. If an image
+can't be decoded, the other images are still sent and the model is told to ask
+you to resend it. Other file attachments are refused because they would
 have to be copied into the folder; refer to files already in the folder by
 path, or use a managed workspace when you need to upload them. New Session
 doesn't accept attachments for an existing device folder: start the session
