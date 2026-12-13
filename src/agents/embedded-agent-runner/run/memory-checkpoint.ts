@@ -47,7 +47,9 @@ export function buildAttemptMemoryCheckpoint(
       ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
       authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
       contextTokenBudget,
-      ...((attemptSignal ?? attempt.abortSignal) ? { signal: attemptSignal ?? attempt.abortSignal } : {}),
+      ...((attemptSignal ?? attempt.abortSignal)
+        ? { signal: attemptSignal ?? attempt.abortSignal }
+        : {}),
     });
 }
 

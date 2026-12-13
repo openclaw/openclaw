@@ -136,7 +136,6 @@ export function createSessionMaintenanceFollowup(params: {
     | "verboseLevel"
     | "timeoutMs"
     | "senderIsOwner"
-    | "operatorAuthority"
   >;
   sessionEntry: SessionEntry;
   cfg: OpenClawConfig;
@@ -145,6 +144,7 @@ export function createSessionMaintenanceFollowup(params: {
   provider: string;
   model: string;
   auth: Pick<FollowupRun["run"], "authProfileId" | "authProfileIdSource">;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { run, sessionEntry } = params;
   return {
@@ -185,9 +185,9 @@ export function createSessionMaintenanceFollowup(params: {
       verboseLevel: run.verboseLevel ?? "off",
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
-      ...(run.operatorAuthority ? { operatorAuthority: run.operatorAuthority } : {}),
     },
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   };
 }
 

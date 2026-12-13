@@ -45,7 +45,6 @@ export function createCommandMaintenanceFollowup(params: {
       verboseLevel: params.embeddedSessionState.resolvedVerboseLevel ?? "off",
       timeoutMs: prepared.timeoutMs,
       senderIsOwner: params.senderIsOwner,
-      ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
     },
     sessionEntry,
     cfg: prepared.cfg,
@@ -53,6 +52,7 @@ export function createCommandMaintenanceFollowup(params: {
     provider: params.provider,
     model: params.model,
     auth: params.profiles,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
 }
 

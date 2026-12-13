@@ -25,19 +25,21 @@ describe("buildAttemptMemoryCheckpoint", () => {
     ).toBeUndefined();
   });
 
-  it("forwards the attempt's session, route, forwarded auth, budget, and signal", async () => {
+  it("forwards the attempt's session, route, forwarded auth, budget, and run-budget signal", async () => {
     const hook = vi.fn(async () => "flushed");
-    const attempt = new AbortController();
+    const lane = new AbortController();
+    const runBudget = new AbortController();
     const checkpoint = buildAttemptMemoryCheckpoint(
       {
         beforeRecoveryCompaction: hook,
         sessionId: "session-1",
         provider: "openai",
         modelId: "gpt-5.6-luna",
-        abortSignal: attempt.signal,
+        abortSignal: lane.signal,
         runtimePlan: { auth: authPlan },
       },
       18_000,
+      runBudget.signal,
     );
     await expect(checkpoint?.()).resolves.toBe("flushed");
     expect(hook).toHaveBeenCalledExactlyOnceWith({
@@ -47,7 +49,7 @@ describe("buildAttemptMemoryCheckpoint", () => {
       authProfileId: "profile-1",
       authProfileIdSource: "user",
       contextTokenBudget: 18_000,
-      signal: attempt.signal,
+      signal: runBudget.signal,
     });
   });
 
