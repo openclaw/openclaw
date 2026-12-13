@@ -388,12 +388,16 @@ describe("dreaming sweep diary publication", () => {
     );
   });
 
-  it.each(["unused EIO", "selected EIO"])(
+  it.each(["unused EIO", "selected EIO", "fresh EIO"])(
     "checks recall files in selection order (%s)",
     async (scenario) => {
-      const sweep = await createSweep({ empty: true, phaseLimit: 1 });
+      const sweep = await createSweep({
+        empty: true,
+        phaseLimit: 1,
+        promote: scenario === "selected EIO",
+      });
       const healthyPath = "memory/2026-03-01.md";
-      const brokenPath = "memory/2026-03-02.md";
+      const brokenPath = scenario === "fresh EIO" ? `memory/${DAY}.md` : "memory/2026-03-02.md";
       const brokenSnippet = "Keep the museum reservation.";
       for (const [sourcePath, snippet] of [
         [healthyPath, FRAGMENT],
@@ -422,7 +426,7 @@ describe("dreaming sweep diary publication", () => {
         );
 
       const result = await sweep.run();
-      if (scenario === "selected EIO") {
+      if (scenario === "fresh EIO") {
         expect(await readMemoryHostEvents({ workspaceDir: sweep.workspaceDir })).toContainEqual(
           expect.objectContaining({
             type: "memory.dream.completed",
@@ -434,8 +438,16 @@ describe("dreaming sweep diary publication", () => {
         await expect(sweep.readReport("rem")).rejects.toHaveProperty("code", "ENOENT");
         return;
       }
-      expectHandled(result);
-      expect(reads).not.toHaveBeenCalledWith(sweep.workspaceDir, brokenFile);
+      if (scenario === "selected EIO") {
+        expectUnreadableHandled(result);
+        expect(await sweep.readReport("deep")).toContain(brokenPath);
+        const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+        expect(memory).toContain(FRAGMENT);
+        expect(memory).not.toContain(brokenSnippet);
+      } else {
+        expectHandled(result);
+        expect(reads).not.toHaveBeenCalledWith(sweep.workspaceDir, brokenFile);
+      }
       for (const phase of ["light", "rem"]) {
         const report = await sweep.readReport(phase);
         expect(report).toContain(healthyPath);

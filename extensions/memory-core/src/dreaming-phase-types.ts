@@ -32,7 +32,7 @@ export type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig
 export type DreamingSourceFiles = {
   errors: Map<string, string>;
   readText: (sourcePath: string) => Promise<string | undefined>;
-  recordInvalidUtf8: (sourcePath: string, error: string) => void;
+  recordSkippedSource: (sourcePath: string, error: string) => void;
   preparedCandidates: Map<string, PreparedPromotionCandidate>;
   clearPreparedSources: () => void;
   isSourceExcluded: (

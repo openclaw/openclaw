@@ -52,9 +52,9 @@ has no healthy match, Light and REM skip the recall. Deep skips it before
 counting its nightly promotion limit unless another source could not be checked
 because of a filesystem error.
 Other selection rejections keep the original rank window and all-or-nothing
-memory budget. During recall selection, an inaccessible fallback after a malformed
-note does not stop other promotions in that window. Independent filesystem errors
-while reading daily notes still fail the phase.
+memory budget. If a cached recall passes the file check but cannot be read,
+Dreaming reports the file and continues with healthy recalls in that window.
+Independent filesystem errors while ingesting fresh daily notes still fail the phase.
 
 The error reply contains only a summary. Check the affected workspace's `DREAMS.md`,
 phase reports, or failed events for the file path and repair steps. If a skipped

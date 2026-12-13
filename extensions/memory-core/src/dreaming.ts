@@ -206,7 +206,7 @@ async function runShortTermDreamingPromotion(params: {
           candidates,
           rehydratedCandidates: sourceFiles.preparedCandidates,
           limit: params.config.limit,
-          onInvalidUtf8: sourceFiles.recordInvalidUtf8,
+          onUnreadableSource: sourceFiles.recordSkippedSource,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,

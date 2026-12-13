@@ -71,7 +71,7 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
   workspaceFileMode?: WorkspaceFileMode;
   candidates: PromotionCandidate[];
   rehydratedCandidates?: ReadonlyMap<string, PreparedPromotionCandidate>;
-  onInvalidUtf8?: (sourcePath: string, error: string) => void;
+  onUnreadableSource?: (sourcePath: string, error: string) => void;
   limit?: number;
   nowMs?: number;
   timezone?: string;
@@ -310,10 +310,10 @@ export async function applyShortTermPromotions(
         : await rehydratePromotionCandidate(
             workspaceDir,
             candidate,
-            options.onInvalidUtf8,
+            options.onUnreadableSource,
             sourceReader,
           );
-    if (!rehydrated) {
+    if (!rehydrated || rehydrated === "invalid-utf8" || rehydrated === "unavailable") {
       reject(candidate.key, "source rehydration", "source rehydration failed");
     } else if (
       rehydrated === "quarantined" ||

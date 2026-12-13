@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { constants } from "node:os";
 import path from "node:path";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -325,8 +326,7 @@ export type RehydratedPromotionCandidate = PromotionSourceIdentity & {
 
 export type PreparedPromotionCandidate = {
   candidate: PromotionSourceCandidate;
-  source: RehydratedPromotionCandidate | "quarantined" | null;
-  invalidUtf8: boolean;
+  source: RehydratedPromotionCandidate | "quarantined" | "invalid-utf8" | "unavailable" | null;
 };
 
 export function promotionSourceCandidateMatches(
@@ -344,10 +344,11 @@ export function promotionSourceCandidateMatches(
 export async function rehydratePromotionCandidate(
   workspaceDir: string,
   candidate: PromotionSourceCandidate,
-  onInvalidUtf8?: (sourcePath: string, error: string) => void,
+  onUnreadableSource?: (sourcePath: string, error: string) => void,
   sourceReader = createPromotionSourceReader(workspaceDir),
 ): Promise<PreparedPromotionCandidate["source"]> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
+  let skipped: "invalid-utf8" | null = null;
   for (const sourcePath of sourcePaths) {
     let source: PromotionSourceFile;
     try {
@@ -360,12 +361,18 @@ export async function rehydratePromotionCandidate(
       }
       source = await file.read();
     } catch (err) {
-      if (extractErrorCode(err) === "ENOENT") {
+      const code = extractErrorCode(err);
+      if (code === "ENOENT") {
         continue;
       }
-      if (extractErrorCode(err) === "ERR_INVALID_UTF8" && onInvalidUtf8) {
-        onInvalidUtf8(sourcePath, formatErrorMessage(err));
+      if (code === "ERR_INVALID_UTF8" && onUnreadableSource) {
+        onUnreadableSource(sourcePath, formatErrorMessage(err));
+        skipped = "invalid-utf8";
         continue;
+      }
+      if (onUnreadableSource && code && Object.hasOwn(constants.errno, code)) {
+        onUnreadableSource(sourcePath, `Cannot read cached memory source ${sourcePath} (${code}).`);
+        return "unavailable";
       }
       throw err;
     }
@@ -379,5 +386,5 @@ export async function rehydratePromotionCandidate(
       range: relocated,
     };
   }
-  return null;
+  return skipped;
 }

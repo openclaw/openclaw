@@ -42,7 +42,7 @@ export function createDreamingSourceFiles(
   const preparedCandidates = new Map<string, PreparedPromotionCandidate>();
   const relative = (sourcePath: string) =>
     path.relative(params.workspaceDir, sourcePath).replaceAll("\\", "/");
-  const recordInvalidUtf8 = (sourcePath: string, error: string) => {
+  const recordSkippedSource = (sourcePath: string, error: string) => {
     const key = relative(sourcePath);
     if (!errors.has(key)) {
       errors.set(key, error);
@@ -64,14 +64,14 @@ export function createDreamingSourceFiles(
       if (extractErrorCode(error) !== "ERR_INVALID_UTF8") {
         throw error;
       }
-      recordInvalidUtf8(sourcePath, formatErrorMessage(error));
+      recordSkippedSource(sourcePath, formatErrorMessage(error));
       return undefined;
     }
   };
   return {
     errors,
     readText,
-    recordInvalidUtf8,
+    recordSkippedSource,
     preparedCandidates,
     clearPreparedSources() {
       sourceReader.clear();
@@ -81,41 +81,21 @@ export function createDreamingSourceFiles(
       if (await sourceReader.isQuarantined(candidate.path)) {
         return phase !== "deep";
       }
-      const prepared = preparedCandidates.get(candidate.key);
-      if (prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)) {
-        return prepared.invalidUtf8 || (phase !== "deep" && prepared.source === "quarantined");
-      }
-      let invalidUtf8 = false;
-      try {
+      let prepared = preparedCandidates.get(candidate.key);
+      if (!prepared || !promotionSourceCandidateMatches(prepared.candidate, candidate)) {
         const source = await rehydratePromotionCandidate(
           params.workspaceDir,
           candidate,
-          (sourcePath, error) => {
-            invalidUtf8 = true;
-            recordInvalidUtf8(sourcePath, error);
-          },
+          recordSkippedSource,
           sourceReader,
         );
-        invalidUtf8 &&= source === null;
-        preparedCandidates.set(candidate.key, { candidate, source, invalidUtf8 });
-        return invalidUtf8 || (phase !== "deep" && source === "quarantined");
-      } catch (error) {
-        const code = extractErrorCode(error);
-        if (
-          code !== "EACCES" &&
-          code !== "EPERM" &&
-          code !== "EISDIR" &&
-          code !== "ENOTDIR" &&
-          !(invalidUtf8 && (code === "EIO" || code === "ELOOP"))
-        ) {
-          throw error;
-        }
-        if (phase === "deep" && invalidUtf8) {
-          preparedCandidates.set(candidate.key, { candidate, source: null, invalidUtf8: false });
-          return false;
-        }
-        return invalidUtf8;
+        prepared = { candidate, source };
+        preparedCandidates.set(candidate.key, prepared);
       }
+      return (
+        prepared.source === "invalid-utf8" ||
+        (phase !== "deep" && typeof prepared.source === "string")
+      );
     },
   };
 }
@@ -166,7 +146,7 @@ export async function runDreamingSweepPhases(
           hasContent: prepared.data !== undefined || errors.size > 0,
           timezone: config.timezone,
           storage: config.storage,
-          onInvalidUtf8: sourceFiles.recordInvalidUtf8,
+          onInvalidUtf8: sourceFiles.recordSkippedSource,
         });
         if (report.inlinePath) {
           sourceFiles.clearPreparedSources();
