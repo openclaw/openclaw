@@ -272,6 +272,7 @@ export class MarkdownDomReconciler {
   #connected = true;
   readonly #mediaSlots = new Map<number, { element: HTMLElement; root?: MarkdownMediaRoot }>();
   #usedSlots = new Set<number>();
+  #registeredLinks = 0;
 
   readonly #registerSessionTitle?: MarkdownSessionTitleRegistration;
   readonly #sessionTitleSelector: string;
@@ -375,6 +376,7 @@ export class MarkdownDomReconciler {
     const tailHtml = markdownContentHtml(tailContent);
     if (
       finishing &&
+      (this.#messageKey === messageKey || !this.#registeredLinks) &&
       !media &&
       !this.#mediaSlots.size &&
       !this.#previewText &&
@@ -647,7 +649,11 @@ export class MarkdownDomReconciler {
           const releases = targets.map((target) =>
             registerSessionTitle(target, document.createElement("span")),
           );
-          node.releaseSessionTitles = () => releases.forEach((release) => release());
+          this.#registeredLinks += releases.length;
+          node.releaseSessionTitles = () => {
+            this.#registeredLinks -= releases.length;
+            releases.forEach((release) => release());
+          };
         }
       }
       node.element = undefined;

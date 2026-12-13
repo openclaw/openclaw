@@ -9,7 +9,17 @@ import {
 } from "./chat-transcript-message-elements.ts";
 
 const source = "| Name | Qty |\n|---|---|\n| **Apples** | 2 |";
-it.each([source, "Corrected **answer**"])("finishes a live reply with %s", async (content) => {
+const largePlainText = "Apples".padEnd(40_001, "a");
+it.each([
+  { name: "the same table", live: source, content: source, selector: "strong" },
+  {
+    name: "the same oversized text",
+    live: largePlainText,
+    content: largePlainText,
+    selector: ".markdown-plain-text-fallback",
+  },
+  { name: "a correction", live: source, content: "Corrected **answer**", selector: "strong" },
+])("finishes a live reply with $name", async ({ live, content, selector }) => {
   await loadStreamingMarkdown();
   const elements = createTranscriptMessageElements(() => undefined);
   const onReply = vi.fn();
@@ -29,7 +39,7 @@ it.each([source, "Corrected **answer**"])("finishes a live reply with %s", async
             kind: "stream",
             key: "live",
             runId: "run",
-            text: source,
+            text: live,
             startedAt: 1,
             isStreaming: true,
           },
@@ -57,10 +67,11 @@ it.each([source, "Corrected **answer**"])("finishes a live reply with %s", async
   );
   try {
     const bubble = view.container.querySelector(".chat-bubble.streaming")!;
-    const strong = bubble.querySelector("strong")!;
-    expect(strong.textContent).toBe("Apples");
+    const selected = bubble.querySelector(selector)!;
+    const text = [...selected.childNodes].find((node) => node instanceof Text)!;
     const selection = window.getSelection()!;
-    selection.selectAllChildren(strong);
+    selection.setBaseAndExtent(text, 0, text, "Apples".length);
+    expect(selection.toString()).toBe("Apples");
     const item = {
       key: "final",
       hasVisibleContent: true,
@@ -92,9 +103,9 @@ it.each([source, "Corrected **answer**"])("finishes a live reply with %s", async
     expect(final.classList.contains("streaming")).toBe(false);
     expect(elements.elements.has("live")).toBe(false);
     expect(elements.elements.get("final")).toBe(final);
-    if (content === source) {
+    if (content === live) {
       expect(final).toBe(bubble);
-      expect(final.querySelector("strong")).toBe(strong);
+      expect(final.querySelector(selector)).toBe(selected);
       expect(selection.toString()).toBe("Apples");
     } else {
       expect(final.textContent).toContain("Corrected answer");

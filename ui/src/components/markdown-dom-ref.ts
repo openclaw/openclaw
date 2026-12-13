@@ -16,6 +16,7 @@ export type MarkdownContentValue =
         | readonly [MarkdownContent, MarkdownContent]
         | (() => readonly [MarkdownContent, MarkdownContent]);
       deferFormatting?: boolean;
+      streaming?: boolean;
     };
 
 export function createMarkdownRef(
@@ -90,7 +91,7 @@ export function createMarkdownRef(
           content.source,
           parts!,
           value.media,
-          content.deferFormatting,
+          content.streaming,
         );
       }
       if (
