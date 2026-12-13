@@ -168,9 +168,6 @@ const withoutGatewayAuthEnv = {
 };
 
 const { runtimeErrors, defaultRuntime, resetRuntimeCapture } = createCliRuntimeCapture();
-// gateway run exports --token/--password into process.env as a side effect
-// (see runGatewayCli auth wiring); snapshot and clear them so shared vitest
-// workers do not leak credentials into later files' gateway connects.
 const serviceEnvSnapshot = captureEnv([
   "OPENCLAW_SERVICE_MARKER",
   "OPENCLAW_SERVICE_KIND",
