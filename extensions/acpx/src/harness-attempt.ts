@@ -202,6 +202,10 @@ function boundReplayContext(
   if (!full || fits(full)) {
     return full || undefined;
   }
+  const newest = replay.turns.at(-1);
+  if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
+    return newest.text;
+  }
   if (!fits(HISTORY_OMITTED)) {
     return undefined;
   }
@@ -222,7 +226,6 @@ function boundReplayContext(
     );
     return size > 0 ? clipMessage(message, size) : "";
   };
-  const newest = replay.turns.at(-1);
   const latest = replay.summaries.at(-1);
   const floor = Math.min(MIN_EXCERPT_BYTES, Math.floor(maxBytes / 2));
   const summaryFloor =
@@ -784,7 +787,12 @@ export async function runAcpHarnessAttempt(params: {
       currentTurn,
     ].filter((part) => part !== undefined);
     const images = [...inputImages];
-    if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
+    if (
+      previous.length > 0 &&
+      input.hostCapabilities.prepareContextMedia &&
+      textAllowanceBytes > 0 &&
+      textAllowanceTokens(occupiedTokens) > 0
+    ) {
       const mediaHeader = "Earlier attachment context:\n";
       const historyIndex = promptParts.length - 1;
       const windowBytes =

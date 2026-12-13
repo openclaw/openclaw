@@ -2519,6 +2519,60 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     }
   });
 
+  it.each([
+    [20, false],
+    [40, false],
+    [60, false],
+    [40, true],
+    [60, true],
+  ])(
+    "sends a complete newest correction instead of the omission notice in %i bytes (media %s)",
+    async (room, withMedia) => {
+      const fixed = await fixedPromptBytes();
+      const runtime = missed([
+        { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 10 },
+        { role: "user", content: "Use B", timestamp: 11 },
+      ]);
+      const input = makeInput();
+      if (withMedia) {
+        input.hostCapabilities = {
+          ...input.hostCapabilities,
+          prepareContextMedia: async () => ({ images: [] }),
+        };
+      }
+      await runAttempt(input, runtime, ["fixture"], "fixture", fixed + room);
+      const text = sent();
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + room);
+      expect(replayParts(text)).toEqual(["[User]: Use B"]);
+    },
+  );
+
+  it("skips restored history and media when the fixed prompt exhausts the text limit", async () => {
+    const runtime = missed(largeMissedHistory);
+    const prompt = `${"Q".repeat(50_000)}END-OF-PROMPT`;
+    const input = makeInput({
+      prompt,
+      images: [{ type: "image", mimeType: "image/png", data: "current-shot" }],
+    });
+    const mediaRequests: unknown[] = [];
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async (request) => {
+        mediaRequests.push(request);
+        return { images: [{ type: "image", mimeType: "image/png", data: "earlier-shot" }] };
+      },
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", 40_000);
+    const turn = streamMock.consume.mock.calls[0]?.[0]?.turn as {
+      text: string;
+      attachments?: Array<{ data: string }>;
+    };
+    expect(turn.text.endsWith(`Current turn:\n${prompt}`)).toBe(true);
+    expect(turn.text).not.toContain("Conversation context before this turn");
+    expect(turn.attachments?.map((attachment) => attachment.data)).toEqual(["current-shot"]);
+    expect(mediaRequests).toHaveLength(0);
+  });
+
   it("reclaims the attachment notice space when restored history has no attachments", async () => {
     const fixed = await fixedPromptBytes();
     const runtime = missed([
