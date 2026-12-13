@@ -1,11 +1,59 @@
-import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import {
+  attachInternalToolResultProvenance,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import {
   bindShellResultObservation,
+  shellCallResultKey,
   type ShellCallReceipt,
 } from "../config/sessions/transcript-shell-receipt.js";
-import type { ProcessSession } from "./bash-process-registry.js";
+import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
+import {
+  processSessionInstanceId,
+  processSessionStartOrder,
+  type ProcessSession,
+} from "./bash-process-registry.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import { isMutatingToolCall, isNoMatchSearchExit } from "./tool-mutation.js";
 
+export type SearchPoll = {
+  kind: "partial" | "timeout" | "completed" | "failed";
+  key: string;
+  startedAt: number;
+  startOrder: number;
+  process: string;
+};
+const launchKeys = new WeakMap<ProcessSession, string>();
+
+export function bindSearchLaunch(
+  session: ProcessSession,
+  mode: "child" | "pty",
+  argv: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+  egress?: readonly SecretEgressSentinelBinding[],
+): void {
+  if (env && !isMutatingToolCall("exec", { command: session.command })) {
+    launchKeys.set(
+      session,
+      sha256Hex(
+        JSON.stringify([
+          mode,
+          argv,
+          cwd,
+          egress
+            ?.toSorted((a, b) => a.name.localeCompare(b.name))
+            .map(({ name, allowedHosts }) => [name, allowedHosts.toSorted()]),
+          Object.keys(env)
+            .toSorted()
+            .map((k) => [k, env[k]]),
+        ]),
+      ),
+    );
+  }
+}
+const searchPolls = new WeakMap<object, SearchPoll & { callId: string }>();
 const processReceipts = new WeakMap<ProcessSession, ShellCallReceipt>();
 
 export function bindShellProcess(
@@ -23,12 +71,92 @@ export function markShellPollResult<T extends object>(
   result: T,
   session: ProcessSession,
   pollCallId: string,
+  partialStdout: boolean,
 ): T {
-  const receipt = processReceipts.get(session);
-  if (receipt && hasObservedExit(session) && isShellCleanupCertain(session)) {
-    return bindShellResultObservation(result, { ...receipt, callId: pollCallId });
+  if (!isShellCleanupCertain(session)) {
+    return result;
   }
-  return result;
+  const receipt = processReceipts.get(session);
+  const existingToken = getInternalToolResultProvenance(result);
+  if (
+    existingToken &&
+    (searchPolls.has(existingToken) ||
+      !receipt ||
+      !shellCallResultKey(result, receipt.runId, pollCallId)?.startsWith(`${receipt.key}/`))
+  ) {
+    return result;
+  }
+  const exited = hasObservedExit(session);
+  if (receipt && exited && !existingToken) {
+    bindShellResultObservation(result, { ...receipt, callId: pollCallId });
+  }
+  let kind: SearchPoll["kind"];
+  if (
+    session.exitReason === "overall-timeout" &&
+    !isMutatingToolCall("exec", { command: session.command })
+  ) {
+    kind = partialStdout ? "partial" : "timeout";
+  } else if (!launchKeys.has(session)) {
+    return result;
+  } else if (
+    exited &&
+    session.terminalStatus === "completed" &&
+    (session.exitCode === 0 || isNoMatchSearchExit(session.command, session.exitCode))
+  ) {
+    kind = "completed";
+  } else if (
+    (exited && session.exitCode !== 0) ||
+    session.exitSignal != null ||
+    session.exitReason === "no-output-timeout"
+  ) {
+    kind = "failed";
+  } else {
+    return result;
+  }
+  const process = processSessionInstanceId(session);
+  const key = JSON.stringify([
+    launchKeys.get(session) ?? process,
+    session.startedByRunId ?? receipt?.runId ?? session.id,
+    session.scopeKey,
+    session.sessionKey,
+    session.agentId,
+    session.sandboxContainerName,
+    session.cwd,
+    session.command.trim(),
+  ]);
+  return bindSearchPoll(result, pollCallId, {
+    process,
+    kind,
+    key,
+    startedAt: session.startedAt,
+    startOrder: processSessionStartOrder(session),
+  });
+}
+
+function bindSearchPoll<T extends object>(result: T, callId: string, poll: SearchPoll): T {
+  const token = getInternalToolResultProvenance(result) ?? {};
+  searchPolls.set(token, { ...poll, callId });
+  return attachInternalToolResultProvenance(result, token);
+}
+
+export function bindDispatchedSearchPoll<T extends object>(
+  dispatch: T,
+  parentCallId: string,
+  result: unknown,
+  toolCallId: string,
+): T {
+  const poll = readSearchPoll(result, toolCallId);
+  return poll ? bindSearchPoll(dispatch, parentCallId, poll) : dispatch;
+}
+
+export function readSearchPoll(
+  result: unknown,
+  callId: string | undefined,
+): SearchPoll | undefined {
+  const token =
+    result && typeof result === "object" ? getInternalToolResultProvenance(result) : undefined;
+  const poll = token && searchPolls.get(token);
+  return poll && poll.callId === callId ? poll : undefined;
 }
 
 export function isShellCleanupCertain(

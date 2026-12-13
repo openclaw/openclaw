@@ -47,7 +47,7 @@ import {
 import { recordCommandPoll, resetCommandPollCount } from "./command-poll-backoff.js";
 import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pty-keys.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { markShellPollResult } from "./shell-call-receipt.js";
+import { markShellPollResult, readSearchPoll } from "./shell-call-receipt.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
 import { failText, textResult } from "./tools/tool-results.js";
@@ -58,6 +58,7 @@ export type ProcessToolDefaults = {
   /** Session invites do not grant visibility into ancestor sessions. */
   includeAncestors?: boolean;
   hasCronTool?: boolean;
+  isCronTrigger?: boolean;
   inputWaitIdleMs?: number;
   scopeKey?: string;
   sessionKey?: string;
@@ -235,6 +236,7 @@ export function collectFinishedProcess(
   return {
     text,
     details: finishedSessionDetails(finished.id, finished),
+    partialStdout: delivery.partialStdout === true,
     acknowledge: () => {
       delivery.acknowledge();
       acknowledgeNotifyOnExitFrom(finished, reader);
@@ -248,15 +250,28 @@ function finishedPollResult(
   pollCallId: string,
   reader: ProcessToolDefaults | undefined,
 ): AgentToolResult<unknown> {
-  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
-  return markShellPollResult(
+  const { text, details, acknowledge, partialStdout } = collectFinishedProcess(
+    finished,
+    reader,
+    pollScope,
+  );
+  const result = markShellPollResult(
     attachInternalToolResultAcknowledgement(
       textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
       acknowledge,
     ),
     finished,
     pollCallId,
+    partialStdout,
   );
+  const poll = readSearchPoll(result, pollCallId);
+  if (reader?.isCronTrigger && poll?.kind === "partial") {
+    result.content.push({
+      type: "text",
+      text: `If you save this output as the job result, set checkpointFor=${poll.process} on the file change. Omit it for diagnostics.`,
+    });
+  }
+  return result;
 }
 
 function createAbortError(reason: unknown): Error {

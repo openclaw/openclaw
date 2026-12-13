@@ -20,6 +20,7 @@ import {
 } from "./agent-tools.execution-validation.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
+import { bindFileCheckpoint, readFileCheckpoint } from "./file-checkpoint-receipt.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
 import {
@@ -35,6 +36,7 @@ import {
   type ToolOutputSelection,
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
+import { bindDispatchedSearchPoll } from "./shell-call-receipt.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -750,13 +752,27 @@ export class ToolSearchRuntime {
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
       }
-      return {
+      const callResult = {
         tool: compactToolSearchCatalogEntry(entry),
         result: acceptedResult,
         ...(delivery === "dispatch" && pluginMeta?.sideEffecting
           ? { sideEffectPluginId: pluginMeta.pluginId }
           : {}),
       };
+      if (
+        delivery === "dispatch" &&
+        options?.parentToolCallId &&
+        entry.source === "openclaw" &&
+        entry.sourceName === "core"
+      ) {
+        bindDispatchedSearchPoll(callResult, options.parentToolCallId, acceptedResult, toolCallId);
+        bindFileCheckpoint(
+          callResult,
+          options.parentToolCallId,
+          readFileCheckpoint(acceptedResult, toolCallId),
+        );
+      }
+      return callResult;
     } finally {
       // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({

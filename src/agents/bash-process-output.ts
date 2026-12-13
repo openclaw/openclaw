@@ -107,6 +107,22 @@ export function tail(text: string, max = 2000) {
 
 export type PendingStreams = { stdout: ProcessOutput; stderr: ProcessOutput };
 
+export type PollOutput = { output: string; outputDropped: boolean; partialStdout?: true };
+
+export function freezePendingOutput(
+  pending: PendingStreams,
+  captureStdout: boolean,
+  outputDropped = pending.stdout.dropped || pending.stderr.dropped,
+): PollOutput {
+  return {
+    output: renderPendingOutput(pending),
+    outputDropped,
+    ...(captureStdout && !outputDropped && /\S/.test(pending.stdout.text())
+      ? { partialStdout: true }
+      : {}),
+  };
+}
+
 export function renderPendingOutput(pending: PendingStreams): string {
   return Buffer.concat(
     [...pending.stdout.entries(), ...pending.stderr.entries()]
@@ -116,7 +132,12 @@ export function renderPendingOutput(pending: PendingStreams): string {
 }
 
 /** Finish unread output through the same per-stream windows used by uninterrupted polls. */
-export function finishPendingReplay(staged: PendingStreams, final: PendingStreams, cap: number) {
+export function finishPendingReplay(
+  staged: PendingStreams,
+  final: PendingStreams,
+  cap: number,
+  captureStdout: boolean,
+) {
   for (const stream of ["stdout", "stderr"] as const) {
     if (final[stream].dropped) {
       // The final stream evicted some of its own bytes: none of its older bytes can survive.
@@ -127,8 +148,5 @@ export function finishPendingReplay(staged: PendingStreams, final: PendingStream
       }
     }
   }
-  return {
-    output: renderPendingOutput(staged),
-    outputDropped: staged.stdout.dropped || staged.stderr.dropped,
-  };
+  return freezePendingOutput(staged, captureStdout);
 }

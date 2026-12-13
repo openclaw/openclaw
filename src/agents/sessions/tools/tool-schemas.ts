@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { executionTitleSchema } from "../../schema/typebox.js";
+import { executionTitleSchema, searchCheckpointSchema } from "../../schema/typebox.js";
 
 export const bashSchema = Type.Object({
   title: executionTitleSchema(),
@@ -19,6 +19,7 @@ const replaceEditSchema = Type.Object(
 
 export const editSchema = Type.Object(
   {
+    checkpointFor: searchCheckpointSchema,
     path: Type.String({ description: "File path; relative/absolute." }),
     edits: Type.Array(replaceEditSchema, {
       description:
@@ -151,6 +152,7 @@ export const readToolOutputSchema = Type.Union([
 ]);
 
 export const writeSchema = Type.Object({
+  checkpointFor: searchCheckpointSchema,
   path: Type.String({ description: "File path; relative/absolute." }),
   content: Type.String({ description: "File content." }),
 });
@@ -167,7 +169,10 @@ export const WriteToolOutputSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { changed: Type.Literal(true), created: Type.Optional(Type.Boolean()) },
+    {
+      changed: Type.Literal(true),
+      created: Type.Optional(Type.Boolean()),
+    },
     { additionalProperties: false },
   ),
 ]);

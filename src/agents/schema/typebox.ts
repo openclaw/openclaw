@@ -21,6 +21,14 @@ export function requesterProfileSchema(options: { defaultToTurnOwner?: boolean }
   );
 }
 
+export const searchCheckpointSchema = Type.Optional(
+  Type.String({
+    minLength: 1,
+    description:
+      "Only when saving recovered output for a timed-out search: copy checkpointFor from its poll. Omit for diagnostics.",
+  }),
+);
+
 /** Describe the intended work; completion is reported by the tool result. */
 export function executionTitleSchema(options: { required: true }): TString;
 export function executionTitleSchema(options?: { required?: false }): TOptional<TString>;

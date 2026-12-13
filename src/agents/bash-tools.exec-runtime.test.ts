@@ -18,6 +18,7 @@ import {
 import { inspectors } from "../infra/gateway-suspend-coordinator.test-support.js";
 import { sanitizeHostExecEnv, setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
 import type { RunExit, SpawnInput } from "../process/supervisor/types.js";
+import * as egressRegistry from "../secrets/egress-proxy/registry.js";
 import { createCodingToolsGatewayCaller } from "./agent-tools.caller.js";
 import {
   getActiveBackgroundExecSessionCount,
@@ -29,6 +30,7 @@ import { runExecFixture as runTestExecProcess } from "./bash-tools.exec-fixture.
 import { createRunExit, runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { markShellPollResult, readSearchPoll } from "./shell-call-receipt.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -163,6 +165,41 @@ function requireSystemEventCall(): [string, Record<string, unknown>] {
     Record<string, unknown>,
   ];
 }
+
+it("keeps a stable search key across per-process grants without sharing grants", async () => {
+  const register = vi.spyOn(egressRegistry, "registerSecretEgressProxyProcess");
+  const launch = async (tag: string, config: string, allowedHost = "one.invalid") => {
+    const bindings = [
+      { name: "fixture", sentinel: "fixture-placeholder", allowedHosts: [allowedHost] },
+    ];
+    const revoke = vi.fn();
+    register.mockResolvedValueOnce({ env: { FIXTURE_GRANT: tag }, revoke });
+    supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => {
+      expect(input.env?.FIXTURE_GRANT).toBe(tag);
+      return runtimeManagedRun(input);
+    });
+    const run = await runTestExecProcess({
+      command: "rg needle reports",
+      execCommand: "rg needle reports",
+      startedByRunId: "cron-fixture",
+      env: { RIPGREP_CONFIG_PATH: config },
+      secretEgressBindings: bindings,
+    });
+    expect((await run.promise).status).toBe("completed");
+    expect(register).toHaveBeenLastCalledWith(bindings);
+    expect(revoke).toHaveBeenCalledOnce();
+    const poll = markShellPollResult({}, run.session, "poll", false);
+    return expectDefined(readSearchPoll(poll, "poll"), "expected a native search receipt").key;
+  };
+  try {
+    const first = await launch("first", "same");
+    expect(await launch("second", "same")).toBe(first);
+    expect(await launch("third", "other")).not.toBe(first);
+    expect(await launch("fourth", "same", "two.invalid")).not.toBe(first);
+  } finally {
+    register.mockRestore();
+  }
+});
 
 describe("sandbox exec preparation failures", () => {
   it("does not start PTY fallback after cancellation during final admission", async () => {
