@@ -5814,6 +5814,7 @@ describe("fold payment across the state and agent databases", () => {
         {
           runId: c.runId,
           childSessionKey: c.childKey,
+          childAgentId: "main",
           requesterSessionKey: c.reqKey,
           requesterDisplayKey: c.reqKey,
           task: "[continuation:chain-hop:2] native hold failure control",
@@ -5826,6 +5827,7 @@ describe("fold payment across the state and agent databases", () => {
       rec.execution.endedAt = Date.now() - 1_000;
       rec.completion = {
         ...rec.completion,
+        required: rec.completion?.required ?? true,
         resultText: "done",
         capturedAt: Date.now() - 1_000,
         ...(c.usageAbsentAtTerminal ? { usageAbsentAtTerminal: true } : {}),
@@ -5859,7 +5861,7 @@ describe("fold payment across the state and agent databases", () => {
           scheduledRetry = true;
         },
         confirmProvisionalKill: () => {},
-        callGateway: (async () => ({})) as unknown as Parameters<
+        callGateway: (async () => ({})) as unknown as ConstructorParameters<
           typeof SubagentLifecycleController
         >[0]["callGateway"],
         captureSubagentCompletionReply: async () => undefined,

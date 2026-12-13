@@ -261,6 +261,11 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   continuationEnabled: boolean;
   isContinuationChainDelegate: boolean;
   ownerAgentId: string;
+  childChainFoldHeld?: {
+    cohortId: string;
+    reason: string;
+    amountUnknown: boolean;
+  };
   originDelegateFlowStatus?: OriginDelegateFlowStatus;
 }> {
   const ownerSession = createContinuationOwnerSessionLoader(
