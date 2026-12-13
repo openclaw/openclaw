@@ -8,6 +8,7 @@ import { inventory, loadInventorySources } from "../../scripts/database-worker-i
 import * as inventoryProcess from "../../scripts/lib/database-worker-inventory-process.mts";
 import * as managedCommand from "../../scripts/lib/managed-child-process.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -422,7 +423,6 @@ it("separates deprecated-only calls and rejects bundled callers even without T1 
   const relative = "extensions/matrix/auth-presence.ts";
   const wrappers = `
 import * as queries from "../infra/kysely-sync.js";
-import { fixtureFiles } from "./script-fixture-files.test-support.js";
 /** @deprecated Use the worker backend. */
 export function hasAnyMatrixAuth(database, query) {
   return queries.executeSqliteQueryTakeFirstSync(database, query);
