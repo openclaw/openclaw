@@ -73,6 +73,7 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     ["other-route", 131_072, { baseUrl: baseUrl + "/other" }],
     ["other-api", 131_072, { api: "openai-responses" }],
     ["missing", 131_072, undefined, { meta: { n_ctx_train: 8_192 } }],
+    ["metadata", 131_072, undefined, { context_length: 8_192 }],
     ["invalid", 131_072, undefined, { max_model_len: "4096" }],
     ["zero", 131_072, undefined, { max_model_len: 0 }],
     ["fractional", 131_072, undefined, { max_model_len: 0.5 }],
@@ -209,15 +210,18 @@ it("keeps observed serving limits through authored overrides and catalog refresh
 
     cases = [
       ["upper", 524_288, undefined, { max_model_len: 524_288 }],
-      ["lower", 131_072, undefined, { max_model_len: 49_152 }],
+      ["lower", 131_072, { contextWindow: 131_072 }, { max_model_len: 49_152 }],
+      ["length", 524_288, undefined, { context_length: 524_288 }],
+      ["window", 65_536, undefined, { context_length: 0, context_window: 65_536 }],
+      ["size", 32_768, undefined, { context_size: 32_768 }],
+      ["capped", 49_152, undefined, { context_length: 524_288, max_model_len: 49_152 }],
     ];
     const custom = {
       auth: "none" as const,
       baseUrl,
-      models: [
-        model("upper", { api: vllm.api, contextWindow: undefined }),
-        model("lower", { api: vllm.api }),
-      ],
+      models: cases.map(([id, , overrides]) =>
+        model(id, { api: vllm.api, contextWindow: overrides?.contextWindow }),
+      ),
     };
     const customConfig = { models: { providers: { custom } } };
     const live = await acquire(customConfig, true);

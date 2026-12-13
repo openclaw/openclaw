@@ -92,7 +92,7 @@ type ImplicitProviderParams = {
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
-  customCatalogs: Map<string, { config: OpenClawConfig; modelIds: ReadonlySet<string> }>;
+  customCatalogs: Map<string, OpenClawConfig>;
   authStore: AuthProfileStore;
   env: NodeJS.ProcessEnv;
   providerDiscoveryScope?: ProviderDiscoveryScope;
@@ -212,7 +212,7 @@ async function resolvePluginImplicitProviders(
         ) {
           return undefined;
         }
-        const catalogConfig = custom?.config ?? buildPluginCatalogConfig(ctx, provider);
+        const catalogConfig = custom ?? buildPluginCatalogConfig(ctx, provider);
         const resolveCatalogProviderApiKey = (providerId?: string) => {
           const resolvedProviderId = providerId?.trim() || provider.id;
           const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
@@ -293,7 +293,6 @@ async function resolvePluginImplicitProviders(
             return result ? normalizePluginDiscoveryResult({ provider, result }) : undefined;
           },
           (acceptedProviders) => Object.keys(acceptedProviders ?? {}),
-          custom?.modelIds,
         );
         return { provider, normalizedResult, includeProvider, outcomes };
       }),
@@ -704,8 +703,8 @@ export async function resolveImplicitProviders(
       }
       const transport = prepared[id] ?? provider;
       context.customCatalogs.set(id, {
-        config: { ...params.config, models: { providers: { [id]: provider } } },
-        modelIds: new Set(models.map((model) => model.id)),
+        ...params.config,
+        models: { providers: { [id]: provider } },
       });
       discoveryProviders.push({
         id,
@@ -713,7 +712,7 @@ export async function resolveImplicitProviders(
         auth: [],
         catalog: {
           async run(ctx) {
-            const { discoverOpenAICompatibleLocalModels } =
+            const { discoverOpenAICompatibleLocalModels, recordOpenAICompatibleServingLimits } =
               await import("../plugins/provider-self-hosted-discovery.js");
             const result = await discoverOpenAICompatibleLocalModels({
               baseUrl: provider.baseUrl,
@@ -730,16 +729,20 @@ export async function resolveImplicitProviders(
               env: ctx.env,
               signal: ctx.signal,
               rawResult: true,
-              captureServingLimits: true,
               discoverRuntimeContext: false,
             });
-            const outcome: ProviderCatalogOutcome =
-              result.kind === "success"
-                ? { provider: id, status: "ready" }
-                : resolveProviderCatalogFailure(
-                    { provider: id },
-                    result.kind === "http-error" ? result.status : undefined,
-                  );
+            if (result.kind === "success") {
+              recordOpenAICompatibleServingLimits(
+                result,
+                provider.baseUrl,
+                new Set(models.map((model) => model.id)),
+              );
+              return { provider, outcomes: [{ provider: id, status: "ready" }] };
+            }
+            const outcome = resolveProviderCatalogFailure(
+              { provider: id },
+              result.kind === "http-error" ? result.status : undefined,
+            );
             return { provider, outcomes: [outcome] };
           },
         },
