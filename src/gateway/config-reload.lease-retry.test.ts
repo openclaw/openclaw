@@ -27,6 +27,7 @@ import {
   prepareConfigReloadTest,
   waitForReloadState,
 } from "./config-reload.test-support.js";
+import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
 beforeEach((context) => {
   prepareConfigReloadTest(context);
@@ -334,14 +335,17 @@ it("cancels a pending admission retry on shutdown without applying or leaking ti
   const acquire = vi
     .spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync")
     .mockRejectedValueOnce(unavailableError());
-  const harness = await admittedWrite("shutdown");
-  await flushReload(harness.reloader);
-  expect(vi.getTimerCount()).toBe(1);
+  const { clock, scheduler } = createConfigReloadTestClock();
+  const harness = await readyHarness("shutdown", { scheduler });
+  const application = harness.admit();
+  // Join the reload's scheduler wake and observe its timer independently of background workers.
+  await clock.advanceBy(0);
+  expect(clock.armedAtMs).toBe(scheduler.now() + 250);
 
   await harness.reloader.stop();
-  await expect(harness.application.result).resolves.toBe("stopped");
-  expect(vi.getTimerCount()).toBe(0);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await expect(application.result).resolves.toBe("stopped");
+  expect(clock.armedAtMs).toBeNull();
+  await clock.advanceBy(10_000);
   expect(acquire).toHaveBeenCalledTimes(1);
   expect(harness.onHotReload).not.toHaveBeenCalled();
   expect(harness.onConfigApplied).not.toHaveBeenCalled();
@@ -382,7 +386,9 @@ it.each([
   await flushReload(harness.reloader, 10_000);
   expect(acquire).toHaveBeenCalledTimes(1);
   expect(harness.onHotReload).toHaveBeenCalledTimes(entered ? 1 : 0);
-  expect(harness.log.error).toHaveBeenCalledWith(`config reload failed: ${String(error)}`);
+  expect(harness.log.error).toHaveBeenCalledWith(
+    configReloadFailureLine(`config reload failed: ${String(error)}`),
+  );
   expect(settled).toHaveBeenCalledExactlyOnceWith(entered ? "applied" : "failed");
 });
 

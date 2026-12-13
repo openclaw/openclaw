@@ -12,6 +12,7 @@ import {
   expectReadWriteEditTools,
   getTextContent,
 } from "../agents/test-helpers/agent-tools-fs-helpers.js";
+import { captureSkillReadRoot } from "../skills/runtime/resource-root.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
@@ -59,7 +60,10 @@ it.each(["empty", "populated"] as const)(
         skills: [{ name: "snapshot" }],
         resolvedSkills: [snapshotSkill],
       },
-      skillReadResources: selection === "empty" ? [] : [preparedSkill],
+      skillReadResources:
+        selection === "empty"
+          ? { skills: [], hostRoots: [] }
+          : { skills: [preparedSkill], hostRoots: [captureSkillReadRoot(preparedSkill.baseDir)] },
     };
     const { readTool } = expectReadWriteEditTools(createOpenClawCodingTools(options));
     await readText(readTool, snapshotPath, "Public");

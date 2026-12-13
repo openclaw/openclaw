@@ -9,6 +9,7 @@ import {
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import { tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import { parseReadableSessionEntryData } from "./session-accessor.sqlite-entry-read.js";
 import {
   readParticipantRecord,
@@ -33,7 +34,9 @@ import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
 import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js";
 import { sessionEntryWindowColumns } from "./session-entry-window.types.js";
+import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
+import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -201,7 +204,7 @@ export function hydrateSessionActorState(
           database.db,
           db
             .selectFrom("session_members")
-            .select(["added_at", "added_by", "identity_id", "session_key"])
+            .select(["added_at", "added_by", "identity_id", "session_key", "access"])
             .where("session_members.session_key", "=", eb.ref("session_nodes.session_key"))
             .orderBy("identity_id"),
           ["identity_id"],
@@ -217,7 +220,6 @@ export function hydrateSessionActorState(
                   "idempotency_key",
                   "input_id",
                   "lifecycle_generation",
-                  "message_json",
                   "request_hash",
                   "run_id",
                   "seq",
@@ -225,6 +227,12 @@ export function hydrateSessionActorState(
                   "session_key",
                   "state",
                 ])
+                .select((pending) =>
+                  (tableHasColumn(database.db, "session_pending_inputs", "end_cause")
+                    ? pending.ref("end_cause")
+                    : pending.val(null)
+                  ).as("end_cause"),
+                )
                 .where(
                   "session_pending_inputs.session_key",
                   "=",
@@ -235,6 +243,8 @@ export function hydrateSessionActorState(
                   "=",
                   eb.ref("session_nodes.current_session_id"),
                 )
+                // Consumed source bodies stay durable, not resident in every actor.
+                .where("consumed_event_id", "is", null)
                 .orderBy("accepted_at")
                 .orderBy("input_id"),
               ["accepted_at", "input_id"],
@@ -450,11 +460,16 @@ export function hydrateSessionActorState(
   }
   const entry = entryRows.get(target.sessionKey)?.entry;
   const members = selected
-    ? decodeJsonProjection(selected.actor_members).map((member) => ({
-        identityId: member.identity_id,
-        addedBy: member.added_by,
-        addedAt: member.added_at,
-      }))
+    ? decodeJsonProjection(selected.actor_members).map((member) =>
+        sessionMemberWithAccess(
+          {
+            identityId: member.identity_id,
+            addedBy: member.added_by,
+            addedAt: member.added_at,
+          },
+          member.access,
+        ),
+      )
     : [];
   const pendingInputs = new Map(
     (selected ? decodeJsonProjection(selected.actor_pending) : []).map((row) => [
@@ -594,9 +609,7 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
       ...(hot.entry ? [hot.entry.sessionId] : []),
     ]),
   ].toSorted();
-  hot.pendingInputs = [...state.pendingInputs.values()].map(
-    ({ message_json: _message, ...row }) => row,
-  );
+  hot.pendingInputs = [...state.pendingInputs.values()].map(projectSessionPendingInputCustody);
   // Durable history stays with its reader. Publishing these indexes on every
   // append made the receipt proportional to the entire transcript.
   hot.transcript.modelContext = {

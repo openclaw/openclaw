@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { verifyBackupArchive } from "../commands/backup-verify.js";
@@ -12,7 +11,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as stateReadWorker from "../state/openclaw-state-read-worker.js";
-import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { deleteTestEnvValue, resolveTestTempRoot, setTestEnvValue } from "../test-utils/env.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { buildBackupArchivePath } from "./backup-archive-path-policy.js";
@@ -33,7 +32,7 @@ import { requireNodeSqlite } from "./node-sqlite.js";
 import { readMainDatabasePosixLocks } from "./sqlite-posix-locks.test-support.js";
 import * as sqliteSnapshot from "./sqlite-snapshot.js";
 
-const systemTempRoot = os.tmpdir();
+const systemTempRoot = resolveTestTempRoot();
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -208,7 +207,7 @@ async function expectArchivedRecords(state: OpenClawTestState, archive: BackupCr
   ]);
   const extractDir = state.path("extract");
   await fs.mkdir(extractDir);
-  await tar.x({ file: archive.archivePath, gzip: true, cwd: extractDir });
+  await tar.x({ file: archive.archivePath, cwd: extractDir });
   for (const entry of entries) {
     inspectDatabase(path.join(extractDir, entry.path), (database) => {
       expect(database.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -229,7 +228,7 @@ describe.skipIf(process.platform === "win32")("backup SQLite hardlinks", () => {
   it(
     "copies undeclared hardlinks and sidecars as opaque bytes",
     hardlinkCase(async ({ state, ownerPath, aliasPath }) => {
-      const scratchRoot = os.tmpdir();
+      const scratchRoot = state.path("scratch");
       onTestFinished(async () => {
         for (const root of [state.root, scratchRoot]) {
           await expect(fs.stat(root)).rejects.toMatchObject({ code: "ENOENT" });

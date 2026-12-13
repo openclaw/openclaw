@@ -17,11 +17,11 @@ function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** The cap OpenClaw would invent for this row if its saved maxTokens were removed. */
-function defaultCapWithoutSavedValue(model: Record<string, unknown>): number {
+/** A serving limit can narrow, but never enlarge, the model's context window. */
+function servedContextWindow(model: Record<string, unknown>): number {
   const window = positiveNumber(model.contextWindow) ?? DEFAULT_CONTEXT_TOKENS;
   const served = positiveNumber(model.contextTokens) ?? window;
-  return resolveDefaultModelMaxTokens(Math.min(served, window));
+  return Math.min(served, window);
 }
 
 /**
@@ -55,8 +55,10 @@ export const legacyOutputCapCheck: HealthCheck = {
         if (!model || saved === undefined || !LEGACY_SAVED_OUTPUT_CAPS.has(saved)) {
           continue;
         }
-        const next = defaultCapWithoutSavedValue(model);
-        if (next <= saved) {
+        const context = servedContextWindow(model);
+        const next = resolveDefaultModelMaxTokens(context);
+        // A cap sized to at least half the served window is plausibly intentional.
+        if (saved >= context / 2 || next <= saved) {
           continue;
         }
         const id = typeof model.id === "string" && model.id.trim() ? model.id.trim() : "?";
@@ -83,9 +85,9 @@ export const legacyOutputCapCheck: HealthCheck = {
         target: displayProvider,
         path,
         message:
-          `Provider "${displayProvider}" pins maxTokens to a former onboarding default on ${listed}${more}. ` +
-          `OpenClaw's default output cap for models without a known limit is now up to ${next} tokens, ` +
-          "so these rows stay capped lower than new setups.",
+          `Provider "${displayProvider}" has saved maxTokens values matching former onboarding defaults on ${listed}${more}. ` +
+          `OpenClaw's default output cap for models without a known limit is now up to ${next} tokens. ` +
+          "A provider catalog limit may leave the output cap unchanged or lower it when the saved value is removed.",
         fixHint:
           "If you did not choose these values, remove maxTokens from those model rows to use the provider catalog limit or the new default. Keep them if your server needs the lower cap.",
         docsUrl: "https://docs.openclaw.ai/concepts/model-providers/custom-providers",

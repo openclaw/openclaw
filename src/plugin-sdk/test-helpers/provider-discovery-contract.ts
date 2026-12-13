@@ -121,7 +121,12 @@ async function expectSelfHostedCatalog(
   baseUrl: string,
   config: OpenClawConfig = {},
 ) {
-  discoverLocalModelsMock.mockResolvedValueOnce(structuredClone(models));
+  discoverLocalModelsMock.mockImplementationOnce(
+    async (call: { onDiscoveryResult?: (result: unknown) => void }) => {
+      call.onDiscoveryResult?.({ kind: "success", health: "unknown", rows: [], fetchedAt: 0 });
+      return structuredClone(models);
+    },
+  );
   await expect(runSelfHostedCatalog(provider, config)).resolves.toEqual({
     provider: {
       baseUrl,
@@ -129,12 +134,19 @@ async function expectSelfHostedCatalog(
       apiKey: provider.id.toUpperCase() + "_API_KEY",
       models,
     },
+    outcomes: [{ provider: provider.id, status: "ready" }],
   });
   expect(discoverLocalModelsMock).toHaveBeenCalledWith({
     apiKey: provider.id === "vllm" ? "env-vllm-key" : "env-sglang-key",
     baseUrl,
+    configuredProvider: config.models?.providers?.[provider.id]
+      ? { config, id: provider.id, catalogDeclaration: config.models.providers[provider.id] }
+      : undefined,
+    env: { [`${provider.id.toUpperCase()}_API_KEY`]: `env-${provider.id}-key` },
+    signal: undefined,
     label: provider.id === "vllm" ? "vLLM" : "SGLang",
     discoverRuntimeContext: false,
+    onDiscoveryResult: expect.any(Function),
   });
 }
 
@@ -337,6 +349,29 @@ function describeSelfHostedDiscoveryContract(
       ).resolves.toBeNull();
       expect(discoverLocalModelsMock).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ["unreachable", { kind: "unreachable", error: new Error("connection refused") }],
+      ["HTTP 503", { kind: "http-error", path: "/v1/models", status: 503 }],
+      ["malformed", { kind: "invalid-response", path: "/v1/models", error: new Error("bad") }],
+    ] as const)("reports a %s listing as unavailable, not as an empty list", async (_, result) => {
+      discoverLocalModelsMock.mockImplementationOnce(
+        async (call: { onDiscoveryResult?: (listing: unknown) => void }) => {
+          call.onDiscoveryResult?.(result);
+          return [];
+        },
+      );
+
+      await expect(runSelfHostedCatalog(getProvider(id))).resolves.toEqual({
+        provider: {
+          baseUrl: defaultUrl,
+          api: "openai-completions",
+          apiKey: `${id.toUpperCase()}_API_KEY`,
+          models: [],
+        },
+        outcomes: [{ provider: id, status: "unavailable" }],
+      });
+    });
   });
 }
 
@@ -357,7 +392,8 @@ export function describeMinimaxProviderDiscoveryContract(
 ) {
   describe("minimax provider discovery contract", () => {
     const getProvider = installDiscoveryHooks({ providerIds: ["minimax", "minimax-portal"], load });
-    installCatalogFetch(["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"]);
+    // MiniMax still lists the retired M2 generation; every request to it returns 404.
+    installCatalogFetch(["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2"]);
 
     it("keeps API catalog provider-owned", async () => {
       await expectCatalog(
@@ -372,19 +408,21 @@ export function describeMinimaxProviderDiscoveryContract(
           authHeader: true,
           apiKey: "minimax-key",
         },
-        ["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
+        ["MiniMax-M3"],
       );
     });
 
-    it("keeps portal oauth marker fallback provider-owned", async () => {
-      setProfile("minimax-portal:default", {
-        type: "oauth",
-        provider: "minimax-portal",
-        access: "access-token",
-        refresh: "refresh-token",
-        expires: Date.now() + 60_000,
+    it("drops retired M2 rows that MiniMax still lists", async () => {
+      const result = await runCatalog({
+        provider: getProvider("minimax"),
+        env: { MINIMAX_API_KEY: "minimax-key" },
+        ...apiKeyResolvers("minimax-key"),
       });
+      const provider = result && "provider" in result ? result.provider : undefined;
+      expect(provider?.models.map((model) => model.id)).toEqual(["MiniMax-M3"]);
+    });
 
+    it("keeps portal oauth marker fallback provider-owned", async () => {
       await expectCatalog(
         {
           provider: getProvider("minimax-portal"),
@@ -402,7 +440,7 @@ export function describeMinimaxProviderDiscoveryContract(
           authHeader: true,
           apiKey: "minimax-oauth",
         },
-        ["MiniMax-M2.7"],
+        ["MiniMax-M3"],
       );
     });
 

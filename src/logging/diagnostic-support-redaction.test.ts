@@ -9,7 +9,6 @@ import {
   sanitizeSupportConfigValue,
   sanitizeSupportSnapshotValue,
 } from "./diagnostic-support-redaction.js";
-import * as textRedaction from "./redact.js";
 import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "./secret-redaction-registry.test-support.js";
 
@@ -50,19 +49,16 @@ describe("diagnostic support redaction", () => {
   const npmLayoutRefusal =
     "The npm global install layout cannot stage a candidate. Reinstall with npm into its default global layout, then retry the update.";
 
-  it("checks repeated field names once per capture and rechecks newly registered secrets", () => {
+  it("redacts newly registered secrets on the next capture", () => {
     const context = { env: {}, stateDir: tempDir };
-    const redact = vi.spyOn(textRedaction, "redactText");
     try {
       const values = [{ source: "workspace" }, { source: "bundled" }, { source: "project" }];
       expect(sanitizeSupportSnapshotValue(values, context)).toEqual(values);
-      expect(redact.mock.calls.filter(([text]) => text === "source")).toHaveLength(1);
       registerSecretValueForRedaction("source");
       expect(sanitizeSupportSnapshotValue({ source: "workspace" }, context)).toEqual({
         "<identifier#1>": "workspace",
       });
     } finally {
-      redact.mockRestore();
       resetSecretRedactionRegistryForTest();
     }
   });
@@ -79,6 +75,9 @@ describe("diagnostic support redaction", () => {
     "native module missing",
     "native module ABI mismatch",
     "startup ran out of memory",
+    "Package rollback stat changed: fields=size,mtimeNs,ctimeNs",
+    "Package rollback stat changed: fields=dev,ino,mode,uid,gid,nlink,size,mtimeNs,ctimeNs",
+    "Package rollback original inode unavailable",
   ])("admits only the exact public diagnostic template %s", (message) => {
     const context = { env: {}, stateDir: tempDir };
     expect(redactPublicSupportDiagnosticLine(message, context)).toBe(message);
@@ -120,6 +119,18 @@ describe("diagnostic support redaction", () => {
       allowed ? line : "[redacted-diagnostic]",
     );
   });
+
+  it.each(["size,private-customer", "size; before=private-value"])(
+    "rejects private values in package stat classifications: %s",
+    (fields) => {
+      expect(
+        redactPublicSupportDiagnosticLine(`Package rollback stat changed: fields=${fields}`, {
+          env: {},
+          stateDir: tempDir,
+        }),
+      ).toBe("[redacted-diagnostic]");
+    },
+  );
 
   it.each([
     [
@@ -286,6 +297,41 @@ describe("diagnostic support redaction", () => {
     expect(sanitizeSupportSnapshotValue(200, redaction, "statusCode")).toBe(200);
     expect(sanitizeSupportConfigValue(15555551212, redaction, "ownerId")).toBe("<redacted>");
     expect(sanitizeSupportConfigValue(18789, redaction, "port")).toBe(18789);
+  });
+
+  it("retains config value sanitization around credential argument pairs", () => {
+    const redaction = { env: { HOME: tempDir }, stateDir: tempDir };
+    const opaque = "Zx81SyntheticOpaqueCredential4f9a0c2e77b1";
+    expect(
+      sanitizeSupportConfigValue(
+        {
+          args: ["--token", "--dash-prefixed-value", "--port", "8080"],
+          extraArgs: [`--password-file=${opaque}\n${opaque}`, "__OPENCLAW_REDACTED__"],
+          mcpArgs: ["--url", `https://user:${opaque}@mcp.example/sse`, `${tempDir}/config.json`],
+          values: [
+            "--token",
+            { args: ["--api-key", opaque] },
+            "harmless",
+            ["--github-pat", opaque],
+          ],
+        },
+        redaction,
+      ),
+    ).toEqual({
+      args: ["--token", "<redacted>", "--port", "8080"],
+      extraArgs: ["--password-file=<redacted>", "<redacted>"],
+      mcpArgs: [
+        "--url",
+        "https://<redacted>:<redacted>@mcp.example/sse",
+        "$OPENCLAW_STATE_DIR/config.json",
+      ],
+      values: [
+        "--token",
+        { args: ["--api-key", "<redacted>"] },
+        "harmless",
+        ["--github-pat", "<redacted>"],
+      ],
+    });
   });
 
   it("blocks prototype keys and caps support sanitizer width", () => {

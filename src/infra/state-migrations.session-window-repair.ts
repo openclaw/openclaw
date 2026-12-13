@@ -44,7 +44,7 @@ export async function repairDoctorSessionWindowOrphans(
   }
   if (readExistingAgentSchemaMeta(database)?.schemaVersion !== schemaVersion) {
     throw new SqliteSchemaMismatchError(
-      `Agent schema markers disagree for ${pathname}; repair ownership metadata before orphan-window repair.`,
+      `Agent schema markers disagree for ${pathname}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`,
     );
   }
   // Preserve schema-24 repair before its schema-25 migration or backup.

@@ -1,11 +1,9 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { scanSessionTranscriptTree } from "../config/sessions/transcript-tree.js";
-import { selectVisibleTranscriptEvents } from "../config/sessions/transcript-visible-events.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import {
-  dropInheritedTranscriptEvents,
+  selectBilledUsageEntries,
   projectUsageScanFields,
 } from "./session-cost-usage-inherited.js";
 import {
@@ -25,12 +23,14 @@ import {
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
+  type SessionUsageRollupContribution,
 } from "./session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals as emptyTotals } from "./session-cost-usage-totals.js";
 import type {
   CostUsageTotals,
   ParsedTranscriptEntry,
   UsageCostTranscriptFile,
+  UsageRollupTiming,
 } from "./session-cost-usage.types.js";
 
 type UsageCostRollupScanInput = {
@@ -45,6 +45,43 @@ function hashUsageCostCheckpointEvent(event: unknown): string {
   return sha256Base64Url(JSON.stringify(event));
 }
 
+/**
+ * Token and cost totals of one parsed entry. An entry without a priced cost, or whose recorded
+ * cost is only partial or unavailable, counts as missing.
+ */
+export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals | undefined {
+  if (!entry.usage) {
+    return undefined;
+  }
+  const usageTotals: CostUsageTotals = {
+    ...emptyTotals(),
+    ...computeUsageTokenTotals(entry.usage),
+  };
+  if (entry.usage.cacheTelemetry?.state === "unavailable") {
+    usageTotals.cacheUnmeasuredInput = usageTotals.input;
+  }
+  const cost = entry.costBreakdown;
+  if (cost?.total !== undefined) {
+    usageTotals.totalCost += cost.total;
+    usageTotals.inputCost += cost.input ?? 0;
+    usageTotals.outputCost += cost.output ?? 0;
+    usageTotals.cacheReadCost += cost.cacheRead ?? 0;
+    usageTotals.cacheWriteCost += cost.cacheWrite ?? 0;
+  } else if (entry.costTotal !== undefined) {
+    usageTotals.totalCost += entry.costTotal;
+  }
+  if (
+    cost?.status === "partial" ||
+    cost?.status === "unavailable" ||
+    (cost?.total === undefined && entry.costTotal === undefined)
+  ) {
+    usageTotals.missingCostEntries = 1;
+    const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")}`;
+    usageTotals.missingCostByModel = { [modelKey]: 1 };
+  }
+  return usageTotals;
+}
+
 export function createUsageRollupScan(params: UsageCostRollupScanInput & { appendOnly: boolean }) {
   const previous = params.appendOnly ? params.previous : undefined;
   // This refresh exclusively owns the decoded body until its projection is published.
@@ -55,7 +92,17 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
   let priced =
     previous !== undefined && previous.pricingFingerprint !== USAGE_COST_UNPRICED_FINGERPRINT;
   return {
-    async addEntries(entries: Iterable<ParsedTranscriptEntry>): Promise<void> {
+    rollup,
+    /**
+     * `timing` carries the canonical navigation facts of a full scan: each reply's
+     * own user turn and the active path's continuation cursor. Omitted for a flat
+     * transcript or an appended tail, which measure in file order.
+     */
+    async addEntries(
+      entries: Iterable<ParsedTranscriptEntry>,
+      timing?: UsageRollupTiming,
+      sink?: (contribution: SessionUsageRollupContribution) => void,
+    ): Promise<void> {
       let batch: ParsedTranscriptEntry[] = [];
       const flush = async () => {
         const estimated = batch.filter(needsUsageCostEstimate);
@@ -67,29 +114,9 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
           applyUsageCostEstimate(estimated[i]!, () => costs[i]);
         }
         for (const entry of batch) {
-          let usageTotals: CostUsageTotals | undefined;
-          if (entry.usage) {
-            usageTotals = {
-              ...emptyTotals(),
-              ...computeUsageTokenTotals(entry.usage),
-            };
-            const cost = entry.costBreakdown;
-            if (cost?.total !== undefined) {
-              usageTotals.totalCost += cost.total;
-              usageTotals.inputCost += cost.input ?? 0;
-              usageTotals.outputCost += cost.output ?? 0;
-              usageTotals.cacheReadCost += cost.cacheRead ?? 0;
-              usageTotals.cacheWriteCost += cost.cacheWrite ?? 0;
-            } else if (entry.costTotal === undefined) {
-              usageTotals.missingCostEntries = 1;
-              const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${normalizeOptionalString(entry.model) ?? "unknown"}`;
-              usageTotals.missingCostByModel = { [modelKey]: 1 };
-            } else {
-              usageTotals.totalCost += entry.costTotal;
-            }
-          }
+          const usageTotals = usageEntryTotals(entry);
           const timestamp = entry.timestamp?.getTime();
-          appendSessionUsageRollupContribution(rollup, {
+          const contribution: SessionUsageRollupContribution = {
             timestamp,
             role: entry.role,
             durationMs: entry.durationMs,
@@ -99,7 +126,10 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             toolNames: entry.toolNames,
             toolResultCounts: entry.toolResultCounts,
             usageTotals,
-          });
+            navigated: timing !== undefined,
+            userTimestamp: timing?.userTimestamps.get(entry),
+          };
+          appendSessionUsageRollupContribution(rollup, contribution, sink);
           countedRecords += entry.usage && timestamp ? 1 : 0;
           parsedRecords += entry.usage ? 1 : 0;
         }
@@ -114,6 +144,10 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
       if (batch.length > 0) {
         await flush();
       }
+      if (timing) {
+        // The cursor is a navigation fact, not a side effect of emission order.
+        rollup.lastUserTimestamp = timing.activeUserTimestamp;
+      }
     },
     finish(checkpoint: UsageCostJsonlCheckpoint | UsageCostSqliteCheckpoint): UsageCostRollupEntry {
       return {
@@ -121,6 +155,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
         pricingFingerprint: priced ? params.pricingFingerprint : USAGE_COST_UNPRICED_FINGERPRINT,
         checkpoint,
         scannedAt: Date.now(),
+        includesTimedUsage: true,
         parsedRecords: (previous?.parsedRecords ?? 0) + parsedRecords,
         countedRecords: (previous?.countedRecords ?? 0) + countedRecords,
         rollup,
@@ -152,12 +187,8 @@ export async function scanMemoryUsageCostRollup(params: {
     return record;
   });
   const scan = createUsageRollupScan({ ...params, appendOnly: false });
-  await scan.addEntries(
-    dropInheritedTranscriptEvents(records, selectVisibleTranscriptEvents(records)).flatMap(
-      (record) => (record.usageEntry ? [record.usageEntry] : []),
-    ),
-  );
-  const visibleLeafId = scanSessionTranscriptTree(records).leafId;
+  const { entries, timing, visibleLeafId } = selectBilledUsageEntries(records);
+  await scan.addEntries(entries, timing);
   return scan.finish({
     kind: "sqlite",
     maxSeq: params.file.maxSeq ?? 0,

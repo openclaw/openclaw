@@ -204,7 +204,7 @@ function buildProviderSelectRow(params: {
 }): DiscordModelPickerRow {
   const { page, currentProvider, showModelCounts, ...state } = params;
   const options: APISelectMenuOption[] = page.items.map((provider) => ({
-    label: provider.id,
+    label: provider.name ?? provider.id,
     value: provider.id,
     default: provider.id === currentProvider,
     ...(showModelCounts
@@ -494,7 +494,7 @@ export function renderDiscordModelPickerModelsView(
         action: "pick",
       },
       modelOptions,
-      `Select ${modelPage.provider} model`,
+      `Select ${params.data.providerNames?.get(modelPage.provider) ?? modelPage.provider} model`,
     ),
   );
 
@@ -514,9 +514,11 @@ export function renderDiscordModelPickerModelsView(
   }
 
   const resolvedDefault = params.data.resolvedDefault;
+  // Reset returns to the configured default; with none there is nothing to reset to.
   const shouldDisableReset =
-    parsedCurrentModel?.provider === resolvedDefault.provider &&
-    parsedCurrentModel?.model === resolvedDefault.model;
+    !resolvedDefault ||
+    (parsedCurrentModel?.provider === resolvedDefault.provider &&
+      parsedCurrentModel?.model === resolvedDefault.model);
 
   const hasPendingSelection =
     parsedPendingModel?.provider === modelPage.provider &&
@@ -588,7 +590,9 @@ export function renderDiscordModelPickerModelsView(
     providerPage: requestedProviderPage,
   });
 
-  const defaultModel = `${params.data.resolvedDefault.provider}/${params.data.resolvedDefault.model}`;
+  const defaultModel = resolvedDefault
+    ? `${resolvedDefault.provider}/${resolvedDefault.model}`
+    : "not configured";
   const selectedRuntimeLabel = runtimeChoices?.find(
     (choice) => choice.id === selectedRuntime,
   )?.label;
@@ -605,7 +609,7 @@ export function renderDiscordModelPickerModelsView(
   const detailLines = [formatCurrentModelLine(params.currentModel), `Default: ${defaultModel}`];
   if (modelPage.totalPages > 1) {
     detailLines.push(
-      `${modelPage.provider}: page ${modelPage.page}/${modelPage.totalPages} · ${modelPage.totalItems} models`,
+      `${params.data.providerNames?.get(modelPage.provider) ?? modelPage.provider}: page ${modelPage.page}/${modelPage.totalPages} · ${modelPage.totalItems} models`,
     );
   }
 

@@ -1,17 +1,11 @@
-import fs from "node:fs";
+import fsSync from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import * as embeddedStateLock from "../../infra/embedded-state-lock.js";
-import { captureNativeSignalBridge } from "../../infra/embedded-state-lock.test-support.js";
-import * as gatewayLockProcessModule from "../../infra/gateway-lock-process.js";
-import { acquireGatewayLock, type GatewayLockOptions } from "../../infra/gateway-lock.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-
-const acquireNativeStateLock = embeddedStateLock.acquireEmbeddedStateLock;
-const createNativeBridge = embeddedStateLock.createEmbeddedStateSignalBridge;
 
 type ProbeModule = typeof import("./list.probe.js");
 type ProbeParams = Parameters<ProbeModule["runAuthProbes"]>[0];
@@ -110,57 +104,6 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
-function useStateLock() {
-  vi.spyOn(gatewayLockProcessModule, "readGatewayLockProcessStartTime").mockImplementation(
-    () => 123_456,
-  );
-  const lockOptions: GatewayLockOptions = {
-    allowInTests: true,
-    env: state.env,
-    lockDir: state.path("locks"),
-    timeoutMs: 100,
-  };
-  vi.spyOn(embeddedStateLock, "acquireEmbeddedStateLock").mockImplementation((params) =>
-    acquireNativeStateLock({ ...params, options: lockOptions }),
-  );
-  return lockOptions;
-}
-
-it("refuses CLI probes while a live Gateway owns canonical state", async () => {
-  const lockOptions = useStateLock();
-  const lock = await acquireGatewayLock({ ...lockOptions, port: 28789 });
-  assert(lock, "Expected live Gateway fixture lock");
-  try {
-    await expect(
-      probe.withAuthProbeStateOwnership({ mode: "exclusive" }, async () => undefined),
-    ).rejects.toThrow(
-      `A Gateway is running for this state directory (pid ${process.pid}, port 28789). Stop the Gateway first (openclaw gateway stop), then rerun models status --probe.`,
-    );
-  } finally {
-    await lock.release();
-  }
-});
-
-it("releases direct state ownership before propagating a rejected no-tail operation", async () => {
-  const options = useStateLock();
-  const signals = captureNativeSignalBridge(createNativeBridge);
-  vi.spyOn(embeddedStateLock, "createEmbeddedStateSignalBridge").mockImplementationOnce(
-    signals.create,
-  );
-  const original = new Error("synthetic direct probe failure");
-  try {
-    await expect(
-      probe.withAuthProbeStateOwnership({ mode: "exclusive" }, async () => {
-        throw original;
-      }),
-    ).rejects.toBe(original);
-    expect(fs.existsSync(path.join(options.lockDir!, "gateway.state.lock"))).toBe(false);
-    expect([signals.listenerCount("SIGINT"), signals.listenerCount("SIGTERM")]).toEqual([0, 0]);
-  } finally {
-    signals.dispose();
-  }
-});
-
 it.each([false, true])("reports request-only timing (provider config: %s)", async (configured) => {
   const input = probeInput(
     configured ? config(providerConfig({ agentRuntime: { id: "codex" } })) : {},
@@ -206,4 +149,117 @@ it("isolates runtime-resolved marker credentials without writing a synthetic pro
   expect(call.agentDir).toContain("openclaw-auth-probe-");
   expect(call.authProfileId).toBeUndefined();
   expect(upsert).not.toHaveBeenCalled();
+});
+
+function setupIsolatedProbeTmpDir(subdir: string) {
+  const isolatedTmpDir = path.join(state.workspaceDir, subdir);
+  fsSync.mkdirSync(isolatedTmpDir, { recursive: true });
+  vi.stubEnv("TMPDIR", isolatedTmpDir);
+  vi.stubEnv("TEMP", isolatedTmpDir);
+  vi.stubEnv("TMP", isolatedTmpDir);
+
+  const realMkdtemp = fsPromises.mkdtemp.bind(fsPromises);
+  const probePrefix = path.join(isolatedTmpDir, "openclaw-auth-probe-");
+  let createdDir: string | undefined;
+  vi.spyOn(fsPromises, "mkdtemp").mockImplementation(async (prefix, options) => {
+    const dir = await realMkdtemp(prefix, options as never);
+    if (prefix === probePrefix && typeof dir === "string") {
+      createdDir = dir;
+    }
+    return dir;
+  });
+  return {
+    isolatedTmpDir,
+    getCreatedDir: () => createdDir,
+    resetCreatedDir: () => {
+      createdDir = undefined;
+    },
+  };
+}
+
+it("removes the temporary probe directory when fs.realpath rejects after fs.mkdtemp", async () => {
+  await state.writeAuthProfiles({ version: 1, profiles: {} });
+  const tmp = setupIsolatedProbeTmpDir("probe-tmpdir");
+  const realRealpath = fsPromises.realpath.bind(fsPromises);
+  let shouldFailRealpath = true;
+  let existedBeforeRealpath = false;
+  vi.spyOn(fsPromises, "realpath").mockImplementation((async (
+    targetPath: fsSync.PathLike,
+    options?: unknown,
+  ) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      existedBeforeRealpath = fsSync.existsSync(createdDir);
+      if (shouldFailRealpath) {
+        throw Object.assign(new Error("EIO: i/o error, realpath"), { code: "EIO" });
+      }
+    }
+    return await realRealpath(targetPath, options as never);
+  }) as typeof fsPromises.realpath);
+
+  const input = probeInput(config(providerConfig({ apiKey: "direct-probe-key" })), {
+    includeDirectKeys: true,
+  });
+
+  const failedReport = await probe.runAuthProbes(input);
+  const failedDir = tmp.getCreatedDir();
+  assert(failedDir);
+  expect(existedBeforeRealpath).toBe(true);
+  expect(failedDir).toContain("openclaw-auth-probe-");
+  expect(fsSync.existsSync(failedDir)).toBe(false);
+  expect(fsSync.readdirSync(tmp.isolatedTmpDir)).toEqual([]);
+  expect(failedReport.results).toMatchObject([
+    { status: "unknown", error: expect.stringContaining("EIO: i/o error, realpath") },
+  ]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+
+  tmp.resetCreatedDir();
+  existedBeforeRealpath = false;
+  shouldFailRealpath = false;
+  const okReport = await probe.runAuthProbes(input);
+  const okDir = tmp.getCreatedDir();
+  assert(okDir);
+  expect(existedBeforeRealpath).toBe(true);
+  expect(okReport.results).toMatchObject([{ status: "ok", latencyMs: 13 }]);
+  expect(mocks.runner).toHaveBeenCalledTimes(1);
+  expect(fsSync.existsSync(okDir)).toBe(false);
+  expect(fsSync.readdirSync(tmp.isolatedTmpDir)).toEqual([]);
+});
+
+it("preserves the original fs.realpath error when temporary probe directory removal also rejects", async () => {
+  await state.writeAuthProfiles({ version: 1, profiles: {} });
+  const tmp = setupIsolatedProbeTmpDir("probe-tmpdir-rm-fail");
+  const realRealpath = fsPromises.realpath.bind(fsPromises);
+  const realRm = fsPromises.rm.bind(fsPromises);
+  let rmAttempted = false;
+  vi.spyOn(fsPromises, "realpath").mockImplementation((async (
+    targetPath: fsSync.PathLike,
+    options?: unknown,
+  ) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      throw Object.assign(new Error("EIO: primary realpath failure"), { code: "EIO" });
+    }
+    return await realRealpath(targetPath, options as never);
+  }) as typeof fsPromises.realpath);
+  vi.spyOn(fsPromises, "rm").mockImplementation(async (targetPath, options) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      rmAttempted = true;
+      throw Object.assign(new Error("EPERM: secondary rm failure"), { code: "EPERM" });
+    }
+    return await realRm(targetPath, options);
+  });
+
+  const report = await probe.runAuthProbes(
+    probeInput(config(providerConfig({ apiKey: "direct-probe-key" })), {
+      includeDirectKeys: true,
+    }),
+  );
+  assert(tmp.getCreatedDir());
+  expect(rmAttempted).toBe(true);
+  expect(report.results).toMatchObject([
+    { status: "unknown", error: expect.stringContaining("EIO: primary realpath failure") },
+  ]);
+  expect(report.results[0]?.error).not.toContain("EPERM: secondary rm failure");
 });

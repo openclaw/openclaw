@@ -119,7 +119,7 @@ async function runStateLeaseOwnerInScope<T>(
   const identity: LeaseIdentity = {
     scope: validated.scope,
     key: validated.key,
-    owner: randomUUID(),
+    owner: `${validated.operationLabel}:${randomUUID()}`,
     renewalTimer,
     leaseLabel: validated.leaseLabel,
   };
@@ -135,7 +135,11 @@ async function runStateLeaseOwnerInScope<T>(
   let expiryObservation = invocation.kind === "worker" ? createLeaseHeartbeatState() : undefined;
   const workerStorage =
     invocation.kind === "worker"
-      ? createOpenClawStateLeaseWorkerStorage(invocation.context, validated.processBound)
+      ? createOpenClawStateLeaseWorkerStorage(
+          invocation.context,
+          validated.processBound,
+          validated.prepareCommand,
+        )
       : undefined;
   let workerOperations: ReturnType<typeof createOpenClawStateLeaseWorkerOwner> | undefined;
   let assertAcquisitionCurrent: (() => void) | undefined;
@@ -335,6 +339,7 @@ async function runStateLeaseOwnerInScope<T>(
                   operationLabel: validated.operationLabel,
                   leaseMs: validated.leaseMs,
                   processBound: validated.processBound,
+                  ...(validated.prepareCommand ? { prepareCommand: validated.prepareCommand } : {}),
                 },
                 assertCurrent,
                 signal,

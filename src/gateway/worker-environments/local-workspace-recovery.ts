@@ -16,17 +16,14 @@ import {
   OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX,
   workspaceSizeRecoveryPaths,
 } from "./workspace-manifest-comparison.js";
-import {
-  captureWorkspaceManifestDocument,
-  parseWorkspaceManifestPair,
-} from "./workspace-manifest-worker.js";
+import { parseWorkspaceManifestPair } from "./workspace-manifest-worker.js";
 import { manifestPath, MAX_RECONCILIATION_FILE_BYTES } from "./workspace-manifest.js";
 import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
 import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
 
 type RecoveryState = Pick<
   ReturnType<typeof projectionOperations>,
-  "current" | "canonicalPaths" | "baselineDocument" | "buildCacheInputs"
+  "current" | "canonicalPaths" | "baselineDocument" | "buildCacheInputs" | "capture"
 >;
 
 function recoveryPath(value: string) {
@@ -43,13 +40,7 @@ function recoveryPath(value: string) {
 async function hasAggregateOverflow(state: RecoveryState): Promise<boolean> {
   const baseline = await state.baselineDocument();
   const retained = await state.buildCacheInputs();
-  const selected = state.current();
-  const current = await captureWorkspaceManifestDocument({
-    root: selected.projection_path,
-    baseCommit: selected.base_commit,
-    buildCacheInputs: new Set(retained),
-  });
-  state.current();
+  const current = await state.capture("canonical");
   try {
     await parseWorkspaceManifestPair({
       baseRaw: baseline.rawManifest,
@@ -75,7 +66,7 @@ async function openRecoverableFile(
   state: RecoveryState,
   stateRoot: Root,
   selectedPath: string,
-  aggregateOverflow?: boolean,
+  advice?: { aggregateOverflow: boolean; inCanonical?: boolean },
 ) {
   const selected = state.current();
   if (
@@ -91,7 +82,7 @@ async function openRecoverableFile(
       "Recovery requires an unstaged guest checkpoint; existing receipts were preserved",
     );
   }
-  if ((await state.canonicalPaths()).has(selectedPath)) {
+  if (advice?.inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
     throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
   }
   const source = path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
@@ -99,7 +90,7 @@ async function openRecoverableFile(
   try {
     if (
       file.stat.size <= MAX_RECONCILIATION_FILE_BYTES &&
-      (file.stat.size === 0 || !(aggregateOverflow ?? (await hasAggregateOverflow(state))))
+      (file.stat.size === 0 || !(advice?.aggregateOverflow ?? (await hasAggregateOverflow(state))))
     ) {
       throw new Error(
         "Selected file does not exceed the 64 MiB limit and no aggregate overflow requires recovery",
@@ -116,7 +107,7 @@ async function openRecoverableFile(
 export async function describeLocalWorkspaceRecovery(
   error: Error,
   owner: LocalWorkspaceOwner,
-  state: RecoveryState,
+  state: RecoveryState & Pick<ReturnType<typeof projectionOperations>, "oversizedFileIsCanonical">,
 ): Promise<Error> {
   const paths = workspaceSizeRecoveryPaths(error);
   for (const candidate of paths) {
@@ -126,13 +117,12 @@ export async function describeLocalWorkspaceRecovery(
         symlinks: "reject",
         hardlinks: "reject",
       });
-      const file = await openRecoverableFile(
-        owner,
-        state,
-        stateRoot,
-        selectedPath,
-        error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
-      );
+      // The scan already had the accepted tree and the host index. Explicit recovery
+      // still verifies live path membership before it moves any bytes.
+      const file = await openRecoverableFile(owner, state, stateRoot, selectedPath, {
+        aggregateOverflow: error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
+        inCanonical: state.oversizedFileIsCanonical(selectedPath),
+      });
       await file[Symbol.asyncDispose]();
       state.current();
       return new Error(

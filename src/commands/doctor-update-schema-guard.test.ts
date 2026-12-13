@@ -26,6 +26,7 @@ import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -159,7 +160,9 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     db.exec(`
       DROP TABLE session_transcript_cold_archives;
       PRAGMA user_version = 19;
-      UPDATE schema_meta SET schema_version = 19 WHERE meta_key = 'primary';
+    `);
+    persistAgentSchemaMetadata(db, "main", 19);
+    db.exec(`
       INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
         VALUES ('upgrade-proof','retained','{"keep":true}',NULL,7);
     `);

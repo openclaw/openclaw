@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { PreparedAgentCredentialModes } from "../../agents/agent-auth-credential-modes.js";
-import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
   createClaudeCliBackends,
@@ -18,7 +18,10 @@ import * as preparedRuntime from "../../agents/prepared-model-runtime.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { buildPreparedModelsProviderData } from "./commands-models-catalog.js";
+import {
+  buildPreparedModelsProviderData,
+  getModelsRuntimeChoices,
+} from "./commands-models-catalog.js";
 import { handleModelsCommand, resolveModelsCommandReply } from "./commands-models.js";
 import { createModelsTestOwner } from "./commands-models.test-support.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
@@ -115,7 +118,7 @@ it("replies with known models while acquisition is held and includes newly publi
   try {
     const reply = await withinTest(browse(), signal);
     expect(reply?.text).toContain("- anthropic/claude-opus-4-5");
-    expect(reply?.text).toContain("anthropic: checking models…");
+    expect(reply?.text).toContain("Anthropic: checking models…");
     expect(reply?.text).not.toContain("claude-sonnet-4-6");
     acquisition.resolve(refreshedCatalog);
     await withinTest(published.promise, signal);
@@ -136,12 +139,12 @@ it("keeps usable choices and clears the refresh warning after recovery for /mode
 
   expect(failedRefresh?.shouldContinue).toBe(false);
   expect(failedRefresh?.reply?.text).toContain("Some models could not be refreshed.");
-  expect(failedRefresh?.reply?.text).toContain("- anthropic (1)");
+  expect(failedRefresh?.reply?.text).toContain("- Anthropic (anthropic, 1)");
   snapshot.refreshFailed = false;
   const recovered = await handleModelsCommand(params, true);
   expect(recovered?.shouldContinue).toBe(false);
   expect(recovered?.reply?.text).not.toContain("Some models could not be refreshed.");
-  expect(recovered?.reply?.text).toContain("- anthropic (1)");
+  expect(recovered?.reply?.text).toContain("- Anthropic (anthropic, 1)");
 });
 
 it("lists bound models as unavailable when the native-auth plugin is disabled despite a provider key", async () => {
@@ -175,6 +178,36 @@ it("lists bound models as unavailable when the native-auth plugin is disabled de
   expect(reply?.text).toContain("run claude auth login on the Gateway host");
   expect(reply?.text).toContain("- anthropic/claude-haiku-4-5");
   expect(reply?.text).toContain("- anthropic/claude-opus-4-5");
+});
+
+it("rechecks a Claude CLI sign-in made after Gateway start for channel model pickers", async () => {
+  cliBackendsTesting.setDepsForTest({
+    resolveRuntimeCliBackends: createClaudeCliBackends,
+  });
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        model: { primary: "anthropic/claude-sonnet-4-6" },
+        models: { "anthropic/claude-sonnet-4-6": { agentRuntime: { id: "claude-cli" } } },
+      },
+    },
+  };
+  const recheckNativeLogin = vi.fn(() => {
+    catalogMocks.authModes = { "claude-cli": { source: "native", mode: "oauth" } };
+  });
+  catalogMocks.owner = { modelCatalog: catalog("claude-sonnet-4-6"), recheckNativeLogin };
+
+  const pickerChoices = async () =>
+    getModelsRuntimeChoices(
+      await buildPreparedModelsProviderData(cfg),
+      "anthropic",
+      "claude-sonnet-4-6",
+    )?.map((choice) => choice.id);
+  // Discord's picker reads the same data; unknown choices disable its Submit button.
+  expect(await pickerChoices()).toBeUndefined();
+  expect(recheckNativeLogin).toHaveBeenCalledOnce();
+  expect((await browse("/models anthropic", cfg))?.text).not.toContain("Sign-in needed");
+  expect(await pickerChoices()).toContain("claude-cli");
 });
 
 it.each([false, true])(

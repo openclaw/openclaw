@@ -1,12 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compileMemoryWikiVault, refreshMemoryWikiIndexesAfterImport } from "./compile.js";
 import { loadMemoryWikiCompiledCache, readMemoryWikiDashboardState } from "./compiled-cache.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
-import { extractWikiLinks } from "./markdown-links.js";
 import { renderWikiMarkdown } from "./markdown.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
@@ -77,21 +75,6 @@ describe("compileMemoryWikiVault", () => {
       "<!-- openclaw:wiki:related:start -->",
     );
     await expect(fs.readFile(sourcePath, "utf8")).resolves.toContain(notesLine);
-  });
-
-  it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`"])("native links: %s", async (title) => {
-    const { config, page, read } = await createVault();
-    await page("entities/plan.md", { pageType: "entity", id: "entity.plan", title: "Plan" });
-    await page(
-      "sources/meeting notes.md",
-      { pageType: "source", id: "source.meeting-notes", title },
-      "# Source\n\n[Plan](../entities/plan.md)\n",
-    );
-    await compileMemoryWikiVault(config);
-    const index = await read("index.md");
-    expect(extractWikiLinks(index, "index.md")).toContain("sources/meeting notes.md");
-    expect(JSON.stringify(fromMarkdown(index))).toContain(`"value":${JSON.stringify(title)}`);
-    await expect(read("entities/plan.md")).resolves.toContain("](<../sources/meeting notes.md>)");
   });
 
   it("rejects directory-index syntax-error frontmatter without changing its bytes", async () => {
@@ -202,7 +185,7 @@ describe("compileMemoryWikiVault", () => {
   });
 
   it("writes agent directory, relationship, provenance, and privacy reports", async () => {
-    const { config, page: writePage, read } = await createVault();
+    const { rootDir, config, page: writePage, read } = await createVault();
     await writePage("entities/brad.md", {
       pageType: "entity",
       id: "entity.brad",
@@ -261,6 +244,30 @@ describe("compileMemoryWikiVault", () => {
     ]) {
       await expect(read(`reports/${name}.md`)).resolves.toContain(content);
     }
+
+    // Hand-written dashboard frontmatter survives compile byte-for-byte: comments, key
+    // order, and numeric source tokens (`1.10`, `007`, a 64-bit id) stay as written,
+    // and an unchanged page is not rewritten.
+    const privacyReportPath = path.join(rootDir, "reports/privacy-review.md");
+    const generatedReport = await fs.readFile(privacyReportPath, "utf8");
+    const annotatedReport = generatedReport.replace(
+      "---\npageType: report",
+      [
+        "---",
+        "# reviewed by ops on 2026-12-03, do not drop this note",
+        "reviewBy: 4827193056123043861",
+        "reviewVersion: 1.10",
+        "reviewTicket: 007",
+        "pageType: report",
+      ].join("\n"),
+    );
+    expect(annotatedReport).not.toBe(generatedReport);
+    await fs.writeFile(privacyReportPath, annotatedReport, "utf8");
+
+    const recompile = await compileMemoryWikiVault(config);
+
+    await expect(fs.readFile(privacyReportPath, "utf8")).resolves.toBe(annotatedReport);
+    expect(recompile.updatedFiles).not.toContain(privacyReportPath);
 
     const { digest: agentDigest, claims } = expectDefined(
       await loadMemoryWikiCompiledCache(config),

@@ -1,11 +1,10 @@
-// Process-local MCP loopback runtime state for owner/non-owner HTTP access.
+// Process-local MCP loopback runtime state for HTTP access.
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 type McpLoopbackRuntime = {
   port: number;
   ownerToken: string;
-  nonOwnerToken: string;
 };
 
 export type McpLoopbackToolCallTerminalOutcome =
@@ -117,18 +116,12 @@ export function beginMcpLoopbackToolCallCapture({
 /** Resolve yield state bound to the request's admitted CLI capture generation. */
 export function resolveMcpLoopbackYieldContext(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
-):
-  | {
-      cacheKey: string;
-      onYield: (message: string, acknowledgment?: string) => Promise<void>;
-    }
-  | undefined {
+): { onYield: (message: string, acknowledgment?: string) => Promise<void> } | undefined {
   const capture = captureHandle?.capture;
   if (!capture?.onYield) {
     return undefined;
   }
   return {
-    cacheKey: String(capture.generation),
     onYield: async (message: string, acknowledgment?: string) => {
       await capture.onYield?.(message, acknowledgment);
     },

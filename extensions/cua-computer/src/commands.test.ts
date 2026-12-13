@@ -282,6 +282,16 @@ describe("cua-computer provider", () => {
     });
   });
 
+  it("never moves the desktop pointer using window-relative coordinates", async () => {
+    const { native, computer } = await windowExecution("win32");
+    const target = await observedWindowTarget(computer);
+    const frame = await computer.capture();
+    await expect(
+      computer.send("mouse_move", { ...windowPoint, ...target, ...frameTarget(frame) }),
+    ).rejects.toThrow("COMPUTER_UNSUPPORTED_ACTION");
+    expect(native.moveCursor).not.toHaveBeenCalled();
+  });
+
   it("rejects forged window, observation, and element refs before native resolution", async () => {
     const { session, callTool } = windowDriver();
     const computer = await execution(session);
@@ -640,14 +650,13 @@ describe("cua-computer desktop frames", () => {
     },
   );
 
-  it("maps scroll and key through typed SDK enums", async () => {
+  it("dispatches text and key inputs", async () => {
     const { session, typeText, pressKey } = driver();
     const computer = await execution(session);
     await computer.send("type", { text: "hello" });
     await computer.send("key", { keys: "ctrl+enter" });
     expect(typeText).toHaveBeenCalledWith("hello", undefined);
     expect(pressKey).toHaveBeenCalledWith({ key: "enter", modifiers: ["ctrl"] }, undefined);
-    expect(ScrollDirection.Down).toBeTypeOf("number");
   });
 
   it("turns a direct SDK refusal into a typed computer error", async () => {

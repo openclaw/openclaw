@@ -31,7 +31,7 @@ const { createHarness, activeHarnesses } = useObserverSuite();
 const databaseIdentity = Symbol("session-observer-database");
 
 function sessionReader(
-  overrides: Partial<NonNullable<ReturnType<NonNullable<SessionObserverDeps["readSession"]>>>> = {},
+  overrides: Partial<NonNullable<ReturnType<NonNullable<SessionObserverDeps["readSession"]>>>>,
 ) {
   return vi.fn<NonNullable<SessionObserverDeps["readSession"]>>(() => ({
     sessionId: "session-id",

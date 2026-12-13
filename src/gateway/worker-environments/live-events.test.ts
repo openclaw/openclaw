@@ -1,11 +1,13 @@
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validateWorkerLiveEventParams } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   WorkerLiveEventErrorDetails as ErrorDetails,
   WorkerLiveEventParams as Params,
 } from "../../../packages/gateway-protocol/src/schema.js";
 import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import {
@@ -180,6 +182,35 @@ describe("worker live events", () => {
     clearRuntimeConfigSnapshot();
     await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, "live receiver test cleanup");
     closeOpenClawAgentDatabasesForTest();
+  });
+
+  it("binds a worker attempt to its admitted Gateway session", async () => {
+    using audit = collectToolAuditEvents();
+    const record = vi.fn();
+    using owner = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner");
+    owner.mockReturnValue({
+      beginApprovalWait: () => undefined,
+      record,
+      isCancelled: () => false,
+      isCancelledFinishing: () => false,
+    });
+    await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
+    const context = getAgentRunContext(RUN)!;
+    const lastActiveAt = Date.now() + 10_000;
+    context.lastActiveAt = lastActiveAt;
+    const payload = {
+      phase: "attempt_started" as const,
+      toolCallId: "call-1",
+      name: "read",
+      attemptId: "attempt-1",
+    };
+    const request = live(2, { kind: "exec_audit", payload });
+    expect(validateWorkerLiveEventParams(request)).toBe(true);
+    await ack(request);
+    expect(audit.events[0]).toMatchObject({ runId: RUN, sessionId: SID, data: payload });
+    expect(events.map((event) => event.stream)).toEqual(["lifecycle"]);
+    expect(context.lastActiveAt).toBe(lastActiveAt);
+    expect(record.mock.calls).toEqual([[lifecycle({ phase: "start", startedAt: 100 })]]);
   });
 
   it("persists cloud-worker progress for sessions tail", async () => {

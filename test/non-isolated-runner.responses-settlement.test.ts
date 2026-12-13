@@ -40,6 +40,7 @@ export default defineConfig({
   plugins: sharedVitestConfig.plugins,
   resolve: sharedVitestConfig.resolve,
   test: {
+    execArgv: sharedVitestConfig.test.execArgv,
     testTimeout: sharedVitestConfig.test.testTimeout,
     isolate: false,
     fileParallelism: false,
@@ -55,7 +56,7 @@ export default defineConfig({
     let child!: ChildProcess;
     const result = await runVitestShutdownCommand({
       bin: resolveTestNodeExecPath(),
-      args: ["--worker-preset=runtime", ...args],
+      args,
       cwd: repoRoot,
       env,
       workerRun: workers,

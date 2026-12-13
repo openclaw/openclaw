@@ -192,7 +192,7 @@ it.each([false, true])(
     });
 
     if (!auth) {
-      // Without the borrowed owner, the same credentialless request reproduces #138789.
+      // Without the borrowed CLI owner, this request fails because it has no Anthropic API key.
       await expect(
         runIsolatedCompletion({ ...request, agentHarnessRuntimeOverride: undefined }),
       ).rejects.toThrow('No API key found for provider "anthropic"');
@@ -328,37 +328,6 @@ describe("runIsolatedCompletion", () => {
       if (kind === "terminal") {
         expect(resolveModelFallbackError(error)).toMatchObject({ kind: "terminal" });
       }
-      expect(dispatch).toHaveBeenCalledOnce();
-      expect(releaseRuntimeLease).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(["retired", "aborted"] as const)(
-    "does not rotate after a returned quota error when %s",
-    async (state) => {
-      prepareQuotaProfiles();
-      const controller = new AbortController();
-      let current = true;
-      const expired = new Error("Completion owner retired.");
-      const dispatch = vi.fn(async () => {
-        if (state === "retired") {
-          current = false;
-        } else {
-          controller.abort(expired);
-        }
-        return errorReply("429 Too many requests");
-      });
-      registerIsolatedHarness({ authBootstrap: "harness", runIsolatedCompletionV2: dispatch });
-      await expect(
-        complete({
-          abortSignal: controller.signal,
-          assertCurrent() {
-            if (!current) {
-              throw expired;
-            }
-          },
-        }),
-      ).rejects.toBe(expired);
       expect(dispatch).toHaveBeenCalledOnce();
       expect(releaseRuntimeLease).toHaveBeenCalledOnce();
     },

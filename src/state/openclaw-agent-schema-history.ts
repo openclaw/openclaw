@@ -1,4 +1,8 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import {
+  AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION,
+  withoutAgentActiveEventFacts,
+} from "./openclaw-agent-active-event-facts-schema.js";
 import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
 import {
@@ -20,14 +24,31 @@ import {
   SESSION_PARTICIPANTS_TABLE,
 } from "./openclaw-agent-db-contract.js";
 import { withLegacyAgentIndexes } from "./openclaw-agent-index-retirement-migration.js";
+import {
+  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  withoutAgentMemberAccess,
+} from "./openclaw-agent-member-access-schema.js";
 import { withLegacyAgentMemoryRevisionTriggers } from "./openclaw-agent-memory-revision-migration.js";
+import {
+  AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+  withoutAgentPendingInputEndings,
+} from "./openclaw-agent-pending-input-endings-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
+import {
+  AGENT_TOOL_USAGE_SCHEMA_VERSION,
+  withoutAgentToolUsage,
+} from "./openclaw-agent-tool-usage-schema.js";
+import { withoutAgentTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { withoutTrajectoryPayloadColumns } from "./openclaw-agent-trajectory-storage-migration.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 
 // Schema 21–24 kept every raw writer observable through this required trigger group.
 export const LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL = `
@@ -311,8 +332,25 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-const AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS =
-  withoutAgentCreationOperations(OPENCLAW_AGENT_SCHEMA_SQL);
+const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+  ",\n  archive_undo_marker TEXT\n",
+  "\n",
+);
+const AGENT_SCHEMA_BEFORE_MEMBER_ACCESS = withoutAgentMemberAccess(
+  AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO,
+);
+const AGENT_SCHEMA_BEFORE_PENDING_INPUT_ENDINGS = withoutAgentPendingInputEndings(
+  AGENT_SCHEMA_BEFORE_MEMBER_ACCESS,
+);
+const AGENT_SCHEMA_BEFORE_TOOL_USAGE = withoutAgentToolUsage(
+  AGENT_SCHEMA_BEFORE_PENDING_INPUT_ENDINGS,
+);
+const AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS = withoutAgentActiveEventFacts(
+  AGENT_SCHEMA_BEFORE_TOOL_USAGE,
+);
+const AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS = withoutAgentCreationOperations(
+  AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS,
+);
 
 // Same-version schema-39 additions must not rewrite earlier admission contracts.
 const AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES =
@@ -328,7 +366,17 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
       ? AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES
       : targetVersion < AGENT_CREATION_OPERATIONS_SCHEMA_VERSION
         ? AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS
-        : OPENCLAW_AGENT_SCHEMA_SQL;
+        : targetVersion < AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION
+          ? AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS
+          : targetVersion < AGENT_TOOL_USAGE_SCHEMA_VERSION
+            ? AGENT_SCHEMA_BEFORE_TOOL_USAGE
+            : targetVersion < AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION
+              ? AGENT_SCHEMA_BEFORE_PENDING_INPUT_ENDINGS
+              : targetVersion < AGENT_MEMBER_ACCESS_SCHEMA_VERSION
+                ? AGENT_SCHEMA_BEFORE_MEMBER_ACCESS
+                : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
+                  ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
+                  : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)
@@ -341,10 +389,14 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
     targetVersion < AGENT_MEMORY_REVISION_SCHEMA_VERSION
       ? withLegacyAgentMemoryRevisionTriggers(coldArchiveSchemaSql)
       : coldArchiveSchemaSql;
+  const archiveSchemaSql =
+    targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
+      ? withoutAgentTrajectoryArchive(revisionSchemaSql)
+      : revisionSchemaSql;
   const trajectorySchemaSql =
     targetVersion < AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION
-      ? withoutTrajectoryPayloadColumns(revisionSchemaSql)
-      : revisionSchemaSql;
+      ? withoutTrajectoryPayloadColumns(archiveSchemaSql)
+      : archiveSchemaSql;
   const indexSchemaSql =
     targetVersion < AGENT_INDEX_RETIREMENT_SCHEMA_VERSION
       ? withLegacyAgentIndexes(trajectorySchemaSql)
@@ -393,7 +445,9 @@ export const AGENT_V14_BOARD_SCHEMA_SQL = OPENCLAW_AGENT_BOARD_SCHEMA_SQL;
 const OPENCLAW_AGENT_SCHEMA_WITHOUT_BOARD_SQL = withLegacyAgentIndexes(
   withoutTrajectoryPayloadColumns(
     withLegacyAgentMemoryRevisionTriggers(
-      withoutAgentColdArchiveChunks(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      withoutAgentColdArchiveChunks(
+        withoutAgentTrajectoryArchive(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      ),
     ),
   ),
 ).replace(OPENCLAW_AGENT_BOARD_SCHEMA_SQL, "");

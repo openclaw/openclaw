@@ -3,8 +3,8 @@ import { page } from "vitest/browser";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { ChatWelcome } from "./chat-welcome.tsx";
 import baseCss from "../../../styles/base.css?inline";
-import composerCss from "../../../styles/chat/composer.css?inline";
 import avatarCss from "../../../styles/identity-avatar.css?inline";
+import newSessionCss from "../../../styles/new-session.css?inline";
 
 const originalViewport = { width: window.innerWidth, height: window.innerHeight };
 
@@ -34,7 +34,7 @@ it.each(
     );
     const { container, unmount } = mountSolid(() => (
       <>
-        <style>{`${baseCss}${composerCss}${avatarCss}`}</style>
+        <style>{`${baseCss}${newSessionCss}${avatarCss}`}</style>
         <ChatWelcome
           assistantName="Synthetic Guide"
           assistantAvatar={null}

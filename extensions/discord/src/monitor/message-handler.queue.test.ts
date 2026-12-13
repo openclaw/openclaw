@@ -17,7 +17,10 @@ import {
   processDiscordMessageMock as processMessage,
 } from "./message-handler.module-test-helpers.js";
 import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
-import type { DiscordMessagePreflightContext as PreflightContext } from "./message-handler.preflight.types.js";
+import type {
+  DiscordMessagePreflightContext as PreflightContext,
+  DiscordMessagePreflightParams,
+} from "./message-handler.preflight.types.js";
 import {
   createIngressLifecycle,
   createDiscordHandlerParams,
@@ -337,8 +340,8 @@ describe("createDiscordMessageHandler queue behavior", () => {
     const params = createDiscordHandlerParams();
     const dispatched: string[][] = [];
     setRuntimeConfigSnapshot(params.cfg, params.cfg);
-    preflight.mockImplementation(async ({ data, precedingMessages = [] }) => {
-      dispatched.push([...precedingMessages, data.message].map((message) => message.id));
+    preflight.mockImplementation(async ({ batch = [] }: DiscordMessagePreflightParams) => {
+      dispatched.push(batch.map(({ message }) => message.id));
       return null;
     });
     const handler = createDiscordMessageDispatcher(params);

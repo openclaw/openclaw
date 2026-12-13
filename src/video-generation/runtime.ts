@@ -2,10 +2,10 @@ import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { createMediaProviderLookup } from "../media-generation/provider-registry.js";
 import {
   getVideoGenerationProvider,
   listVideoGenerationProviders,
@@ -15,8 +15,12 @@ import {
   runMediaGenerationCandidates,
 } from "../media-generation/runtime-shared.js";
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
+import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
-import { resolveVideoGenerationModeCapabilities } from "./capabilities.js";
+import {
+  formatUnsupportedVideoReferenceInputError,
+  resolveVideoGenerationModeCapabilities,
+} from "./capabilities.js";
 import {
   normalizeVideoGenerationDuration,
   resolveVideoGenerationSupportedDurations,
@@ -42,6 +46,8 @@ type VideoGenerationRuntimeDeps = {
   listProviders?: typeof listVideoGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "debug" | "warn">;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateVideoParams, GenerateVideoRuntimeResult } from "./runtime-types.js";
@@ -112,7 +118,7 @@ export async function generateVideo(
   return withAcquiredPluginCapabilityProviders(
     { key: "videoGenerationProviders", cfg: params.cfg },
     (providers) => {
-      const lookup = createMediaProviderLookup(providers);
+      const lookup = createCapabilityProviderLookup(providers);
       return runVideoGeneration(params, {
         ...deps,
         getProvider: deps.getProvider ?? lookup.getProvider,
@@ -148,6 +154,7 @@ async function runVideoGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "video",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(
         `video-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -170,6 +177,7 @@ async function runVideoGeneration(
             agentDir: params.agentDir,
             authStore: params.authStore,
             timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            inputImageRoles: params.inputImages?.map((image) => image.role),
           });
           if (!modelCapabilities) {
             return provider;
@@ -203,7 +211,9 @@ async function runVideoGeneration(
         inputVideoCount,
       });
       const buildCapabilityFailure = (): string | undefined => {
-        const label = `${candidate.provider}/${candidate.model}`;
+        const label =
+          activeProvider.catalogByModel?.[candidate.model]?.label ||
+          `${candidate.provider}/${candidate.model}`;
         const catalogModes = activeProvider.catalogByModel?.[candidate.model]?.modes;
         if (mode && catalogModes && !catalogModes.includes(mode)) {
           const modeLabel =
@@ -216,14 +226,12 @@ async function runVideoGeneration(
         }
         if (inputImageCount > 0 || inputVideoCount > 0) {
           // Reference inputs must be explicitly supported; never silently drop assets.
-          const visualLabel =
-            inputImageCount > 0 && inputVideoCount > 0
-              ? "combined image/video reference inputs"
-              : inputImageCount > 0
-                ? "reference image inputs"
-                : "reference video inputs";
           if (!modeCapabilities || !("enabled" in modeCapabilities) || !modeCapabilities.enabled) {
-            return `${label} does not support ${visualLabel}; skipping to avoid silent reference drop`;
+            return formatUnsupportedVideoReferenceInputError({
+              label,
+              inputImageCount,
+              inputVideoCount,
+            });
           }
         }
         for (const [kind, count, limitKey] of [

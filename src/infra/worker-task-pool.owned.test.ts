@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { MessagePort } from "node:worker_threads";
@@ -271,27 +272,69 @@ it("guards process-wide reader cleanup before dispatching to registered pools", 
 });
 
 it("retires only idle slots on critical pressure, after result and resource custody settle", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const pool = createPool({ idleTimeoutMs: 30 * 60_000 });
   const pressure = diagnosticsChannel("openclaw.memory.critical");
   const { task, worker } = startTask(pool, "read");
-  pressure.publish(undefined);
+  pressure.publish(true);
   reply(worker, "read");
   await task.result;
-  pressure.publish(undefined);
+  pressure.publish(true);
   expect(worker.terminate).not.toHaveBeenCalled();
   await task.close();
   const cleanup = pool.closeResources("source");
-  pressure.publish(undefined);
+  pressure.publish(true);
   expect(worker.terminate).not.toHaveBeenCalled();
   acknowledgeCleanup(cleanupReceipt(worker));
   await cleanup;
-  pressure.publish(undefined);
+  clock.mockReturnValue(500);
+  pressure.publish(true);
   await nextTurn();
   expect(worker.terminate).toHaveBeenCalledOnce();
   expect(pool.getSnapshot().workers).toBe(0);
   const { task: next, worker: replacement } = startTask(pool, "next");
   expect(replacement).not.toBe(worker);
   await finishTask(next, "next");
+});
+
+it("reclaims untimed burst workers under critical pressure", async () => {
+  const pool = createPool({ maxWorkers: 2, idleTimeoutMs: 60_000, burstIdleTimeoutMs: 0 });
+  const first = pool.run("primary", {});
+  const second = pool.run("burst", {});
+  const primary = workerFor("primary");
+  const burst = workerFor("burst");
+  reply(primary, "primary");
+  reply(burst, "burst");
+  await Promise.all([first, second]);
+  expect(primary.terminate).not.toHaveBeenCalled();
+  expect(burst.terminate).not.toHaveBeenCalled();
+  diagnosticsChannel("openclaw.memory.critical").publish(true);
+  await nextTurn();
+  expect(primary.terminate).toHaveBeenCalledOnce();
+  expect(burst.terminate).toHaveBeenCalledOnce();
+  expect(pool.getSnapshot().workers).toBe(0);
+});
+
+it("reuses recently active workers under repeated pressure and retires them after an idle gap", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const pool = createPool({ idleTimeoutMs: 30 * 60_000 });
+  const pressure = diagnosticsChannel("openclaw.memory.critical");
+  const worker = await completedWorker(pool);
+  for (const time of [500, 1_000, 1_500]) {
+    clock.mockReturnValue(time);
+    pressure.publish(undefined);
+    await nextTurn();
+    expect(worker.terminate).not.toHaveBeenCalled();
+    const input = `read-${time}`;
+    const next = startTask(pool, input);
+    expect(next.worker).toBe(worker);
+    await finishTask(next.task, input);
+  }
+  expect(pool.getSnapshot().workersCreated).toBe(1);
+  clock.mockReturnValue(2_500);
+  pressure.publish(undefined);
+  await nextTurn();
+  expect(worker.terminate).toHaveBeenCalledOnce();
 });
 
 it("reaches a cooperative exchange when earlier shared pressure has not released capacity", async () => {
@@ -371,9 +414,14 @@ it("reaches a cooperative exchange when earlier shared pressure has not released
   }
 });
 
-it.each([false, true])(
-  "joins an existing retirement when the cleanup port closes before native exit (retirement fails=%s)",
-  async (fails) => {
+it.each([
+  { alreadyRetiring: false, fails: false },
+  { alreadyRetiring: false, fails: true },
+  { alreadyRetiring: true, fails: false },
+  { alreadyRetiring: true, fails: true },
+])(
+  "joins native retirement when the cleanup port closes (already retiring=$alreadyRetiring, retirement fails=$fails)",
+  async ({ alreadyRetiring, fails }) => {
     const pool = createPool();
     const worker = await completedWorker(pool);
     const listeners = worker.listenerCount("exit");
@@ -385,10 +433,12 @@ it.each([false, true])(
     const portClosed = createDeferredCore();
     receiver.once("close", portClosed.resolve);
     const native = holdExit(worker);
-    const rotation = pool.rotate();
-    void rotation.catch(() => {});
+    const rotation = alreadyRetiring ? pool.rotate() : undefined;
+    void rotation?.catch(() => {});
     try {
-      await native.entered;
+      if (rotation) {
+        await native.entered;
+      }
       receipt.close();
       await portClosed.promise;
       await nextTurn();
@@ -398,7 +448,7 @@ it.each([false, true])(
       if (fails) {
         const failure = new Error("native retirement did not settle");
         const cleanupFailed = expect(cleanup).rejects.toMatchObject({ errors: [failure] });
-        const retirementFailed = expect(rotation).rejects.toBe(failure);
+        const retirementFailed = rotation ? expect(rotation).rejects.toBe(failure) : undefined;
         native.reject(failure);
         await Promise.all([cleanupFailed, retirementFailed]);
         expect(worker.listenerCount("exit")).toBe(listeners);
@@ -414,14 +464,71 @@ it.each([false, true])(
   },
 );
 
+it.each(["run", "runTask"] as const)(
+  "settles active work and releases queued work after a cleanup receipt closes (%s)",
+  async (method) => {
+    const pool = createPool({ maxPendingTasks: 2, maxPendingBytes: 2 });
+    const consumed = vi.fn();
+    const settled = vi.fn();
+    const options = { inputBytes: 1, onInputConsumed: consumed, onExecutionSettled: settled };
+    const owned = method === "runTask" ? pool.runTask("pending", options) : undefined;
+    const running = owned?.result ?? pool.run("pending", options);
+    const taskSettled = vi.fn();
+    void running.then(taskSettled, taskSettled);
+    await nextTurn();
+    const worker = workerFor("pending");
+    const native = holdExit(worker);
+    const cleanup = pool.closeResources("source");
+    void cleanup.catch(() => {});
+    const receipt = cleanupReceipt(worker);
+    const receiver = expectDefined(messageChannelReceivers.get(receipt), "cleanup receiver");
+    const portClosed = createDeferredCore();
+    receiver.once("close", portClosed.resolve);
+    const successor = pool.run("next", { inputBytes: 1 });
+    void successor.catch(() => {});
+    try {
+      receipt.close();
+      await portClosed.promise;
+      await nextTurn();
+      expectCalls(0, consumed, settled);
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      native.release();
+      await cleanup;
+      await nextTurn();
+      expect(taskSettled).toHaveBeenCalledOnce();
+      await expect(running).rejects.toMatchObject({ code: "unavailable" });
+      await owned?.close();
+      expect(consumed).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ retired: true });
+      reply(workerFor("next"), "next");
+      await expect(successor).resolves.toBe("next");
+      expect(pool.getSnapshot()).toMatchObject({ activeTasks: 0, pendingTasks: 0 });
+    } finally {
+      native.release();
+      await pool.close();
+      await Promise.allSettled([cleanup, successor]);
+    }
+  },
+);
+
 it.each(["receipts", "exit"] as const)(
   "bounds concurrent cleanup listeners until every receipt or native exit settles (%s)",
   async (settlement) => {
-    const pool = createPool();
+    const caller = new AsyncLocalStorage<number>();
+    const decodedIn: Array<number | undefined> = [];
+    const pool = createPool(
+      {},
+      {
+        decodeResourceError() {
+          decodedIn.push(caller.getStore());
+          return new Error("synthetic close failure");
+        },
+      },
+    );
     const worker = await completedWorker(pool);
     const listeners = worker.listenerCount("exit");
     const cleanups = Array.from({ length: 32 }, (_, index) =>
-      pool.closeResources(`source-${index}`),
+      caller.run(index, () => pool.closeResources(`source-${index}`)),
     );
     const results = Promise.allSettled(cleanups);
     const receipts = worker.posted.mock.calls
@@ -429,9 +536,15 @@ it.each(["receipts", "exit"] as const)(
       .map(([message]) => expectDefined(message.resourcePort, "cleanup receipt"));
     expect(worker.listenerCount("exit")).toBe(listeners + 1);
     for (const [index, receipt] of receipts.slice(0, 16).entries()) {
-      acknowledgeCleanup(receipt, index === 0 ? "synthetic close failure" : undefined);
+      if (index === 0) {
+        receipt.postMessage({ ok: false, detail: "synthetic close failure" }, []);
+        receipt.close();
+      } else {
+        acknowledgeCleanup(receipt);
+      }
     }
     const partial = await Promise.allSettled(cleanups.slice(0, 16));
+    expect(decodedIn).toEqual([0]);
     expect(partial.filter((result) => result.status === "fulfilled")).toHaveLength(15);
     expect(partial[0]).toMatchObject({
       status: "rejected",
@@ -451,6 +564,7 @@ it.each(["receipts", "exit"] as const)(
     if (settlement === "receipts") {
       expect(worker.terminate).not.toHaveBeenCalled();
     }
+    caller.disable();
   },
 );
 

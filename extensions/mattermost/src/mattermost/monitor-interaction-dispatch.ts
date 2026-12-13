@@ -9,7 +9,7 @@ export async function dispatchMattermostInteractionReply(
   monitor: MattermostMonitorContext,
   eventPlan: MattermostEventPlan,
   params: {
-    ctxPayload: ReturnType<MattermostEventPlan["finalizeContext"]>;
+    ctxPayload: ReturnType<MattermostEventPlan["buildContext"]>;
     interactionMessageSid: string;
     sourcePostId: string;
     kind: "button-click" | "model picker";

@@ -1,5 +1,7 @@
+import type { JSX } from "@solidjs/web";
 import { For, Repeat, Show, createMemo } from "solid-js";
 import "../../components/sparkline-tile.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
 import { formatResourceBytes as bytes, formatTimeAgo } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SparklineSample } from "../../lib/sparkline-types.ts";
@@ -29,36 +31,43 @@ function metricSamples(
   return samples;
 }
 
-function VolumeSummary(props: { stats: HostMeasurements; onDetails: () => void }) {
-  const disks = createMemo(() =>
-    (
-      props.stats.disks ?? [
-        {
-          path: "/",
-          totalBytes: props.stats.diskTotalBytes,
-          availableBytes: props.stats.diskAvailableBytes,
-        },
-      ]
-    ).toSorted(
-      (a, b) =>
-        (a.availableBytes ?? 0) / (a.totalBytes || 1) -
-          (b.availableBytes ?? 0) / (b.totalBytes || 1) || a.path.localeCompare(b.path),
-    ),
+type Volume = { path: string; totalBytes?: number; availableBytes?: number };
+
+/** Volumes with the least free space first; the root reading stands in when none are listed. */
+function sortedVolumes(stats: HostMeasurements): Volume[] {
+  return (
+    stats.disks ?? [
+      {
+        path: "/",
+        totalBytes: stats.diskTotalBytes,
+        availableBytes: stats.diskAvailableBytes,
+      },
+    ]
+  ).toSorted(
+    (a, b) =>
+      (a.availableBytes ?? 0) / (a.totalBytes || 1) -
+        (b.availableBytes ?? 0) / (b.totalBytes || 1) || a.path.localeCompare(b.path),
   );
+}
+
+const byteValue = (value: number | undefined) => (value === undefined ? "—" : bytes(value));
+
+function VolumeSummary(props: { disks: readonly Volume[] }) {
   return (
     <div class="systems-volume-summary">
-      <span>{t("systems.disk")}</span>
+      <span class="sparkline-tile__label">{t("systems.disk")}</span>
       <ul>
         <Repeat count={3}>
           {(index) => (
-            <li aria-hidden={disks()[index] ? undefined : "true"}>
-              <Show when={disks()[index]}>
+            <li aria-hidden={props.disks[index] ? undefined : "true"}>
+              <Show when={props.disks[index]}>
                 {(disk) => (
                   <>
-                    <span title={disk().path}>{disk().path}</span>
+                    <span class="text-ellipsis" title={disk().path}>
+                      {disk().path}
+                    </span>
                     <span>
-                      {disk().availableBytes === undefined ? "—" : bytes(disk().availableBytes!)} /{" "}
-                      {disk().totalBytes === undefined ? "—" : bytes(disk().totalBytes!)}
+                      {byteValue(disk().availableBytes)} / {byteValue(disk().totalBytes)}
                     </span>
                   </>
                 )}
@@ -67,11 +76,6 @@ function VolumeSummary(props: { stats: HostMeasurements; onDetails: () => void }
           )}
         </Repeat>
       </ul>
-      <button class="systems-summary-link" onClick={() => props.onDetails()}>
-        {disks().length > 3
-          ? t("systems.moreVolumes", { count: String(disks().length - 3) })
-          : t("systems.volumeDetails")}
-      </button>
     </div>
   );
 }
@@ -81,6 +85,9 @@ export function SystemMeasurements(props: {
   controller: Systems;
   summary?: boolean;
   onDetails?: () => void;
+  /** Summary only: the strip shows as one line of headline values. */
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }) {
   const row = () => props.row;
   const controller = () => props.controller;
@@ -98,13 +105,57 @@ export function SystemMeasurements(props: {
   const retained = () => controller().telemetryHistory(row()!.environment.id);
   const history = () =>
     retained().length ? retained() : [{ at: observedAt() ?? 0, stats: stats()! }];
-  const hasMultipleDisks = () => {
-    const disks = stats()?.disks;
-    return disks !== undefined && disks.length !== 1;
+  const volumes = createMemo(() => (stats() ? sortedVolumes(stats()!) : []));
+  // Keyboard focus follows the strip between its chevron and the collapsed line.
+  let stripButton: HTMLButtonElement | undefined;
+  const setStripButton = (el: HTMLButtonElement) => {
+    stripButton = el;
   };
+  const setCollapsed = (collapsed: boolean, event: MouseEvent) => {
+    const focused = event.currentTarget === document.activeElement;
+    props.onCollapsedChange?.(collapsed);
+    if (focused) {
+      requestAnimationFrame(() => stripButton?.focus());
+    }
+  };
+  const collapseToggle = () =>
+    props.onCollapsedChange ? (
+      <button
+        ref={setStripButton}
+        type="button"
+        class="systems-strip__toggle systems-small-icon systems-focus"
+        aria-expanded="true"
+        aria-label={t("systems.collapseStats")}
+        title={t("systems.collapseStats")}
+        onClick={(event) => setCollapsed(true, event)}
+      >
+        <Icon name="chevronUp" />
+      </button>
+    ) : null;
+  const collapsedLine = (content: JSX.Element) => (
+    <button
+      ref={setStripButton}
+      type="button"
+      class="systems-strip-line systems-focus"
+      aria-expanded="false"
+      title={t("systems.expandStats")}
+      onClick={(event) => setCollapsed(false, event)}
+    >
+      <span class="sr-only">{t("systems.expandStats")}</span>
+      <span class="systems-strip-line__values">{content}</span>
+      <Icon name="chevronDown" />
+    </button>
+  );
+  const noTelemetry = () =>
+    (gatewayHost()
+      ? controller().state.inventory?.errors.systemInfo
+      : row().environment.type === "node"
+        ? controller().state.inventory?.errors.nodes
+        : undefined) ??
+    (controller().telemetryLoading(row()) ? t("common.loading") : t("systems.noTelemetry"));
   const Disk = (diskProps: { path?: string; totalBytes?: number }) => (
     <openclaw-sparkline
-      class="gateway-vital systems-vital systems-vital--disk"
+      class="gateway-vital gateway-vital--disk systems-vital systems-vital--disk"
       title={diskProps.path}
       prop:label={diskProps.path ? `${t("systems.disk")} ${diskProps.path}` : t("systems.disk")}
       prop:sub={diskProps.totalBytes === undefined ? "" : `/ ${bytes(diskProps.totalBytes!)}`}
@@ -120,59 +171,110 @@ export function SystemMeasurements(props: {
     />
   );
   return (
-    <Show when={stats()} fallback={<p class="systems-no-telemetry">{t("systems.noTelemetry")}</p>}>
+    <Show
+      when={stats()}
+      fallback={
+        <>
+          {props.summary && props.collapsed ? (
+            collapsedLine(<span>{noTelemetry()}</span>)
+          ) : props.summary ? (
+            <div class="systems-metrics">
+              <div class="systems-vitals">
+                <p class="systems-no-telemetry">{noTelemetry()}</p>
+              </div>
+              <div class="systems-metrics-caption">{collapseToggle()}</div>
+            </div>
+          ) : (
+            <p class="systems-no-telemetry">{noTelemetry()}</p>
+          )}
+        </>
+      }
+    >
       <Show when={row().environment.id} keyed>
         {(_environmentId) => (
-          <div class="systems-metrics" data-stale={String(lastKnown())}>
-            <div
-              class={[
-                "systems-vitals",
-                { "systems-vitals--volumes": !props.summary && hasMultipleDisks() },
-              ]}
-            >
-              <openclaw-sparkline
-                class="gateway-vital systems-vital systems-vital--load"
-                prop:label={t("systems.load")}
-                prop:sub={t("systems.cpuCount", { count: String(stats()!.cpuCount) })}
-                prop:samples={metricSamples(history(), (sample) => sample.loadAverage?.[0])}
-                prop:format={(value: number) => value.toFixed(2)}
-                prop:floorMax={stats()!.cpuCount}
-              />
-              <openclaw-sparkline
-                class="gateway-vital systems-vital systems-vital--memory"
-                prop:label={t("systems.memory")}
-                prop:sub={`/ ${bytes(stats()!.memoryTotalBytes)}`}
-                prop:samples={metricSamples(
-                  history(),
-                  (sample) => sample.memoryTotalBytes - sample.memoryFreeBytes,
+          <>
+            {props.summary && props.collapsed ? (
+              <div class="systems-metrics" data-stale={String(lastKnown())}>
+                {collapsedLine(
+                  <>
+                    <span>
+                      <strong>{stats()!.loadAverage?.[0]?.toFixed(2) ?? "—"}</strong>{" "}
+                      {t("systems.load")}
+                    </span>
+                    <span>
+                      <strong>{bytes(stats()!.memoryTotalBytes - stats()!.memoryFreeBytes)}</strong>{" "}
+                      {t("systems.memory")} / {bytes(stats()!.memoryTotalBytes)}
+                    </span>
+                    <Show when={volumes()[0]}>
+                      {(disk) => (
+                        <span>
+                          <strong>{byteValue(disk().availableBytes)}</strong> {t("systems.disk")}
+                          {volumes().length > 1 ? ` ${disk().path}` : ""} /{" "}
+                          {byteValue(disk().totalBytes)}
+                        </span>
+                      )}
+                    </Show>
+                  </>,
                 )}
-                prop:format={bytes}
-                prop:floorMax={stats()!.memoryTotalBytes}
-              />
-              {props.summary ? null : stats()!.disks === undefined ? (
-                <Disk totalBytes={stats()!.diskTotalBytes} />
-              ) : (
-                <For each={stats()!.disks!} keyed={(disk) => disk.path}>
-                  {(disk) => <Disk path={disk().path} totalBytes={disk().totalBytes} />}
-                </For>
-              )}
-            </div>
-            {props.summary ? (
-              <VolumeSummary stats={stats()!} onDetails={() => props.onDetails?.()} />
-            ) : null}
-            <div class="systems-metrics-caption">
-              {!lastKnown() && history().length < 2 ? (
-                <span>{t("systems.collectingHistory")}</span>
-              ) : null}
-              {observedAt() === null ? null : (
-                <span class="systems-sample-time">
-                  {t(lastKnown() ? "systems.lastKnown" : "systems.sampled", {
-                    time: formatTimeAgo(Math.max(0, Date.now() - observedAt()!)),
-                  })}
-                </span>
-              )}
-            </div>
-          </div>
+              </div>
+            ) : (
+              <div class="systems-metrics" data-stale={String(lastKnown())}>
+                <div class="systems-vitals">
+                  <openclaw-sparkline
+                    class="gateway-vital systems-vital systems-vital--load"
+                    prop:label={t("systems.load")}
+                    prop:sub={t("systems.cpuCount", { count: String(stats()!.cpuCount) })}
+                    prop:samples={metricSamples(history(), (sample) => sample.loadAverage?.[0])}
+                    prop:format={(value: number) => value.toFixed(2)}
+                    prop:floorMax={stats()!.cpuCount}
+                  />
+                  <openclaw-sparkline
+                    class="gateway-vital systems-vital systems-vital--memory"
+                    prop:label={t("systems.memory")}
+                    prop:sub={`/ ${bytes(stats()!.memoryTotalBytes)}`}
+                    prop:samples={metricSamples(
+                      history(),
+                      (sample) => sample.memoryTotalBytes - sample.memoryFreeBytes,
+                    )}
+                    prop:format={bytes}
+                    prop:floorMax={stats()!.memoryTotalBytes}
+                  />
+                  {props.summary ? (
+                    <VolumeSummary disks={volumes()} />
+                  ) : stats()!.disks === undefined ? (
+                    <Disk totalBytes={stats()!.diskTotalBytes} />
+                  ) : (
+                    <For each={stats()!.disks!} keyed={(disk) => disk.path}>
+                      {(disk) => <Disk path={disk().path} totalBytes={disk().totalBytes} />}
+                    </For>
+                  )}
+                </div>
+                <div class="systems-metrics-caption">
+                  {props.summary ? (
+                    <button
+                      class="systems-summary-link systems-volumes-link systems-focus"
+                      onClick={() => props.onDetails?.()}
+                    >
+                      {volumes().length > 3
+                        ? t("systems.moreVolumes", { count: String(volumes().length - 3) })
+                        : t("systems.volumeDetails")}
+                    </button>
+                  ) : null}
+                  {!lastKnown() && history().length < 2 ? (
+                    <span>{t("systems.collectingHistory")}</span>
+                  ) : null}
+                  {observedAt() === null ? null : (
+                    <span class="systems-sample-time">
+                      {t(lastKnown() ? "systems.lastKnown" : "systems.sampled", {
+                        time: formatTimeAgo(Math.max(0, Date.now() - observedAt()!)),
+                      })}
+                    </span>
+                  )}
+                  {props.summary ? collapseToggle() : null}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </Show>
     </Show>

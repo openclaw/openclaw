@@ -48,9 +48,7 @@ export function createFinalizeMocks() {
     resolveExistingKey: vi.fn<Search["resolveExistingKey"]>(() => undefined),
     hasExistingKey: vi.fn<Search["hasExistingKey"]>(() => false),
     hasKeyInEnv: vi.fn<Search["hasKeyInEnv"]>(() => false),
-    listConfiguredWebSearchProviders: vi.fn<WebSearch["listConfiguredWebSearchProviders"]>(
-      () => [],
-    ),
+    listWebSearchProviders: vi.fn<WebSearch["listWebSearchProviders"]>(() => []),
     hasAuthProfileForProvider: vi.fn<ModelAuth["hasAuthProfileForProvider"]>(() => false),
     isContainerEnvironment: vi.fn(() => false),
     startOnboardingGatewayProcess: vi.fn(async () => sessionGateway()),

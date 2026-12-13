@@ -147,26 +147,28 @@ describe("memory_search unavailable payloads", () => {
     expectUnavailableMemorySearchDetails(result.details, expected);
   });
 
-  it.each(["memory_search timed out after 30s", "SQLite read-only worker scope closed"])(
-    "does not classify provider errors by wording: %s",
-    async (error) => {
-      const searchImpl = mockSearch(async () => {
-        throw new Error(error);
-      });
+  it.each([
+    "memory_search timed out after 30s",
+    "SQLite read-only worker scope closed",
+    "Ollama embedding provider unavailable: could not read http://localhost:42910/api/tags: HTTP 503",
+    "Ollama embedding provider unavailable: could not read http://localhost:11434/api/tags: HTTP 429",
+  ])("does not classify provider errors by wording: %s", async (error) => {
+    const searchImpl = mockSearch(async () => {
+      throw new Error(error);
+    });
 
-      const tool = createMemorySearchToolOrThrow();
-      const result = await executeSearch(tool);
-      expect(result.details).not.toHaveProperty("timedOut");
-      expectUnavailableMemorySearchDetails(result.details, {
-        error,
-        warning: "Memory search is unavailable due to an embedding/provider error.",
-        action: "Check embedding provider configuration and retry memory_search.",
-      });
-      const cooldownResult = await executeSearch(tool, { query: "hello again" });
-      expect(cooldownResult.details).toEqual(result.details);
-      expect(searchImpl).toHaveBeenCalledTimes(1);
-    },
-  );
+    const tool = createMemorySearchToolOrThrow();
+    const result = await executeSearch(tool);
+    expect(result.details).not.toHaveProperty("timedOut");
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
+    vi.setSystemTime(Date.now() + 120_000);
+    expect((await executeSearch(tool, { query: "hello again" })).details).toEqual(result.details);
+    expect(searchImpl).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["initialization", "search"] as const)(
     "classifies a closed storage scope by code during %s",
@@ -338,8 +340,8 @@ describe("memory_search corpus labels", () => {
 
     const result = await executeSearch(tool, { corpus: "sessions" });
     expect(result.details).toMatchObject({
-      error: "Session transcript search is not enabled.",
-      warning: "Session transcript search is unavailable for this agent.",
+      error: "Chat history search is not enabled.",
+      warning: "Chat history search is unavailable for this agent.",
       action: expect.stringContaining(
         "If an exact session-history capability is available for this run",
       ),

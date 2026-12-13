@@ -4,10 +4,7 @@ import type { GitHubIdentityFacts } from "../../../../packages/gateway-protocol/
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import {
-  SettingsDetailsRow,
-  SettingsDisclosure,
-} from "../../components/solid/settings-disclosure.tsx";
+import { SettingsDetailsRow } from "../../components/solid/settings-disclosure.tsx";
 import {
   SettingsRow,
   SettingsSecretInput,
@@ -105,6 +102,7 @@ export function GitHubDetails(props: { identity: GitHubIdentityFacts | null }) {
       {(identity) => (
         <>
           <SettingsRow
+            info
             title={t("agentTools.githubEffectiveAuthor")}
             control={
               <SettingsValue
@@ -117,11 +115,13 @@ export function GitHubDetails(props: { identity: GitHubIdentityFacts | null }) {
             }
           />
           <SettingsRow
+            info
             title={t("agentTools.githubEffectiveCredential")}
             control={<SettingsValue value={t(GITHUB_CREDENTIAL_KIND[identity().credentialKind])} />}
           />
           <Show when={identity().credentialKind === "managed-oauth"}>
             <SettingsRow
+              info
               title={t("agentTools.githubEffectiveAccessExpiry")}
               control={
                 <SettingsValue
@@ -134,10 +134,12 @@ export function GitHubDetails(props: { identity: GitHubIdentityFacts | null }) {
               }
             />
             <SettingsRow
+              info
               title={t("agentTools.githubEffectiveRefresh")}
               control={<SettingsValue value={t(GITHUB_REFRESH_STATE[identity().refreshState])} />}
             />
             <SettingsRow
+              info
               title={t("agentTools.githubEffectiveScopes")}
               control={
                 <SettingsValue value={identity().oauthScopes.join(", ") || t("common.none")} />
@@ -188,12 +190,14 @@ function GitHubAuthorization(props: IdentityProps) {
     <Switch>
       <Match when={!view().connectionReady}>
         <SettingsRow
+          info
           title={t("agentTools.githubConnection")}
           control={<SettingsStatus kind="muted" label={t("agentTools.githubDisconnected")} />}
         />
       </Match>
       <Match when={!view().statusReadable}>
         <SettingsRow
+          info
           title={<SettingsStatus kind="danger" label={t("agentTools.githubAccessRequired")} />}
           description={t(
             view().scope === "personal"
@@ -204,6 +208,7 @@ function GitHubAuthorization(props: IdentityProps) {
       </Match>
       <Match when={!view().authorizable}>
         <SettingsRow
+          info
           title={<SettingsStatus kind="warn" label={t("agentTools.githubAccessRequired")} />}
           description={t(
             view().scope === "personal"
@@ -214,6 +219,7 @@ function GitHubAuthorization(props: IdentityProps) {
       </Match>
       <Match when={starting()}>
         <SettingsRow
+          info
           title={t("agentTools.githubAuthorization")}
           control={
             <>
@@ -242,6 +248,7 @@ function GitHubAuthorization(props: IdentityProps) {
       </Match>
       <Match when={!view().patVisible}>
         <SettingsRow
+          info
           title={
             failed() ? (
               <SettingsStatus kind="danger" label={t("agentTools.githubAuthorizationFailed")} />
@@ -272,6 +279,7 @@ function GitHubAuthorization(props: IdentityProps) {
         />
         <Show when={!failed() && view().scope !== "personal"}>
           <SettingsRow
+            info
             title={t("agentTools.githubPatFallback")}
             description={t("agentTools.githubPatFallbackHint")}
             control={patButton()}
@@ -293,11 +301,17 @@ function GitHubAuthorizationCode(
   return (
     <>
       <SettingsRow
+        info
         title={t("agentTools.githubAuthorization")}
         description={
-          props.authorization.phase === "cancel_error"
-            ? `${t("agentTools.githubCancelFailedHint")}${props.authorization.message ? ` ${props.authorization.message}` : ""}`
-            : t("agentTools.githubAuthorizationHint")
+          props.authorization.phase === "cancel_error" ? (
+            <>
+              <div>{t("agentTools.githubCancelFailedHint")}</div>
+              <ErrorDetails error={props.authorization.message} />
+            </>
+          ) : (
+            t("agentTools.githubAuthorizationHint")
+          )
         }
         control={
           <>
@@ -326,6 +340,7 @@ function GitHubAuthorizationCode(
         }
       />
       <SettingsRow
+        info
         title={t("agentTools.githubDeviceCode")}
         description={t("agentTools.githubDeviceCodeHint")}
         control={
@@ -367,6 +382,7 @@ function GitHubAuthorizationCode(
         }
       />
       <SettingsRow
+        info
         title={t("agentTools.githubExpires")}
         control={
           <SettingsValue
@@ -377,7 +393,7 @@ function GitHubAuthorizationCode(
           />
         }
       />
-      <div class="settings-row settings-row--actions">
+      <div class="settings-row settings-row--actions" data-settings-info>
         <div class="settings-row__control">
           <Show
             when={
@@ -405,6 +421,7 @@ function ConnectionErrorRow(props: { error: string | null; control?: JSX.Element
   return (
     <Show when={props.error}>
       <SettingsRow
+        info
         title={t("agentTools.githubErrorTitle")}
         description={<span role="alert">{formatUiExternalText(props.error!)}</span>}
         control={props.control}
@@ -444,7 +461,7 @@ export function GitHubConnectionError(props: {
   );
 }
 
-export function GitHubConnectionSetup(props: IdentityProps) {
+export function GitHubConnectionSetup(props: IdentityProps & { saveLabel?: string }) {
   const view = () => props.identity.read();
   const disabled = () =>
     props.identity.saving() ||
@@ -453,6 +470,7 @@ export function GitHubConnectionSetup(props: IdentityProps) {
     view().authorizationActive;
   const authorRow = (field: "name" | "email", label: string) => (
     <SettingsRow
+      info
       title={label}
       control={
         <input
@@ -472,6 +490,7 @@ export function GitHubConnectionSetup(props: IdentityProps) {
       <Show when={view().patVisible}>
         <div class="settings-subrows">
           <SettingsRow
+            info
             title={t("agentTools.githubToken")}
             description={t("agentTools.githubTokenDesc")}
             control={
@@ -480,8 +499,6 @@ export function GitHubConnectionSetup(props: IdentityProps) {
                 value={view().draft.token}
                 visible={view().tokenRevealed}
                 disabled={disabled()}
-                showLabel={t("configForm.revealValue")}
-                hideLabel={t("configForm.hideValue")}
                 toggleLabel={t("agentTools.githubTokenToggle")}
                 onInput={(value) => props.identity.setDraft("token", value)}
                 onToggle={() => props.identity.toggleTokenVisibility()}
@@ -490,7 +507,7 @@ export function GitHubConnectionSetup(props: IdentityProps) {
           />
           {authorRow("name", t("agentTools.githubAuthorName"))}
           {authorRow("email", t("agentTools.githubAuthorEmail"))}
-          <div class="settings-row settings-row--actions">
+          <div class="settings-row settings-row--actions" data-settings-info>
             <div class="settings-row__control">
               <button
                 class="btn"
@@ -504,7 +521,9 @@ export function GitHubConnectionSetup(props: IdentityProps) {
                 disabled={disabled()}
                 onClick={() => void props.identity.configure()}
               >
-                {props.identity.saving() ? t("common.saving") : t("agentTools.githubConfigure")}
+                {props.identity.saving()
+                  ? t("common.saving")
+                  : (props.saveLabel ?? t("agentTools.githubConfigure"))}
               </button>
             </div>
           </div>
@@ -535,19 +554,32 @@ export function GitHubIdentity(props: IdentityProps & { onOpenConnections: () =>
         }
       >
         <SettingsDetailsRow
+          info
           detailsLabel={t("githubConnections.details")}
           hasDetails={identity() !== null}
           title={
-            identity()?.account ? `@${identity()!.account!.login}` : t("agentTools.githubNoAccount")
+            identity() ? (
+              identity()!.account ? (
+                "@" + identity()!.account!.login
+              ) : (
+                t("agentTools.githubNoAccount")
+              )
+            ) : (
+              <GitHubUnloadedStatus request={view()} />
+            )
           }
           description={
-            identity()?.source === "agent-override"
-              ? t("githubConnections.agentOverride")
-              : t("githubConnections.system")
+            identity()
+              ? identity()!.source === "agent-override"
+                ? t("githubConnections.ownAccount")
+                : t("githubConnections.usesShared")
+              : undefined
           }
           control={
             <>
-              <GitHubHealth identity={identity()} request={view()} />
+              <Show when={identity()}>
+                <GitHubHealth identity={identity()} request={view()} />
+              </Show>
               <button class="btn btn--sm" onClick={() => props.onOpenConnections()}>
                 {t("githubConnections.manageCommon")}
               </button>
@@ -557,34 +589,6 @@ export function GitHubIdentity(props: IdentityProps & { onOpenConnections: () =>
           <GitHubDetails identity={identity()} />
         </SettingsDetailsRow>
         <GitHubConnectionError error={view().error} completion={view().completion} />
-        <Show when={view().configurable}>
-          <SettingsDisclosure quiet title={t("githubConnections.advancedOverride")}>
-            <SettingsRow
-              title={t("githubConnections.agentOverride")}
-              description={
-                view().status?.selected.configured
-                  ? t("agentTools.githubConfiguredHere")
-                  : t("agentTools.githubInheritedHere")
-              }
-            />
-            <GitHubConnectionSetup identity={props.identity} />
-            <Show when={view().status?.selected.configured}>
-              <SettingsRow
-                title={t("agentTools.githubUseSystemNewRuns")}
-                description={t("agentTools.githubAgentMutationHint")}
-                control={
-                  <button
-                    class="btn"
-                    disabled={view().busy || view().authorizationActive}
-                    onClick={() => void props.identity.inherit()}
-                  >
-                    {t("agentTools.githubUseSystemNewRuns")}
-                  </button>
-                }
-              />
-            </Show>
-          </SettingsDisclosure>
-        </Show>
       </SettingsSection>
     </openclaw-github-identity>
   );

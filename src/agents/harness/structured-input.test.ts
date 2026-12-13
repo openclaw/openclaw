@@ -82,13 +82,28 @@ function decodeForm(
 }
 
 describe("structured input compiler", () => {
+  it.each(["\n\n", "\r\n\r\n"])("folds paragraph breaks in plain form messages (%j)", (breaks) => {
+    const plan = requireForm(
+      compile({}, [], baseOptions, `Delete the event?${breaks}This cannot be undone.`),
+    );
+    expect(plan.intro).toBe("Delete the event? This cannot be undone.");
+    expect(plan.message).toBe(plan.intro);
+  });
+
+  it.each(["\t", "\r", "\u0000", "\u001b", "\u0085", "\u202e", "\n".repeat(1025)])(
+    "refuses other controls and over-limit plain form messages (case %#)",
+    (invalid) => {
+      expect(compile({}, [], baseOptions, `First\n${invalid}second`).kind).toBe("unsupported");
+    },
+  );
+
   it("preserves bounded multiline reference text in negotiated rich informational forms", () => {
     const message =
       "Reference dimensions and manufacturing notes. ".repeat(144) +
       "\r\n\r\n\n\tChoose Allow to continue.";
     expect(message.length).toBeGreaterThan(1024);
     const plan = requireForm(compile({}, [], rich, message));
-    expect(plan).toMatchObject({ kind: "form", intro: message, fields: [] });
+    expect(plan).toMatchObject({ kind: "form", intro: message, message, fields: [] });
     expect(compile({}, [], baseOptions, message).kind).toBe("unsupported");
     expect(compile({}, [], rich, "x".repeat(65_537)).kind).toBe("unsupported");
   });
@@ -541,6 +556,25 @@ it("batches ordinary questions by three and isolates secret input from Gateway r
     "token",
   );
 });
+
+it.each([false, true])(
+  "includes the server message in the registered form (empty: %s)",
+  async (empty) => {
+    const message = "Move **quarterly-draft.txt** to the trash?";
+    const gateway = createGateway((questions) => ({ [questions[0]!.questionId]: ["Allow"] }));
+    const fields = empty
+      ? {}
+      : { consent: string({ title: "Allow this tool?", enum: ["Allow", "Deny"] }) };
+    const params = executionParams(gateway.call);
+    const input = compile(fields, Object.keys(fields), baseOptions, message);
+    await expect(runStructuredInput({ input, ...params })).resolves.toMatchObject({
+      status: "answered",
+    });
+    expect(gateway.requested).toMatchObject([
+      { message, questions: [{ questionId: empty ? "confirm" : "consent" }] },
+    ]);
+  },
+);
 
 it("delivers a visible unsupported outcome without creating a Gateway record", async () => {
   const params = executionParams(vi.fn<AgentHarnessQuestionGatewayCall>());

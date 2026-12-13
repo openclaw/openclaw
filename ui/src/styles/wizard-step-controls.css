@@ -1,3 +1,6 @@
+/* The initial sign-in panel and later wizard controls share one lazy stylesheet. */
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;
@@ -106,8 +109,6 @@
   height: 18px;
   flex: 0 0 18px;
   color: var(--accent);
-  background: currentColor;
-  mask: var(--spinner-mask);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
 }

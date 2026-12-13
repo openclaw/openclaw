@@ -166,7 +166,7 @@ suite.define(() => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.route(new URL("index.html", suite.server.baseUrl).href, async (route) => {
-        if (route.request().method() === "HEAD") {
+        if (route.request().headers()["x-openclaw-reachability-probe"] === "1") {
           documentProbes += 1;
           await route.fulfill({ status: reachable ? 200 : 503, body: "" });
         } else {
@@ -191,7 +191,8 @@ suite.define(() => {
       await navigation;
       await page.locator('a.markdown-file-link[data-file-path="notes.txt"]').click();
       await expectEditor(page, "notes.txt");
-      expect(chunkRequests).toBe(2);
+      // The reachable probe refetches the failed chunk so no cached error survives the reload.
+      expect(chunkRequests).toBe(3);
       expect(documentProbes).toBe(2);
       expect(errors).toEqual([]);
     });

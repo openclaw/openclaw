@@ -13,14 +13,14 @@ import { resolveCappedMessageId } from "../chat-message-recovery.ts";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { messageMarkdownRenderOptions } from "./chat-message-bubble-presentation.ts";
 import { prepareMarkdownMediaSource } from "./chat-message-media-markdown.ts";
-import { projectMessageMedia } from "./chat-message-media.ts";
+import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.ts";
 import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 
 /** Warm settled text only; media resources and recovered messages keep their visible lifecycle. */
 export function prewarmGroupedMessage(
   message: unknown,
-  opts: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon">,
+  opts: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon" | "skillCommands">,
   mode: MarkdownPrewarmMode = "cold-fragment",
 ): boolean {
   const role = asNullableRecord(message)?.role;
@@ -88,7 +88,7 @@ export function createTranscriptRowPrewarmer() {
     let position = 0;
     const prewarm = (
       message: unknown,
-      options: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon">,
+      options: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon" | "skillCommands">,
     ) => {
       const currentMode = mode === "fragment" && position >= 8 ? "cold-fragment" : mode;
       if (position++ < progress.next) {

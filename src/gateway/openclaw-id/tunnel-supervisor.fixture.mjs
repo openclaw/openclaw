@@ -15,6 +15,12 @@ if (mode === "unavailable") {
 if (mode === "unavailable-until" && !fs.existsSync(process.env.FAKE_TUNNEL_AVAILABLE ?? "")) {
   process.exit(78);
 }
+if (mode === "key-missing") {
+  process.exit(76);
+}
+if (mode === "key-mismatch") {
+  process.exit(75);
+}
 if (mode === "crash") {
   process.exit(1);
 }
@@ -33,7 +39,12 @@ process.on("message", (message) => {
     process.send(
       mode === "denied"
         ? { type: "state", relayOnline: false, connections: 0, relayDenied: "not authorized" }
-        : { type: "state", relayOnline: true, connections: 2 },
+        : {
+            type: "state",
+            relayOnline: true,
+            connections: 2,
+            ...(mode === "home-change" ? { relayUrl: "https://relay2.example.test/" } : {}),
+          },
     );
     return;
   }

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as executorRuntime from "./code-mode-executor.js";
 import { controlledTool } from "./code-mode.controlled-tool.test-support.js";
 import {
   createCatalogCodeModeHarness,
+  expectFailure,
   jsonTool,
   pluginToolWithExecute,
   resultDetails,
@@ -17,11 +18,42 @@ describe.each(["node", "quickjs"] as const)("%s guest contract across checkpoint
   afterEach(resetCodeModeTestState);
   afterEach(() => vi.restoreAllMocks());
 
+  it("executes division after optional keyword and contextual-name properties", async () => {
+    const h = createCatalogCodeModeHarness([], { codeMode: { executor } });
+    const result = await h.run(
+      `const value = { return: 12, of: 12, yield: 12 };
+       function* divide() { return value?.yield / 2 / 3; }
+       return [value?.return / 2 / 3, value?.of / 2 / 3, divide().next().value];`,
+      "optional-property-division",
+      { awaitResults: true },
+    );
+    expect(result).toMatchObject({ status: "completed", value: [2, 2, 2] });
+  });
+
+  it("preserves optional class and function property contexts", async () => {
+    const h = createCatalogCodeModeHarness([], { codeMode: { executor } });
+    const result = await h.run(
+      `const value = { class: 12, function() { return 12; } };
+       return [value?.class, value?.class, value?.class,
+               value?.function(), value?.function(), value?.function()];`,
+      "optional-property-context",
+      { awaitResults: true },
+    );
+    expect(result).toMatchObject({ status: "completed", value: [12, 12, 12, 12, 12, 12] });
+  });
+
   it("continues immediate required replies without serializing retained guest state", async () => {
     const fixture = jsonTool("fixture_echo", { value: 7 });
     const h = createCatalogCodeModeHarness([fixture], {
       codeMode: { executor, maxSnapshotBytes: 4 * 1024 * 1024 },
     });
+    // First-call middleware discovery is asynchronous; this case needs ready replies.
+    expect(
+      await h.run("return await fixture_echo({});", "required-ready-init", {
+        awaitResults: true,
+      }),
+    ).toMatchObject({ status: "completed" });
+    vi.mocked(fixture.execute).mockClear();
     const run = vi.spyOn(executorRuntime, "runCodeModeExecutor");
     const result = await h.run(
       `const retained = new Uint8Array(8 * 1024 * 1024); retained[0] = 42;
@@ -279,18 +311,24 @@ describe("QuickJS retained allocation limits", () => {
         for (let i = 0; i < 32; i++) {
           const bytes = new Uint8Array(1024 * 1024);
           bytes.fill(i); buffers.push(bytes);
+          json({ count: buffers.length, retained: retained[0] });
         }
-        return { bounded: false };
-      } catch (error) {
-        return { bounded: /out of memory/.test(error.message), count: buffers.length, retained: retained[0] };
+      } catch {
+        return "caught in guest";
       }
     `);
       if (checkpoint) {
         expect(first.status).toBe("waiting");
       }
       const result = await waitUntilCompleted({ details: first, waitTool: h.tools[1]! });
-      expect(result).toMatchObject({ status: "completed", value: { bounded: true, retained: 7 } });
-      expect((result.value as { count: number }).count).toBeLessThan(16);
+      expectFailure(result, "host", "internal_error", {
+        error: expect.stringContaining("InternalError: out of memory"),
+      });
+      const { output } = result;
+      assert(Array.isArray(output));
+      expect(output.at(-1)).toEqual({ type: "json", value: { count: output.length, retained: 7 } });
+      expect(output.length).toBeLessThan(16);
+      expect(testing.activeRuns.size).toBe(0);
       expect(await h.complete("return 42;")).toMatchObject({ status: "completed", value: 42 });
       expect(testing.activeRuns.size).toBe(0);
     },

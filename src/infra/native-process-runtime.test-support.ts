@@ -13,9 +13,14 @@ export const nativeProcessTestEntrypoints = {
   diagnosticsTimeline: entrypoint("diagnostics-timeline"),
   fsSafeCore: entrypoint("fs-safe"),
   fsSafeEnv: entrypoint("fs-safe-env"),
+  configEnvVars: entrypoint("../config/config-env-vars", "config/config-env-vars.js"),
   memoryFsUtils: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../packages/memory-host-sdk/src/host/fs-utils",
     distWorkerPath: "test-support/memory-fs-utils.js",
   },
+  toolsServePostgresState: entrypoint(
+    "../mcp/tools-serve-engine-selection.postgres.test-support",
+    "mcp/tools-serve-engine-selection.postgres.test-support.js",
+  ),
 } as const;

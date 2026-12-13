@@ -11,6 +11,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { whatsappChannelOutbound as outbound, whatsappMessageAdapter } from "./channel-outbound.js";
@@ -45,6 +46,7 @@ vi.mock("./connection-controller-runtime-context.js", () => ({
 const cfg = { channels: { whatsapp: {} } } as OpenClawConfig;
 const accountId = "default";
 const chunkConfig = { channels: { whatsapp: { textChunkLimit: 160 } } };
+const oggOpus = `OggS${"\0".repeat(22)}\x01\x13OpusHead`.padEnd(64, "\0");
 const mediaFixture = (
   kind: "document" | "image" | "audio",
   fileName: string,
@@ -133,7 +135,9 @@ it.each(["batch", "payload"] as const)(
         const result = await sendBatch({
           ...common,
           channel: "whatsapp",
-          payloads: [{ text }],
+          payloads: [
+            setReplyPayloadMetadata({ text, replyToId: "quoted" }, { replyToIdExplicit: false }),
+          ],
           durability: "required",
         });
         expect(result.status).toBe("sent");
@@ -201,7 +205,7 @@ it("preserves accepted receipts and callback order after caption failure", async
   const mediaReadFile = vi.fn(async () => Buffer.from("legacy-read"));
   const media = {
     "fixture://forced.png": mediaFixture("image", "forced.png", "image/png", "png"),
-    "fixture://voice.ogg": mediaFixture("audio", "voice.ogg", "audio/ogg", "ogg"),
+    "fixture://voice.ogg": mediaFixture("audio", "voice.ogg", "audio/ogg", oggOpus),
   } as const;
   mocks.loadOutboundMediaFromUrl.mockImplementation(async (url: string) => {
     const fixture = media[url as keyof typeof media];

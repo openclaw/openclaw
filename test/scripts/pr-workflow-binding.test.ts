@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { constants as fsConstants, cpSync, readFileSync, realpathSync } from "node:fs";
+import {
+  constants as fsConstants,
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -9,9 +16,8 @@ const templates = useAutoCleanupTempDirTracker(afterAll);
 const copyOptions = { recursive: true, mode: fsConstants.COPYFILE_FICLONE };
 let seed: { root: string; source: string } | undefined;
 const ref = "refs/openclaw/pr-workflow-bindings/123";
-const inline = readFileSync("scripts/pr", "utf8")
-  .split("<<'EOF_WRAPPER_GIT'\n")[1]
-  ?.split("\nEOF_WRAPPER_GIT")[0];
+const wrapper = readFileSync("scripts/pr", "utf8");
+const inline = wrapper.split("<<'EOF_WRAPPER_GIT'\n")[1]?.split("\nEOF_WRAPPER_GIT")[0];
 if (!inline) {
   throw new Error("Missing dependency-free wrapper Git owner");
 }
@@ -84,6 +90,83 @@ function fixture() {
 }
 
 describe.skipIf(process.platform === "win32")("native workflow binding storage", () => {
+  it("hands off an unlinked read-only selection without prompting on a terminal", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, "scripts/pr-lib"), { recursive: true });
+    writeFileSync(join(f.root, "scripts/pr"), wrapper);
+    writeFileSync(
+      join(f.root, "scripts/pr-lib/wrapper-components.txt"),
+      "scripts/pr-lib/wrapper-components.txt\n",
+    );
+    f.git(["add", "scripts"]);
+    f.git(["commit", "-qm", "wrapper source"]);
+    const source = f.git(["rev-parse", "HEAD"]);
+    f.git(["update-ref", "refs/remotes/origin/main", source]);
+    const binding = f.write({ ...f.record, source }, [source]);
+    const tmp = join(f.root, "tmp");
+    mkdirSync(tmp);
+    const launcher = join(f.root, "selection.sh");
+    writeFileSync(
+      launcher,
+      `set -euo pipefail
+GIT_EXEC=$(command -v git)
+pr_git() { git "$@"; }
+${wrapper.slice(wrapper.indexOf("pr_batch_wrapper_git() {"), wrapper.indexOf("\nEOF_WRAPPER_GIT\n}") + "\nEOF_WRAPPER_GIT\n}".length)}
+${wrapper.slice(wrapper.indexOf("verify_pr_workflow_source() {"), wrapper.indexOf("\nadmit_pr_workflow_binding() {"))}
+canonical_repo_root=$1
+PR_WORKFLOW_PR=123
+PR_WORKFLOW_BINDING_OID=$2
+PR_WORKFLOW_BOOTSTRAP=0
+PR_WORKFLOW_RECOVERY_OUTCOME=""
+PR_WORKFLOW_RECOVERY_HEAD=""
+hold_pr_workflow_selection "$3" "$1"
+pr_batch_wrapper_git workflow-context-read "$1" 123 "$$" "$PPID"
+`,
+    );
+    const result = spawnSync(
+      "python3",
+      [
+        "-c",
+        `
+import os, pty, signal, subprocess, sys
+master, slave = pty.openpty()
+try:
+    child = subprocess.Popen(["/bin/bash", *sys.argv[1:]], stdin=slave,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True, text=True)
+    try:
+        stdout, stderr = child.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        stdout, stderr = child.communicate()
+    sys.stdout.write(stdout)
+    sys.stderr.write(stderr)
+    sys.exit(child.returncode)
+finally:
+    os.close(slave)
+    os.close(master)
+`,
+        launcher,
+        f.root,
+        binding,
+        source,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          ...process.env,
+          TMPDIR: tmp,
+          BASH_ENV: "",
+          ENV: "",
+          OPENCLAW_PR_WORKFLOW_CONTEXT: "",
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(`${binding}\t${source}\t0\n`);
+  });
+
   it.each(["valid", "review", "tree", "snapshot", "predecessor", "parent order"])(
     "validates successor history including its %s continuation",
     (fault) => {
@@ -140,6 +223,99 @@ describe.skipIf(process.platform === "win32")("native workflow binding storage",
       expect(f.git(["rev-parse", ref])).toBe(next);
     },
   );
+
+  it.each([
+    "valid",
+    "missing",
+    "duplicate",
+    "extra",
+    "required absent",
+    "correction present",
+    "alias",
+    "review kind",
+    "review head",
+    "evidence omitted",
+    "evidence mismatch",
+  ])("validates the complete V3 READY inventory: %s", (fault) => {
+    const f = fixture();
+    const previous = f.write(f.record);
+    const source = f.git(["commit-tree", `${f.source}^{tree}`, "-p", f.source], "next workflow\n");
+    f.git(["update-ref", "refs/remotes/origin/main", source]);
+    const blob = (text: string) => f.git(["hash-object", "-w", "--stdin"], text);
+    const env = blob("retained native env\n");
+    const review = blob(
+      JSON.stringify({
+        pr: { number: 123, headSha: fault === "review head" ? source : f.source },
+        recommendation: "READY FOR /prepare-pr",
+      }),
+    );
+    const meta = blob(JSON.stringify({ number: 123, headRefOid: f.source, state: "OPEN" }));
+    const rows = [
+      `.local/prep-context.env ${env}`,
+      `.local/pr-meta.json ${meta}`,
+      `.local/pr-meta.env ${env}`,
+      `.local/review-mode.env ${env}`,
+      `.local/review.json ${review}`,
+      `.local/prep.env ${env}`,
+      ".local/prepare-push-result.env absent",
+      ".local/prepare-sync-result.env absent",
+      ".local/correction-review.json absent",
+      ".local/correction-incoming-review.json absent",
+      ".local/pending-proof-acceptance.json absent",
+      ".local/prepare-baseline.json absent",
+    ];
+    if (fault === "missing") {
+      rows.splice(3, 1);
+    }
+    if (fault === "duplicate") {
+      rows[3] = rows[0]!;
+    }
+    if (fault === "extra") {
+      rows.push(`.local/unknown.json ${env}`);
+    }
+    if (fault === "required absent") {
+      rows[0] = ".local/prep-context.env absent";
+    }
+    if (fault === "correction present") {
+      rows[8] = `.local/correction-review.json ${review}`;
+    }
+    const snapshot = blob(rows.join("\n"));
+    const evidence = rows
+      .filter((row) => !row.endsWith(" absent"))
+      .map((row) => {
+        const [name, oid] = row.split(" ");
+        return `100644 blob ${fault === "evidence mismatch" ? env : oid}\t${name!.slice(7)}\n`;
+      });
+    // Invalid inventory cases can contain duplicate paths; keep mktree itself valid.
+    const evidenceTree = f.git(["mktree"], [...new Set(evidence)].join(""));
+    const record = {
+      ...f.record,
+      version: 3,
+      source,
+      predecessor: previous,
+      continuation: {
+        head: f.source,
+        hostedHead: fault === "alias" ? source : f.source,
+        tree: f.git(["rev-parse", `${f.source}^{tree}`]),
+        review,
+        snapshot,
+        reviewKind: fault === "review kind" ? "correction" : "ready",
+      },
+    };
+    const next = f.write(
+      record,
+      [previous, source, f.source],
+      `${fault === "evidence omitted" ? "" : `040000 tree ${evidenceTree}\tready-evidence\n`}100644 blob ${snapshot}\treview-snapshot\n`,
+    );
+    const result = f.run("workflow-read");
+    expect(result.status, result.stderr).toBe(fault === "valid" ? 0 : 1);
+    if (fault === "valid") {
+      expect(result.stdout).toBe(`${next}\t${source}\n`);
+    } else {
+      expect(result.stdout).toBe("");
+    }
+    expect(f.git(["rev-parse", ref])).toBe(next);
+  });
 
   it.each([
     ["writer@example.invalid:Org/repo.git", "other@example.invalid:Org/repo.git"],

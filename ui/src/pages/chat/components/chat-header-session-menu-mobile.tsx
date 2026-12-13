@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createProjection, createSignal, mapArray, merge, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createMemo,
+  createProjection,
+  createSignal,
+  mapArray,
+  merge,
+  onSettled,
+} from "solid-js";
 import type { useSessionMenuEntries } from "../../../components/session-menu-view.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import {
@@ -13,6 +22,11 @@ import { registerSessionMenuEnglish } from "../../../i18n/locales/en-session-men
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import type { SessionCreatedActor } from "../../../lib/session-owner.ts";
+import type { MobileHostDestination } from "../chat-mobile-host.ts";
+import { companionClearAction } from "../chat-panel-header-actions.tsx";
+import { chatPaneLayoutModel, ChatPaneLayoutHeaderActions } from "./chat-header-panel-actions.tsx";
+import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
+import type { HeaderMenuSessionAction } from "./chat-quick-action.tsx";
 
 registerSessionMenuEnglish();
 
@@ -29,10 +43,169 @@ export type HeaderSessionMenuPage = {
 
 /** The pane's mobile host owns navigation, visibility, Back and focus restoration. */
 export type HeaderSessionMenuMobileHost = {
-  open(page: HeaderSessionMenuPage, source: HTMLElement): void;
+  open(
+    destination: MobileHostDestination & { page: HeaderSessionMenuPage },
+    source: HTMLElement,
+  ): void;
   close(): void;
   isCurrent(page: HeaderSessionMenuPage): boolean;
 };
+
+export type HeaderMenuPresentationActions = { header: ChatPaneHeaderProps } & (
+  | { kind: "desktop" }
+  | {
+      kind: "mobile";
+      compact: boolean;
+      commands: boolean;
+      trigger: () => HTMLElement | undefined;
+      panels: () => void;
+      machine?: () => void;
+      sharing?: () => void;
+    }
+);
+
+export function createHeaderMenuPresentation(
+  read: () => HeaderMenuPresentationActions | undefined,
+) {
+  const view = createMemo(read);
+  const model = createMemo(() => {
+    const p = view();
+    return p && chatPaneLayoutModel(merge(p.header, { mobile: p.header.mergedChrome }));
+  });
+  const headerActions = (
+    <Show when={view()?.kind === "mobile"}>
+      <ChatPaneLayoutHeaderActions
+        model={model()!}
+        omitMain={view()?.header.panelActionDestinations?.main}
+        omitSide={view()?.header.panelActionDestinations?.side}
+      />
+    </Show>
+  );
+  return {
+    props: () => {
+      const v = view(),
+        layout = model();
+      if (!v || !layout) {
+        return {};
+      }
+      const h = v.header,
+        phone = v.kind === "mobile";
+      return {
+        viewActions: phone
+          ? layout.allActions
+          : layout.actions.filter((x) => x.id === "close-pane"),
+        viewContent: phone ? headerActions : undefined,
+        versions:
+          phone || h.catalog || !(h.hasVersions ?? h.branches.length > 1)
+            ? undefined
+            : {
+                branches: h.branches,
+                disabledReason: h.branchSwitchDisabledReason,
+                onSelect: h.onBranchSelect,
+              },
+      };
+    },
+    sessionActions: (native: HeaderMenuSessionAction[]) =>
+      headerPresentationActions(native, view(), model()),
+  };
+}
+
+function headerPresentationActions(
+  native: HeaderMenuSessionAction[],
+  view?: HeaderMenuPresentationActions,
+  layout?: ReturnType<typeof chatPaneLayoutModel>,
+): HeaderMenuSessionAction[] {
+  if (!view || view.kind === "desktop") {
+    const split =
+      view &&
+      !view.header.mergedChrome &&
+      layout?.actions.find((item) => item.id === "open-split-view");
+    return split && split.kind !== "status" ? [...native, split] : native;
+  }
+  const rows: HeaderMenuSessionAction[] = [];
+  const { header } = view;
+  if (view.compact) {
+    if (header.onOpenDashboard) {
+      rows.push({
+        id: "header-dashboard",
+        label: t("pluginUi.dashboardTitle"),
+        icon: "layoutDashboard",
+        onActivate: () => {
+          const source = view.trigger();
+          if (source) {
+            header.onOpenDashboard?.(source);
+          }
+        },
+      });
+    }
+    rows.push({
+      id: "header-panels",
+      label: t("chat.sessionHeader.panels"),
+      icon: "sessionPanels",
+      onActivate: view.panels,
+    });
+  }
+  if (!view.commands) {
+    return rows;
+  }
+  const companion = layout?.sideHeaderActionView ?? layout?.mainHeaderActionView;
+  if (companion) {
+    rows.push(companionClearAction(companion));
+  }
+  if (header.runAction) {
+    rows.push({
+      id: "stop-running-subagent",
+      label: t("chat.runControls.stopGenerating"),
+      icon: "stop",
+      onActivate: () => header.runAction?.onAbort(),
+    });
+  }
+  rows.push(...native);
+  if (view.machine) {
+    rows.push({
+      id: "header-machine",
+      label: t("sessionsView.placementFactMachine"),
+      icon: "monitor",
+      onActivate: view.machine,
+    });
+  }
+  if (header.agent) {
+    rows.push({
+      id: "header-agent-settings",
+      label: t("agentChip.namedSettings", { name: header.agent.name }),
+      icon: "settings",
+      onActivate: () => {
+        if (header.agent) {
+          header.onOpenAgentSettings?.(header.agent.id);
+        }
+      },
+    });
+  }
+  if (view.sharing) {
+    rows.push({
+      id: "header-sharing",
+      label: t("chat.sessionSharing.sharingOptions"),
+      icon: "users",
+      onActivate: view.sharing,
+    });
+  }
+  return rows;
+}
+
+function headerMenuDestination(
+  page: HeaderSessionMenuPage,
+): MobileHostDestination & { page: HeaderSessionMenuPage } {
+  return {
+    area: "details",
+    transient: true,
+    page,
+    backTo: page.backTo
+      ? headerMenuDestination(page.backTo)
+      : page.key === "session-advanced"
+        ? { area: "details" }
+        : undefined,
+  };
+}
 
 const plainLabel = (label: string) => label.replace(/(?:…|\.{3})$/u, "");
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
@@ -133,7 +306,13 @@ export function createMobileHeaderSessionMenu(options: {
   const body = (name: "assign-owner" | "group" | "advanced" | "icon") =>
     options.view
       .compact(name)
-      .filter((entry) => !entry.id.startsWith("compact:back") && entry.id !== "back-divider");
+      // This sheet owns its search field; the shared row belongs to regular menus.
+      .filter(
+        (entry) =>
+          !entry.id.startsWith("compact:back") &&
+          entry.id !== "back-divider" &&
+          entry.id !== "groups-search",
+      );
   const select = (item: MenuItem) => {
     // Restore the trigger before pane removal starts its survivor-focus handoff.
     const closeBeforeAction = item.id === "open-command-palette" || item.id === "layout:close-pane";
@@ -359,9 +538,7 @@ export function createMobileHeaderSessionMenu(options: {
     if (!host || !source) {
       return;
     }
-    if (kind === "icon") {
-      options.view.appearance.prepare();
-    }
+    options.view.prepareView(kind);
     const page: HeaderSessionMenuPage = {
       key:
         kind === "assign-owner"
@@ -402,7 +579,7 @@ export function createMobileHeaderSessionMenu(options: {
       },
     };
     options.closeMenu();
-    host.open(page, source);
+    host.open(headerMenuDestination(page), source);
     // The host receives navigation synchronously; its getters render under keyed page owners.
     const retained = new Set<HeaderSessionMenuPage>();
     for (let current: HeaderSessionMenuPage | undefined = page; current; current = current.backTo) {

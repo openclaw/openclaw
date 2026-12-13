@@ -154,7 +154,10 @@ from Meta's live catalog. It does not run a model turn or expose native tools
 during verification. The same check runs again before activation is committed.
 The read-only Muse host is reused while its credential binding stays unchanged;
 the pre-commit check still requests the live catalog and rechecks caller authority.
-Canceling sign-in closes its verification host, including during startup.
+Canceling sign-in stops its verification wait. During startup, cancellation closes
+the starting verification host. Once the host is initialized, other catalog readers
+sharing it continue; OpenClaw closes the canceled verification host after its last
+reader finishes.
 **AI Setup** selects that model; **Provider Access** preserves the active model.
 
 Gateway-driven sign-in always uses Muse's file credential backend under the
@@ -352,8 +355,8 @@ Muse owns its MCP configuration. Add MCP servers in Muse itself; OpenClaw's
 - Models checks a new Meta API-key sign-in with a short tool-restricted probe
   turn. Muse cannot enforce that restriction, so while `meta/*` models are
   routed to `muse`, activating a new `meta` API key in Models fails with
-  "Muse Code cannot enforce this conversation's tool policy". Use Muse's own
-  sign-in instead (see [Auth](#auth)).
+  "Muse Code cannot block `exec`, which this chat's tool policy denies". Use
+  Muse's own sign-in instead (see [Auth](#auth)).
 
 ## Live tests
 

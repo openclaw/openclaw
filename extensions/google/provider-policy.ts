@@ -148,6 +148,8 @@ export function normalizeGoogleProviderConfig(
 export function resolveGoogleThinkingProfile({
   modelId,
   reasoning,
+  thinkingLevelMap,
+  modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -155,19 +157,27 @@ export function resolveGoogleThinkingProfile({
     return undefined;
   }
 
-  const levels: ProviderThinkingProfile["levels"] = isGoogleGemini3ProModel(normalizedModelId)
-    ? [{ id: "off" }, { id: "low" }, { id: "adaptive" }, { id: "high" }]
-    : [
-        { id: "off" },
-        { id: "minimal" },
-        { id: "low" },
-        { id: "medium" },
-        { id: "adaptive" },
-        { id: "high" },
-      ];
+  // Gemini 3.1 Pro has no MINIMAL thinking level.
+  const levels: ProviderThinkingProfile["levels"] = [
+    { id: "off" },
+    ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
+    { id: "low" },
+    { id: "medium" },
+    { id: "adaptive" },
+    { id: "high" },
+  ];
 
+  // Only adopt the implicit Medium when the row offers it. Declining keeps the
+  // reply and standalone fallback rules when metadata disables reasoning or Medium.
+  const requestedDefaultLevel =
+    reasoning === true &&
+    modelProfileDefaultThinkingLevel === "medium" &&
+    thinkingLevelMap?.medium !== null
+      ? modelProfileDefaultThinkingLevel
+      : undefined;
   return {
     levels,
+    ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
@@ -205,6 +215,10 @@ export function resolveGoogleFastModeSupport(
     return false;
   }
   if (normalizeLowercaseStringOrEmpty(ctx.provider) !== "google") {
+    return false;
+  }
+  // Plan (OAuth) requests drop service_tier (provider-hooks.ts), so Fast would do nothing there.
+  if (ctx.authMode === "oauth") {
     return false;
   }
   if (!ctx.api) {

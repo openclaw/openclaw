@@ -235,7 +235,12 @@ export function restoreDraftPlacePreferences(params: {
     notify();
   }
 
-  if (preferredRemoteProject) {
+  if (preferredRemoteProject && !browser.canOpenRemoteProjects) {
+    // Remote repositories open through operator.write projectGitUrl; never restore
+    // a selection this caller cannot create from.
+    state.preferredRemoteProjectRestore = null;
+    changed = true;
+  } else if (preferredRemoteProject) {
     const selectingConfiguredRemoteProject =
       configuredDefaultRequested &&
       preferredRemoteProject.cloneUrl === configuredRemoteProject?.cloneUrl;
@@ -267,7 +272,7 @@ export function restoreDraftPlacePreferences(params: {
   if (preferredProject && !preferredRemoteProject) {
     const project = browser.projects.find((candidate) => candidate.id === preferredProject);
     if (project) {
-      browser.selectProject({ kind: "local", id: project.id });
+      browser.selectProject({ kind: "local", project });
       state.folderSelectedByUser = false;
     }
     if (project || browser.projectsReady) {
@@ -276,7 +281,11 @@ export function restoreDraftPlacePreferences(params: {
     }
   }
 
-  if (preferredWhere && preferredWhere.kind !== "local" && gateway.cloudProfilesReady) {
+  if (
+    preferredWhere &&
+    preferredWhere.kind !== "local" &&
+    (preferredWhere.kind === "cloud" ? gateway.cloudProfilesReady : gateway.inventory.ready)
+  ) {
     if (preferredWhere.kind === "cloud") {
       const preferredProfile = gateway.cloudProfiles.find(
         (profile) => profile.id === preferredWhere.id,

@@ -17,12 +17,14 @@ const { resolvePluginWebSearchProvidersMock } = vi.hoisted(() => ({
   resolvePluginWebSearchProvidersMock: vi.fn(() => buildTestWebSearchProviders()),
 }));
 
+// mock-isolation: Secret snapshot tests use fixture credentials, not installed search providers.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
-  resolvePluginWebSearchProviders: resolvePluginWebSearchProvidersMock,
+  resolvePluginWebSearchProvidersAsync: async () => resolvePluginWebSearchProvidersMock(),
 }));
 
+// mock-isolation: no installed-plugin records, so host install state cannot change web-provider risk.
 vi.mock("../plugins/installed-plugin-index-records.js", () => ({
-  loadInstalledPluginIndexInstallRecordsSync: () => ({}),
+  loadInstalledPluginIndexInstallRecords: () => ({}),
 }));
 
 export function asConfig(value: unknown): OpenClawConfig {

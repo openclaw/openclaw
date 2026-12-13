@@ -1,6 +1,9 @@
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { PluginHookPromptContinuity } from "../../plugins/hook-before-agent-start.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { joinPresentTextSegments } from "../../shared/text/join-segments.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CurrentInboundPromptContext } from "../embedded-agent-runner/run/params.js";
@@ -49,6 +52,8 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     activeToolNames: () => readonly string[];
     assertActive: () => void;
   };
+  /** The harness session owner's decision for this request; reported to authorized hooks. */
+  continuity?: PluginHookPromptContinuity;
 }): Promise<AgentHarnessPromptBuildResult> {
   const inputPrompt = buildCurrentInboundPrompt({
     context: params.currentInboundContext,
@@ -57,6 +62,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const hookRunner = getGlobalHookRunner();
   const hasPromptBuildHooks = Boolean(hookRunner?.hasHooks("before_prompt_build"));
   const hookCtx = buildAgentHookContext(params.ctx);
+  const projectMemoryBudget = projectMemoryBudgetForRun(
+    hookCtx.runId ? getAgentRunContext(hookCtx.runId) : undefined,
+  );
   const currentUserMessage = params.currentUserMessage;
   const currentUserMessageText =
     typeof currentUserMessage === "string"
@@ -93,7 +101,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const promptBuildResult =
     hookRunner && hasPromptBuildHooks
       ? await hookRunner
-          .runBeforePromptBuild(promptEvent, hookCtx)
+          .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
           .catch(warnHookFailure("before_prompt_build"))
       : undefined;
   const developerInstructions = resolveDeveloperInstructions(
@@ -105,11 +113,16 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const authorizedPromptBuildResult =
     hookRunner && toolAuthorityFingerprint && toolAuthority
       ? await hookRunner
-          .runAuthorizedPromptBuild(promptEvent, hookCtx, {
-            toolAuthorityFingerprint,
-            activeToolNames: toolAuthority.activeToolNames(),
-            assertHostActive: toolAuthority.assertActive,
-          })
+          .runAuthorizedPromptBuild(
+            { ...promptEvent, ...(params.continuity ? { continuity: params.continuity } : {}) },
+            hookCtx,
+            {
+              toolAuthorityFingerprint,
+              activeToolNames: toolAuthority.activeToolNames(),
+              assertHostActive: toolAuthority.assertActive,
+              projectMemoryBudget,
+            },
+          )
           .catch(warnHookFailure("authorized before_prompt_build"))
       : undefined;
   const replacementSystemPrompt = promptBuildResult?.systemPrompt;

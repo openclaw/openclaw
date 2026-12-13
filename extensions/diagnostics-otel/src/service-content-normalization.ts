@@ -90,7 +90,7 @@ const JSON_TRUNCATION_MAX_OBJECT_FIELDS = 64;
 const JSON_TRUNCATION_MAX_DEPTH = 8;
 // Masking can shorten a value, so JSON a little over the attribute budget may still
 // fit once redacted. Far past it, redacting the whole serialization only to learn it
-// is too large dominated content capture (#158116); such a value moves on to the next
+// is too large dominated content capture; such a value moves on to the next
 // truncation candidate instead, whose strings are each redacted before truncation.
 const MAX_OTEL_REDACTED_JSON_CANDIDATE_CHARS = 4 * MAX_OTEL_CONTENT_ATTRIBUTE_CHARS;
 
@@ -102,7 +102,12 @@ export function safeJsonString(
     return undefined;
   }
   const json = serializeJsonForOtelAttribute(value);
-  const exact = redactJsonWithinAttributeBudget(json);
+  // JSON escaping hides line-start assignments from text redaction rules.
+  // Keep the whole-value bound, then redact strings before escaping them.
+  const exact =
+    json && json.length <= MAX_OTEL_REDACTED_JSON_CANDIDATE_CHARS
+      ? redactJsonWithinAttributeBudget(serializeJsonForOtelAttribute(value, redact))
+      : undefined;
   if (exact) {
     return exact;
   }
@@ -129,9 +134,15 @@ export function safeJsonString(
   );
 }
 
-function serializeJsonForOtelAttribute(value: unknown): string | undefined {
+function serializeJsonForOtelAttribute(
+  value: unknown,
+  redact?: OtelContentRedactor,
+): string | undefined {
   try {
-    return JSON.stringify(value) || undefined;
+    const replacer = redact
+      ? (_key: string, field: unknown) => (typeof field === "string" ? redact(field) : field)
+      : undefined;
+    return JSON.stringify(value, replacer) || undefined;
   } catch {
     return undefined;
   }

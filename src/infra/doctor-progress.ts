@@ -1,3 +1,21 @@
+// Doctor's nested phase timers share the terminal, including timers started before a prompt.
+let pendingPrompts = 0;
+
+export async function withDoctorPrompt<T>(prompt: () => Promise<T>): Promise<T> {
+  pendingPrompts++;
+  try {
+    return await prompt();
+  } finally {
+    pendingPrompts--;
+  }
+}
+
+export function writeDoctorProgress(label: string, suffix: string): void {
+  if (pendingPrompts === 0) {
+    process.stderr.write(`Doctor: ${label}${suffix}\n`);
+  }
+}
+
 // Core-owned labels may cross a delegated Doctor's diagnostic boundary. Plugin
 // and config-derived labels remain private to the child and its captured output.
 const CORE_PHASES = [
@@ -20,6 +38,7 @@ const CORE_PHASES = [
   "doctor.sqlite-reclamation",
   "doctor.retained-runtimes",
   "doctor.maintenance.finish",
+  "doctor.after-restart-diagnostics",
   "doctor.maintenance.release",
   "Update schema admission",
   "Update schema rehearsal",
@@ -47,7 +66,7 @@ const CORE_LABELS = new Set(CORE_PHASES.map(formatDoctorProgressPhase));
 
 // Only core-owned reasons may leave the child; plugin/config values are not diagnostics.
 const RETIREMENT_WIDENING =
-  /^Retirement-only Doctor widened: (?:config\.(?:model-retirement|config-repair|config-missing|config-invalid|legacy-write-blocked|heartbeat-deferred|preflight-unsettled|preflight-config-changed|state-migration-unsettled|cron-selection-unresolved|heartbeat-migration|billing-migration|repair-warning|mutable-allowlist-warning|plugin-warning|billing-warning|plugin-inventory-changed|channel-work|provider-renames|blocked-models|phone-cleanup|session-plan-unbound|session-plan-refused|preparation)|agent-admission|startup-findings|startup-warnings|doctor:(?:write-config-migrations|auth-profile-migration|session-transcripts|codex-session-routes|write-config|final-config-validation)(?:\.failed)?)$/u;
+  /^Retirement-only Doctor widened: (?:config\.(?:model-retirement(?:\.(?:pending-changes|change-notes|warning-notes(?:\.codex-routes)?|auth-findings|model-replacements|model-repair-warnings))?|config-repair|config-missing|config-invalid|legacy-write-blocked|heartbeat-deferred|preflight-unsettled|preflight-config-changed|state-migration-unsettled|cron-selection-unresolved|heartbeat-migration|billing-migration|repair-warning|mutable-allowlist-warning|plugin-warning|billing-warning|plugin-inventory-changed|channel-work|provider-renames|blocked-models|phone-cleanup|session-plan-unbound|session-plan-refused|preparation)|agent-admission|startup-findings|startup-warnings|doctor:(?:write-config-migrations|auth-profile-migration|session-transcripts|codex-session-routes|write-config|final-config-validation)(?:\.failed)?)$/u;
 
 export function parseDoctorRetirementWideningLine(line: string): string | undefined {
   return RETIREMENT_WIDENING.test(line) ? line : undefined;

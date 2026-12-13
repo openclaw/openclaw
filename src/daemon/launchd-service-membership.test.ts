@@ -29,6 +29,8 @@ import {
   launchAgentControlFixture,
 } from "./launchd-install.test-support.js";
 import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { parseLaunchAgentEnabled } from "./launchd-runtime.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
 import {
   disableCurrentOpenClawUpdateLaunchdJob,
@@ -36,10 +38,8 @@ import {
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
   parkCurrentLaunchAgentForMaintenance,
-  parseLaunchAgentEnabled,
   readLaunchAgentRuntime,
   restartLaunchAgent,
-  resolveLaunchAgentPlistPath,
   stopLaunchAgent,
   uninstallLaunchAgent,
 } from "./launchd.js";
@@ -50,6 +50,28 @@ const {
 const install = () => installLaunchAgent(defaultLaunchAgentFixture(ENV));
 const control = (overrides?: Parameters<typeof launchAgentControlFixture>[1]) =>
   launchAgentControlFixture(ENV, overrides);
+
+const PLIST = resolveLaunchAgentPlistPath(ENV);
+it.each([
+  ["program = /old/node", ["bootstrap", DOMAIN, PLIST]],
+  ["", ["kickstart", "-k", SERVICE_ID]],
+] as const)("restarts a staged Program when launchctl reports %j", async (program, expected) => {
+  setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>Program</key><string>/new/node</string>"]);
+  state.printOutput = [program, "arguments = {", "\tnode", "\tgateway.js", "}"].join("\n");
+  await restartLaunchAgent(control({ preserveDefinition: true }));
+  expect(state.launchctlCalls).toContainEqual(expected);
+});
+
+it.each([
+  ["WorkingDirectory", "<string>/new</string>", "working directory = /old"],
+  ["KeepAlive", "<true/>", "properties = inferred program"],
+  ["RunAtLoad", "<false/>", "properties = runatload | inferred program"],
+])("reloads a preserved LaunchAgent when only %s changes", async (key, value, loaded) => {
+  setLegacyGatewayLaunchAgentPlist(PLIST, [`<key>${key}</key>${value}`]);
+  state.printOutput = `${loaded}\narguments = {\n\tnode\n\tgateway.js\n}`;
+  await restartLaunchAgent(control({ preserveDefinition: true }));
+  expect(state.launchctlCalls).toContainEqual(["bootstrap", DOMAIN, PLIST]);
+});
 
 it("does not mistake a co-located Gateway port for the node-host port during restart", async () => {
   const env = {
@@ -394,12 +416,13 @@ describe("launchd process ancestry guards", () => {
         mode: "kickstart",
         waitForPid: process.pid,
       });
-      expectServiceCalls("print");
+      // The second print compares the loaded command with the plist before choosing kickstart.
+      expectServiceCalls("print", "print");
       expect(cleanStaleGatewayProcessesSync).not.toHaveBeenCalled();
     } else {
       expect(result).toEqual({ outcome: "completed" });
       expect(handoff).not.toHaveBeenCalled();
-      expectServiceCalls("print", "enable", ["kickstart", "-k"]);
+      expectServiceCalls("print", "print", "enable", ["kickstart", "-k"]);
     }
   });
 

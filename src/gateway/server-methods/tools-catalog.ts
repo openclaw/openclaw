@@ -4,7 +4,14 @@ import {
   type ToolsCatalogResult,
   validateToolsCatalogParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import {
+  resolveAgentConfig,
+  resolveAgentDir,
+  resolveAgentWorkspaceDir,
+} from "../../agents/agent-scope.js";
+import { resolveConfiguredToolPolicies } from "../../agents/agent-tools.policy.js";
+import { isPluginBuiltCoreToolId } from "../../agents/core-tool-facts.js";
+import { compileGlobPatterns, matchesAnyGlobPattern } from "../../agents/glob-pattern.js";
 import { retainRuntimePluginWork } from "../../agents/runtime-plugin-work.js";
 import { resolveSwarmConfig } from "../../agents/subagents/swarm/swarm-config.js";
 import {
@@ -13,10 +20,16 @@ import {
   resolveCoreToolProfiles,
 } from "../../agents/tool-catalog.js";
 import { summarizeToolDescriptionText } from "../../agents/tool-description-summary.js";
+import {
+  collectExplicitAllowlist,
+  collectExplicitDenylist,
+  normalizeToolPolicyName,
+} from "../../agents/tool-policy.js";
 import { capturePluginLifecycleAuthority } from "../../plugins/registry-lifecycle.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeLoadContext } from "../../plugins/runtime/load-context.js";
+import { createPluginToolAllowlist } from "../../plugins/tool-grant-allowlist.js";
 import { createPluginToolMetadataLookup, getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { acquireStandalonePluginToolRegistry } from "../../plugins/tools.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
@@ -81,8 +94,8 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
       })),
     }));
     if (params.includePlugins !== false) {
-      const existingToolNames = new Set(
-        groups.flatMap((group) => group.tools.map((tool) => tool.id)),
+      const coreRows = new Map(
+        groups.flatMap((group) => group.tools.map((tool) => [tool.id, tool] as const)),
       );
       const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
       const agentDir = resolveAgentDir(cfg, agentId);
@@ -115,7 +128,9 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
         assertCurrent();
         acquisition = await acquireStandalonePluginToolRegistry({
           context: toolContext,
-          existingToolNames,
+          existingToolNames: new Set(
+            [...coreRows.keys()].filter((id) => !isPluginBuiltCoreToolId(id)),
+          ),
           toolAllowlist: ["group:plugins"],
           suppressNameConflicts: true,
           allowGatewaySubagentBinding: true,
@@ -132,6 +147,36 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
         // could override the catalog label/description/risk/tags for another plugin's
         // tool by registering metadata with the same toolName.
         const metadataFor = createPluginToolMetadataLookup(catalogRegistry?.toolMetadata);
+        const policies = resolveConfiguredToolPolicies({
+          cfg,
+          agentTools: resolveAgentConfig(cfg, agentId)?.tools,
+        });
+        const grants = createPluginToolAllowlist(collectExplicitAllowlist(policies));
+        const denies = compileGlobPatterns({
+          raw: collectExplicitDenylist(policies),
+          normalize: normalizeToolPolicyName,
+        });
+        const selectable = (name: string, owner: string, optional?: boolean) =>
+          !matchesAnyGlobPattern(normalizeToolPolicyName(owner), denies) &&
+          ((!optional && grants.includesDefaults) || grants.allowsTool(owner, name));
+        function recordCoreOwner(
+          row: ToolCatalogGroup["tools"][number],
+          owner: string,
+          optional?: boolean,
+        ) {
+          // Discovery includes all plugins. A registration the agent cannot select must not
+          // hide another provider of the same tool that the agent can select.
+          if (
+            !row.pluginId ||
+            (row.pluginId !== owner &&
+              !selectable(row.id, row.pluginId, row.optional) &&
+              selectable(row.id, owner, optional))
+          ) {
+            row.source = "plugin";
+            row.pluginId = owner;
+            row.optional = optional;
+          }
+        }
         const seenToolIds = new Set<string>();
         const appendTool = (
           pluginId: string,
@@ -152,6 +197,13 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
         };
         for (const tool of pluginTools) {
           const meta = getPluginToolMeta(tool);
+          const coreRow = coreRows.get(tool.name);
+          if (coreRow) {
+            if (meta && !meta.ownerUnverified) {
+              recordCoreOwner(coreRow, meta.pluginId, meta.optional);
+            }
+            continue;
+          }
           const pluginId = meta?.pluginId ?? "plugin";
           const ownedMetadata = meta?.pluginId ? metadataFor(meta.pluginId, tool.name) : undefined;
           const parameters = summarizeToolParameters(tool.parameters);
@@ -178,7 +230,16 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
         for (const entry of catalogRegistry?.tools ?? []) {
           const names = entry.names.length > 0 ? entry.names : (entry.declaredNames ?? []);
           for (const name of names) {
-            if (seenToolIds.has(name) || existingToolNames.has(name)) {
+            const coreRow = coreRows.get(name);
+            if (coreRow) {
+              // Model-dependent factories can return null in the agent-wide catalog. Use their
+              // registered names, never a manifest-wide declaration from an unrelated factory.
+              if (isPluginBuiltCoreToolId(name) && entry.names.includes(name)) {
+                recordCoreOwner(coreRow, entry.pluginId, entry.optional);
+              }
+              continue;
+            }
+            if (seenToolIds.has(name)) {
               continue;
             }
             // Declared-but-unresolved plugin tools still appear so operators can see

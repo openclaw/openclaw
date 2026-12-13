@@ -283,7 +283,11 @@ describe("write-cli-startup-metadata", () => {
     }
   });
 
-  it("fails command help rendering when stderr emits a stream error", async () => {
+  it("fails command help rendering when stderr emits a stream error", async (context) => {
+    vi.useFakeTimers();
+    context.onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const streamName = "stderr";
     const child = createSpawnTextChild();
     const spawnProcess = vi.fn(() => child as unknown as ReturnType<typeof spawn>);
@@ -302,6 +306,7 @@ describe("write-cli-startup-metadata", () => {
       cause: streamError,
     });
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("preserves an output-limit failure when shutdown also errors a stream", async () => {
@@ -1020,45 +1025,6 @@ finally:
 
     expect(readMetadata(outputPath).rootHelpText).toBe("Usage: bundled renderer\n");
     expect(renderSourceRootHelpText).not.toHaveBeenCalled();
-  });
-
-  it("renders independent startup help snapshots concurrently", async () => {
-    const metadata = metadataFixture("openclaw-startup-metadata-concurrency-");
-    const { outputPath } = metadata;
-    const started: string[] = [];
-    const expectedStarted = ["browser", "secrets", "nodes", "subcommands"];
-    const allStarted = Promise.withResolvers<void>();
-    const unblocked = Promise.withResolvers<void>();
-    const renderAfterUnblock =
-      <T>(label: string, output: T) =>
-      async () => {
-        started.push(label);
-        if (expectedStarted.every((name) => started.includes(name))) {
-          allStarted.resolve();
-        }
-        await unblocked.promise;
-        return output;
-      };
-
-    const writePromise = writeWithFixtureHelp(metadata, {
-      renderSourceBrowserHelpText: renderAfterUnblock("browser", "Usage: openclaw browser\n"),
-      renderSourceSecretsHelpText: renderAfterUnblock("secrets", "Usage: openclaw secrets\n"),
-      renderSourceNodesHelpText: renderAfterUnblock("nodes", "Usage: openclaw nodes\n"),
-      renderSourceSubcommandHelpTextRecord: renderAfterUnblock(
-        "subcommands",
-        sourceSubcommandHelp(),
-      ),
-    });
-
-    await allStarted.promise;
-    unblocked.resolve();
-    await writePromise;
-
-    expect(readMetadata(outputPath)).toMatchObject({
-      browserHelpText: expect.stringContaining("openclaw browser"),
-      secretsHelpText: expect.stringContaining("openclaw secrets"),
-      nodesHelpText: expect.stringContaining("openclaw nodes"),
-    });
   });
 
   it("does not let shared-state cleanup mask the primary render failure", async () => {

@@ -1,10 +1,12 @@
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { addTestHook, createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { ExpectedCliError } from "../../expected-cli-error.js";
 import {
   applyResolvedCommandOutputMode,
   withConsoleLogsRoutedToStderrForJson,
 } from "../../json-output-mode.js";
+import type { runWithLocalStateOwner } from "../../local-state-owner.js";
 
 const messageCommandMock = vi.fn(
   async (_options: Record<string, unknown>): Promise<unknown> => undefined,
@@ -19,11 +21,45 @@ const getChannelPluginMock = vi.fn();
 // mock-isolation: Action support comes from synthetic plugins, not the runtime registry.
 vi.mock("../../../channels/plugins/index.js", () => ({ getChannelPlugin: getChannelPluginMock }));
 
+const offlineOwner = {
+  config: {},
+  env: {},
+  signal: new AbortController().signal,
+  assertCurrent: () => {},
+  localGatewayAbsent: true as const,
+};
+type StateOwnerOptions = Parameters<typeof runWithLocalStateOwner>[0];
+const stateOwnerMock = vi.fn(async (options: StateOwnerOptions) => options.runLocal(offlineOwner));
+const readGatewayDispatchConfigMock = vi.fn<() => { gateway?: { mode: "remote" } }>(() => ({}));
+// mock-isolation: Parser fixtures never inspect or acquire the operator state owner.
+vi.mock("../../local-state-owner.js", () => ({ runWithLocalStateOwner: stateOwnerMock }));
+// mock-isolation: Connection selection uses test config without reading operator files.
+vi.mock("../../../config/gateway-dispatch-config.js", () => ({
+  readGatewayDispatchConfig: readGatewayDispatchConfigMock,
+}));
+// mock-isolation: Parser fixtures do not load operator config or publish plugin metadata.
+vi.mock("../../command-config-snapshot.js", () => ({
+  readCommandConfigSnapshot: async () => ({ snapshot: { config: {} } }),
+}));
+
 // mock-isolation: Terminal styling and verbose state must not affect parser output assertions.
 vi.mock("../../../globals.js", () => ({ danger: (s: string) => s, setVerbose: vi.fn() }));
 
 const pluginRegistry = createMockPluginRegistry([]);
 const loadPluginRegistryHandleMock = vi.fn(() => pluginRegistry);
+const releasePluginInspectionMock = vi.fn(async () => {});
+const acquirePluginRegistryForInspectionMock = vi.fn(async () => ({
+  registry: pluginRegistry,
+  release: releasePluginInspectionMock,
+}));
+const resolveMessageChannelSelectionMock = vi.fn(async ({ channel }: { channel: string }) => ({
+  channel,
+  plugin: getChannelPluginMock(channel),
+}));
+// mock-isolation: Parser fixtures select only synthetic channel registrations.
+vi.mock("../../../infra/outbound/channel-selection.js", () => ({
+  resolveMessageChannelSelection: resolveMessageChannelSelectionMock,
+}));
 // mock-isolation: Message helper fixtures use empty config without reading operator state.
 vi.mock("../../../config/config.js", () => ({
   getRuntimeConfig: () => ({}),
@@ -35,7 +71,9 @@ vi.mock("../../../plugins/channel-plugin-ids.js", () => ({
   resolveDiscoverableScopedChannelPluginIds: (params: { channelIds: string[] }) =>
     params.channelIds,
 }));
+// mock-isolation: Parser fixtures exercise the owner order without importing installed plugins.
 vi.mock("../../../plugins/loader.js", () => ({
+  acquirePluginRegistryForInspection: acquirePluginRegistryForInspectionMock,
   loadPluginRegistryHandle: loadPluginRegistryHandleMock,
 }));
 
@@ -80,11 +118,10 @@ vi.mock("../../one-shot-exit.js", () => ({
 vi.mock("../../deps.js", () => ({ createDefaultDeps: () => ({}) }));
 
 const { registerMessageCommands } = await import("../register.message.js");
+const { formatCliJsonFailure, ReportedCliCommandError } = await import("../../failure-output.js");
 const { initializeGlobalHookRunner, resetGlobalHookRunner } =
   await import("../../../plugins/hook-runner-global.js");
 afterEach(resetGlobalHookRunner);
-
-const NON_NEGATIVE_INTEGER_FLAGS = new Set(["--delete-days", "--duration-min"]);
 
 const baseSendOptions = { channel: "discord", target: "123", message: "hi" };
 
@@ -153,7 +190,7 @@ function registerRootStopHook() {
   return rootStop;
 }
 
-function mockChannelExecutionModes(modes: Record<string, "gateway" | "local"> = {}) {
+function mockChannelExecutionModes(modes: Record<string, "gateway" | "local">) {
   getChannelPluginMock.mockImplementation((id: string) => ({
     actions: { resolveExecutionMode: () => modes[id] ?? "local" },
   }));
@@ -164,6 +201,7 @@ function expectMessageCommandOptions(expected: Record<string, unknown>): void {
     expect.objectContaining(expected),
     expect.anything(),
     expect.anything(),
+    ...(expected.action === "send" ? [offlineOwner] : []),
   );
   expect(messageCommandMock.mock.calls[0]?.[0]).not.toHaveProperty("account");
 }
@@ -188,11 +226,11 @@ function expectConfigReady(action: string, validateConfigOnly: boolean, json = f
   }
 }
 
-function expectRejectedBeforeDispatch(error: string): void {
-  expect(errorMock).toHaveBeenCalledWith(error);
+async function expectRejectedBeforeDispatch(run: Promise<unknown>, error: string): Promise<void> {
+  await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+  await expect(run).rejects.toThrow(error);
   expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
   expect(messageCommandMock).not.toHaveBeenCalled();
-  expect(exitMock).toHaveBeenCalledExactlyOnceWith(1);
 }
 
 function mockResult(action: string, payload: unknown, extra: Record<string, unknown> = {}) {
@@ -214,10 +252,127 @@ describe("message actions through the CLI parser", () => {
     getChannelPluginMock.mockReset();
     mockChannelExecutionModes({ telegram: "gateway" });
     ensureConfigReadyMock.mockReset().mockResolvedValue(undefined);
+    stateOwnerMock
+      .mockReset()
+      .mockImplementation(async (options) => options.runLocal(offlineOwner));
+    readGatewayDispatchConfigMock.mockReset().mockReturnValue({});
     messageCommandMock.mockResolvedValue(undefined);
     pluginRegistry.typedHooks.length = 0;
     resetGlobalHookRunner();
     runGatewayStopMock.mockResolvedValue(undefined);
+  });
+
+  it("selects the live state owner before loading a channel plugin", async () => {
+    const requestOwner = vi.fn();
+    stateOwnerMock.mockImplementationOnce(async (options) => {
+      expect(options.scopes).toEqual(["operator.write"]);
+      const visit = options.onForeignOwner;
+      assert(typeof visit === "function");
+      return await visit({ ...offlineOwner, requestOwner });
+    });
+    await runSendAction({ channel: "matrix" });
+    expect(stateOwnerMock).toHaveBeenCalledOnce();
+    expectConfigReady("send", true);
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "matrix", action: "send" }),
+      expect.anything(),
+      expect.anything(),
+      { config: {}, requestOwner },
+    );
+  });
+
+  it("leaves a delegated send on its explicitly configured Gateway connection", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    await runSendAction({ channel: "telegram" });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(releasePluginInspectionMock).toHaveBeenCalledBefore(messageCommandMock);
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "send", channel: "telegram" }),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("uses the send arguments to classify explicit Gateway delegation", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    const resolveExecutionMode = vi.fn(({ args }: { args: Record<string, unknown> }) =>
+      Array.isArray(args.mediaUrls) ? "gateway" : "local",
+    );
+    getChannelPluginMock.mockReturnValue({ actions: { resolveExecutionMode } });
+    await runSendAction({ channel: "line", media: "./diagram.png" });
+    expect(resolveExecutionMode).toHaveBeenCalledWith({
+      action: "send",
+      args: expect.objectContaining({ mediaUrls: ["./diagram.png"] }),
+    });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
+
+  it("recognizes a Gateway-owned outbound adapter without an action resolver", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    getChannelPluginMock.mockReturnValue({ outbound: { deliveryMode: "gateway" } });
+    await runSendAction({ channel: "sms" });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "sms", action: "send" }),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it.each([false, true])(
+    "holds offline custody through explicit-endpoint direct send and shutdown (sendFails=%s)",
+    async (sendFails) => {
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+      registerStopHook();
+      const ownerReleased = vi.fn();
+      stateOwnerMock.mockImplementationOnce(async (options) => {
+        try {
+          return await options.runLocal(offlineOwner);
+        } finally {
+          ownerReleased();
+        }
+      });
+      if (sendFails) {
+        messageCommandMock.mockRejectedValueOnce(new Error("send failed"));
+      }
+      await runSendAction({ channel: "matrix" });
+      expect(resolveMessageChannelSelectionMock).toHaveBeenCalledExactlyOnceWith({
+        cfg: {},
+        channel: "matrix",
+        accountResolution: "read_only",
+        allowBootstrap: false,
+      });
+      expect(releasePluginInspectionMock).toHaveBeenCalledBefore(stateOwnerMock);
+      expect(stateOwnerMock).toHaveBeenCalledBefore(loadPluginRegistryHandleMock);
+      expect(loadPluginRegistryHandleMock).toHaveBeenCalledBefore(messageCommandMock);
+      expect(messageCommandMock).toHaveBeenCalledBefore(runGatewayStopMock);
+      expect(runGatewayStopMock).toHaveBeenCalledBefore(ownerReleased);
+      expect(exitMock).toHaveBeenCalledExactlyOnceWith(sendFails ? 1 : 0);
+    },
+  );
+
+  it("uses the live owner for an explicit-endpoint direct send without command plugin hooks", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    registerStopHook();
+    const requestOwner = vi.fn();
+    stateOwnerMock.mockImplementationOnce(async (options) => {
+      const visit = options.onForeignOwner;
+      assert(typeof visit === "function");
+      return await visit({ ...offlineOwner, requestOwner });
+    });
+    await runSendAction({ channel: "matrix" });
+    expect(releasePluginInspectionMock).toHaveBeenCalledBefore(stateOwnerMock);
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(runGatewayStopMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "matrix", action: "send" }),
+      expect.anything(),
+      expect.anything(),
+      { config: {}, requestOwner },
+    );
   });
 
   it.each([
@@ -339,6 +494,7 @@ describe("message actions through the CLI parser", () => {
     expectConfigReady("send", false);
     expectRegistryLoad(["telegram"]);
     expect(messageCommandMock).toHaveBeenCalledTimes(1);
+    expect(stateOwnerMock).not.toHaveBeenCalled();
   });
 
   it("exits with failure when plugin registry loading fails before dispatch", async () => {
@@ -351,58 +507,66 @@ describe("message actions through the CLI parser", () => {
     expect(exitMock).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it("preserves JSON config failures before plugin loading or message dispatch", async () => {
+  it("reports JSON config failures once before plugin loading or message dispatch", async () => {
     const error = new Error("config admission failed");
     ensureConfigReadyMock.mockRejectedValueOnce(error);
     await withConsoleLogsRoutedToStderrForJson(
       ["node", "openclaw", "message", "send", "--json"],
       async () => {
         applyResolvedCommandOutputMode(true);
-        await expect(parseAction("send", { ...baseSendOptions, json: true })).rejects.toBe(error);
+        const caught = await parseAction("send", { ...baseSendOptions, json: true }).catch(
+          (err: unknown) => err,
+        );
+        assert.instanceOf(caught, ReportedCliCommandError);
+        expect(caught.cause).toBe(error);
+        expect(formatCliJsonFailure(caught)).toEqual({
+          ok: false,
+          error: { type: "cli_error", message: "config admission failed" },
+        });
       },
     );
     expectConfigReady("send", false, true);
     expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
     expect(messageCommandMock).not.toHaveBeenCalled();
-    expect(errorMock).not.toHaveBeenCalled();
+    expect(errorMock).toHaveBeenCalledExactlyOnceWith("config admission failed");
     expect(exitMock).not.toHaveBeenCalled();
   });
 
   it("rejects conflicting poll visibility flags before loading channel plugins", async () => {
     const opts = { channel: "telegram", target: "123", pollAnonymous: true, pollPublic: true };
-    await runAction("poll", opts);
-    expectRejectedBeforeDispatch("--poll-anonymous and --poll-public are mutually exclusive.");
+    const error = "--poll-anonymous and --poll-public are mutually exclusive.";
+    await expectRejectedBeforeDispatch(parseAction("poll", opts), error);
   });
 
   it.each([
-    ["poll", "pollDurationHours", "1.5"],
-    ["poll", "pollDurationSeconds", "60s"],
-    ["timeout", "durationMin", "5m"],
-    ["ban", "deleteDays", "7d"],
-    ["read", "limit", "10x"],
-    ["search", "limit", "10x"],
-    ["list-pins", "limit", "10x"],
-    ["reactions", "limit", "10x"],
-    ["thread-create", "autoArchiveMin", "60m"],
-    ["thread-list", "limit", "10x"],
-    ["poll", "pollDurationHours", "0"],
-    ["poll", "pollDurationSeconds", "-1"],
-    ["timeout", "durationMin", ""],
-    ["ban", "deleteDays", Number.NaN],
-    ["read", "limit", 1.2],
-    ["thread-create", "autoArchiveMin", null],
-  ] as const)("rejects invalid %s %s=%s", async (action, key, value) => {
-    await runAction(action, {
-      ...baseSendOptions,
-      guildId: "g",
-      userId: "u",
-      query: "hello",
-      messageId: "m",
-      [key]: value,
-    });
-    const flag = `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-    const kind = NON_NEGATIVE_INTEGER_FLAGS.has(flag) ? "non-negative" : "positive";
-    expectRejectedBeforeDispatch(`${flag} must be a ${kind} integer.`);
+    ["poll", "pollDurationHours", "1.5", "--poll-duration-hours must be a positive integer."],
+    ["poll", "pollDurationSeconds", "60s", "--poll-duration-seconds must be a positive integer."],
+    ["timeout", "durationMin", "5m", "--duration-min must be a non-negative integer."],
+    ["ban", "deleteDays", "7d", "--delete-days must be a non-negative integer."],
+    ["read", "limit", "10x", "--limit must be a positive integer."],
+    ["search", "limit", "10x", "--limit must be a positive integer."],
+    ["list-pins", "limit", "10x", "--limit must be a positive integer."],
+    ["reactions", "limit", "10x", "--limit must be a positive integer."],
+    ["thread-create", "autoArchiveMin", "60m", "--auto-archive-min must be a positive integer."],
+    ["thread-list", "limit", "10x", "--limit must be a positive integer."],
+    ["poll", "pollDurationHours", "0", "--poll-duration-hours must be a positive integer."],
+    ["poll", "pollDurationSeconds", "-1", "--poll-duration-seconds must be a positive integer."],
+    ["timeout", "durationMin", "", "--duration-min must be a non-negative integer."],
+    ["ban", "deleteDays", Number.NaN, "--delete-days must be a non-negative integer."],
+    ["read", "limit", 1.2, "--limit must be a positive integer."],
+    ["thread-create", "autoArchiveMin", null, "--auto-archive-min must be a positive integer."],
+  ] as const)("rejects invalid %s %s=%s", async (action, key, value, error) => {
+    await expectRejectedBeforeDispatch(
+      parseAction(action, {
+        ...baseSendOptions,
+        guildId: "g",
+        userId: "u",
+        query: "hello",
+        messageId: "m",
+        [key]: value,
+      }),
+      error,
+    );
   });
 
   it.each([

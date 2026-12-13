@@ -1,7 +1,8 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeAgentId } from "../../routing/session-key.js";
 
-const INTERNAL_SESSION_EFFECTS_SEGMENT = "internal-session-effects";
+/** Key segment after `agent:<id>:` that marks internal session-effects keys. */
+export const INTERNAL_SESSION_EFFECTS_SEGMENT = "internal-session-effects";
 const INTERNAL_SESSION_EFFECTS_REST_PREFIX = `${INTERNAL_SESSION_EFFECTS_SEGMENT}:`;
 
 function normalizeInternalRunId(runId: string): string {

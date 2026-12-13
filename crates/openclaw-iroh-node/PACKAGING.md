@@ -1,6 +1,11 @@
 # Packaging recommendation (not built yet)
 
-Status: proposal. Nothing is published, and nothing in OpenClaw loads this binding yet.
+Status: distribution proposal; the package is not published. Source checkouts load
+an in-place build through the Gateway's existing loader fallback.
+
+For local development, run `pnpm build:iroh` from the repository root. It uses this
+crate's pinned Rust toolchain and skips a current native binary. This is not part
+of the default build. See [source checkout setup](https://docs.openclaw.ai/gateway/remote#openclaw-id-from-a-source-checkout).
 
 ## Recommendation
 
@@ -32,7 +37,7 @@ not of the core `openclaw` package.
 ## Before the first publish
 
 - Agree on the owning package (core, a bundled plugin, or a ClawHub plugin) and its install path.
-- Add a `cargo deny` license gate: one MPL-2.0 crate (`attohttpc`) comes in through iroh's default
-  `portmapper` feature. Decide whether to disable that feature.
+- Add a `cargo deny` license gate for the locked dependency graph, including iroh's default
+  `portmapper` feature.
 - Add release jobs: musl load tests in an Alpine container, then `napi artifacts`,
   `napi pre-publish` and `npm publish --provenance`.

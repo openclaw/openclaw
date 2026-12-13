@@ -40,6 +40,15 @@ import {
   type PublicReplyParams,
 } from "./reply-options.js";
 export {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  projectChannelCommandText,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "../auto-reply/command-source.js";
+export {
   hasFinalChannelTurnDispatch as hasFinalInboundReplyDispatch,
   hasVisibleChannelTurnDispatch as hasVisibleInboundReplyDispatch,
   resolveChannelTurnDispatchCounts as resolveInboundReplyDispatchCounts,
@@ -144,8 +153,12 @@ export {
   runChannelFeedbackReflection,
   type ChannelFeedbackReflectionResult,
 } from "../channels/feedback-reflection.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
+export { buildChannelInboundEventContext };
 export {
-  buildChannelInboundEventContext,
   // @deprecated Prefer `buildChannelInboundEventContext`.
   finalizeChannelInboundContext,
   filterChannelInboundQuoteContext,

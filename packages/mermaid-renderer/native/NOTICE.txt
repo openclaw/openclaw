@@ -2,7 +2,7 @@ Third-party notices for the shared Mermaid-syntax renderer
 
 Pele and DOMPurify are distributed with the offline renderer.
 
-Pele 1.12.0 — https://github.com/obsidianmd/pele
+Pele 1.13.0 — https://github.com/obsidianmd/pele
 
 MIT License
 
@@ -46,7 +46,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 
-DOMPurify 3.4.17 — https://github.com/cure53/DOMPurify
+DOMPurify 3.5.0 — https://github.com/cure53/DOMPurify
 
 
                                  Apache License

@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import { peekDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import {
@@ -7,6 +8,10 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
+import {
+  hasNetworkChildResult,
+  markNetworkChildResult,
+} from "./session-controller.child-result.js";
 import type {
   SessionControllerMailboxClaim,
   SessionControllerOperation,
@@ -90,6 +95,9 @@ export function installReplyOperationAdmission(
     bindSessionControllerTarget(operation, owner.target);
   }
   if (mailboxClaim) {
+    if (mailboxClaim.inputs.some(hasNetworkChildResult)) {
+      markNetworkChildResult(operation);
+    }
     mailboxClaim.operation = operation;
   }
   // Cron admits before enqueueing; its message lifecycle must count the active input first.
@@ -102,6 +110,7 @@ export function installReplyOperationAdmission(
     });
   }
   notify(owner);
+  notifyGatewayWorkMetricsChanged(owner.aliases);
 }
 
 /** Move the exact operation; old source custody remains retained until its producer settles. */
@@ -153,5 +162,7 @@ export function adoptReplyOperationController(
   });
   if (previousOwner !== owner) {
     notifyReplyRunEnded(previousOwner);
+    notifyGatewayWorkMetricsChanged(previousOwner.aliases);
   }
+  notifyGatewayWorkMetricsChanged(owner.aliases);
 }

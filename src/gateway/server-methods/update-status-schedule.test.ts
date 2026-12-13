@@ -340,6 +340,18 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
 });
 
+it("preserves host-managed policy when authored automatic updates are enabled", async () => {
+  install.mockResolvedValue(
+    installAt("host", "/opt/OpenClaw.app/openclaw", { installOwner: createMacosAppInstallOwner() }),
+  );
+  await lifecycle.initialize();
+  stalePackageSchedule("stable");
+  const config = makeConfig("stable", true);
+
+  expect((await status(config)).schedule).toEqual({ channel: "stable", autoEnabled: false });
+  expect(config.update?.auto?.enabled).toBe(true);
+});
+
 it("omits app-owned install and stale package targets from the protocol schedule", async () => {
   stalePackageSchedule("dev", false);
   install.mockResolvedValue(

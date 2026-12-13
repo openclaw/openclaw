@@ -8,6 +8,7 @@ import type { DesktopAudio } from "./desktop-audio.ts";
 import type { DesktopClient } from "./desktop-client.ts";
 import type { DesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
 import type { DesktopPictureInPicture } from "./desktop-picture-in-picture.ts";
+import type { DesktopTarget } from "./desktop-source.ts";
 import type { HostDesktopRuntimeConfig } from "./host-desktop-setup.ts";
 
 /** Supplied by the native shell, independently of the pane's width. */
@@ -26,7 +27,7 @@ export type DesktopPanelInputs = {
   suppressed: boolean;
   documentMode: boolean;
   presentation?: DesktopPanelPresentationContext | null;
-  requestedSource: string | null;
+  requestedSource: DesktopTarget;
   sessionKey: string | null;
   documentControl: boolean;
   basePath: string;

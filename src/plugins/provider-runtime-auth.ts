@@ -19,6 +19,16 @@ type ProviderAuthRuntimeLookup = Pick<
   "provider" | "config" | "workspaceDir" | "env"
 >;
 
+export const formatProviderAuthProfileApiKeyWithPlugin = (
+  params: ProviderAuthRuntimeLookup & {
+    context: Parameters<NonNullable<ProviderPlugin["formatApiKey"]>>[0];
+  },
+) => {
+  const plugin = resolveProviderRuntimePlugin(params);
+  const hook = plugin?.formatApiKey;
+  return hook?.call(plugin, params.context);
+};
+
 export class UnsupportedProviderRuntimeAuthCapabilityError extends Error {
   constructor() {
     super("Provider credential exchange requires a full chat model; use prepareRuntimeAuthV2.");
@@ -122,7 +132,9 @@ export async function resolveProviderOAuthCredentialWithPlugin(
 }
 
 /** Resolve whether the current provider plugin generation owns OAuth refresh. */
-export function resolveProviderOAuthRefreshCapabilityWithPlugin(params: ProviderAuthRuntimeLookup) {
+export function resolveProviderOAuthRefreshCapabilityWithPlugin(
+  params: ProviderAuthRuntimeLookup & { profile?: Pick<OAuthCredential, "tokenEndpoint"> },
+) {
   const ownership = resolveProviderRefOwnership(params);
   const plugin = resolveProviderRuntimePlugin(params);
   if (!plugin) {
@@ -130,9 +142,13 @@ export function resolveProviderOAuthRefreshCapabilityWithPlugin(params: Provider
       status: ownership.status === "unowned" ? "unowned" : "configured-unavailable",
     } as const;
   }
-  return plugin.refreshOAuth
-    ? ({ status: "available" } as const)
-    : ({ status: "unhandled" } as const);
+  if (!plugin.refreshOAuth) {
+    return { status: "unhandled" } as const;
+  }
+  return params.profile &&
+    plugin.isOAuthRefreshConfigured?.(params.profile, params.config) === false
+    ? ({ status: "profile-ineligible" } as const)
+    : ({ status: "available" } as const);
 }
 
 export async function refreshProviderOAuthCredentialWithPlugin(

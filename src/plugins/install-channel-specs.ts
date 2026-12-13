@@ -1,10 +1,10 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
-import type { NpmSpecResolution } from "../infra/install-source-utils.js";
 import {
   isExactSemverVersion,
   parseRegistryNpmSpec,
-  type ParsedRegistryNpmSpec,
   resolveOpenClawReleaseCohortVersion,
+  type NpmSpecResolution,
+  type ParsedRegistryNpmSpec,
 } from "../infra/npm-registry-spec.js";
 import { selectNpmChannelVersion, type UpdateChannel } from "../infra/update-channels.js";
 import { CLAWHUB_INSTALL_ERROR_CODE, isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
@@ -81,6 +81,7 @@ type NpmChannelInstallSpecs = {
   npmResolution?: NpmSpecResolution;
   channelTag?: "beta" | "latest";
   channelReason?: "tag-behind-latest";
+  minimumStableVersion?: string;
 };
 
 type ClawHubChannelInstallSpecs = {
@@ -88,6 +89,7 @@ type ClawHubChannelInstallSpecs = {
   recordSpec: string;
   fallbackSpec?: string;
   fallbackLabel?: string;
+  minimumStableVersion?: string;
 };
 
 export class NpmChannelResolutionError extends Error {
@@ -109,6 +111,22 @@ export function resolveDefaultNpmSpec(spec: string): ParsedRegistryNpmSpec | nul
   return null;
 }
 
+/** Normalized latest must retain the stable policy on later updates. */
+export function resolveStableOfficialPluginSpec(params: {
+  spec: string;
+  officialPackageName?: string;
+  updateChannel?: UpdateChannel;
+}): string | undefined {
+  const parsed = parseRegistryNpmSpec(params.spec);
+  return params.updateChannel === "stable" &&
+    parsed?.name === params.officialPackageName &&
+    parsed?.name.startsWith("@openclaw/") &&
+    parsed?.selectorKind === "tag" &&
+    /^(latest|alpha|beta|next|rc|canary|nightly|dev)$/i.test(parsed.selector ?? "")
+    ? `${parsed.name}@latest`
+    : undefined;
+}
+
 type ChannelInstallParams = {
   spec: string;
   installSpecOverride?: string;
@@ -117,6 +135,7 @@ type ChannelInstallParams = {
   coreVersion?: string;
   versionBoundToCore?: boolean;
   timeoutMs?: number;
+  followStableChannel?: boolean;
 };
 
 function resolveCoreBoundNpmSpec(
@@ -149,6 +168,20 @@ function resolveCoreBoundNpmSpec(
 export async function resolveNpmInstallSpecsForUpdateChannel(
   params: ChannelInstallParams,
 ): Promise<NpmChannelInstallSpecs> {
+  if (params.followStableChannel) {
+    const installSpec = resolveCoreBoundNpmSpec(params, true)!;
+    const { resolveNpmSpecMetadata } = await import("../infra/install-source-utils.js");
+    const result = await resolveNpmSpecMetadata({ spec: installSpec, timeoutMs: params.timeoutMs });
+    if (!result.ok && result.category === "metadata-env") {
+      throw new NpmChannelResolutionError(`Could not resolve ${installSpec}: ${result.error}`);
+    }
+    return {
+      installSpec: result.ok ? installSpec : params.spec,
+      recordSpec: params.spec,
+      minimumStableVersion: resolveOpenClawReleaseCohortVersion(params.coreVersion!),
+      ...(result.ok ? { npmResolution: result.metadata } : {}),
+    };
+  }
   const selectedSpec = params.installSpecOverride ?? resolveCoreBoundNpmSpec(params);
   const target = parseRegistryNpmSpec(params.spec);
   const selector = target?.selector?.toLowerCase();
@@ -203,35 +236,43 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   };
 }
 
-export function resolveClawHubInstallSpecsForUpdateChannel(params: {
+export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
   spec: string;
   updateChannel?: UpdateChannel;
+  baseUrl?: string;
+  timeoutMs?: number;
   officialPackageName?: string;
   coreVersion?: string;
   versionBoundToCore?: boolean;
   /** Managed installs may prefer the host build; updates retain their registry target. */
   preferCoreVersion?: boolean;
-}): ClawHubChannelInstallSpecs {
+  followStableChannel?: boolean;
+}): Promise<ClawHubChannelInstallSpecs> {
   const parsed = parseClawHubPluginSpec(params.spec);
   if (
     parsed &&
     params.officialPackageName === parsed.name &&
     (params.updateChannel === "extended-stable" ||
       (params.updateChannel === "stable" &&
-        (params.versionBoundToCore || params.preferCoreVersion)))
+        (params.versionBoundToCore || params.preferCoreVersion || params.followStableChannel)))
   ) {
     const npmSpec = resolveCoreBoundNpmSpec(
       {
         ...params,
         spec: `${parsed.name}${parsed.version ? `@${parsed.version}` : ""}`,
       },
-      params.preferCoreVersion,
+      params.preferCoreVersion || params.followStableChannel,
     );
     const installSpec = npmSpec ? `clawhub:${npmSpec}` : params.spec;
     return {
       installSpec,
       recordSpec: params.spec,
-      ...(npmSpec && params.updateChannel === "stable" && params.preferCoreVersion
+      ...(params.followStableChannel
+        ? { minimumStableVersion: resolveOpenClawReleaseCohortVersion(params.coreVersion!) }
+        : {}),
+      ...(npmSpec &&
+      params.updateChannel === "stable" &&
+      (params.preferCoreVersion || params.followStableChannel)
         ? { fallbackSpec: params.spec, fallbackLabel: installSpec }
         : {}),
     };
@@ -245,6 +286,23 @@ export function resolveClawHubInstallSpecsForUpdateChannel(params: {
       installSpec: params.spec,
       recordSpec: params.spec,
     };
+  }
+  // Like npm, take the newer of beta and latest, so a stale beta never downgrades.
+  const { fetchClawHubPackageDetail, resolveLatestVersionFromPackage } =
+    await import("../infra/clawhub-packages.js");
+  try {
+    const detail = await fetchClawHubPackageDetail({
+      name: parsed.name,
+      baseUrl: params.baseUrl,
+      timeoutMs: params.timeoutMs,
+    });
+    const latest = { version: resolveLatestVersionFromPackage(detail) };
+    const beta = { version: detail.package?.tags?.beta ?? null };
+    if (selectNpmChannelVersion(beta, latest) === latest) {
+      return { installSpec: params.spec, recordSpec: params.spec };
+    }
+  } catch {
+    // A failed lookup keeps the @beta attempt; the install owner reports the real error.
   }
   const betaSpec = `clawhub:${parsed.name}@beta`;
   return {

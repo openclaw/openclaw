@@ -1,6 +1,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  reportPendingWorkspaceResultFailure,
   workerDisappearanceError,
   type WorkerDispatchPlacement,
 } from "./placement-dispatch-failure.js";
@@ -21,6 +22,7 @@ import {
   recoverSessionWorkspaceCheckpoint,
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
@@ -29,6 +31,7 @@ import {
   createWorkspaceResultJournal,
   finalizeWorkspaceResultConflicts,
   resolvePriorWorkspaceResultConflict,
+  resumeWorkspaceAfterResultFailure,
   settleStagedWorkspaceResult,
   recoverRepositoryDiskResult,
   resolvePendingResultWorkspace,
@@ -580,10 +583,16 @@ export async function recoverPendingWorkspaceResults(
                 return;
               }
               recovery.assertCurrent();
+              const error =
+                workerDisappearanceError(environment) ??
+                new Error(`Pending cloud workspace result lost its worker: ${pending.sessionId}`);
               const failed = await placements.failWorkspaceResultAndReleaseTurn(
                 pending,
-                workerDisappearanceError(environment) ??
-                  new Error(`Pending cloud workspace result lost its worker: ${pending.sessionId}`),
+                pending.workspaceAcceptedAtMs === null
+                  ? new Error(
+                      `Workspace recovery ended before the result was accepted: ${error.message}`,
+                    )
+                  : error,
                 recovery.assertCurrent,
               );
               if (failed.state === "failed") {
@@ -602,7 +611,7 @@ export async function recoverPendingWorkspaceResults(
                 throw new Error("Recovered workspace result lost its placement owner");
               }
               const quiescence = await tunnel.quiesceWorkspace(active.remoteWorkspaceDir);
-              let quiescenceHandled = false;
+              let resumeOnFailure = true;
               try {
                 assertPreservedEnvironment();
                 const reconciliation = await tunnel.reconcileWorkspace(
@@ -665,13 +674,14 @@ export async function recoverPendingWorkspaceResults(
                         : undefined;
                       if ((sameGatewayInstance && !reclaimResult) || preserveEnvironment) {
                         assertPreservedEnvironment();
+                        resumeOnFailure = false;
                         await quiescence.resume();
                       } else {
                         recovery.assertCurrent();
                         assertMoveCurrent?.();
                         await environments.destroy(active.environmentId);
+                        resumeOnFailure = false;
                       }
-                      quiescenceHandled = true;
                     },
                     ...(sameGatewayInstance && !reclaimResult && !preserveEnvironment
                       ? {}
@@ -687,38 +697,23 @@ export async function recoverPendingWorkspaceResults(
                     },
                   },
                 );
-              } finally {
-                if (!quiescenceHandled) {
-                  await quiescence.resume();
+              } catch (error) {
+                if (resumeOnFailure) {
+                  await resumeWorkspaceAfterResultFailure(quiescence, active.sessionId);
                 }
+                throw error;
               }
             });
           } catch (error) {
             try {
-              const currentFacts = await placements.readProjection([pending.sessionId], {
-                current: true,
-              });
-              const current = currentFacts.placements.get(pending.sessionId);
-              const candidate = currentFacts.pendingResults.get(pending.sessionId);
-              const currentPending =
-                candidate &&
-                candidate.sessionId === pending.sessionId &&
-                candidate.environmentId === pending.environmentId &&
-                candidate.ownerEpoch === pending.ownerEpoch &&
-                candidate.placementGeneration === pending.placementGeneration &&
-                candidate.claimId === pending.claimId &&
-                candidate.runId === pending.runId &&
-                candidate.gatewayInstanceId === pending.gatewayInstanceId
-                  ? candidate
-                  : undefined;
-              if (
-                currentPending &&
-                isCurrentWorkerWorkspacePendingResultOwner(current, currentPending)
-              ) {
-                await recovery.reportFailure(boundedWorkerError(error));
+              if (error instanceof WorkerTunnelOwnerDisconnectedError) {
+                await environments.recoverDisconnectedNode(
+                  pendingPlacement.environmentId,
+                  pendingPlacement.activeOwnerEpoch,
+                );
               }
-            } catch {
-              // Transcript reporting must not weaken the durable recovery fence.
+            } finally {
+              await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
             }
           }
         },

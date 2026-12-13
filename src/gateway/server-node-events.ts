@@ -7,20 +7,16 @@ import {
   validateNodePresenceActivityPayload,
 } from "../../packages/gateway-protocol/src/index.js";
 import { DesktopAvailabilitySchema } from "../../packages/gateway-protocol/src/schema/environments.js";
-import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
-import { agentCommandFromIngress } from "../commands/agent.js";
+import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { updatePairedDevicePresence } from "../infra/device-pairing.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { resolveOutboundTarget } from "../infra/outbound/targets.js";
-import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
-import { deleteMediaBuffer } from "../media/store.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../process/gateway-work-admission.js";
 import { normalizeMainKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -33,10 +29,8 @@ import {
   normalizeNodePresenceAliveReason,
 } from "../shared/node-presence.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { resolveChatAttachmentMaxBytes } from "./chat-attachment-policy.js";
 import {
   INLINE_IMAGE_DURABLE_OMISSION_MARKER,
-  parseMessageWithAttachments,
   persistInboundImagesForTranscript,
 } from "./chat-attachments.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attachment-normalize.js";
@@ -48,6 +42,8 @@ import {
   parseNodeEventPayload,
   type NodeEventSessionSource,
 } from "./server-node-event-source.js";
+import { admitNodeAgentRequest } from "./server-node-events-agent-admission.js";
+import { cleanupNodeEventMedia, prepareNodeAgentMedia } from "./server-node-events-agent-media.js";
 import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 import { handleNodeExecEvent } from "./server-node-events-exec-notice.js";
 import { handleNodeNotificationEvent } from "./server-node-events-notifications.js";
@@ -59,7 +55,6 @@ import type {
 } from "./server-node-events-types.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-import { resolveGatewayModelSupportsImages, resolveSessionModelRef } from "./session-utils.js";
 import { formatForLog } from "./ws-log.js";
 
 const VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS = 1500;
@@ -82,7 +77,7 @@ type VoiceTranscriptReservation = {
 const pendingVoiceTranscriptReservations = new Map<string, VoiceTranscriptReservation[]>();
 const recentNodePresencePersistAt = new Map<string, number>();
 
-type NodeAgentCommandInput = Parameters<typeof agentCommandFromIngress>[0];
+type NodeAgentCommandInput = Parameters<typeof agentCommandFromGatewayIngress>[0];
 
 function normalizeFiniteInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
@@ -196,21 +191,6 @@ function queueSessionStoreTouch(
   }, "node-events:voice-persist").catch((err: unknown) => {
     params.ctx.logGateway.warn("voice session-store update failed: " + formatForLog(err));
   });
-}
-
-async function cleanupNodeEventMedia(
-  media: Iterable<{ id: string }>,
-  ctx: Pick<NodeEventContext, "logGateway">,
-): Promise<void> {
-  for (const { id } of media) {
-    try {
-      await deleteMediaBuffer(id);
-    } catch (cleanupErr) {
-      ctx.logGateway.warn(
-        `Failed to cleanup orphaned media ${id}: ${formatErrorMessage(cleanupErr)}`,
-      );
-    }
-  }
 }
 
 export const handleNodeEvent = (
@@ -370,8 +350,9 @@ async function handlePreparedNodeEvent(
             sessionKey: canonicalKey,
             clientRunId: runId,
           });
-          return agentCommandFromIngress(
+          return agentCommandFromGatewayIngress(
             {
+              assertTurnAdmissionCurrent: opts?.assertAgentTurnCurrent,
               runId,
               message: text,
               sessionId,
@@ -405,7 +386,7 @@ async function handlePreparedNodeEvent(
     }
     case "agent.request": {
       if (!evt.payloadJSON) {
-        return undefined;
+        return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
       type AgentDeepLink = {
         message?: string;
@@ -419,9 +400,6 @@ async function handlePreparedNodeEvent(
           content?: unknown;
         }> | null;
         receipt?: boolean;
-        receiptText?: string | null;
-        to?: string | null;
-        channel?: string | null;
         timeoutSeconds?: number | null;
         key?: string | null;
       };
@@ -430,7 +408,7 @@ async function handlePreparedNodeEvent(
       try {
         link = JSON.parse(evt.payloadJSON) as AgentDeepLink;
       } catch {
-        return undefined;
+        return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
 
       const sessionKeyRaw = (link?.sessionKey ?? "").trim();
@@ -444,82 +422,28 @@ async function handlePreparedNodeEvent(
           excludeInternalEffects: true,
         }));
       if (resolveAgentHarnessSessionContextError(canonicalKey, entry)) {
-        return undefined;
+        return { ok: true, event: evt.event, handled: false, reason: "session_unavailable" };
       }
 
-      let message = (link?.message ?? "").trim();
-      let transcriptMessage = message;
-      const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
-        link?.attachments ?? undefined,
-      );
-      let images: Awaited<ReturnType<typeof parseMessageWithAttachments>>["images"] = [];
-      let imageOrder: PromptImageOrderEntry[] = [];
-      let offloadedRefs: Awaited<ReturnType<typeof parseMessageWithAttachments>>["offloadedRefs"] =
-        [];
-      if (!message && normalizedAttachments.length === 0) {
-        return undefined;
+      let transcriptMessage = (link?.message ?? "").trim();
+      const prepared = await prepareNodeAgentMedia({
+        ctx,
+        cfg,
+        entry,
+        sessionKey,
+        message: transcriptMessage,
+        normalizedAttachments: normalizeRpcAttachmentsToChatAttachments(
+          link?.attachments ?? undefined,
+        ),
+        opts,
+      });
+      if (prepared.error) {
+        return { ok: true, event: evt.event, handled: false, reason: prepared.error };
       }
-      if (message.length > 20_000) {
-        return undefined;
-      }
-      if (normalizedAttachments.length > 0) {
-        const sessionAgentId = resolveSessionAgentId({ sessionKey, config: cfg });
-        const modelRef = resolveSessionModelRef(cfg, entry, sessionAgentId);
-        const supportsInlineImages = await resolveGatewayModelSupportsImages({
-          loadGatewayModelCatalog: ctx.loadGatewayModelCatalog,
-          loadGatewayModelCatalogSnapshot: ctx.loadGatewayModelCatalogSnapshot,
-          agentId: sessionAgentId,
-          provider: modelRef.provider,
-          model: modelRef.model,
-        });
-        if (!(await isNodeEventConnectionCurrent(opts))) {
-          return pairingChangedResult(evt.event);
-        }
-        try {
-          const parsed = await parseMessageWithAttachments(message, normalizedAttachments, {
-            maxBytes: resolveChatAttachmentMaxBytes(cfg),
-            log: ctx.logGateway,
-            supportsInlineImages,
-            // server-node-events dispatches via agentCommandFromIngress which
-            // has no structured media wiring; reject non-image attachments
-            // explicitly rather than saving them where the agent cannot reach them.
-            acceptNonImage: false,
-          });
-          if (!(await isNodeEventConnectionCurrent(opts))) {
-            await cleanupNodeEventMedia(parsed.offloadedRefs ?? [], ctx);
-            return pairingChangedResult(evt.event);
-          }
-          message = parsed.message.trim();
-          images = parsed.images;
-          imageOrder = parsed.imageOrder;
-          offloadedRefs = parsed.offloadedRefs;
-          if (message.length > 20_000) {
-            ctx.logGateway.warn(
-              `agent.request message exceeds limit after attachment parsing (length=${message.length})`,
-            );
-            if (parsed.offloadedRefs && parsed.offloadedRefs.length > 0) {
-              await cleanupNodeEventMedia(parsed.offloadedRefs, ctx);
-            }
-            return undefined;
-          }
-        } catch (err) {
-          ctx.logGateway.warn(`agent.request attachment parse failed: ${formatErrorMessage(err)}`);
-          return undefined;
-        }
-      }
+      const { agentContent, images, offloadedRefs } = prepared;
 
-      if (!message && images.length === 0) {
-        return undefined;
-      }
-
-      const channelRaw = normalizeOptionalString(link?.channel) ?? "";
-      let channel = normalizeChannelId(channelRaw) ?? undefined;
-      let to = normalizeOptionalString(link?.to);
       const deliverRequested = Boolean(link?.deliver);
       const wantsReceipt = Boolean(link?.receipt);
-      const receiptText =
-        normalizeOptionalString(link?.receiptText) ||
-        "Just received your iOS share + request, working on it.";
 
       const now = Date.now();
       const sessionId = entry?.sessionId ?? randomUUID();
@@ -539,22 +463,18 @@ async function handlePreparedNodeEvent(
         return pairingChangedResult(evt.event);
       }
 
-      if (deliverRequested && (!channel || !to)) {
-        const entryContext = deliveryContextFromSession(entry);
-        const entryChannel = entryContext?.channel
-          ? normalizeChannelId(entryContext.channel)
-          : undefined;
-        const entryTo = normalizeOptionalString(entryContext?.to) ?? "";
-        if (!channel && entryChannel) {
-          channel = entryChannel;
-        }
-        if (!to && entryTo) {
-          to = entryTo;
-        }
-      }
+      // Node requests may reuse the session's route, but choosing an outbound
+      // recipient or message text requires the operator send surface.
+      const entryContext = deliverRequested ? deliveryContextFromSession(entry) : undefined;
+      const channel = entryContext?.channel
+        ? (normalizeChannelId(entryContext.channel) ?? undefined)
+        : undefined;
+      const to = normalizeOptionalString(entryContext?.to);
       const deliver = deliverRequested && Boolean(channel && to);
       const deliveryChannel = deliver ? channel : undefined;
       const deliveryTo = deliver ? to : undefined;
+      const deliveryAccountId = deliver ? entryContext?.accountId : undefined;
+      const deliveryThreadId = deliver ? entryContext?.threadId : undefined;
       if (deliverRequested && !deliver) {
         ctx.logGateway.warn(
           `agent delivery disabled node=${nodeId}: missing session delivery route (channel=${channel ?? "-"} to=${to ?? "-"})`,
@@ -594,6 +514,7 @@ async function handlePreparedNodeEvent(
             channel: deliveryChannel,
             to: deliveryTo,
             cfg,
+            accountId: deliveryAccountId,
             mode: "explicit",
           });
           if (!resolved.ok) {
@@ -607,7 +528,9 @@ async function handlePreparedNodeEvent(
             cfg,
             channel: deliveryChannel,
             to: resolved.to,
-            payloads: [{ text: receiptText }],
+            accountId: deliveryAccountId,
+            threadId: deliveryThreadId,
+            payloads: [{ text: "Just received your iOS share + request, working on it." }],
             session,
             bestEffort: true,
             durability: "best_effort",
@@ -628,10 +551,9 @@ async function handlePreparedNodeEvent(
 
       source?.assertCurrent();
       const nodeAgentInput: NodeAgentCommandInput = {
+        assertTurnAdmissionCurrent: opts?.assertAgentTurnCurrent,
         runId: sessionId,
-        message,
-        images,
-        imageOrder,
+        ...agentContent,
         ...(transcriptMedia.length > 0 ||
         persistedTranscriptMedia.omission === "inline-image-save-failed"
           ? { transcriptMessage, ...(transcriptMedia.length > 0 ? { transcriptMedia } : {}) }
@@ -642,28 +564,21 @@ async function handlePreparedNodeEvent(
         deliver,
         to: deliveryTo,
         channel: deliveryChannel,
+        accountId: deliveryAccountId,
+        threadId: deliveryThreadId,
         timeout:
           typeof link?.timeoutSeconds === "number" ? link.timeoutSeconds.toString() : undefined,
         messageChannel: "node",
         allowModelOverride: false,
       };
-      const nodeAdmissionConnectionCurrent = opts?.isConnectionCurrent;
-      const onNodeAdmissionRejected = () =>
-        cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx);
-      // The node RPC can finish before the agent starts its own session admission.
-      // Reserve a root now so suspension cannot acknowledge and then strand the turn,
-      // but recheck the admitted connection before agent work actually starts.
-      const agentWork = runWithGatewayIndependentRootWorkContinuation(async () => {
-        if (nodeAdmissionConnectionCurrent && !(await nodeAdmissionConnectionCurrent())) {
-          await onNodeAdmissionRejected();
-          return;
-        }
-        await agentCommandFromIngress(nodeAgentInput, defaultRuntime, ctx.deps);
-      }, "node-events:agent-turn").catch((err: unknown) => {
-        ctx.logGateway.warn(`agent failed node=${nodeId}: ${formatForLog(err)}`);
+      return admitNodeAgentRequest({
+        ctx,
+        nodeId,
+        input: nodeAgentInput,
+        isConnectionCurrent: opts?.isConnectionCurrent,
+        pending: source?.pending,
+        onRejected: () => cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx),
       });
-      source?.pending.push(agentWork);
-      return undefined;
     }
     case "notifications.changed":
       return handleNodeNotificationEvent(ctx, nodeId, evt, opts, source);
@@ -797,4 +712,3 @@ async function handlePreparedNodeEvent(
       return { ok: true, event: evt.event, handled: false, reason: "unsupported_event" };
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

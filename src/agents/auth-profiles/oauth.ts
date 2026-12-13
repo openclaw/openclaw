@@ -3,9 +3,10 @@
  * Converts selected auth profiles into provider API keys, refreshes OAuth
  * credentials, resolves SecretRefs, and maintains runtime store snapshots.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { getRuntimeConfig } from "../../config/config.js";
+import { getRuntimeConfig, getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSecretRef } from "../../config/types.secrets.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -18,6 +19,7 @@ import {
 } from "../../secrets/runtime-degraded-state.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
+import { resolveRegisteredAgentIdForDir } from "../agent-dir-registry.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { authProfilesLog, CLAUDE_CLI_PROFILE_ID } from "./constants.js";
 import {
@@ -32,6 +34,7 @@ import {
   isSettledOAuthRefreshFailure,
   markOAuthRefreshFailureSettled,
   OAuthRefreshFailureError,
+  OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
 import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./personal-store.js";
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
@@ -42,12 +45,14 @@ import {
   updateRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
 import { getSetupCredentialRuntimeProfile, isSetupCredentialAccessible } from "./setup-access.js";
+import { assertAuthProfileStoreAgentOwner } from "./sqlite.js";
 import {
+  findPersistedAuthProfileCredentialAsync,
   loadAuthProfileStoreForRuntimeAsync,
   prepareAuthProfileCredentialRead,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "./store-runtime.js";
-import { resolveRuntimeAuthProfileAgentDir } from "./store.js";
+import { getScopedAuthProfileEnv, resolveRuntimeAuthProfileAgentDir } from "./store.js";
 import type { AuthProfileCredential, AuthProfileStore, OAuthCredential } from "./types.js";
 
 function isProfileConfigCompatible(params: {
@@ -121,6 +126,38 @@ type ResolveApiKeyForProfileParams = {
 };
 
 type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
+
+const offlineEmbeddingAgent = new AsyncLocalStorage<{ agentDir?: string }>();
+
+/** Scope a single embedding auth lookup, not a replacement runtime or setup grant. */
+export async function withEmbeddingAccountLookup<T>(
+  agentDir: string | undefined,
+  lookup: () => Promise<T>,
+) {
+  const { holdsOfflineLocalState } = await import("../../cli/local-state-owner.js");
+  if (
+    !agentDir ||
+    getScopedAuthProfileEnv() ||
+    !holdsOfflineLocalState(["memory.cli", "memory.search.owner"])
+  ) {
+    return lookup();
+  }
+  const agentId = resolveRegisteredAgentIdForDir(agentDir);
+  if (!agentId) {
+    throw new Error("Cannot identify the selected agent for offline embedding credentials.");
+  }
+  assertAuthProfileStoreAgentOwner(agentDir, agentId);
+  const { getActiveSecretsRuntimeConfigSnapshot } = await import("../../secrets/runtime-state.js");
+  if (getActiveSecretsRuntimeConfigSnapshot()) {
+    return lookup();
+  }
+  const scope: { agentDir?: string } = { agentDir };
+  try {
+    return await offlineEmbeddingAgent.run(scope, lookup);
+  } finally {
+    scope.agentDir = undefined;
+  }
+}
 
 /** Refresh one OAuth credential and merge provider-returned token fields. */
 export async function refreshOAuthCredentialForRuntime(params: {
@@ -326,8 +363,43 @@ async function resolveApiKeyForProfileOwned(
     }
     const inlineValue = cred.type === "api_key" ? cred.key : cred.token;
     const refKey = authProfileSecretRefKey(cred, refDefaults);
-    const apiKey = normalizeOptionalSecretInput(inlineValue);
-    if (refKey && (!published || !apiKey)) {
+    let apiKey = !refKey || published ? normalizeOptionalSecretInput(inlineValue) : undefined;
+    if (
+      refKey &&
+      cred.type === "api_key" &&
+      agentDir &&
+      offlineEmbeddingAgent.getStore()?.agentDir === agentDir &&
+      !personalStore &&
+      !storedProfile.setup?.replacement &&
+      setupProfile === undefined &&
+      (!runtimeProfile || isDeepStrictEqual(runtimeProfile, storedProfile))
+    ) {
+      // A saved ref, even beside a stale literal, belongs to the secrets resolver.
+      apiKey = undefined;
+      try {
+        const { prepareSecretsRuntimeSnapshot } = await import("../../secrets/runtime.js");
+        const snapshot = await prepareSecretsRuntimeSnapshot({
+          config: getRuntimeConfigSourceSnapshot() ?? configForRefResolution,
+          agentDirs: [agentDir],
+          includeConfigRefs: false,
+          loadAuthStore: async () => {
+            const source = await findPersistedAuthProfileCredentialAsync({ agentDir, profileId });
+            return {
+              version: store.version,
+              profiles:
+                source && isDeepStrictEqual(source, storedProfile) ? { [profileId]: source } : {},
+            };
+          },
+        });
+        const profile = snapshot.authStores[0]?.store.profiles[profileId];
+        apiKey =
+          profile?.type === "api_key" ? normalizeOptionalSecretInput(profile.key) : undefined;
+      } catch {
+        // Keep the selected account's failure terminal; never retry a different credential.
+        params.signal?.throwIfAborted();
+      }
+    }
+    if (refKey && !apiKey) {
       throw new SecretSurfaceUnavailableError({
         ownerKind: "account",
         ownerId,
@@ -356,7 +428,7 @@ async function resolveApiKeyForProfileOwned(
     return resolved;
   } catch (error) {
     params.signal?.throwIfAborted();
-    if (hasSqliteWorkerOutcomeUnknown(error)) {
+    if (hasSqliteWorkerOutcomeUnknown(error) || error instanceof OAuthRefreshOwnerError) {
       throw error;
     }
     let settlementComplete = isSettledOAuthRefreshFailure(error);

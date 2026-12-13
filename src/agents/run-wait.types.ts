@@ -7,6 +7,8 @@ export type AgentWaitResult = {
   error?: string;
   /** Set locally when the wait RPC fails; terminal run text is never retry evidence. */
   retryableTransportError?: true;
+  /** Set locally when the caller lacks the scope to observe the run; nothing is known about the run. */
+  missingScope?: true;
   startedAt?: number;
   endedAt?: number;
   stopReason?: string;

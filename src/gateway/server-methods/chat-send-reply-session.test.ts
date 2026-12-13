@@ -9,7 +9,7 @@ import { prepareQualifiedSessionEntryTarget } from "../../config/sessions/sessio
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
-import { targetDiscoveryLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -22,8 +22,8 @@ import { createChatReplySessionReader } from "./chat-send-reply-session.js";
 import { createChatSendWorkAdmission } from "./chat-send-work-admission.js";
 
 function observeTargetRequests(onKind: (kind: unknown) => void | Promise<void>) {
-  const run = targetDiscoveryLane.pool.run.bind(targetDiscoveryLane.pool);
-  return vi.spyOn(targetDiscoveryLane.pool, "run").mockImplementation(async (...args) => {
+  const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
+  return vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
     const reply = await run(...args);
     if (
       reply.ok &&
@@ -39,6 +39,37 @@ function observeTargetRequests(onKind: (kind: unknown) => void | Promise<void>) 
     return reply;
   });
 }
+
+it.each(["marker", "reasoning", "answer", "media", "source"] as const)(
+  "classifies repetition-stop delivery with %s",
+  async (kind) => {
+    await withOpenClawTestState({ label: "repetition-marker-delivery" }, async () => {
+      const { dispatch, append } = await createReplyTranscriptFixture();
+      dispatch.captureAgentTranscriptStart();
+      const prefix =
+        kind === "reasoning"
+          ? [{ type: "thinking", thinking: "Checking." }]
+          : kind === "answer"
+            ? [{ type: "text", text: "The write is done." }]
+            : kind === "media"
+              ? [{ type: "image", data: "AAAA", mimeType: "image/png" }]
+              : [];
+      await append("stopped", {
+        role: "assistant",
+        stopReason: "error",
+        errorCode: "openclaw_repetitive_output",
+        content: [...prefix, { type: "text", text: "[Repetitive output stopped]" }],
+        ...(kind === "source"
+          ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true } }
+          : {}),
+      });
+      expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+        source: kind === "source" ? "delivered" : "missing",
+        terminal: kind === "marker" || kind === "reasoning" ? "missing" : "delivered",
+      });
+    });
+  },
+);
 
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {

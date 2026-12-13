@@ -8,7 +8,7 @@ import {
   observeAgentRunActivity,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
-  buildSessionEntries,
+  streamSessionEntries,
   listSessionTranscriptCorpusEntriesForAgent,
   sessionPathForFile,
   sessionPathForSessionIdentity,
@@ -224,9 +224,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const existingRows = await this.database.readSourceState({
       source: "sessions",
     });
-    const indexedPaths = inspectSources ? new Set(existingRows.map((row) => row.path)) : undefined;
+    const indexedPaths = new Set(existingRows.map((row) => row.path));
     const sqliteCorpusEntries = corpusEntries.filter(
-      (entry) => entry.transcriptSource === "sqlite",
+      (entry) =>
+        entry.transcriptSource === "sqlite" &&
+        (inspectSources || indexedPaths.has(this.sessionPathForCorpusEntry(entry))),
     );
     const transcriptStats = await readMemoryTranscriptStatsInWorker(
       sqliteCorpusEntries.map((entry) => ({
@@ -243,17 +245,17 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       sqliteCorpusEntries.map((entry, index) => [entry, transcriptStats[index]] as const),
     );
     const excludedEntries = new Set<SessionTranscriptCorpusEntry>();
-    if (indexedPaths) {
+    if (inspectSources) {
       const unindexed = corpusEntries.filter(
         (entry) => !indexedPaths.has(this.sessionPathForCorpusEntry(entry)),
       );
-      // Eligibility depends on rendered provenance; retain content for only one bounded group.
+      // Eligibility depends on rendered provenance; the summaries carry it without content.
       for (let start = 0; start < unindexed.length; start += SESSION_INSPECTION_BATCH_SIZE) {
         if (stopped()) {
           return [];
         }
         const batch = unindexed.slice(start, start + SESSION_INSPECTION_BATCH_SIZE);
-        const entries = await buildSessionEntries(
+        const entries = await streamSessionEntries(
           batch.map((entry) => ({
             absPath: entry.sessionFile,
             options: this.buildSessionEntryOptions(entry),
@@ -277,6 +279,13 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
               return null;
             }
             if (corpusEntry.transcriptSource === "sqlite") {
+              // New SQLite sources are already dirty; indexing will read them after the quiet period.
+              if (!statsByEntry.has(corpusEntry)) {
+                return {
+                  absPath: corpusEntry.sessionFile,
+                  path: this.sessionPathForCorpusEntry(corpusEntry),
+                };
+              }
               const stats = statsByEntry.get(corpusEntry);
               return stats
                 ? statSessionEntrySync(

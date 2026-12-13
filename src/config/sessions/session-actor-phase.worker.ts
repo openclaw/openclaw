@@ -25,17 +25,17 @@ import {
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-write.js";
 import { applySessionActorAppend } from "./session-actor-append.worker.js";
-import type { projectSessionActorAuthority } from "./session-actor-command.js";
 import type {
-  SessionActorOutcome,
-  SessionActorPhaseResults,
+  SessionActorAuthorityFacts,
   SessionActorPhase,
+  SessionActorPhaseResults,
 } from "./session-actor-contract.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import {
   applySessionActorPhaseWithBackend,
   type SessionActorMutation,
 } from "./session-actor-phase.js";
+import type { SessionActorCommittedWireOutcome } from "./session-actor-receipt.js";
 import {
   forkSessionActorStoredState,
   withSessionActorTransactionState,
@@ -218,12 +218,9 @@ export function deferSessionActorOutcome({
   requiresTransaction,
 }: {
   database: OpenClawAgentDatabase;
-  outcome: Extract<
-    SessionActorOutcome<SessionActorPhaseResults[SessionActorPhase]>,
-    { kind: "committed" }
-  >;
+  outcome: SessionActorCommittedWireOutcome<SessionActorPhaseResults[SessionActorPhase]>;
   state: SessionActorStoredState;
-  projectAuthority: typeof projectSessionActorAuthority;
+  projectAuthority: (state: SessionActorAuthorityFacts) => SessionActorAuthorityFacts | true;
   publication: unknown;
   admit: AgentWorkerOperationContext["admit"];
   diagnosticContext: Record<string, number | boolean | undefined>;

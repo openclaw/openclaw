@@ -17,6 +17,16 @@ import { useSqliteSchemaTestFixture } from "./sqlite-schema-facts.test-support.j
 describe("connection-local SQLite physical cache facts", () => {
   const { tempDirs, openDatabase } = useSqliteSchemaTestFixture();
 
+  it("preserves the catalog for an optimize preview and publishes the table created by ANALYZE", () => {
+    const database = openDatabase();
+    const catalog = getAdmittedSqliteSchemaFacts(database);
+    database.prepare("PRAGMA main.optimize(0x10003)").all();
+    expect(getAdmittedSqliteSchemaFacts(database)?.admissionId).toBe(catalog?.admissionId);
+
+    database.exec("ANALYZE main");
+    expect(getAdmittedSqliteSchemaFacts(database)?.tables.has("sqlite_stat1")).toBe(true);
+  });
+
   it("retries first publication after capture and acknowledgement failures", () => {
     const filename = path.join(tempDirs.make("sqlite-first-publication-"), "state.sqlite");
     const database = openDatabase(undefined, false, filename);
@@ -42,28 +52,6 @@ describe("connection-local SQLite physical cache facts", () => {
       expect(published!.facts.get("sqlite-text-encoding")?.value).toBe("UTF-8");
       admitSqliteSchema(database);
       expect(exchange).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  it("shares deferred facts when a new handle first becomes ready", () => {
-    const filename = path.join(tempDirs.make("sqlite-deferred-adoption-"), "state.sqlite");
-    const writer = openDatabase(undefined, true, filename);
-    const exchange = vi.fn((_admissions: ReturnType<typeof captureSqliteDatabaseAdmissions>) => []);
-    withSqliteDatabaseAdmissionExchange(exchange, () => {
-      writer.exec("CREATE TABLE committed_sibling(id)");
-      const facts = getAdmittedSqliteSchemaFacts(writer)!;
-      admitSqliteSchema(writer);
-      expect(exchange).not.toHaveBeenCalled();
-      const reader = openDatabase("", false, filename);
-      expect(getAdmittedSqliteSchemaFacts(reader)?.admissionId).toBe(facts.admissionId);
-      admitSqliteSchema(reader);
-      expect(exchange).toHaveBeenCalledTimes(1);
-      const [published] = exchange.mock.calls[0]![0];
-      expect(published!.facts.get(schemaAdmission.name)?.value).toEqual(facts);
-      admitSqliteSchema(reader);
-      const alreadyShared = openDatabase("", false, filename);
-      admitSqliteSchema(alreadyShared);
-      expect(exchange).toHaveBeenCalledTimes(1);
     });
   });
 

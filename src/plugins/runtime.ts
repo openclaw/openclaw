@@ -1,6 +1,7 @@
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { onAgentEvent } from "../infra/agent-events.js";
+import { onAgentExecAuditEvent } from "../infra/agent-event-routing.js";
+import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   AsyncWorkScope,
@@ -8,6 +9,7 @@ import {
   trackAsyncWork,
 } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   drainGlobalSingletonLifecycleState,
   resolveGlobalSingleton,
@@ -288,15 +290,21 @@ function syncPluginAgentEventBridge(): void {
     return;
   }
   const version = state.activeVersion;
-  state.agentEventBridgeUnsubscribe = onAgentEvent((event) => {
-    dispatchPluginAgentEventSubscriptions({
-      registry,
-      event,
-      // The registry object can become active again after rollback. Its version
-      // keeps already-dispatched callback authority bound to this exact cutover.
-      isLive: () => state.activeRegistry === registry && state.activeVersion === version,
-    });
-  });
+  // The registry can become active again after rollback. Bind callbacks to this cutover.
+  const isLive = () => state.activeRegistry === registry && state.activeVersion === version;
+  const deliver = (event: AgentEventPayload) => {
+    if (isLive()) {
+      runInDetachedAsyncContext(() =>
+        dispatchPluginAgentEventSubscriptions({ registry, event, isLive }),
+      );
+    }
+  };
+  const unsubscribeEvents = onAgentEvent(deliver);
+  const unsubscribeExecAudit = onAgentExecAuditEvent(deliver);
+  state.agentEventBridgeUnsubscribe = () => {
+    unsubscribeEvents();
+    unsubscribeExecAudit();
+  };
 }
 
 export function recordImportedPluginId(pluginId: string): void {
@@ -453,6 +461,7 @@ export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir
         const previous = owner.activeRegistry;
         try {
           if (
+            previous.memoryBackends.length === 0 &&
             !previous.memoryCapabilities.some(
               ({ capability }) => capability.runtime || capability.providerRuntime,
             )

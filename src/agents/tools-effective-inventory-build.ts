@@ -6,6 +6,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginToolMetadataLookup, getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { getChannelAgentToolMeta } from "./channel-tools.js";
 import type { RuntimeToolSchemaDiagnostic } from "./tool-schema-projection.js";
 import {
@@ -78,7 +79,7 @@ export function buildReadableToolsByName(
 
 export function buildRuntimeCompatibleToolInventory(params: RuntimeCompatibleToolInventoryParams) {
   const rawToolsByName = buildReadableToolsByName(params.tools);
-  return buildEffectiveToolInventory(params, {
+  const inventory = buildEffectiveToolInventory(params, {
     createToolProjection: () => {
       // Provider normalization can publish registry metadata; read it afterward,
       // keyed by ownership so one plugin cannot relabel another plugin's tool.
@@ -115,4 +116,9 @@ export function buildRuntimeCompatibleToolInventory(params: RuntimeCompatibleToo
           : "";
     },
   });
+  inventory.entries = inventory.entries.filter(({ id }) => {
+    const tool = rawToolsByName.get(id);
+    return !tool || isAgentToolExecutionAvailable(tool);
+  });
+  return inventory;
 }

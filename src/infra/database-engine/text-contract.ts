@@ -41,6 +41,15 @@ export interface FullTextCapability {
     maxTokens: number,
     query?: TextQuery,
     maxChars?: number,
+    /** Optional SQLite FTS5 markers for locating a match in the unmarked excerpt. */
+    sqliteMatchMarkers?: { start: string; end: string; omission?: string },
+  ): RawBuilder<string>;
+  /** JSON text: { snippet, firstLine, lines }, with zero-based lines relative to firstLine. */
+  postgresLocatedSnippet?(
+    index: TextIndex,
+    excerpt: RawBuilder<string>,
+    lineQuery: TextQuery,
+    maxLines: number,
   ): RawBuilder<string>;
   identity(index: TextIndex): RawBuilder<number>;
   allocatedIdentity(index: TextIndex): RawBuilder<number>;

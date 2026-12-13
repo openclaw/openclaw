@@ -1,12 +1,11 @@
-import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerToolSurface } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import {
   bindAgentToolExecutionLocation,
   copyAgentToolMetadata,
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
 import { hasBeforeToolCallPolicy } from "../../agents/agent-tools.before-tool-call.js";
-import { resolveToolLoopDetectionConfig } from "../../agents/agent-tools.js";
 import { isGatewayToolAllowedWithoutAction } from "../../agents/gateway-tool-policy.js";
 import { createMcpClientElicitationHandler } from "../../agents/mcp-client-elicitation.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
@@ -17,53 +16,55 @@ import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
+import { canInvokeNodeMcpToolLocally } from "../node-command-policy.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { assertWorkerTurnInputAdmitted } from "./placement-turn-claim-events.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
 import type { prepareWorkerDesktopLaunchPlan } from "./worker-desktop-launch-plan.js";
 import type { prepareWorkerAgentRuntimeIdentity } from "./worker-turn-payload.js";
 
-export async function resolveLocalMcpNodeId(
-  { nodeDeviceId: nodeId }: { nodeDeviceId?: string | null },
-  { protocolFeatures }: { protocolFeatures: readonly string[] },
-  tunnel: WorkerTurnTunnelHandle,
-) {
-  return nodeId &&
-    protocolFeatures.includes(WORKER_LOCAL_MCP_PROTOCOL_FEATURE) &&
-    (await tunnel.supportsLocalMcp?.())
-    ? nodeId
-    : undefined;
-}
-
-/** Retain the Gateway executor unless a policy-admitted tool can run unchanged at this placement. */
+/**
+ * Retain the Gateway executor unless a policy-admitted tool can run unchanged at this placement.
+ * A tool this turn refuses answers at the Gateway, where its refusal runs.
+ */
 export function retainWorkerTurnTools(
   tools: AnyAgentTool[],
   options: {
     localMcpNodeId?: string;
     config?: OpenClawConfig;
-    agentId: string;
     runPrepared: <T>(run: () => T) => T;
   },
 ): AnyAgentTool[] {
   const canPlace =
     options.localMcpNodeId &&
-    options.runPrepared(
-      () =>
-        !hasBeforeToolCallPolicy() &&
-        !hasGlobalHooks("after_tool_call") &&
-        !resolveToolLoopDetectionConfig({ cfg: options.config, agentId: options.agentId })?.enabled,
+    options.runPrepared(() => !hasBeforeToolCallPolicy() && !hasGlobalHooks("after_tool_call"));
+  return tools.map(function retain(tool): AnyAgentTool {
+    const retained = copyAgentToolMetadata(
+      tool,
+      {
+        ...tool,
+        execute: (...args) => options.runPrepared(() => tool.execute(...args)),
+      },
+      retain,
     );
-  return tools.map((tool) => {
-    const retained = copyAgentToolMetadata(tool, {
-      ...tool,
-      execute: (...args) => options.runPrepared(() => tool.execute(...args)),
-    });
+    if (!isAgentToolExecutionAvailable(tool)) {
+      bindAgentToolExecutionLocation(retained, { kind: "gateway" });
+      return retained;
+    }
     const mcp = getPluginToolMeta(tool)?.mcp;
+    const nodeId = mcp?.node?.id;
     if (
       canPlace &&
       mcp?.operation === "tool" &&
-      mcp.node?.id === options.localMcpNodeId &&
+      nodeId &&
+      nodeId === options.localMcpNodeId &&
+      options.runPrepared(() =>
+        canInvokeNodeMcpToolLocally({
+          nodeId,
+          server: mcp.serverName,
+          tool: mcp.toolName,
+        }),
+      ) &&
       isGatewayToolAllowedWithoutAction(tool.name, options.config)
     ) {
       bindAgentToolExecutionLocation(retained, { kind: "placement" });
@@ -77,8 +78,11 @@ type WorkerLaunchToolSetup = Pick<
   "admittedRunContext" | "capability" | "runtimeIdentity" | "assertActive"
 > & {
   surface: WorkerToolSurface;
+  /** Retained tools this turn may call; refused tools stay listed in `surface`. */
+  callableToolNames: ReadonlySet<string>;
   localMcpNodeId?: string;
   exec: WorkerToolAuthority["exec"];
+  memoryBoundary?: "sandbox";
   connectionIdentity: WorkerConnectionIdentity;
   placements: WorkerSessionPlacementStore;
   questionsEnabled: boolean;
@@ -92,7 +96,21 @@ type WorkerLaunchToolSetup = Pick<
 
 export async function prepareWorkerLaunchTools(params: WorkerLaunchToolSetup) {
   const { surface, runtimeIdentity } = params;
-  const allowedToolNames = surface.tools.map((tool) => tool.definition.name);
+  const localMcpTools = surface.tools.flatMap(({ execution, plugin }) => {
+    const mcp = plugin?.mcp;
+    return execution === "placement" && mcp?.node
+      ? [{ nodeId: mcp.node.id, server: mcp.serverName, tool: mcp.toolName }]
+      : [];
+  });
+  const assertLocalMcpAuthorityCurrent = () => {
+    if (localMcpTools.some((subject) => !canInvokeNodeMcpToolLocally(subject))) {
+      throw new Error("Worker MCP policy changed while preparing its launch");
+    }
+  };
+  // The final surface already reflects prompt-build narrowing; refused tools stay listed in it.
+  const allowedToolNames = surface.tools
+    .map((tool) => tool.definition.name)
+    .filter((name) => params.callableToolNames.has(name));
   await params.placements.authorizeWorkerTurnTools(
     runtimeIdentity.workerTurnClaim,
     allowedToolNames,
@@ -104,7 +122,17 @@ export async function prepareWorkerLaunchTools(params: WorkerLaunchToolSetup) {
       assertCurrent: params.assertActive,
     });
   }
-  return { allowedToolNames, issueLaunchAuthority: () => issueWorkerLaunchToolAuthority(params) };
+  return {
+    allowedToolNames,
+    bindAuthority: (assertCurrent: () => void) => () => {
+      assertCurrent();
+      assertLocalMcpAuthorityCurrent();
+    },
+    issueAuthority: () => {
+      assertLocalMcpAuthorityCurrent();
+      return issueWorkerLaunchToolAuthority(params);
+    },
+  };
 }
 
 /** Issue grants only after turn input and replay admission have passed. */
@@ -166,7 +194,10 @@ function issueWorkerLaunchToolAuthority(params: WorkerLaunchToolSetup): WorkerTo
     mcpTools.push({ ...handle, allowElicitation: true });
   }
   return {
-    exec: params.exec,
+    exec:
+      params.exec && params.memoryBoundary
+        ? { ...params.exec, memoryBoundary: params.memoryBoundary }
+        : params.exec,
     ...(mcpTools.length && { mcpTools }),
     allowedToolNames: surface.tools
       .filter((tool) => tool.execution === "placement")

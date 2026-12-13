@@ -18,8 +18,6 @@ import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import { renderSessionListFrame } from "./app-sidebar-session-list-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import "../styles/sidebar-pinned-agents.css";
 import { createSidebarRosterWindow } from "./sidebar-roster-window.tsx";
 import { Icon } from "./solid/icon.tsx";
@@ -67,6 +65,8 @@ export function SidebarAgentRoster(props: {
   const presented = () => props.active;
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const store = rosterActivityStore(context);
+  const agents = projectOwner(context.agents, (owner) => owner);
+  const isDeleting = (id: string) => agents.read().isDeleting(id);
   const snapshot = createParkedProjection(() => {
     host();
     return store.snapshot;
@@ -149,6 +149,7 @@ export function SidebarAgentRoster(props: {
   // Pinned tiles and roster rows share one action list; only the opening affordance differs.
   const agentMenuItems = (card: AgentMenuCard): MenuEntry[] => {
     const pinned = pinnedIds().has(card.id);
+    const deleting = isDeleting(card.id);
     return [
       {
         id: "pin",
@@ -182,9 +183,10 @@ export function SidebarAgentRoster(props: {
         id: "delete",
         label: t("common.delete"),
         class: "sidebar-customize-menu__item",
-        icon: <Icon name="trash" />,
+        icon: deleting ? <span class="btn__spinner" aria-hidden="true" /> : <Icon name="trash" />,
         variant: "danger" as const,
-        disabled: !canDeleteAgent(context, card.id),
+        disabled: deleting || !canDeleteAgent(context, card.id),
+        attributes: { "aria-busy": deleting ? "true" : undefined },
       },
     ];
   };
@@ -412,12 +414,19 @@ export function SidebarAgentRoster(props: {
                         }
                       >
                         <span class="sidebar-agent-roster__avatar" aria-hidden="true">
-                          <SessionGlyph
-                            circular
-                            content={<AgentIdentityAvatar agent={card()} />}
-                            running={card().activeNow}
-                            runVisibility={sessionRunVisibility}
-                          />
+                          <Show
+                            when={isDeleting(card().id)}
+                            fallback={
+                              <SessionGlyph
+                                circular
+                                content={<AgentIdentityAvatar agent={card()} />}
+                                running={card().activeNow}
+                                runVisibility={sessionRunVisibility}
+                              />
+                            }
+                          >
+                            <span class="btn__spinner" />
+                          </Show>
                         </span>
                         <span class="sidebar-agent-roster__copy">
                           <span class="sidebar-agent-roster__name">{card().name}</span>
@@ -461,25 +470,4 @@ declare module "@solidjs/web" {
       "openclaw-sidebar-agent-roster": HTMLAttributes<HTMLElement>;
     }
   }
-}
-
-export function SidebarPinnedSession(props: { host: RosterHost; session: SidebarRecentSession }) {
-  const session = () => props.session;
-  const agentId = createMemo(() => props.host.sessionNavigationAgentId(session()));
-  const card = createMemo(() => {
-    const cards =
-      cachedRosterCards(props.host) ??
-      (props.host.sessionDataContext
-        ? rosterActivityStore(props.host.sessionDataContext).snapshot.cards
-        : []);
-    return cards.find((agent) => agent.id === agentId());
-  });
-  return (
-    <SessionTree
-      host={props.host}
-      session={session()}
-      listItem={false}
-      icon={<AgentIdentityAvatar agent={card() ?? { id: agentId() }} />}
-    />
-  );
 }

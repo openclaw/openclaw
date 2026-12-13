@@ -5,6 +5,8 @@ import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntryReadOnly,
@@ -17,11 +19,17 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import * as deliveryQueueStorage from "../../infra/outbound/delivery-queue-storage.js";
 import type { ChannelOutboundSessionRouteParams } from "../../plugin-sdk/core.js";
 import {
   buildChannelOutboundSessionRoute,
   buildThreadAwareOutboundSessionRoute,
 } from "../../plugin-sdk/core.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
+import type { PluginHookHandlerMap } from "../../plugins/hook-types.js";
+import { createHookRunner } from "../../plugins/hooks.js";
+import { addTestHook } from "../../plugins/hooks.test-helpers.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import * as backgroundResults from "../../sessions/background-session-result.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
@@ -78,10 +86,12 @@ function setReport(fixture: CompletionFixture, text: string | undefined) {
   fixture.params.synthesizedText = text;
 }
 
-async function expectReport(destination: Conversation, text: string) {
+async function expectReport(destination: Conversation, text: string, label = "test") {
   const messages = await readConversationMessages(destination);
   expect(messages).toHaveLength(1);
-  expect(readTranscriptEventMessage(messages[0])?.content).toEqual([{ type: "text", text }]);
+  expect(readTranscriptEventMessage(messages[0])?.content).toEqual([
+    { type: "text", text: `[${label}]\n${text}` },
+  ]);
 }
 
 it("keeps the destination session for a reply to a delivered cron question", () =>
@@ -118,6 +128,8 @@ it("keeps the destination session for a reply to a delivered cron question", () 
     const entry = latest(destination);
     expect(entry).toMatchObject(generation);
     expect(entry?.lastInteractionAt).toBeGreaterThanOrEqual(deliveryStartedAt);
+    // The delivered result is visible content, so it marks the destination unread.
+    expect(entry?.lastActivityAt).toBe(entry?.lastInteractionAt);
 
     expect(await dispatchCronDelivery(params)).toMatchObject({ delivered: true });
     expect(sendText).toHaveBeenCalledOnce();
@@ -223,6 +235,89 @@ it("inherits required sandbox policy from the exact execution source for a new d
     expect(await readConversationMessages(destination)).toHaveLength(1);
     expect(await fixture.messages()).toEqual([]);
   }, "isolated"));
+
+it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] as const)(
+  "preserves only confirmed provider delivery after bookkeeping failure: %s",
+  (kind) =>
+    withCompletionFixture(async (fixture) => {
+      const { params } = fixture;
+      const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(
+        async ({ onPlatformSendDispatch }) => {
+          await onPlatformSendDispatch?.();
+          const result = { channel: "telegram" as const, messageId: "confirmed-report" };
+          return {
+            ...result,
+            target: { kind: "chat", id: "12345" },
+            receipt:
+              kind === "incomplete aggregate"
+                ? createMessageReceiptFromOutboundResults({
+                    results: [result, { channel: "telegram", messageId: "" }],
+                  })
+                : undefined,
+          };
+        },
+      );
+      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+      params.deliveryBestEffort = kind === "best-effort";
+      usePerPeerSessions(params);
+      await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
+      setReport(fixture, "ACK report");
+      const route = params.resolvedDelivery.ok && params.resolvedDelivery.sessionRoute;
+      assert(route);
+      const execution = { ...fixture.scope, sessionKey: route.sessionKey };
+      await replaceSessionEntry(execution, {
+        sessionId: params.sessionId,
+        lifecycleRevision: params.lifecycleRevision,
+        updatedAt: 1,
+      });
+      params.agentSessionKey = route.sessionKey;
+      params.runSessionKey = route.sessionKey;
+      fixture.job.sessionTarget = `session:${route.sessionKey}`;
+      params.deliveryPayloads.unshift({ text: "Hidden canceled payload" });
+      const registry = getActivePluginRegistry();
+      assert(registry);
+      const cancelHidden: PluginHookHandlerMap["message_sending"] = (event) =>
+        event.content.includes("Hidden canceled payload") ? { cancel: true } : undefined;
+      addTestHook({
+        registry,
+        pluginId: "telegram",
+        hookName: "message_sending",
+        handler: cancelHidden,
+      });
+      const hooks = vi
+        .spyOn(globalHooks, "getGlobalHookRunner")
+        .mockReturnValue(createHookRunner(registry));
+      const warning =
+        kind === "post-send marker"
+          ? "queue post-send marker unavailable"
+          : "queue acknowledgment unavailable";
+      const ack = vi
+        .spyOn(
+          deliveryQueueStorage,
+          kind === "post-send marker" ? "markDeliveryPlatformOutcomeUnknown" : "ackDelivery",
+        )
+        .mockRejectedValueOnce(new Error(warning));
+      try {
+        const result = await dispatchCronDelivery(params);
+        expect(sendText).toHaveBeenCalledOnce();
+        if (kind !== "incomplete aggregate") {
+          expect(ack).toHaveBeenCalledOnce();
+          expectDeliveryWarning(result, expect.stringContaining(warning));
+          expect(result.deliveryState.status).toBe("delivered");
+          const [report] = await readConversationMessages(execution);
+          expect(readTranscriptEventMessage(report)?.content).toEqual([
+            { type: "text", text: "ACK report" },
+          ]);
+        } else {
+          expect(result.delivered).not.toBe(true);
+          expect(result.deliveryState.status).toBe("unknown");
+        }
+      } finally {
+        ack.mockRestore();
+        hooks.mockRestore();
+      }
+    }, "isolated"),
+);
 
 it.each(["rejected", "uncertain"] as const)(
   "does not rebind remembered main coordinates when the recipient is %s",
@@ -500,7 +595,7 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
           );
           expect(visibleMessages).toHaveLength(1);
           expect(visibleMessages[0]?.content).toEqual([
-            { type: "text", text: "Final destination report" },
+            { type: "text", text: "[test]\nFinal destination report" },
           ]);
         }
         expect(await fixture.messages()).toEqual([]);
@@ -536,7 +631,7 @@ it.each(["no-route", "silent"] as const)(
         const messages = await fixture.messages();
         expect(messages).toHaveLength(1);
         expect(readTranscriptEventMessage(messages[0])?.content).toEqual([
-          { type: "text", text: "Final creator report" },
+          { type: "text", text: "[test]\nFinal creator report" },
         ]);
       } else {
         expect(await fixture.messages()).toEqual([]);
@@ -611,7 +706,7 @@ it("delivers into the current destination after resets before send and between r
     }
   }, "isolated"));
 
-it("rejects implicit current delivery when the creator resets after route resolution", () =>
+it("delivers implicit current delivery to the creator's chat after a reset", () =>
   withCompletionFixture(
     async (fixture) => {
       const { params } = fixture;
@@ -636,41 +731,83 @@ it("rejects implicit current delivery when the creator resets after route resolu
       setReport(fixture, "Stale report");
 
       const result = await dispatchCronDelivery(params);
-      expect(result).toMatchObject({ delivered: false });
-      expect(result.deliveryError).toBeDefined();
-      expect(sendText).not.toHaveBeenCalled();
-      expect(await readConversationMessages(fixture.scope)).toEqual([]);
+      expect(result).toMatchObject({ delivered: true });
+      expect(sendText).toHaveBeenCalledOnce();
     },
     "current",
     "agent:main:telegram:direct:12345",
   ));
 
-it.each(["deleted", "reset"] as const)(
-  "records a delivery failure when the creating conversation is %s",
+// An edit or branch switch rotates the session id; a daily or manual reset rotates the revision.
+it.each(["edited", "reset"] as const)(
+  "delivers into the creating conversation's current transcript after it is %s",
   (change) =>
     withCompletionFixture(async (fixture) => {
       setReport(fixture, "tick");
-      if (change === "deleted") {
-        await deleteSessionEntryLifecycle({
-          archiveTranscript: false,
-          storePath: fixture.scope.storePath,
-          target: {
-            canonicalKey: fixture.scope.sessionKey,
-            storeKeys: [fixture.scope.sessionKey],
-          },
+      if (change === "edited") {
+        await replaceSessionEntry(fixture.scope, {
+          sessionId: "edited-session",
+          lifecycleRevision: "report-generation",
+          updatedAt: 2,
         });
       } else {
         await resetConversation(fixture.scope);
       }
 
-      const delivery = await dispatchCronDelivery(fixture.params);
-      expect(delivery).toMatchObject({
-        delivered: false,
-        deliveryAttempted: true,
-        deliveryError: expect.stringContaining("session rebound"),
-        disposition: { kind: "error", errorKind: "delivery-target" },
+      await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({
+        delivered: true,
+        deliveryError: undefined,
       });
       expect(await fixture.messages()).toEqual([]);
-      expect(fixture.updates()).toBe(0);
+      expect(await readConversationMessages(fixture.scope)).toHaveLength(1);
     }, "isolated"),
 );
+
+it("records a visible delivery failure when the creating conversation is deleted", () =>
+  withCompletionFixture(async (fixture) => {
+    const warn = vi.spyOn(deliveryPolicy, "logCronDeliveryWarn");
+    setReport(fixture, "tick");
+    await deleteSessionEntryLifecycle({
+      archiveTranscript: false,
+      storePath: fixture.scope.storePath,
+      target: { canonicalKey: fixture.scope.sessionKey, storeKeys: [fixture.scope.sessionKey] },
+    });
+
+    const delivery = await dispatchCronDelivery(fixture.params);
+    expect(delivery).toMatchObject({
+      delivered: false,
+      deliveryAttempted: true,
+      deliveryState: { status: "not-delivered" },
+      deliveryError: expect.stringContaining("session deleted"),
+      disposition: { kind: "error", errorKind: "delivery-target" },
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("delivery failed: session deleted"));
+    expect(await fixture.messages()).toEqual([]);
+    expect(fixture.updates()).toBe(0);
+  }, "isolated"));
+
+it("heads a result committed to the creating conversation with the job name", () =>
+  withCompletionFixture(async (fixture) => {
+    setReport(fixture, "tick");
+    fixture.params.job.name = "nightly";
+
+    await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({ delivered: true });
+    await expectReport(fixture.scope, "tick", "nightly");
+  }, "isolated"));
+
+it("does not mark a conversation report delivered when only the job label would arrive", () =>
+  withCompletionFixture(async (fixture) => {
+    fixture.params.job.name = "nightly";
+    fixture.params.deliveryPayloads = [
+      { channelData: { discord: { embeds: [{ title: "Report ready" }] } } },
+    ];
+    fixture.params.summary = undefined;
+    fixture.params.outputText = undefined;
+    fixture.params.synthesizedText = undefined;
+
+    await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({
+      delivered: false,
+      deliveryState: { status: "not-delivered" },
+    });
+    expect(await readConversationMessages(fixture.scope)).toEqual([]);
+  }, "isolated"));

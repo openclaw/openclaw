@@ -7,9 +7,11 @@ import type {
   SessionParticipant,
   SessionParticipantIdentity,
 } from "../../packages/gateway-protocol/src/index.js";
+import { SESSION_PARTICIPANT_LIMIT } from "../../packages/gateway-protocol/src/schema/session-participant.js";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
 import {
+  MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
   type SessionActor,
@@ -103,6 +105,50 @@ export function createSessionIdentityProjection() {
       }
       return projected;
     },
+  };
+}
+
+/** Profile publications invalidate display facts independently of stored session metadata. */
+export function projectSessionRowProfiles(input: {
+  entry: SessionEntry | undefined;
+  cfg: OpenClawConfig;
+  userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined>;
+  configuredAgentIds?: ReadonlySet<string>;
+  identityProjection?: SessionIdentityProjection;
+}) {
+  const { entry, cfg, userProfileIdentityById, configuredAgentIds, identityProjection } = input;
+  const owner = (identityProjection?.owner ?? projectSessionOwner)(
+    entry,
+    userProfileIdentityById,
+    cfg,
+    configuredAgentIds,
+  );
+  const projected = (identityProjection?.participants ?? projectSessionParticipants)(
+    entry,
+    userProfileIdentityById,
+    cfg,
+  );
+  const ownerKey = owner?.actor.identity && JSON.stringify(owner.actor.identity);
+  const participants = [...projected].flatMap(([key, participant]) =>
+    key === ownerKey ? [] : [participant],
+  );
+  return {
+    createdActor: projectSessionActor(
+      resolveSessionCreatorActor(entry?.createdActor),
+      userProfileIdentityById,
+      cfg,
+      Boolean(sessionCreatorProfileId(entry?.createdActor)),
+    ),
+    owner,
+    // Keep the released v4 summary stable; expanded identities are additive for newer clients.
+    participants: participants.length
+      ? participants.slice(0, SESSION_PARTICIPANT_LIMIT)
+      : undefined,
+    expandedParticipants: participants.length
+      ? participants.slice(0, MAX_SESSION_PARTICIPANTS)
+      : undefined,
+    participantCount: participants.length || undefined,
+    archivedBy: projectSessionActor(entry?.archivedBy, userProfileIdentityById, cfg),
   };
 }
 
@@ -283,6 +329,56 @@ export function filterSessionEntriesByProfile<T extends { entry: SessionEntry }>
       )
     );
   });
+}
+
+/** Viewer-independent relationships; personal Activity overrides never alter this set. */
+export function projectSessionRelatedProfileIds(
+  entry: SessionEntry,
+  identities: Map<string, SessionActorProfileIdentity | undefined>,
+  owner: SessionOwnerFacetIdentity | undefined,
+  states: ReadonlyMap<string, SessionProfileInvolvement> = projectSessionProfileInvolvements(
+    entry,
+    identities,
+  ),
+): Set<string> {
+  const related = new Set<string>();
+  if (owner?.identity?.type === "profile") {
+    related.add(owner.identity.id);
+  }
+  for (const { identity } of entry.participants ?? []) {
+    if (identity.type === "profile") {
+      related.add(resolveSessionProfileId(identity.id, identities));
+    }
+  }
+  for (const [profileId, state] of states) {
+    if (state.lastMention) {
+      related.add(profileId);
+    }
+  }
+  return related;
+}
+
+/**
+ * Profiles whose "Involving me" list shows this session: its related profiles, minus a
+ * personal "Hide from Involving me", plus a personal "Show in Involving me".
+ */
+export function projectSessionPersonalProfileIds(
+  related: ReadonlySet<string>,
+  states: ReadonlyMap<string, SessionProfileInvolvement>,
+): ReadonlySet<string> {
+  // Most rows have identical facets; copy only when a personal override changes membership.
+  let personal: Set<string> | undefined;
+  for (const [profileId, state] of states) {
+    if (state.hidden === (personal ?? related).has(profileId)) {
+      personal ??= new Set(related);
+      if (state.hidden) {
+        personal.delete(profileId);
+      } else {
+        personal.add(profileId);
+      }
+    }
+  }
+  return personal ?? related;
 }
 
 /** Participation, creation, and responsibility are associations, never access grants. */

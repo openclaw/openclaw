@@ -63,7 +63,9 @@ export function pluginInlineViewItems(item: MessageItem, seen: Set<string>): Mes
           id: key,
           timestamp: entry.timestamp,
           runId,
-          content: [{ type: "text", text: block.summary }, block],
+          // Plain-text consumers (search and export) read text; the bubble renders content.
+          text: block.summary,
+          content: [block],
         },
       });
     }

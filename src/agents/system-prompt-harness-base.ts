@@ -7,6 +7,7 @@
  */
 import { isRestartEnabled } from "../config/commands.flags.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import { buildPromisedWorkPromptSection } from "./promised-work-prompt.js";
 import type { ProviderSystemPromptContribution } from "./system-prompt-contribution.js";
 import { buildOpenClawControlSection } from "./system-prompt-control.js";
@@ -15,6 +16,7 @@ import {
   buildCareSection,
   buildExecutionBiasSection,
   buildMediaGenerationToolLines,
+  buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
   normalizeProviderPromptBlock,
@@ -54,11 +56,7 @@ export function buildAgentHarnessBasePrompt(params: {
     buildRuntimeContextSection(),
     [""],
     params.nativeCommandGuidanceLines ?? [],
-    availableTools.has("process")
-      ? [
-          "Before input: process log; log/poll shows waitingForInput/stdinWritable. Lost id: process list.",
-        ]
-      : [],
+    availableTools.has("process") ? [buildProcessInputLine()] : [],
     availableTools.has("sessions_spawn")
       ? [
           "Follow each spawn's accepted completion mode: collectors need explicit result collection, not completion events.",
@@ -76,6 +74,7 @@ export function buildAgentHarnessBasePrompt(params: {
       controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
     }),
     buildOpenClawControlSection({
+      setupIssue: params.config ? describeSystemAgentConfigConflict(params.config) : undefined,
       hasOpenClaw: availableTools.has("openclaw"),
       hasGateway: availableTools.has("gateway"),
       hasExec: availableTools.has("exec"),

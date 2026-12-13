@@ -8,7 +8,6 @@ import {
   resolveGatewaySystemdServiceName,
 } from "../../daemon/constants.js";
 import { formatGatewayHeapLimitReport } from "../../daemon/gateway-heap.js";
-import { renderGatewayServiceCleanupHints } from "../../daemon/inspect.js";
 import { formatForeignLaunchdJobs } from "../../daemon/launchd-foreign-jobs.js";
 import {
   resolveGatewayRestartLogPath,
@@ -38,18 +37,21 @@ import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
+  formatGatewayCrashHistory,
   formatRuntimeStatus,
   projectDaemonServiceForJson,
   resolveDaemonInstallBlockMessage,
   resolveDaemonServiceInstallGuidance,
+  resolveLaunchdInspectionWarnings,
   resolveRuntimeStatusColor,
   safeDaemonEnv,
 } from "./shared.js";
+import type { DaemonStatus } from "./status.gather.js";
 import {
-  type DaemonStatus,
   renderPortDiagnosticsForCli,
   resolvePortListeningAddresses,
-} from "./status.gather.js";
+} from "./status.port-format.js";
+import { printExtraGatewayServices } from "./status.print-extra-services.js";
 
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
@@ -268,7 +270,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the running Gateway is version ${gatewayVersion}.`,
         );
         printWarning(
-          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`; if this mismatch is unexpected, update PATH so `openclaw` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.",
+          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`; use the CLI matching the running Gateway before repairing shared config or plugins.",
         );
       }
     } else if (serviceInstallLine) {
@@ -286,7 +288,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         printWarning(
           terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the installed Gateway service is version ${serviceInstallVersion}.`,
         );
-        const guidance = resolveDaemonServiceInstallGuidance(status.service.targetRole);
+        const guidance = resolveDaemonServiceInstallGuidance(undefined, process.env, service);
         if (guidance) {
           printWarning(guidance);
         }
@@ -312,6 +314,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     defaultRuntime.log(
       `${label("Last shutdown:")} ${infoText(terminalText`${reason ?? "unknown"}`)} at ${new Date(completedAtMs).toISOString()}`,
     );
+  }
+  for (const line of formatGatewayCrashHistory(status.gateway)) {
+    printWarning(line);
   }
   if (status.gateway?.duelingScopesWarning) {
     printWarning(terminalText`${status.gateway.duelingScopesWarning}`);
@@ -518,10 +523,8 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     spacer();
   }
 
-  if (service.foreignLaunchdInspectionError) {
-    printWarning(
-      terminalText`Could not inspect foreign launchd jobs: ${service.foreignLaunchdInspectionError}`,
-    );
+  for (const warning of resolveLaunchdInspectionWarnings(service)) {
+    printWarning(warning);
     spacer();
   }
   if (service.foreignLaunchdJobs?.length) {
@@ -617,21 +620,13 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     spacer();
   }
 
-  if (extraServices.length > 0) {
-    defaultRuntime.log(warnText("Other gateway-like services detected (best effort):"));
-    for (const svc of extraServices) {
-      defaultRuntime.log(
-        `- ${warnText(terminalText`${svc.label}`)} ${terminalText`(${svc.scope}, ${svc.detail})`}`,
-      );
-    }
-    for (const svc of extraServices) {
-      const hintLabel = svc.platform === "darwin" ? "Cleanup hint:" : "Inspection hint:";
-      for (const hint of renderGatewayServiceCleanupHints([svc])) {
-        defaultRuntime.log(`${infoText(hintLabel)} ${hint}`);
-      }
-    }
-    spacer();
-  }
+  printExtraGatewayServices(status, {
+    log: (line) => defaultRuntime.log(line),
+    error: (line) => defaultRuntime.error(line),
+    warnText,
+    infoText,
+    errorText,
+  });
 
   const drift = status.pluginVersionDrift;
   if (drift && drift.drifts.length > 0) {
@@ -690,15 +685,17 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       }
       if (updateCommands.length === 1 && unresolvedRepairs.length === 0) {
         defaultRuntime.log(
-          `${label("Fix:")} ${updateCommands[0]} && ${formatCliCommand("openclaw gateway restart")}.`,
+          `${label("Fix:")} ${formatCliCommand("openclaw gateway stop")} && ${updateCommands[0]} && ${formatCliCommand("openclaw gateway start")}.`,
         );
       } else if (updateCommands.length > 0) {
-        defaultRuntime.log(`${label("Fix:")} update each drifted plugin:`);
+        defaultRuntime.log(
+          `${label("Fix:")} run ${formatCliCommand("openclaw gateway stop")}, then update each drifted plugin:`,
+        );
         for (const command of updateCommands) {
           defaultRuntime.log(`- ${command}`);
         }
         if (unresolvedRepairs.length === 0) {
-          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway restart")}.`);
+          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
         }
       }
     } else {

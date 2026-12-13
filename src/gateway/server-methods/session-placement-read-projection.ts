@@ -1,14 +1,20 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { GatewayStoredSessionTarget } from "../../config/sessions/combined-store-gateway.js";
+import { pendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type { SessionRowDatabaseFacts } from "../../config/sessions/session-row-facts.types.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  getRpcSourceForGateway,
+  hasRpcSource,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import { projectSessionActivitySummary } from "../session-activity-summary-state.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
 import type { SessionRowPlacementFactsReader } from "../session-row-placement-projection.types.js";
+import { captureRuntimeSessionTarget, type SessionRuntimeScope } from "../session-runtime-scope.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
 import {
   projectWorkerPlacementMove,
@@ -21,6 +27,7 @@ import {
 import { isFailedWorkerPlacementEnvironmentGone } from "../worker-environments/placement-target.js";
 import type { WorkerEnvironmentServiceContract } from "../worker-environments/service-contract.js";
 import { canRedispatchFailedWorkerPlacement } from "../worker-environments/session-placement-lifecycle.js";
+import type { GatewayContextResolver } from "./types.js";
 
 /** Acquire row facts once; selected rows refresh placement facts after owner publications. */
 export function readSessionRowFacts(params: {
@@ -28,28 +35,45 @@ export function readSessionRowFacts(params: {
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
   entry: SessionEntry;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
+  physicalPaths?: SessionRuntimeScope["physicalPaths"];
   context?: {
+    resolveGatewayContext?: GatewayContextResolver;
     workerPlacementDiskSpaceReader?: WorkerPlacementDiskSpaceReader;
     workerPlacementRunnerAvailabilityReader?: WorkerPlacementRunnerAvailabilityReader;
     workerPlacementRuntimeInstallReader?: WorkerPlacementRuntimeInstallReader;
-    workerEnvironmentService?: Pick<WorkerEnvironmentServiceContract, "get" | "readMachineShape">;
+    workerEnvironmentService?: Pick<
+      WorkerEnvironmentServiceContract,
+      "get" | "readMachineShape" | "readStartStatus"
+    >;
   };
   placementFactsReader?: SessionRowPlacementFactsReader;
   activitySummaryEnabled?: boolean;
   databaseFacts: Pick<SessionRowDatabaseFacts, "hasBoard" | "activitySummaryWatermark">;
 }) {
   const {
-    cfg,
     entry,
     preparedRuntimeOwnership,
     placementFactsReader,
+    physicalPaths,
     activitySummaryEnabled,
     context: sourceContext,
   } = params;
-  const { key, agentId } = params.target;
+  const { key, agentId, storeTarget } = params.target;
   const matchesRuntimeOwnership = (next: typeof preparedRuntimeOwnership) =>
     isDeepStrictEqual(preparedRuntimeOwnership, next);
   const context = sourceContext ?? {};
+  // Source cleanup can outlive execution. The receipt names its exact RPC run; no liveness scan.
+  const pendingFailure = (runId = entry.lastRunId) => {
+    if (!runId || !hasRpcSource(runId)) {
+      return undefined;
+    }
+    const target = captureRuntimeSessionTarget(
+      { storePath: storeTarget.storePath, physicalPaths },
+      { sessionKey: key, agentId },
+    );
+    const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
+    return pendingSessionFailure(source?.adapter.chatFailurePresentation?.event, entry.sessionId);
+  };
   const hasBoard = params.databaseFacts.hasBoard;
   let placementSource = placementFactsReader?.getProjectionFacts(entry.sessionId);
   const readPlacementFacts = () => {
@@ -99,24 +123,25 @@ export function readSessionRowFacts(params: {
     };
   };
   let placementFacts = readPlacementFacts();
-  let activitySummaryFacts = params.databaseFacts;
-  const readActivitySummary = () => {
+  let activitySummaryWatermark = params.databaseFacts.activitySummaryWatermark;
+  const readActivitySummary = (cfg: OpenClawConfig) => {
     const summary = projectSessionActivitySummary({
       key,
       agentId,
       cfg,
       entry,
       enabled: activitySummaryEnabled,
-      watermark: activitySummaryFacts.activitySummaryWatermark,
+      watermark: activitySummaryWatermark,
     });
     return summary && Object.freeze(summary);
   };
-  let activitySummary = readActivitySummary();
+  let activitySummary = readActivitySummary(params.cfg);
   let presented:
     | Readonly<
         Pick<
           GatewaySessionRow,
           | "sessionModelRevision"
+          | "lastRunError"
           | "permissionModePending"
           | "activitySummary"
           | "placement"
@@ -129,27 +154,31 @@ export function readSessionRowFacts(params: {
   let runtimeInstallVersion: number | undefined;
   return {
     hasBoard,
+    pendingFailure,
     matchesRuntimeOwnership,
-    matches(next: Parameters<typeof readSessionRowFacts>[0]) {
+    matches(next: Omit<Parameters<typeof readSessionRowFacts>[0], "cfg">) {
       return (
-        cfg === next.cfg &&
         entry === next.entry &&
         key === next.target.key &&
         agentId === next.target.agentId &&
+        storeTarget.storePath === next.target.storeTarget.storePath &&
+        physicalPaths === next.physicalPaths &&
         sourceContext === next.context &&
         placementFactsReader === next.placementFactsReader &&
         activitySummaryEnabled === next.activitySummaryEnabled &&
         hasBoard === next.databaseFacts.hasBoard &&
         matchesRuntimeOwnership(next.preparedRuntimeOwnership) &&
-        isDeepStrictEqual(
-          activitySummaryFacts.activitySummaryWatermark,
-          next.databaseFacts.activitySummaryWatermark,
-        )
+        isDeepStrictEqual(activitySummaryWatermark, next.databaseFacts.activitySummaryWatermark)
       );
     },
-    refreshActivitySummary(databaseFacts = activitySummaryFacts) {
-      activitySummaryFacts = databaseFacts;
-      activitySummary = readActivitySummary();
+    refreshActivitySummary(
+      cfg: OpenClawConfig,
+      databaseFacts?: Pick<SessionRowDatabaseFacts, "activitySummaryWatermark">,
+    ) {
+      if (databaseFacts) {
+        activitySummaryWatermark = databaseFacts.activitySummaryWatermark;
+      }
+      activitySummary = readActivitySummary(cfg);
       presented = undefined;
     },
     present: () => {
@@ -170,6 +199,7 @@ export function readSessionRowFacts(params: {
         retryOnSend,
       } = placementFacts;
       const permissionModePending = isSessionPermissionChangePending(entry.sessionId);
+      const lastRunError = entry.lastRunError && pendingFailure() ? undefined : entry.lastRunError;
       const currentDiskSpaceVersion = placement
         ? context.workerPlacementDiskSpaceReader?.version()
         : undefined;
@@ -180,11 +210,12 @@ export function readSessionRowFacts(params: {
         ? context.workerPlacementRuntimeInstallReader?.version()
         : undefined;
       const startStatus =
-        placement?.state === "provisioning" && placement.environmentId
-          ? context.workerEnvironmentService?.get(placement.environmentId)?.startStatus
+        placement?.state === "provisioning" && environment
+          ? context.workerEnvironmentService?.readStartStatus(environment)
           : undefined;
       if (
         presented &&
+        presented.lastRunError === lastRunError &&
         presented.permissionModePending === permissionModePending &&
         diskSpaceVersion === currentDiskSpaceVersion &&
         runnerVersion === currentRunnerVersion &&
@@ -199,6 +230,7 @@ export function readSessionRowFacts(params: {
       runnerVersion = currentRunnerVersion;
       runtimeInstallVersion = currentRuntimeInstallVersion;
       presented = freezeTrustedJsonSnapshot({
+        lastRunError,
         sessionModelRevision: revision,
         ...(placement
           ? {

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
@@ -16,16 +17,15 @@ import {
   clearFollowupQueue,
   getExistingFollowupQueue,
 } from "../../auto-reply/reply/queue/state.js";
-import {
-  prepareReplyAgentTurn,
-  type AdmittedFollowupTurn,
-} from "../../auto-reply/reply/reply-agent-turn-preparation.js";
+import { prepareReplyAgentTurn } from "../../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as replyAdmission from "../../auto-reply/reply/reply-turn-admission.js";
+import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-turn-admission.types.js";
 import { createTypingController } from "../../auto-reply/reply/typing.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   createSessionEntryWithTranscript,
   loadSessionEntry,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -33,6 +33,7 @@ import * as sessionMailbox from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as modelsList from "./models-list-result.js";
 import {
   createSessionMutationCatalog,
   startSessionMutationRequest,
@@ -124,7 +125,7 @@ async function admitQueued(
 }
 
 afterEach(() => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
 });
 
 async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntry> = {}) {
@@ -135,7 +136,7 @@ async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntr
   });
 }
 
-async function patchSession(patch: Record<string, unknown>, config = cfg) {
+async function patchSession(patch: Record<string, unknown>, config = cfg, entries = catalog) {
   const params = { key: sessionKey, ...patch };
   const context = {
     ...createSessionMutationTestContext(config),
@@ -143,7 +144,7 @@ async function patchSession(patch: Record<string, unknown>, config = cfg) {
       createSessionMutationCatalog(
         config,
         { agentDir: () => "/fixture/agent", workspaceDir: "/fixture/workspace" },
-        catalog,
+        entries,
       ),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
@@ -161,6 +162,82 @@ async function patchSession(patch: Record<string, unknown>, config = cfg) {
 async function patchSuccessfully(patch: Record<string, unknown>, config = cfg) {
   expect((await patchSession(patch, config))[0]).toBe(true);
 }
+
+it("records inherited Blue falling back to Standard when the model changes", () =>
+  withState(async (state) => {
+    const entries = ["synthetic-blue-source", "synthetic-standard-target"].map<ModelCatalogEntry>(
+      (id) => ({
+        provider: "openai",
+        id,
+        name: id,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    );
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: "openai/synthetic-blue-source",
+          models: {
+            "openai/synthetic-blue-source": {
+              agentRuntime: { id: "openclaw" },
+              params: { accessPrograms: { cyber: "daybreak_blue" } },
+            },
+            "openai/synthetic-standard-target": {
+              agentRuntime: { id: "openclaw" },
+              params: { accessPrograms: { cyber: "standard" } },
+            },
+          },
+        },
+      },
+    };
+    await seedSession("low", {
+      providerOverride: "openai",
+      modelOverride: "synthetic-blue-source",
+      cyberAccessProgram: undefined,
+    });
+    const listing = vi.spyOn(modelsList, "buildModelsListResult").mockResolvedValue({
+      models: [
+        {
+          provider: "openai",
+          id: "synthetic-standard-target",
+          name: "Synthetic target",
+          agentRuntime: { id: "openclaw", source: "implicit" },
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+    });
+    const result = await patchSession(
+      { model: "openai/synthetic-standard-target", cyberAccessProgram: "standard" },
+      config,
+      entries,
+    );
+    expect(result[0]).toBe(true);
+    expect(loadSessionEntry(scope)).toMatchObject({ cyberAccessProgram: "standard" });
+    const notices = (
+      await loadTranscriptEvents({
+        ...scope,
+        sessionId,
+        storePath: path.join(state.sessionsDir(), "sessions.json"),
+      })
+    ).filter((event) => asOptionalRecord(event)?.customType === "openclaw.access-program-fallback");
+    expect(notices).toEqual([
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content: "Access level `blue` not available on this model, falling back to `standard`.",
+      }),
+    ]);
+    expect(listing).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readScope: expect.objectContaining({
+          sessionEntry: expect.objectContaining({ cyberAccessProgram: "standard" }),
+        }),
+      }),
+    );
+  }));
 
 it.each([false, true])(
   "does not write history for model selections before a message is sent (incognito: %s)",
@@ -450,6 +527,7 @@ it.each([
         cfg,
         agentId: "main",
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         storePath: path.join(state.sessionsDir(), "sessions.json"),
         sessionEntry,
         sessionStore: { [sessionKey]: sessionEntry },

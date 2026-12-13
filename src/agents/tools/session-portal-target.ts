@@ -3,6 +3,7 @@ import { captureSessionPortalTarget } from "../../gateway/worker-environments/se
 import {
   assertGatewayOwnerToolAuthority,
   resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
 } from "../../security/dangerous-tools.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import {
@@ -10,6 +11,7 @@ import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
+import { participationAllowsTool } from "../participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 
@@ -50,14 +52,19 @@ export function prepareSessionPortalToolAccess(input: {
   // These tools already own narrower live authorization. The retained-admin
   // projection must not replace their scoped RPC or captured-target checks.
   const hasIndependentAuthority = (name: string) =>
+    (operatorAuthority?.participationCeiling &&
+      participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
-  const ownerOnlyCoreToolDenylist = resolveGatewayOwnerOnlyToolDenylist(
-    input.senderIsOwner,
-    operatorAuthority,
-    input.isTurnTainted?.(),
-  ).filter((name) => !hasIndependentAuthority(name));
+  const ownerOnlyCoreToolDenylist = [
+    ...resolveGatewayOwnerOnlyToolDenylist(
+      input.senderIsOwner,
+      operatorAuthority,
+      input.isTurnTainted?.(),
+    ),
+    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+  ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
