@@ -967,8 +967,9 @@ it("reports an interrupted Stop once on the replacement view without sending it 
   expect(buttonNamed(refreshed, "Stop").disabled).toBe(true);
   Object.assign(session, { activeRunIds: [], lastRunId: runId, status: "killed" });
   const next = fixture(world);
-  next.ui.s.scribe = "memory";
   await next.render();
+  expect(next.ui.s.context.host.ui.showToast).toHaveBeenCalledTimes(1);
+  next.ui.s.scribe = "memory";
   await next.render();
   expect(next.ui.s.context.host.ui.showToast).toHaveBeenCalledExactlyOnceWith({
     message: "Couldn’t confirm whether the import stopped. Check the session.",
@@ -976,6 +977,30 @@ it("reports an interrupted Stop once on the replacement view without sending it 
     placement: "action",
   });
   expect(next.calls.some(([method]) => method === "chat.abort")).toBe(false);
+});
+
+it("keeps the latest import result through later questions until another import starts", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, status: "done", lastRunId: "question" };
+  const start = {
+    ...userText("Read these files"),
+    __openclaw: { idempotencyKey: "knowledge:scribe:memory:memory:first:user" },
+  };
+  const question = userText("What did you find?");
+  const messages = [
+    start,
+    statusLine("done", "One file read."),
+    question,
+    { role: "assistant", content: "A greenhouse." },
+  ];
+  const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
+  ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.push(
+    { ...start, __openclaw: { idempotencyKey: "knowledge:scribe:memory:memory:retry:user" } },
+    question,
+  );
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
 });
 
 it("confirms stopping an import queued behind a running question", async () => {

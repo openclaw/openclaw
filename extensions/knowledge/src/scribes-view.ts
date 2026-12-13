@@ -255,6 +255,17 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (!live(n)) {
     return;
   }
+  const memory = snapshots.find((entry) => entry.scribe.id === "memory");
+  if (memory?.session && (!selected || snapshot === memory)) {
+    const key = stopKey(agentId, memory.session.key);
+    if (!s.stoppingImports.has(key) && stopRecovery(ui, key, "take")) {
+      host.ui.showToast({
+        message: t("knowledge.scribes.stopUnconfirmed"),
+        severity: "error",
+        placement: "action",
+      });
+    }
+  }
   renderScribesTab(ui.scribesTab, snapshots.filter((entry) => isOn(entry.status)).length);
   s.scribesCountAgent = agentId;
   target.replaceChildren(
@@ -750,55 +761,51 @@ function detail(
   }
   root.append(grid);
   const runId = snapshot.importRunId;
-  if (session && scribe.id === "memory") {
-    const key = JSON.stringify(["stop", agentId, session.key]);
+  if (session && runId) {
+    const key = stopKey(agentId, session.key);
     const pending = ui.s.stoppingImports;
-    const unconfirmed = t("knowledge.scribes.stopUnconfirmed");
-    if (!pending.has(key) && stopRecovery(ui, key, "take")) {
-      host.ui.showToast({ message: unconfirmed, severity: "error", placement: "action" });
-    }
-    if (runId) {
-      const stop = control(t("knowledge.scribes.stop"), async () => {
-        pending.add(key);
-        stopRecovery(ui, key, "save");
-        let message: string;
-        let severity: "info" | "error";
-        try {
-          const { aborted } = await host.request<{ aborted: boolean }>("chat.abort", {
-            agentId,
-            sessionKey: session.key,
-            runId,
-            userInitiated: true,
-          });
-          message = aborted
-            ? t("knowledge.scribes.importStopped")
-            : t("knowledge.scribes.nothingStopped");
-          severity = "info";
-        } catch (error) {
-          const refused =
-            isRecord(error) &&
-            (error.gatewayCode === "INVALID_REQUEST" ||
-              error.gatewayCode === "FORBIDDEN" ||
-              error.requestSent === false);
-          message = refused ? t("knowledge.scribes.stopFailed") : unconfirmed;
-          severity = "error";
-        }
-        pending.delete(key);
-        if (!host.signal.aborted) {
-          stopRecovery(ui, key, "take");
-          host.ui.showToast({ message, severity, placement: "action" });
-        }
-      });
-      stop.disabled ||= pending.has(key);
-      if (status === "waiting") {
-        const notice = el("div", undefined, "knowledge-notice scribe-update");
-        const message = el("span", t("knowledge.scribes.slowReply"));
-        message.setAttribute("role", "status");
-        notice.append(message, stop);
-        root.append(notice);
-      } else {
-        actions.append(stop);
+    const stop = control(t("knowledge.scribes.stop"), async () => {
+      pending.add(key);
+      stopRecovery(ui, key, "save");
+      let message: string;
+      let severity: "info" | "error";
+      try {
+        const { aborted } = await host.request<{ aborted: boolean }>("chat.abort", {
+          agentId,
+          sessionKey: session.key,
+          runId,
+          userInitiated: true,
+        });
+        message = aborted
+          ? t("knowledge.scribes.importStopped")
+          : t("knowledge.scribes.nothingStopped");
+        severity = "info";
+      } catch (error) {
+        const refused =
+          isRecord(error) &&
+          (error.gatewayCode === "INVALID_REQUEST" ||
+            error.gatewayCode === "FORBIDDEN" ||
+            error.requestSent === false);
+        message = refused
+          ? t("knowledge.scribes.stopFailed")
+          : t("knowledge.scribes.stopUnconfirmed");
+        severity = "error";
       }
+      pending.delete(key);
+      if (!host.signal.aborted) {
+        stopRecovery(ui, key, "take");
+        host.ui.showToast({ message, severity, placement: "action" });
+      }
+    });
+    stop.disabled ||= pending.has(key);
+    if (status === "waiting") {
+      const notice = el("div", undefined, "knowledge-notice scribe-update");
+      const message = el("span", t("knowledge.scribes.slowReply"));
+      message.setAttribute("role", "status");
+      notice.append(message, stop);
+      root.append(notice);
+    } else {
+      actions.append(stop);
     }
   }
   if (snapshot.result || (!importing && !retryImport)) {
@@ -808,6 +815,9 @@ function detail(
   }
   return root;
 }
+
+const stopKey = (agentId: string, sessionKey: string) =>
+  JSON.stringify(["stop", agentId, sessionKey]);
 
 function stopRecovery(ui: Page, key: string, action: "save" | "take"): boolean {
   try {

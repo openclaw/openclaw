@@ -519,6 +519,20 @@ export async function loadScribes(
       }
       let memory;
       if (scribe.id === "memory" && session && !session.archived && !job) {
+        if (!current && said) {
+          const key = setupIdempotencyKey("memory", session.key, "");
+          const attempt = messages.findLastIndex((message) => {
+            if (!isRecord(message) || message.role !== "user") {
+              return false;
+            }
+            const meta = isRecord(message.__openclaw) ? message.__openclaw : undefined;
+            const id = meta?.idempotencyKey ?? message.idempotencyKey ?? meta?.runId;
+            return typeof id === "string" && id.startsWith(key);
+          });
+          if (attempt >= 0 && resultIndex > attempt) {
+            current = said;
+          }
+        }
         const at = messageTime(messages[resultIndex]);
         const fromThisTurn =
           at !== undefined && session.startedAt !== undefined
