@@ -7,8 +7,6 @@ import { LOBSTER_HAT_SPRITES } from "./lobster-hat-sprites.tsx";
 import { staticSprite } from "./lobster-pet-sprite.tsx";
 
 export const THEME_CRITTER_SPRITES: Record<ThemeCritterId, () => JSX.Element> = {
-  // A penguin in a red fedora. Faces right like the duck;
-  // the scene flips it through --lob-face for right-to-left crossings.
   penguin: staticSprite(`
 <svg class="lobster-pet__svg" viewBox="0 0 120 105" preserveAspectRatio="none" aria-hidden="true">
   <ellipse cx="46" cy="99" rx="12" ry="4.5" fill="#f5921b"></ellipse>
@@ -43,9 +41,6 @@ export const THEME_CRITTER_SPRITES: Record<ThemeCritterId, () => JSX.Element> = 
 `),
 };
 
-// Avatar hats overlay the top of the circular avatar; the circle's own
-// overflow clip crops the crown, which reads as a hat worn, not held.
-// Tilted 12°, the angle of Red Hat Display's ascenders.
 function avatarLobsterHat(hat: keyof typeof LOBSTER_HAT_SPRITES, brimY: number) {
   return (
     <svg class="identity-avatar__hat-svg" viewBox="0 0 100 100" aria-hidden="true">
@@ -73,13 +68,11 @@ export const AVATAR_HAT_ARTWORK: Record<ThemeAvatarHatId, () => JSX.Element> = {
   pumpkin: () => avatarLobsterHat("pumpkin", 12),
 };
 
-// Hover titles ride the pet-name tooltip channel, so no i18n surface.
 export const THEME_CRITTER_TITLES: Record<ThemeCritterId, string> = {
   penguin: "on loan from the kernel",
   fedora: "a hat. nobody underneath",
 };
 
-// Fixed sprite proportions, mirroring passerBaseStyle in lobster-pet-scene-view.ts.
 export function themeCritterBaseStyle(kind: ThemeCritterId, direction: 1 | -1): string {
   const fixed: Record<ThemeCritterId, string> = {
     penguin: `--lob-scale:2;--lob-w:0.85;--lob-h:1.1;--lob-face:${direction}`,
