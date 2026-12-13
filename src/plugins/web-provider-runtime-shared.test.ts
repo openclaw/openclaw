@@ -449,6 +449,57 @@ describe("web-provider-runtime-shared", () => {
     expect(options).toMatchObject({ cache: true, activate: false, onlyPluginIds: ["search-a"] });
   });
 
+  it.each<[string, OpenClawConfig, string[], number]>([
+    ["no caller restriction", {}, ["search-a:search-a", "search-b:search-b"], 2],
+    ["caller deny", { plugins: { deny: ["search-b"] } }, ["search-a:search-a"], 1],
+    [
+      "caller disable",
+      { plugins: { entries: { "search-b": { enabled: false } } } },
+      ["search-a:search-a"],
+      1,
+    ],
+  ])(
+    "applies the %s to lazy owners in listing and explicit search",
+    (_label, caller, listed, loads) => {
+      const generationRegistry = createEmptyPluginRegistry();
+      generationRegistry.plugins.push(pluginRecord("pinned-broker", "loaded"));
+      commitGeneration(generationRegistry, {
+        "pinned-broker": true,
+        "search-a": true,
+        "search-b": true,
+      });
+      loadSearchPlugins();
+      const deps = resolution({
+        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+          config: caller,
+          activationSourceConfig: caller,
+          autoEnabledReasons: {},
+          manifestRecords,
+        }),
+        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+          onlyPluginIds ? [...onlyPluginIds] : ["search-a", "search-b"],
+        mapRegistryProviders: listEntries,
+      });
+
+      withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+        expect(
+          resolvePluginWebProviders({ config: caller, includeUnloadedCandidates: true }, deps),
+        ).toEqual(listed);
+        expect(
+          resolvePluginWebProviders(
+            { config: caller, onlyPluginIds: ["search-b"], providerId: "search-b" },
+            deps,
+          ),
+        ).toEqual(loads === 2 ? ["search-b:search-b"] : []);
+      });
+      expect(
+        mocks.loadOpenClawPlugins.mock.calls.map(
+          ([options]) => requireRecord(options).onlyPluginIds,
+        ),
+      ).toEqual(loads === 2 ? [["search-a"], ["search-b"], ["search-b"]] : [["search-a"]]);
+    },
+  );
+
   it.each([
     { owner: true, pluginId: "brave" },
     { owner: false, pluginId: "other-search" },

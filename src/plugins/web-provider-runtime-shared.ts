@@ -220,6 +220,8 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         committed,
         candidatePluginIds,
         allowSet,
+        callerConfig: config,
+        callerActivationSourceConfig: activationSourceConfig,
         onlyPluginIds,
         workspaceDir,
         env,
@@ -356,6 +358,8 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   committed: NonNullable<ReturnType<typeof getPluginRuntimeLoadContext>>;
   candidatePluginIds: readonly string[];
   allowSet: ReadonlySet<string> | undefined;
+  callerConfig: PluginLoadOptions["config"];
+  callerActivationSourceConfig: PluginLoadOptions["config"];
   onlyPluginIds: readonly string[] | undefined;
   workspaceDir: string | undefined;
   env: NodeJS.ProcessEnv;
@@ -372,6 +376,30 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   const committedActivation = createPluginActivationSource({
     config: committed.activationSourceConfig,
   });
+  const caller = input.callerConfig && {
+    plugins: normalizePluginsConfig(input.callerConfig.plugins),
+    rootConfig: input.callerConfig,
+    activationSource: createPluginActivationSource({
+      config: input.callerActivationSourceConfig ?? input.callerConfig,
+    }),
+  };
+  const enabledBy = (
+    manifest: (typeof manifests)[number],
+    policy: {
+      plugins: ReturnType<typeof normalizePluginsConfig>;
+      rootConfig: PluginLoadOptions["config"];
+      activationSource: ReturnType<typeof createPluginActivationSource>;
+    },
+  ) =>
+    resolveEffectivePluginActivationState({
+      id: manifest.id,
+      origin: manifest.origin,
+      channelIds: manifest.channels,
+      config: policy.plugins,
+      rootConfig: policy.rootConfig,
+      enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+      activationSource: policy.activationSource,
+    }).enabled;
   const eligible = (id: string) => {
     const manifest = manifestById.get(id);
     return (
@@ -379,15 +407,12 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       (!input.allowSet || input.allowSet.has(normalizePluginId(id))) &&
       !recorded.has(normalizePluginId(id)) &&
       !registryContainsRuntimePluginIds(generationRegistry, [id]) &&
-      resolveEffectivePluginActivationState({
-        id: manifest.id,
-        origin: manifest.origin,
-        channelIds: manifest.channels,
-        config: committedPlugins,
+      enabledBy(manifest, {
+        plugins: committedPlugins,
         rootConfig: committed.config,
-        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
         activationSource: committedActivation,
-      }).enabled
+      }) &&
+      (!caller || enabledBy(manifest, caller))
     );
   };
   let candidates = input.candidatePluginIds;
