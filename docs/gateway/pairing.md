@@ -108,8 +108,11 @@ Personal enrollment is not capability consent:
   remove its node role, or remove the device. `/pair` commands from an
   admitted run follow the same rule. Rotating or revoking its node token
   requires `operator.admin`, and its other tokens require `operator.admin` or
-  being the owner. Shared nodes keep the usual `operator.pairing` reach.
-  Administrators manage every device.
+  being the owner. The `device.pair.*` and `node.pair.*` requested and
+  resolved events still reach every `operator.pairing` client, so such a
+  manager can see that a personal device asked to pair or was resolved.
+  Shared nodes keep the usual `operator.pairing` reach. Administrators manage
+  every device.
 - Personal node chat and voice requests require an explicit session and the same
   device's active signed-in operator connection. They use that account's normal
   session access. Subscriptions are delivered through the operator connection,
