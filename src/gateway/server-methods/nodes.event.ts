@@ -146,7 +146,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
         const link = p.event === "agent.request";
         const requestParams = subscription
-          ? { key: payload.sessionKey }
+          ? { key: payload.sessionKey, subscriptionId: `personal-node:${nodeId}` }
           : {
               sessionKey: payload.sessionKey,
               message: p.event === "voice.transcript" ? payload.text : payload.message,

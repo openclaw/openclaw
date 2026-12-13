@@ -122,6 +122,23 @@ it("deduplicates personal node voice transcripts on the canonical session key", 
   );
 });
 
+it("gives a personal node its own chat subscription on the owner's connection", async () => {
+  forwarded.length = 0;
+  const { send } = personalNode();
+  await send("chat.subscribe", { sessionKey: "agent:main:open" }, "sub-1");
+  await send("chat.unsubscribe", { sessionKey: "agent:main:open" }, "unsub-1");
+  expect(forwarded).toEqual([
+    {
+      method: "sessions.messages.subscribe",
+      params: { key: "agent:main:open", subscriptionId: "personal-node:phone-1" },
+    },
+    {
+      method: "sessions.messages.unsubscribe",
+      params: { key: "agent:main:open", subscriptionId: "personal-node:phone-1" },
+    },
+  ]);
+});
+
 it("sends a replayed personal node voice transcript only once", async () => {
   forwarded.length = 0;
   const { send } = personalNode();
