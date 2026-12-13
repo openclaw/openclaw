@@ -497,7 +497,15 @@ export function selectSwitchView(params: {
   checkpoint?: () =>
     | { summary: string; firstKeptEntryId: string; tokensBefore: number }
     | undefined;
-}): { messages: AgentMessage[]; omitted: number; switched: boolean } | undefined {
+}):
+  | {
+      messages: AgentMessage[];
+      omitted: number;
+      switched: boolean;
+      /** This request moved the view's boundary past what the previous request sent. */
+      advanced: boolean;
+    }
+  | undefined {
   const { messages, route, maxBytes } = params;
   const hasSummary = messages[0]?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
@@ -734,11 +742,14 @@ export function selectSwitchView(params: {
   // half the limit, so it holds while the later turns fit the other half, and moves to the
   // first turn that would overflow them, which then had none. One selection packs it.
   let end = historyEnd;
+  // Earlier boundaries repeat the previous request's; only the pending turn's start is new.
+  let advanced = false;
   if (limit !== undefined) {
     const room = limit - 2 - Math.floor((limit - 2) / 2);
     for (const start of [...turns.slice(anchor).map((turn) => turn.start), pendingStart]) {
       if (start > end && serializedBetween(end, start) > room) {
         end = start;
+        advanced = start === pendingStart;
       }
     }
   }
@@ -747,5 +758,6 @@ export function selectSwitchView(params: {
     messages: [...prefix, ...messages.slice(end)],
     omitted,
     switched: current === runs.length,
+    advanced,
   };
 }

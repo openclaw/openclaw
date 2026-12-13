@@ -36,6 +36,10 @@ import { sessionManagerReadInitialContext } from "../../sessions/session-manager
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
+import {
+  beginPromptCacheObservation,
+  clearPromptCacheObservations,
+} from "../prompt-cache-observability.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
@@ -656,6 +660,7 @@ async function prepareSanitizedTurn(
   engine: "legacy" | "none",
   transcript: AgentMessage[],
   idempotencyKey: unknown = Reflect.get(transcript.at(-1)!, "idempotencyKey"),
+  maxActiveTranscriptBytes?: number,
 ) {
   mocks.realReplay.on = true;
   const fixture = createFixture();
@@ -673,6 +678,14 @@ async function prepareSanitizedTurn(
     replayCurrentTranscript: true,
     userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey }) },
     contextTokenBudget: 64_000,
+    ...(maxActiveTranscriptBytes === undefined
+      ? {}
+      : {
+          config: {
+            ...fixture.input.attempt.config,
+            agents: { defaults: { compaction: { maxActiveTranscriptBytes } } },
+          },
+        }),
   });
   Object.assign(fixture.input.prepared.sessionRuntime, {
     sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
@@ -825,6 +838,70 @@ it.each([
       if (index > 0) {
         expect(messages.slice(0, sent[index - 1]!.length)).toEqual(sent[index - 1]);
       }
+    }
+  },
+);
+
+it.each(["legacy", "none"] as const)(
+  "declares a same-model view repack at the transcript limit to the prompt-cache observer (%s engine)",
+  async (engine) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    clearPromptCacheObservations("parent-session");
+    const limit = 24_000;
+    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+    byteLimit.mockReturnValue(limit);
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const answer = (writer: typeof other, text: string) =>
+      Object.assign(createAssistantOutput(writer), { content: [{ type: "text", text }] });
+    const ask = (key: string, content: string, timestamp: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp,
+    });
+    const observe = (messages: AgentMessage[]) =>
+      beginPromptCacheObservation({
+        sessionId: "parent-session",
+        sessionKey: "agent:main:main",
+        provider: "test-provider",
+        modelId: "test-model",
+        streamStrategy: "test",
+        systemPrompt: "System prompt",
+        tools: [],
+        messages: convertToLlm(messages),
+      });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
+    for (let turn = 0; turn < 16; turn++) {
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, 2 + turn),
+        answer(other, `answer ${turn} ${"a".repeat(1_000)}`),
+      );
+    }
+    let sent: AgentMessage[] = [];
+    let repacks = 0;
+    try {
+      for (let turn = 0; turn < 12; turn++) {
+        transcript.push(ask(`next-${turn}`, `Next ${turn}`, 100 + turn));
+        const previous = sent;
+        sent = await prepareSanitizedTurn(engine, transcript, undefined, limit);
+        expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+        if (turn > 0 && JSON.stringify(sent[0]) !== JSON.stringify(previous[0])) {
+          repacks++;
+        }
+        // The first overflow moves the boundary once and is declared; append-only turns pass.
+        expect(() => observe(sent)).not.toThrow();
+        transcript.push(answer(current, `reply ${turn} ${"r".repeat(1_500)}`));
+      }
+      expect(repacks).toBeGreaterThan(0);
+      // Append-only requests stay checked: an undeclared rewrite of an earlier message fails.
+      const rewritten = sent.map((message, index) =>
+        index === 1 ? Object.assign({ ...message }, { content: "edited" }) : message,
+      );
+      expect(() => observe(rewritten)).toThrow(/historyRewrite/);
+    } finally {
+      vi.unstubAllEnvs();
+      clearPromptCacheObservations("parent-session");
     }
   },
 );
