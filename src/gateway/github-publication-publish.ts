@@ -277,10 +277,10 @@ export async function publishGitHubWorktree(params: {
         "log",
         "-1",
         "--no-show-signature",
-        "--format=%(trailers:key=Co-authored-by,valueonly)",
+        "--format=%(trailers:key=Co-authored-by,valueonly,separator=%x00)",
         headCommit,
       ]);
-      const credit = new Set(trailers.split(/\r?\n/u).map((value) => `Co-authored-by: ${value}`));
+      const credit = new Set(trailers.split("\0").map((value) => `Co-authored-by: ${value}`));
       if (!content.trailers.every((line) => credit.has(line))) {
         throw new GitHubPublicationKnownFailure(
           "Add the required contributor trailers and re-sign the commit before publishing",

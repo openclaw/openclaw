@@ -457,6 +457,11 @@ ${credit}`);
     await f.rejected("different-contributor", "identity_changed", "re-sign");
   });
 
+  it("does not credit a partial match in a folded trailer on an SSH-signed head", async () => {
+    await signHead(["Reviewed change", "", human, " continued value"].join("\n"));
+    await f.rejected("folded-credit", "identity_changed", "re-sign");
+  });
+
   it("refuses missing contributor credit on an SSH-signed head without treating prose as credit", async () => {
     await signHead(`Reviewed change\n\n${human}\n\nExample only.`);
     await f.rejected("missing-credit", "identity_changed", "re-sign");
