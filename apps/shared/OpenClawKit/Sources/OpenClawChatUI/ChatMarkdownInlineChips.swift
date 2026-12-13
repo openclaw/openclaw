@@ -673,15 +673,13 @@ enum ChatMarkdownInlineChips {
                 #if os(iOS)
                 if case let .person(profileID) = kind {
                     hasChip = true
-                    let name = String(attributed[range].characters)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-                    prefix = ChatInlineGlyph.initials(
+                    let label = attributed[range].characters
+                    let name = String(label.dropFirst(label.first == "@" ? 1 : 0))
+                    text = text + ChatInlineGlyph.personText(
                         name,
-                        hue: OpenClawChatParticipantColors.hue(for: profileID),
+                        profileID: profileID,
                         font: font,
                         environment: environment)
-                        + SwiftUI.Text(verbatim: "\u{00A0}")
-                    text = text + prefix + slice.fontWeight(.semibold)
                     continue
                 }
                 let asset: String? = switch kind {
