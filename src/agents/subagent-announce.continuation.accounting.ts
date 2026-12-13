@@ -104,6 +104,11 @@ export async function prepareSubagentContinuationAccounting(params: {
   isContinuationChainDelegate: boolean;
   childChainTokensToFold: number;
   childChainFold?: SubagentChildChainFold;
+  childChainFoldHeld?: {
+    cohortId: string;
+    reason: string;
+    amountUnknown: boolean;
+  };
   parentChainTokensToFold: number;
   buildChildContinuationSpawnState: (count: number) => Promise<{
     count: number;
@@ -115,6 +120,13 @@ export async function prepareSubagentContinuationAccounting(params: {
   const isContinuationChainDelegate = CONTINUATION_CHAIN_HOP_PATTERN.test(params.task);
   let childChainTokensToFold = 0;
   let childChainFold: SubagentChildChainFold | undefined;
+  let childChainFoldHeld:
+    | {
+        cohortId: string;
+        reason: string;
+        amountUnknown: boolean;
+      }
+    | undefined;
   let parentChainTokensToFold = 0;
 
   if (params.enabled && isContinuationChainDelegate) {
@@ -307,18 +319,24 @@ export async function prepareSubagentContinuationAccounting(params: {
           defaultRuntime.log(
             `[subagent-chain-hop] Failed to persist ${holdPayer} hold for ${cohort.cohortId}: ${String(holdError)}`,
           );
+          throw holdError;
         }
-        if (!alreadyPaid && accumulatedChildTokens > 0) {
+        if (!alreadyPaid) {
           childChainTokensToFold = accumulatedChildTokens;
           childChainFold = {
             cohortId: cohort.cohortId,
             owed: () => accumulatedChildTokens,
             charge: async () => {},
           };
+          childChainFoldHeld = {
+            cohortId: cohort.cohortId,
+            reason: holdPayer,
+            amountUnknown,
+          };
+          defaultRuntime.log(
+            `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: ${holdPayer}${amountUnknown ? " (amount unknown)" : ""}`,
+          );
         }
-        defaultRuntime.log(
-          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: ${holdPayer}${amountUnknown ? " (amount unknown)" : ""}`,
-        );
       } else {
         try {
           // 1. ONE atomic lookup + paired (child, requester) intent decision in a single SQLite
@@ -376,8 +394,16 @@ export async function prepareSubagentContinuationAccounting(params: {
             defaultRuntime.log(
               `[subagent-chain-hop] Failed to persist durable hold for ${cohort.cohortId}: ${String(holdError)}`,
             );
+            if (!alreadyPaid) {
+              throw holdError;
+            }
           }
           if (!alreadyPaid) {
+            childChainFoldHeld = {
+              cohortId: cohort.cohortId,
+              reason: "witness-lookup-failed",
+              amountUnknown: false,
+            };
             childChainTokensToFold = accumulatedChildTokens;
             childChainFold = {
               cohortId: cohort.cohortId,
@@ -588,6 +614,7 @@ export async function prepareSubagentContinuationAccounting(params: {
     isContinuationChainDelegate,
     childChainTokensToFold,
     ...(childChainFold ? { childChainFold } : {}),
+    ...(childChainFoldHeld ? { childChainFoldHeld } : {}),
     parentChainTokensToFold,
     buildChildContinuationSpawnState,
   };

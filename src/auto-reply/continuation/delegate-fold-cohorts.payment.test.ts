@@ -5397,4 +5397,331 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(fleetChild)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(fleetReq)?.continuationChainTokens).toBe(BASE_TOKENS);
   });
+
+  it("fails closed when a hold write is rejected by SQLite, recovers after fault clears, and exposes hold acknowledgement on R7/fleet paths (R18)", async () => {
+    const { resolveOpenClawStateSqlitePath } =
+      await import("../../state/openclaw-state-db.paths.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+    const { defaultRuntime } = await import("../../runtime.js");
+
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const childKey = "agent:main:subagent:r18-trigger-hold-child";
+    const reqKey = "agent:main:subagent:r18-trigger-hold-req";
+    const runId = "run-r18-trigger-hold";
+    const childCohortId = continuationFoldEventCohortId(childKey, runId);
+    const reqCohortId = continuationFoldRequesterCohortId(childKey, runId);
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: childKey, storePath },
+      {
+        sessionId: "sess-r18-trig",
+        lifecycleRevision: "rev-r18-trig-1",
+        continuationChainId: "chain-r18-trig",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(reqKey);
+
+    // Ensure custody tables exist, then install Astra's test-only SQLite trigger rejecting held inserts.
+    await hydrateContinuationCustody();
+    await listContinuationFoldCohorts({ states: ["held"] });
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: "agent:main:subagent:r18-bootstrap",
+      cohortId: "continuation-fold-r18-bootstrap",
+      amount: 1,
+      amountUnknown: true,
+      records: [],
+      initialState: "held",
+      initialPayer: "bootstrap",
+      now: Date.now(),
+    });
+    const stateDbPath = resolveOpenClawStateSqlitePath();
+    await closeOpenClawStateDatabaseAsync();
+    fs.chmodSync(stateDbPath, 0o444);
+
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(defaultRuntime, "log").mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    try {
+      await expect(
+        prepareSubagentContinuationAccounting({
+          enabled: true,
+          childSessionKey: childKey,
+          childRunId: runId,
+          // R7-format identity: sessionId + lifecycleRevision, NO continuationChainId, NO usage.
+          childSessionIdentity: {
+            sessionId: "sess-r18-trig",
+            lifecycleRevision: "rev-r18-trig-1",
+          },
+          requesterSessionKey: reqKey,
+          task: "[continuation:chain-hop:2] work",
+          queueCutoff: {},
+          cfg: {},
+          loadEntry: (key) => entry(key),
+          invalidateSessionEntry: () => {},
+        }),
+      ).rejects.toThrow(/readonly/i);
+      // Must NEVER log "Held child chain cost" when the durable hold write failed!
+      expect(
+        logs.some((m) => m.includes("Held child chain cost") && m.includes(childCohortId)),
+      ).toBe(false);
+    } finally {
+      logSpy.mockRestore();
+      await closeOpenClawStateDatabaseAsync();
+      fs.chmodSync(stateDbPath, 0o644);
+    }
+
+    // Reopen after fault clears + replay + 2nd recovery: obligation MUST reach durable held state
+    // AND immediate return value MUST acknowledge HELD (never [0, 0, false]).
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+    const res = await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: childKey,
+      childRunId: runId,
+      childSessionIdentity: {
+        sessionId: "sess-r18-trig",
+        lifecycleRevision: "rev-r18-trig-1",
+      },
+      requesterSessionKey: reqKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(Boolean(res.childChainFold)).toBe(true);
+    expect(res.childChainFoldHeld).toEqual({
+      cohortId: childCohortId,
+      reason: "missing-child-identity",
+      amountUnknown: true,
+    });
+    await restart();
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+    expect(byId.get(childCohortId)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(byId.get(reqCohortId)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
+
+  it("retains 12/12 durable unknown holds across real completeSubagentRunAttempt payloads from fleet commits f9fcd3a5, 41dbb17d, and ab5a30ea (R18)", async () => {
+    const crypto = await import("node:crypto");
+    const { rowToSubagentRunRecord } =
+      await import("../../agents/subagents/registry/subagent-registry.store.codec.js");
+    const { subagentTerminalTransition } =
+      await import("../../agents/subagents/completion/subagent-terminal-transition.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    // Verbatim SQLite subagent_runs rows generated by each fleet commit's real completeSubagentRunAttempt.
+    const REAL_FLEET_FIXTURES = {
+      f9fcd3a5: {
+        empty: {
+          row: {
+            run_id: "run-fleet-f9fcd3a5-empty",
+            child_session_key: "agent:main:subagent:fleet-f9fcd3a5-empty",
+            controller_session_key: "agent:main:subagent:fleet-req-f9fcd3a5-empty",
+            controller_store_path: null,
+            requester_session_key: "agent:main:subagent:fleet-req-f9fcd3a5-empty",
+            requester_store_path: null,
+            created_at: 1769999999000,
+            payload_json:
+              '{"runId":"run-fleet-f9fcd3a5-empty","taskRunId":"run-fleet-f9fcd3a5-empty","childSessionKey":"agent:main:subagent:fleet-f9fcd3a5-empty","childAgentId":"main","childSessionIdentity":{"sessionId":"sess-fleet-f9fcd3a5-empty","lifecycleRevision":"rev-fleet-f9fcd3a5-empty"},"controllerSessionKey":"agent:main:subagent:fleet-req-f9fcd3a5-empty","requesterSessionKey":"agent:main:subagent:fleet-req-f9fcd3a5-empty","requesterDisplayKey":"agent:main:subagent:fleet-req-f9fcd3a5-empty","task":"[continuation:chain-hop:2] work","cleanup":"keep","spawnMode":"run","runTimeoutSeconds":0,"swarmLaunchPending":false,"generation":1,"createdAt":1769999999000,"execution":{"status":"terminal","startedAt":1769999999000,"lifecycleGeneration":"fleet-f9fcd3a5","endedAt":1770000000000,"outcome":{"status":"ok","startedAt":1769999999000,"endedAt":1770000000000,"elapsedMs":1000}},"completion":{"required":false,"resultText":"done","capturedAt":1770000000000},"delivery":{"status":"pending"},"sessionStartedAt":1769999999000,"accumulatedRuntimeMs":0,"cleanupHandled":false,"endedReason":"subagent-complete"}',
+          },
+          payloadSha256: "4fb332a5015fbabb57a276eb36dfaa86a4ec7d43559fdac4d81bda9c9aee014f",
+        },
+        live700: {
+          row: {
+            run_id: "run-fleet-f9fcd3a5-700",
+            child_session_key: "agent:main:subagent:fleet-f9fcd3a5-700",
+            controller_session_key: "agent:main:subagent:fleet-req-f9fcd3a5-700",
+            controller_store_path: null,
+            requester_session_key: "agent:main:subagent:fleet-req-f9fcd3a5-700",
+            requester_store_path: null,
+            created_at: 1769999999000,
+            payload_json:
+              '{"runId":"run-fleet-f9fcd3a5-700","taskRunId":"run-fleet-f9fcd3a5-700","childSessionKey":"agent:main:subagent:fleet-f9fcd3a5-700","childAgentId":"main","childSessionIdentity":{"sessionId":"sess-fleet-f9fcd3a5-700","lifecycleRevision":"rev-fleet-f9fcd3a5-700"},"controllerSessionKey":"agent:main:subagent:fleet-req-f9fcd3a5-700","requesterSessionKey":"agent:main:subagent:fleet-req-f9fcd3a5-700","requesterDisplayKey":"agent:main:subagent:fleet-req-f9fcd3a5-700","task":"[continuation:chain-hop:2] work","cleanup":"keep","spawnMode":"run","runTimeoutSeconds":0,"swarmLaunchPending":false,"generation":1,"createdAt":1769999999000,"execution":{"status":"terminal","startedAt":1769999999000,"lifecycleGeneration":"fleet-f9fcd3a5","endedAt":1770000000000,"outcome":{"status":"ok","startedAt":1769999999000,"endedAt":1770000000000,"elapsedMs":1000}},"completion":{"required":false,"resultText":"done","capturedAt":1770000000000},"delivery":{"status":"pending"},"sessionStartedAt":1769999999000,"accumulatedRuntimeMs":0,"cleanupHandled":false,"endedReason":"subagent-complete"}',
+          },
+          payloadSha256: "0113acbb13e43f285a0fda2ea7c854f6edff89b8dd468fe23be040e1edaf028c",
+        },
+      },
+      "41dbb17d": {
+        empty: {
+          row: {
+            run_id: "run-fleet-41dbb17d-empty",
+            child_session_key: "agent:main:subagent:fleet-41dbb17d-empty",
+            controller_session_key: "agent:main:subagent:fleet-req-41dbb17d-empty",
+            controller_store_path: null,
+            requester_session_key: "agent:main:subagent:fleet-req-41dbb17d-empty",
+            requester_store_path: null,
+            created_at: 1769999999000,
+            payload_json:
+              '{"runId":"run-fleet-41dbb17d-empty","taskRunId":"run-fleet-41dbb17d-empty","childSessionKey":"agent:main:subagent:fleet-41dbb17d-empty","childAgentId":"main","childSessionIdentity":{"sessionId":"sess-fleet-41dbb17d-empty","lifecycleRevision":"rev-fleet-41dbb17d-empty"},"controllerSessionKey":"agent:main:subagent:fleet-req-41dbb17d-empty","requesterSessionKey":"agent:main:subagent:fleet-req-41dbb17d-empty","requesterDisplayKey":"agent:main:subagent:fleet-req-41dbb17d-empty","task":"[continuation:chain-hop:2] work","cleanup":"keep","spawnMode":"run","runTimeoutSeconds":0,"swarmLaunchPending":false,"generation":1,"createdAt":1769999999000,"execution":{"status":"terminal","startedAt":1769999999000,"lifecycleGeneration":"fleet-41dbb17d","endedAt":1770000000000,"outcome":{"status":"ok","startedAt":1769999999000,"endedAt":1770000000000,"elapsedMs":1000}},"completion":{"required":false,"resultText":"done","capturedAt":1770000000000},"delivery":{"status":"pending"},"sessionStartedAt":1769999999000,"accumulatedRuntimeMs":0,"cleanupHandled":false,"endedReason":"subagent-complete"}',
+          },
+          payloadSha256: "b5203ff8df02edcb8416db7b25d89e57e1dcdebdf11524f8d806e5534299c45d",
+        },
+        live700: {
+          row: {
+            run_id: "run-fleet-41dbb17d-700",
+            child_session_key: "agent:main:subagent:fleet-41dbb17d-700",
+            controller_session_key: "agent:main:subagent:fleet-req-41dbb17d-700",
+            controller_store_path: null,
+            requester_session_key: "agent:main:subagent:fleet-req-41dbb17d-700",
+            requester_store_path: null,
+            created_at: 1769999999000,
+            payload_json:
+              '{"runId":"run-fleet-41dbb17d-700","taskRunId":"run-fleet-41dbb17d-700","childSessionKey":"agent:main:subagent:fleet-41dbb17d-700","childAgentId":"main","childSessionIdentity":{"sessionId":"sess-fleet-41dbb17d-700","lifecycleRevision":"rev-fleet-41dbb17d-700"},"controllerSessionKey":"agent:main:subagent:fleet-req-41dbb17d-700","requesterSessionKey":"agent:main:subagent:fleet-req-41dbb17d-700","requesterDisplayKey":"agent:main:subagent:fleet-req-41dbb17d-700","task":"[continuation:chain-hop:2] work","cleanup":"keep","spawnMode":"run","runTimeoutSeconds":0,"swarmLaunchPending":false,"generation":1,"createdAt":1769999999000,"execution":{"status":"terminal","startedAt":1769999999000,"lifecycleGeneration":"fleet-41dbb17d","endedAt":1770000000000,"outcome":{"status":"ok","startedAt":1769999999000,"endedAt":1770000000000,"elapsedMs":1000}},"completion":{"required":false,"resultText":"done","capturedAt":1770000000000},"delivery":{"status":"pending"},"sessionStartedAt":1769999999000,"accumulatedRuntimeMs":0,"cleanupHandled":false,"endedReason":"subagent-complete"}',
+          },
+          payloadSha256: "0d5d73d88d3552d02b83e53eae507beae050088e2ffa12cb4f781288113952aa",
+        },
+      },
+      ab5a30ea: {
+        empty: {
+          row: {
+            run_id: "run-fleet-ab5a30ea-empty",
+            child_session_key: "agent:main:subagent:fleet-ab5a30ea-empty",
+            controller_session_key: "agent:main:subagent:fleet-req-ab5a30ea-empty",
+            controller_store_path: null,
+            requester_session_key: "agent:main:subagent:fleet-req-ab5a30ea-empty",
+            requester_store_path: null,
+            created_at: 1769999999000,
+            payload_json:
+              '{"runId":"run-fleet-ab5a30ea-empty","taskRunId":"run-fleet-ab5a30ea-empty","childSessionKey":"agent:main:subagent:fleet-ab5a30ea-empty","childAgentId":"main","childSessionIdentity":{"sessionId":"sess-fleet-ab5a30ea-empty","lifecycleRevision":"rev-fleet-ab5a30ea-empty"},"controllerSessionKey":"agent:main:subagent:fleet-req-ab5a30ea-empty","requesterSessionKey":"agent:main:subagent:fleet-req-ab5a30ea-empty","requesterDisplayKey":"agent:main:subagent:fleet-req-ab5a30ea-empty","task":"[continuation:chain-hop:2] work","cleanup":"keep","spawnMode":"run","runTimeoutSeconds":0,"swarmLaunchPending":false,"generation":1,"createdAt":1769999999000,"execution":{"status":"terminal","startedAt":1769999999000,"lifecycleGeneration":"fleet-ab5a30ea","endedAt":1770000000000,"outcome":{"status":"ok","startedAt":1769999999000,"endedAt":1770000000000,"elapsedMs":1000}},"completion":{"required":false,"resultText":"done","capturedAt":1770000000000},"delivery":{"status":"pending"},"sessionStartedAt":1769999999000,"accumulatedRuntimeMs":0,"cleanupHandled":false,"endedReason":"subagent-complete"}',
+          },
+          payloadSha256: "4d8dd863dd424faf9ddec78fe498bd367b83b250cb991e476665d16eca4ecb8a",
+        },
+        live700: {
+          row: {
+            run_id: "run-fleet-ab5a30ea-700",
+            child_session_key: "agent:main:subagent:fleet-ab5a30ea-700",
+            controller_session_key: "agent:main:subagent:fleet-req-ab5a30ea-700",
+            controller_store_path: null,
+            requester_session_key: "agent:main:subagent:fleet-req-ab5a30ea-700",
+            requester_store_path: null,
+            created_at: 1769999999000,
+            payload_json:
+              '{"runId":"run-fleet-ab5a30ea-700","taskRunId":"run-fleet-ab5a30ea-700","childSessionKey":"agent:main:subagent:fleet-ab5a30ea-700","childAgentId":"main","childSessionIdentity":{"sessionId":"sess-fleet-ab5a30ea-700","lifecycleRevision":"rev-fleet-ab5a30ea-700"},"controllerSessionKey":"agent:main:subagent:fleet-req-ab5a30ea-700","requesterSessionKey":"agent:main:subagent:fleet-req-ab5a30ea-700","requesterDisplayKey":"agent:main:subagent:fleet-req-ab5a30ea-700","task":"[continuation:chain-hop:2] work","cleanup":"keep","spawnMode":"run","runTimeoutSeconds":0,"swarmLaunchPending":false,"generation":1,"createdAt":1769999999000,"execution":{"status":"terminal","startedAt":1769999999000,"lifecycleGeneration":"fleet-ab5a30ea","endedAt":1770000000000,"outcome":{"status":"ok","startedAt":1769999999000,"endedAt":1770000000000,"elapsedMs":1000}},"completion":{"required":false,"resultText":"done","capturedAt":1770000000000},"delivery":{"status":"pending"},"sessionStartedAt":1769999999000,"accumulatedRuntimeMs":0,"cleanupHandled":false,"endedReason":"subagent-complete"}',
+          },
+          payloadSha256: "f839645f52c0869a740a65bd55ad904d8f14c8e6e3efe0d0eaab74380f43e3ae",
+        },
+      },
+    } as const;
+
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const ctx = {
+      options: {
+        getRuntimeConfig: () => ({}),
+        suppressAnnounceForSteerRestart: () => false,
+      },
+      newerGenerationOwnsSession: () => false,
+    } as never;
+
+    for (const [sha, pair] of Object.entries(REAL_FLEET_FIXTURES)) {
+      for (const [kind, item] of [
+        ["empty", pair.empty],
+        ["live700", pair.live700],
+      ] as const) {
+        const digest = crypto.createHash("sha256").update(item.row.payload_json).digest("hex");
+        expect(digest, `${sha}/${kind} sha256`).toBe(item.payloadSha256);
+
+        const record = expectDefined(
+          rowToSubagentRunRecord(item.row as never),
+          `rehydrate ${sha}/${kind}`,
+        );
+        expect(record.completion?.usage).toBeUndefined();
+        expect(record.childSessionIdentity?.continuationChainId).toBeUndefined();
+
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: record.childSessionKey, storePath },
+          {
+            sessionId: expectDefined(record.childSessionIdentity?.sessionId, "fleet sess"),
+            lifecycleRevision: expectDefined(
+              record.childSessionIdentity?.lifecycleRevision,
+              "fleet rev",
+            ),
+            continuationChainId: `chain-live-${sha}-${kind}`,
+            updatedAt: Date.now(),
+            continuationChainTokens: BASE_TOKENS,
+            continuationChainCount: 1,
+            continuationChainStartedAt: Date.now() - 10_000,
+            ...(kind === "live700" ? { inputTokens: 700, outputTokens: 0 } : {}),
+          },
+        );
+        await seedChild(record.requesterSessionKey);
+
+        // Duplicate terminal callback after live 700 appears MUST NOT write usage into the fleet record.
+        const dup = subagentTerminalTransition.complete(
+          ctx,
+          {
+            runId: record.runId,
+            endedAt: expectDefined(record.execution.endedAt, "endedAt"),
+            outcome: { status: "ok" },
+            reason: "subagent-complete",
+            triggerCleanup: true,
+            completionSnapshot: {
+              resultText: "done",
+              capturedAt: expectDefined(record.execution.endedAt, "endedAt"),
+            },
+          },
+          record,
+          {
+            now: Date.now(),
+            suppressSessionEffects: false,
+            structuredOutput: undefined,
+            capture: undefined,
+          },
+        );
+        expect(dup?.entry.completion?.usage).toBeUndefined();
+
+        const acc = await prepareSubagentContinuationAccounting({
+          enabled: true,
+          childSessionKey: record.childSessionKey,
+          childRunId: record.runId,
+          childSessionIdentity: dup?.entry.childSessionIdentity,
+          requesterSessionKey: record.requesterSessionKey,
+          task: record.task,
+          queueCutoff: {},
+          cfg: {},
+          loadEntry: (key) => entry(key),
+          invalidateSessionEntry: () => {},
+        });
+        expect(Boolean(acc.childChainFold)).toBe(true);
+        expect(acc.childChainFoldHeld).toEqual({
+          cohortId: continuationFoldEventCohortId(record.childSessionKey, record.runId),
+          reason: "missing-child-identity",
+          amountUnknown: true,
+        });
+      }
+    }
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+    await restart();
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+    for (const pair of Object.values(REAL_FLEET_FIXTURES)) {
+      for (const item of [pair.empty, pair.live700]) {
+        const cId = continuationFoldEventCohortId(item.row.child_session_key, item.row.run_id);
+        const rId = continuationFoldRequesterCohortId(item.row.child_session_key, item.row.run_id);
+        expect(byId.get(cId)).toMatchObject({ state: "held", amountUnknown: true });
+        expect(byId.get(cId)?.targetChainId).toBeUndefined();
+        expect(byId.get(rId)).toMatchObject({ state: "held", amountUnknown: true });
+        expect(entry(item.row.child_session_key)?.continuationChainTokens).toBe(BASE_TOKENS);
+        expect(entry(item.row.requester_session_key)?.continuationChainTokens).toBe(BASE_TOKENS);
+      }
+    }
+  });
 });
