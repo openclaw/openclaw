@@ -560,8 +560,11 @@ not transfer ownership.
    loader. Only when prompted, stop the direct service through its supervisor
    in another terminal. Keep it stopped until the command exits.
 4. On success, verify the reported build and selected release before starting
-   the original service. The command does not convert the service, start a
-   trial, change the database schema, or restart the Gateway.
+   the original systemd user service through its supervisor. Repair checks the
+   running version against the build metadata even if the source version has
+   advanced. It refuses system units and changes of unit identity. It does not
+   convert the service, start a trial, change the database schema, or restart
+   the Gateway.
 
 If the command stops after moving the old launcher, keep the reported evidence
 directory and both worktrees. Inspect the registration before using the launcher.

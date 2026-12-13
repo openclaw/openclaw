@@ -10,6 +10,7 @@ import { registerServingGit } from "./register-serving-git.js";
 
 const dirs = createTempDirTracker();
 const host = vi.hoisted(() => ({
+  target: vi.fn(),
   command: vi.fn(),
   runtime: vi.fn(),
   health: vi.fn(),
@@ -23,6 +24,9 @@ const host = vi.hoisted(() => ({
   npm: vi.fn(),
 }));
 // mock-isolation: no service manager, live Gateway, system process table or database in this fixture.
+vi.mock("../daemon/systemd-scope.js", () => ({
+  findSystemdGatewayScope: host.target,
+}));
 vi.mock("../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: host.command, readRuntime: host.runtime }),
 }));
@@ -63,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => dirs.cleanup());
 
+const systemd = { scope: "user", unit: "openclaw.service" };
 async function fixture() {
   const base = fs.realpathSync(dirs.make("registration-"));
   const state = path.join(base, "state");
@@ -142,12 +147,19 @@ async function fixture() {
   fs.writeFileSync(trial, JSON.stringify(record));
   let stopped = false;
   host.npm.mockResolvedValue("npm");
+  host.target.mockResolvedValue({
+    scope: "user",
+    unitName: systemd.unit,
+    unitPath: "/fixture/user/openclaw.service",
+  });
   host.command.mockResolvedValue({
     programArguments: [process.execPath, path.join(root, "dist/index.js"), "gateway"],
     environment: env,
   });
   host.runtime.mockImplementation(async () =>
-    stopped ? { status: "stopped", state: "inactive" } : { status: "running", pid: 42 },
+    stopped
+      ? { status: "stopped", state: "inactive", systemd }
+      : { status: "running", pid: 42, systemd },
   );
   host.health.mockResolvedValue({
     reachable: true,
@@ -190,15 +202,20 @@ it.skipIf(process.platform === "win32")(
   "repairs only the proven Git installation, preserving trial and direct fallback",
   async () => {
     const f = await fixture();
+    const manifest = path.join(f.root, "package.json");
+    fs.writeFileSync(
+      manifest,
+      fs.readFileSync(manifest, "utf8").replace(f.record.version, "2026.12.2"),
+    );
     await expect(checkUpdateInstallationSlot(f.root, f.env)).rejects.toThrow(
       /not the invoking installation/,
     );
     const original = fs.readFileSync(f.launcher);
     f.notify.mockImplementation(() => {
       host.runtime
-        .mockResolvedValueOnce({ status: "running", pid: 42 })
-        .mockResolvedValueOnce({ status: "unknown", state: "deactivating", pid: 42 })
-        .mockResolvedValue({ status: "stopped", state: "inactive" });
+        .mockResolvedValueOnce({ status: "running", pid: 42, systemd })
+        .mockResolvedValueOnce({ status: "unknown", state: "deactivating", pid: 42, systemd })
+        .mockResolvedValue({ status: "stopped", state: "inactive", systemd });
     });
     const result = await f.repair();
     expect(result.sha).toBe(f.sha);
@@ -231,6 +248,11 @@ it
     "active run",
     "preparation",
     "unknown owner",
+    "system fallback",
+    "system runtime",
+    "wrong unit at stop",
+    "system during custody",
+    "wrong built version",
     "wrong hello",
     "different bytes",
     "dirty",
@@ -286,6 +308,41 @@ it
     case "unknown owner":
       host.lock.mockResolvedValue(undefined);
       break;
+    case "system fallback":
+      host.target.mockResolvedValue(null);
+      break;
+    case "system runtime":
+      host.runtime.mockResolvedValueOnce({
+        status: "running",
+        pid: 42,
+        systemd: { ...systemd, scope: "system" },
+      });
+      break;
+    case "wrong unit at stop":
+    case "system during custody":
+      f.notify.mockImplementation(() => {
+        const stopped = { status: "stopped", state: "inactive", systemd };
+        if (kind === "system during custody") {
+          host.runtime.mockResolvedValueOnce(stopped);
+        }
+        host.runtime.mockResolvedValue({
+          ...stopped,
+          systemd:
+            kind === "wrong unit at stop"
+              ? { ...systemd, unit: "other.service" }
+              : { ...systemd, scope: "system" },
+        });
+      });
+      break;
+    case "wrong built version":
+      for (const dir of [f.root, f.release]) {
+        const file = path.join(dir, "dist/build-info.json");
+        fs.writeFileSync(
+          file,
+          fs.readFileSync(file, "utf8").replace(f.record.version, "2026.12.2"),
+        );
+      }
+      break;
     case "wrong hello":
       host.health.mockResolvedValue({
         reachable: true,
@@ -312,18 +369,18 @@ it
       break;
     case "modified fallback":
       f.notify.mockImplementation(() => {
-        host.runtime.mockResolvedValue({ status: "stopped", state: "inactive" });
+        host.runtime.mockResolvedValue({ status: "stopped", state: "inactive", systemd });
         fs.appendFileSync(path.join(f.root, "dist/index.js"), "!");
       });
       break;
     case "replacement PID":
       f.notify.mockImplementation(() => {
-        host.runtime.mockResolvedValue({ status: "running", pid: 43 });
+        host.runtime.mockResolvedValue({ status: "running", pid: 43, systemd });
       });
       break;
     case "restarting":
       f.notify.mockImplementation(() => {
-        host.runtime.mockResolvedValue({ status: "unknown", state: "activating" });
+        host.runtime.mockResolvedValue({ status: "unknown", state: "activating", systemd });
       });
       break;
     case "missing schema":

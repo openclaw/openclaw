@@ -131,7 +131,7 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       defaultRuntime.writeJson(result);
     } else {
       defaultRuntime.log(
-        `Registered ${result.build}. Preserved the previous registration in ${result.evidence}. Service remains stopped.`,
+        `Registered ${result.build}. Preserved the previous registration in ${result.evidence}. The service remains stopped. Verify the selected release (${result.selected}) and build, then start the original service through its supervisor.`,
       );
     }
     return;

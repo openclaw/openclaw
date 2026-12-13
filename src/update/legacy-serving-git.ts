@@ -6,7 +6,9 @@ import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { resolveServiceEntrypoint } from "../daemon/service-layout.js";
+import type { SystemdServiceReadTarget } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import { findSystemdGatewayScope } from "../daemon/systemd-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
@@ -15,6 +17,7 @@ import { inspectPortUsage } from "../infra/ports-inspect.js";
 import {
   readBuiltRuntimeCommit,
   readGitRuntimeArtifactIdentity,
+  readServingBuildVersion,
 } from "../infra/update-git-runtime.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
@@ -40,12 +43,26 @@ async function gitHead(root: string) {
   return result.stdout.trim();
 }
 
+async function readUserRuntime(env: NodeJS.ProcessEnv, target: SystemdServiceReadTarget) {
+  const runtime = await resolveGatewayService().readRuntime(env, { systemdReadTarget: target });
+  requireRegistration(
+    runtime.systemd?.scope === "user" && runtime.systemd.unit === target.unitName,
+    "expected the same systemd user unit",
+  );
+  return runtime;
+}
+
 // The old service starts dist directly. Neither checkout HEAD nor a file supplied by
 // the operator establishes which build answered for this profile.
 export async function observeServingGit(invokingRoot: string, env: NodeJS.ProcessEnv) {
   const service = resolveGatewayService();
-  const command = await service.readCommand(env, { requireEffective: true });
-  const runtime = await service.readRuntime(env);
+  const target = await findSystemdGatewayScope(env, "user");
+  requireRegistration(target?.scope === "user" && target.unitName, "expected a systemd user unit");
+  const command = await service.readCommand(env, {
+    requireEffective: true,
+    systemdReadTarget: target,
+  });
+  const runtime = await readUserRuntime(env, target);
   const owner = await readActiveGatewayLockIdentity({
     env,
     requireInspection: true,
@@ -90,7 +107,7 @@ export async function observeServingGit(invokingRoot: string, env: NodeJS.Proces
       hello.gatewayBuildId &&
       hello.gatewayBuildId === identity.build &&
       hello.gatewayVersion &&
-      hello.gatewayVersion === identity.version &&
+      hello.gatewayVersion === (await readServingBuildVersion(root)) &&
       hello.gatewayBootId,
     "authenticated Gateway build does not match the service",
   );
@@ -101,6 +118,7 @@ export async function observeServingGit(invokingRoot: string, env: NodeJS.Proces
   );
   return {
     root,
+    target,
     command,
     identity,
     artifact,
@@ -188,10 +206,9 @@ export async function waitForServiceStop(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ) {
-  const service = resolveGatewayService();
   const deadline = performance.now() + timeoutMs;
   for (;;) {
-    const runtime = await service.readRuntime(env);
+    const runtime = await readUserRuntime(env, serving.target);
     requireRegistration(
       !runtime.inspectionFailure && performance.now() < deadline,
       "unable to confirm service stop within the repair timeout",
@@ -210,7 +227,7 @@ export async function waitForServiceStop(
 
 export async function assertStoppedService(serving: ServingGit, env: NodeJS.ProcessEnv) {
   const service = resolveGatewayService();
-  const runtime = await service.readRuntime(env);
+  const runtime = await readUserRuntime(env, serving.target);
   requireRegistration(
     isDeepStrictEqual(await readPackageReleaseIdentity(serving.root), serving.identity) &&
       isDeepStrictEqual(await readGitRuntimeArtifactIdentity(serving.root), serving.artifact),
@@ -222,7 +239,10 @@ export async function assertStoppedService(serving: ServingGit, env: NodeJS.Proc
       !runtime.pid &&
       !runtime.inspectionFailure &&
       isDeepStrictEqual(
-        await service.readCommand(env, { requireEffective: true }),
+        await service.readCommand(env, {
+          requireEffective: true,
+          systemdReadTarget: serving.target,
+        }),
         serving.command,
       ),
     "the original service must be stopped, not replaced or restarting",
