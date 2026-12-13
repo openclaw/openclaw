@@ -31,7 +31,6 @@ import {
 } from "./gateway-add-plan.js";
 import type { GatewayTemplateAddApplyResult } from "./gateway-add-result.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
-import { rememberTemplateScripts } from "./script-review.js";
 import { continueTemplateSetup } from "./setup-continuation.js";
 import { measureTemplateAddStage } from "./timings.js";
 import type { TemplateAddPlan, TemplateReadResult } from "./types.js";
@@ -149,7 +148,7 @@ export async function createTemplateAgentFromChat(
   const configure = async (
     source: VerifiedTemplateSource,
     lease: OpenClawStateAsyncLeaseContext,
-  ): Promise<OpenClawConfig> => {
+  ): Promise<StatelessTemplateAddOptions> => {
     const assertCurrent = () => {
       input.assertCurrent();
       lease.assertCurrent();
@@ -236,7 +235,7 @@ export async function createTemplateAgentFromChat(
         core.error ?? { code: "add_failed", message: "Template Add did not finish." },
       );
     }
-    return config;
+    return options;
   };
 
   let preparedSource: VerifiedTemplateSource | undefined;
@@ -268,7 +267,7 @@ export async function createTemplateAgentFromChat(
               "source.persist-receipt",
               async () => await persistSource(),
             );
-            const configuredConfig = await measureTemplateAddStage(
+            await measureTemplateAddStage(
               "workspace-config.prepare",
               async () => await configure(source, lease),
             );
@@ -288,18 +287,6 @@ export async function createTemplateAgentFromChat(
                 }),
             );
             initialized = true;
-            if (source.source.scripts) {
-              await rememberTemplateScripts(
-                configuredConfig,
-                agentId,
-                admitted.workspace,
-                source.source,
-                () => {
-                  input.assertCurrent();
-                  lease.assertCurrent();
-                },
-              );
-            }
             finished = true;
           },
         ),

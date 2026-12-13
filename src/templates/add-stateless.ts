@@ -573,6 +573,17 @@ export async function applyTemplateAddPlanStateless(
     if (configuredCheckpoint) {
       await assertConfigured(configuredCheckpoint);
     }
+    if (plan.template.scripts) {
+      await rememberTemplateScripts(
+        plan.agent.finalId,
+        plan.agent.workspace,
+        {
+          integrity: plan.template.integrity,
+          files: plan.template.scripts,
+        },
+        () => assertForwardCurrent("after-agent-commit"),
+      );
+    }
     if (options.onAgentReady) {
       if (
         (!options.prepareAgentSession && !options.admittedAgent) ||
@@ -587,15 +598,6 @@ export async function applyTemplateAddPlanStateless(
           agentId: plan.agent.finalId,
         }),
       });
-      if (plan.template.scripts) {
-        await rememberTemplateScripts(
-          options.getCurrentConfig?.() ?? options.config ?? {},
-          plan.agent.finalId,
-          plan.agent.workspace,
-          plan.template,
-          () => assertForwardCurrent("after-agent-commit"),
-        );
-      }
       assertForwardCurrent("after-agent-commit");
     }
     if (plan.actions.some((action) => action.kind === "package")) {

@@ -282,7 +282,10 @@ async function resolveSource(
   };
 }
 
-export async function readTemplateManifestFile(path: string): Promise<TemplateReadResult> {
+export async function readTemplateManifestFile(
+  path: string,
+  scripts?: TemplateSourceIdentity["scripts"],
+): Promise<TemplateReadResult> {
   const sourceResult = await resolveSource(path);
   if (!sourceResult.ok) {
     return sourceResult;
@@ -299,6 +302,12 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
   const parsed = parseTemplateManifest(manifestResult.value);
   if (!parsed.ok) {
     return parsed;
+  }
+  if (scripts?.length) {
+    const targets = new Set(scripts.map((script) => script.path));
+    parsed.manifest.workspace.files = parsed.manifest.workspace.files.filter(
+      (file) => !targets.has(file.path),
+    );
   }
   const hasMarkdownBody =
     manifestResult.body !== undefined && manifestResult.body.toString("utf8").trim().length > 0;

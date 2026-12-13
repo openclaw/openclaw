@@ -884,10 +884,42 @@ describe("verified ClawHub Template source", () => {
         return await persist();
       },
     });
+    expect(await fs.readFile(value.source.manifestPath, "utf8")).toBe(
+      `---\n${JSON.stringify(manifest)}\n---\n`,
+    );
+    expect(value.manifest.workspace.files).toEqual([]);
     expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/cite/cite.py", "tools/run"]);
     expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
       "SKILL.md",
     ]);
+  });
+
+  it("keeps skill support files next to scripts in public releases", async () => {
+    const manifest = { ...emptyManifest, skills: [{ path: "research" }] };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify(manifest)}\n---\n`,
+    );
+    const skill = path.join(fixtureRoot, "research");
+    await fs.mkdir(path.join(skill, "scripts"), { recursive: true });
+    await fs.writeFile(
+      path.join(skill, "SKILL.md"),
+      "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+    );
+    await fs.writeFile(path.join(skill, "scripts/README.md"), "Cite sources.");
+    await fs.writeFile(path.join(skill, "scripts/image.png"), Buffer.from([137, 80, 78, 71, 0]));
+    await fs.writeFile(path.join(skill, "scripts/run"), "#!/bin/sh\necho hello");
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (_source, _trust, persist) => persist(),
+    });
+    expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+      "SKILL.md",
+      "scripts/README.md",
+      "scripts/image.png",
+    ]);
+    expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/cite/scripts/run"]);
   });
 
   it("keeps preview ephemeral and persists only after an approved apply asks for it", async () => {

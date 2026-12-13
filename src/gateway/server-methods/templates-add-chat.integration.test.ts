@@ -7,6 +7,8 @@ import { isToolAllowedByPolicies } from "../../agents/tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../../agents/tool-policy.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { listConfiguredMcpServers } from "../../config/mcp-config.js";
+import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
+import { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
@@ -20,7 +22,6 @@ import { ClawHubSourceError } from "../../templates/clawhub-source-artifact.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
 import { digestTemplateBytes } from "../../templates/digest.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
-import { reviewTemplateScript } from "../../templates/script-review.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
 import { withGateway } from "./templates-add-chat.gateway.test-support.js";
@@ -33,6 +34,7 @@ import {
   writeTemplate,
   exists,
 } from "./templates-add-chat.package.test-support.js";
+import { templatesHandlers } from "./templates.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 const { resolveSource, greeting, dependencyReport, skills, registry, probe, workspaceWrite } =
@@ -183,23 +185,47 @@ it("keeps optional scripts out of Add and only copies the reviewed bytes", async
     expect(ok).toBe(true);
     expect(result).toMatchObject({ status: "complete" });
     const target = path.join(gateway.workspace(chatAdd.agentId), name);
-    const review = (reviewToken?: string) =>
-      reviewTemplateScript(
-        gateway.config(),
-        chatAdd.agentId,
-        name,
-        reviewToken ? { reviewToken, assertCurrent: () => {} } : undefined,
-      );
+    const request = async (reviewToken?: string) => {
+      const method = reviewToken ? "templates.scripts.enable" : "templates.scripts.review";
+      const respond = vi.fn<RespondFn>();
+      await templatesHandlers[method]!({
+        req: { type: "req", id: "script", method },
+        params: { agentId: chatAdd.agentId, path: name, ...(reviewToken ? { reviewToken } : {}) },
+        context: { getRuntimeConfig: gateway.config },
+        client: null,
+        respond,
+      } as unknown as GatewayRequestHandlerOptions);
+      return respond.mock.calls[0]!;
+    };
     expect(await exists(target)).toBe(false);
-    const preview = await review();
-    expect(preview.content).toBe(bytes.toString());
-    await expect(review("sha256:" + "0".repeat(64))).rejects.toThrow();
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, "my own script");
+    expect.soft((await request())[1] ?? {}).toMatchObject({ conflict: true });
+    expect(await fs.readFile(target, "utf8")).toBe("my own script");
+    await fs.unlink(target);
+    await resetSessionEntryLifecycle({
+      agentId: chatAdd.agentId,
+      storePath: resolveDefaultSessionStorePath(chatAdd.agentId),
+      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+      buildNextEntry: () => ({ sessionId: "fresh-chat", updatedAt: Date.now() }),
+    });
+    const [, preview] = await request();
+    expect(preview).toMatchObject({ content: bytes.toString(), reviewToken: expect.any(String) });
+    if (
+      !preview ||
+      typeof preview !== "object" ||
+      !("reviewToken" in preview) ||
+      typeof preview.reviewToken !== "string"
+    ) {
+      throw new Error("Missing review");
+    }
+    expect((await request("sha256:" + "0".repeat(64)))[0]).toBe(false);
     expect(await exists(target)).toBe(false);
     await fs.writeFile(cached, "changed");
-    await expect(review(preview.reviewToken)).rejects.toThrow();
+    expect((await request(preview.reviewToken))[0]).toBe(false);
     expect(await exists(target)).toBe(false);
     await fs.writeFile(cached, bytes);
-    await review(preview.reviewToken);
+    expect((await request(preview.reviewToken))[1]).toMatchObject({ enabled: true });
     expect(await fs.readFile(target)).toEqual(bytes);
   });
 });

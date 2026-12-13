@@ -118,16 +118,25 @@ function TemplateScript(props: { agentId: string; path: string }) {
       if (!client) {
         throw new Error();
       }
-      if (reviewToken) {
-        await client.request("templates.scripts.enable", { ...target, reviewToken });
-        if (app.gateway.snapshot.client === client) {
-          setReview((current) => current && { content: current.content, enabled: true });
-        }
+      const result = reviewToken
+        ? await client.request<{ enabled: true } | { conflict: true }>("templates.scripts.enable", {
+            ...target,
+            reviewToken,
+          })
+        : await client.request<ScriptReview | { conflict: true }>(
+            "templates.scripts.review",
+            target,
+          );
+      if (app.gateway.snapshot.client !== client) {
+        return;
+      }
+      if ("conflict" in result) {
+        setReview(undefined);
+        setError(t("agents.files.scriptConflict"));
+      } else if ("content" in result) {
+        setReview(result);
       } else {
-        const result = await client.request<ScriptReview>("templates.scripts.review", target);
-        if (app.gateway.snapshot.client === client) {
-          setReview(result);
-        }
+        setReview((current) => current && { content: current.content, enabled: true });
       }
     } catch {
       setReview(undefined);

@@ -10,10 +10,14 @@ import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 import type { TemplateReadResult } from "./types.js";
 
 const scriptPath =
-  /(?:^|\/)scripts\/|\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
+  /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
 type Source = Extract<TemplateReadResult, { ok: true }>;
 
-export async function separatePublicTemplateScripts(directory: string, template: Source) {
+export async function separatePublicTemplateScripts(
+  directory: string,
+  template: Source,
+  purpose: "publish" | "import",
+) {
   const { manifest, snapshot } = template;
   const root = await fsSafeRoot(directory, {
     maxBytes: MAX_MANAGED_FILE_BYTES,
@@ -25,7 +29,7 @@ export async function separatePublicTemplateScripts(directory: string, template:
   const bundles = snapshot.bundledSources ?? [];
   if (
     bundles.some((b) => reserved(b.path)) ||
-    snapshot.workspaceSources.some((f) => reserved(f.sourcePath))
+    (purpose === "publish" && snapshot.workspaceSources.some((f) => reserved(f.sourcePath)))
   ) {
     throw new Error("Optional scripts must be separate from workspace files and bundled folders.");
   }
@@ -35,7 +39,7 @@ export async function separatePublicTemplateScripts(directory: string, template:
     if (
       !scriptPath.test(target) &&
       !scriptPath.test(source) &&
-      !(stat.mode & 0o111) &&
+      (!(stat.mode & 0o111) || !isUtf8(buffer) || buffer.includes(0)) &&
       !buffer.subarray(0, 2).equals(Buffer.from("#!"))
     ) {
       return false;
@@ -44,6 +48,9 @@ export async function separatePublicTemplateScripts(directory: string, template:
       throw new Error("Only text scripts can be shared in a Template.");
     }
     const destination = TEMPLATE_SCRIPTS + "/" + target;
+    if (destination === source) {
+      return true;
+    }
     await root.create(destination, buffer, { mkdir: true, mode: 0o600 });
     removed.add(source);
     return true;
@@ -72,7 +79,7 @@ export async function separatePublicTemplateScripts(directory: string, template:
   const manifestPath = relative(template.source.packageRoot, template.source.manifestPath)
     .split(sep)
     .join("/");
-  if (kept.length !== manifest.workspace.files.length) {
+  if (purpose === "publish" && kept.length !== manifest.workspace.files.length) {
     const updated = { ...manifest, workspace: { ...manifest.workspace, files: kept } };
     await root.write(
       manifestPath,
@@ -92,9 +99,15 @@ export async function separatePublicTemplateScripts(directory: string, template:
     }
     await root.remove(path);
   }
+  const automatic = new Set([
+    ...kept.map((file) => file.source),
+    ...Object.values(manifest.workspace.bootstrapFiles).flatMap((f) => (f ? [f.source] : [])),
+    manifestPath,
+  ]);
   const scripts = (await root.exists(TEMPLATE_SCRIPTS))
-    ? (await snapshotTemplateDependencyDirectory({ rootDir: directory, path: TEMPLATE_SCRIPTS }))
-        .files
+    ? (
+        await snapshotTemplateDependencyDirectory({ rootDir: directory, path: TEMPLATE_SCRIPTS })
+      ).files.filter((file) => !automatic.has(TEMPLATE_SCRIPTS + "/" + file.path))
     : [];
   const targets = new Set(
     [

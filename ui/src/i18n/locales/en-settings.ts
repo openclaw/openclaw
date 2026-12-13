@@ -244,6 +244,8 @@ const enSettings = {
       scriptReview: "Review script",
       scriptEnable: "Turn on script",
       scriptEnabled: "On",
+      scriptConflict:
+        "A different file already has this name. Keep your file, or move it and try again.",
       scriptFailed: "Couldn’t open this script. Refresh and try again.",
       scriptEnableFailed: "Couldn’t turn on this script. Review it again.",
       coreFilesTitle: "Core files",

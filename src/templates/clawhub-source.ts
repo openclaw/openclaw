@@ -331,12 +331,14 @@ export async function readClawHubTemplatePreview(
 
 async function readPublicTemplate(params: Parameters<typeof readVerifiedArtifactSource>[0]) {
   const original = await readVerifiedArtifactSource(params);
-  const { scripts, removed } = await separatePublicTemplateScripts(params.sourceRoot, original);
-  const result = removed.size ? await readVerifiedArtifactSource(params) : original;
-  if (scripts.length) {
-    result.source.scripts = scripts.map(({ path, digest }) => ({ path, digest }));
+  const { scripts } = await separatePublicTemplateScripts(params.sourceRoot, original, "import");
+  if (!scripts.length) {
+    return original;
   }
-  return result;
+  return readVerifiedArtifactSource({
+    ...params,
+    scripts: scripts.map(({ path, digest }) => ({ path, digest })),
+  });
 }
 
 async function readClawHubTemplateContents(
@@ -684,19 +686,16 @@ export async function withResolvedClawHubSource<T>(
                 stateDir: params.stateDir,
               }),
             );
-            const retained = await measureTemplateAddStage("source.verify", () =>
+            return await measureTemplateAddStage("source.verify", () =>
               readVerifiedArtifactSource({
                 sourceRoot,
+                scripts: artifactSource.source.scripts,
                 packageName,
                 version,
                 artifactSha256: expectedSha256,
                 artifactByteLength,
               }),
             );
-            if (artifactSource.source.scripts) {
-              retained.source.scripts = artifactSource.source.scripts;
-            }
-            return retained;
           })();
           return await persistedSource;
         };

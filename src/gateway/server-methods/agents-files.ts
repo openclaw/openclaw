@@ -260,7 +260,7 @@ export const agentFileHandlers: Pick<
       }),
     );
     const { readTemplateScripts } = await import("../../templates/script-review.js");
-    const scripts = access ? undefined : await readTemplateScripts(cfg, agentId, workspaceDir);
+    const scripts = access ? undefined : await readTemplateScripts(agentId, workspaceDir);
     respond(
       true,
       {

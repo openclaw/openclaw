@@ -169,6 +169,7 @@ export async function buildTemplateProject(
       const { scripts, removed } = await separatePublicTemplateScripts(
         stagingRoot,
         project.template,
+        "publish",
       );
 
       for (const script of scripts) {

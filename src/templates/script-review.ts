@@ -1,64 +1,62 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { resolveStateDir } from "../config/paths.js";
-import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { sessionEntryCommitGuardOptions } from "../config/sessions/session-source-authority.js";
+import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { root } from "../infra/fs-safe.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
+import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import {
-  type TemplateSourceIdentity,
-  TEMPLATE_SCRIPTS,
-  templateSourceDirectory,
-} from "./manifest-contract.js";
+import { TEMPLATE_SCRIPTS, templateSourceDirectory } from "./manifest-contract.js";
+import type { TemplateScriptReceipt } from "./script-review.kernel.js";
 import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 
-function scriptScope(config: OpenClawConfig, agentId: string) {
-  return {
-    agentId,
-    sessionKey: resolveAgentMainSessionKey({ cfg: config, agentId }),
-    storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
-  };
-}
-
 export async function rememberTemplateScripts(
-  config: OpenClawConfig,
   agentId: string,
   workspace: string,
-  source: TemplateSourceIdentity,
+  receipt: TemplateScriptReceipt,
   assertCurrent: () => void,
 ) {
-  const files = source.scripts;
-  if (!files) {
-    return;
-  }
-  await patchSessionEntryCore(
-    scriptScope(config, agentId),
-    (entry) => {
-      if (!entry) {
-        throw new Error("This agent no longer has a conversation.");
-      }
-      return { templateScripts: { workspace, integrity: source.integrity, files } };
-    },
-    {
-      preserveActivity: true,
-      requireWriteSuccess: true,
-      ...sessionEntryCommitGuardOptions(assertCurrent),
-    },
+  const options = { agentId };
+  const source = createSessionWorkerExecutionSource(
+    assertCurrent,
+    "The agent changed during setup.",
   );
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
+  try {
+    await runOpenClawAgentWorkerWrite(options, async () => {
+      await execution.prepare(source);
+      const saved = await execution.runExisting(source, (worker) =>
+        worker.execute({
+          type: "templateScripts.save",
+          input: { workspace, receipt },
+        }),
+      );
+      if (!saved) {
+        throw new Error("Couldn’t save the agent’s optional scripts.");
+      }
+    });
+  } finally {
+    await execution.release();
+  }
 }
 
-export async function readTemplateScripts(
-  config: OpenClawConfig,
-  agentId: string,
-  workspace: string,
-) {
-  const entry = await readSessionEntryReadOnlyInWorker(scriptScope(config, agentId));
-  const receipt = entry?.templateScripts;
-  return receipt?.workspace === workspace ? { ...receipt, sessionId: entry?.sessionId } : undefined;
+export async function readTemplateScripts(agentId: string, workspace: string) {
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync({ agentId });
+  try {
+    const source = createSessionWorkerExecutionSource(
+      () => execution.assertCurrent(),
+      "The agent changed while reading scripts.",
+    );
+    return await execution.runExisting(source, (worker) =>
+      worker.execute({
+        type: "templateScripts.read",
+        input: workspace,
+      }),
+    );
+  } finally {
+    await execution.release();
+  }
 }
 
 export async function reviewTemplateScript(
@@ -68,14 +66,9 @@ export async function reviewTemplateScript(
   enable?: { reviewToken: string; assertCurrent: () => void },
 ) {
   const workspace = resolveAgentWorkspaceDir(config, agentId);
-  const receipt = await readTemplateScripts(config, agentId, workspace);
+  const receipt = await readTemplateScripts(agentId, workspace);
   const file = receipt?.files.find((f) => f.path === path);
-  if (
-    !receipt ||
-    !file ||
-    !/^sha256:[a-f0-9]{64}$/.test(receipt.integrity) ||
-    getAgentWorkspaceAccess(workspace)
-  ) {
+  if (!receipt || !file || getAgentWorkspaceAccess(workspace)) {
     throw new Error("This script is unavailable.");
   }
   const options = {
@@ -93,17 +86,11 @@ export async function reviewTemplateScript(
   }
   const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
   const target = await root(workspace, options);
-  const reviewToken = digestTemplateValue([
-    agentId,
-    receipt.sessionId,
-    workspace,
-    receipt.integrity,
-    file,
-  ]);
+  const reviewToken = digestTemplateValue([agentId, workspace, receipt.integrity, file]);
   if (await target.exists(path)) {
     const existing = await target.read(path);
     if (digestTemplateBytes(existing.buffer) !== file.digest) {
-      throw new Error("A different file already exists.");
+      return { conflict: true };
     }
     return { enabled: true, content };
   }
