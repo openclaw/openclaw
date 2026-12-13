@@ -55,7 +55,7 @@ import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
-  "requireLoaded" | "loadForInspection" | "timeoutMs"
+  "requireLoaded" | "loadForInspection" | "timeoutMs" | "checkDeadline"
 > & {
   onAccountMismatch?: (mismatch: SystemdServiceAccountMismatch) => void;
 };
@@ -434,6 +434,7 @@ async function findMarkerOwnedSystemSystemdUnit(
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
+  options?.checkDeadline?.();
   const services = await findSystemGatewayServices(allowCustom ? undefined : matchesIdentity);
   for (const svc of services) {
     if (
@@ -501,6 +502,7 @@ export async function findSystemdGatewayScope(
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
+      options?.checkDeadline?.();
       const unitPath =
         dir === undefined
           ? resolveSystemdUnitPathForName(env, name)
@@ -513,6 +515,7 @@ export async function findSystemdGatewayScope(
         }
         continue;
       }
+      options?.checkDeadline?.();
       if (
         !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
         name.startsWith("openclaw-node-") &&
@@ -532,6 +535,7 @@ export async function findSystemdGatewayScope(
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return null;
   }
+  options?.checkDeadline?.();
   return await findMarkerOwnedSystemSystemdUnit(env, options, discoverCustom);
 }
 
@@ -545,7 +549,7 @@ export async function findSystemdGatewayInstallation(
         options?.timeoutMs && options.timeoutMs > 0
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
-      const user = await findSystemdGatewayScope(env, "user");
+      const user = await findSystemdGatewayScope(env, "user", options);
       const system = await findSystemdGatewayScope(env, "system", options, !user);
       if (user) {
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
