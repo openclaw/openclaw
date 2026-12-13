@@ -8267,12 +8267,28 @@ extension NodeAppModel {
     func retryNotificationRegistration(
         shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
     {
+        self.pushWakeLogger.info(
+            "Notification registration retry token=\(self.hasAPNsDeviceToken, privacy: .public)")
         await self.registerAPNsTokenIfNeeded(shouldContinue: shouldContinue)
+        #if DEBUG
+        if NotificationDeliveryInputs.fixtureEnabled, self.hasAPNsDeviceToken {
+            NotificationDeliveryInputs.fixtureSubmitted = true
+        }
+        #endif
+        let submitted = self.hasSubmittedNotificationRegistration
+        self.pushWakeLogger.info("Notification registration retry done submitted=\(submitted, privacy: .public)")
     }
 
     func updateAPNsDeviceToken(_ tokenData: Data) {
         let tokenHex = tokenData.map { String(format: "%02x", $0) }.joined()
         guard !tokenHex.isEmpty else { return }
+        #if DEBUG
+        if NotificationDeliveryInputs.dropsLaunchToken, !NotificationDeliveryInputs.tokenRequestedAgain {
+            self.pushWakeLogger.info("APNs token dropped by screenshot fixture")
+            return
+        }
+        #endif
+        self.pushWakeLogger.info("APNs token received")
         self.apnsDeviceTokenHex = tokenHex
         UserDefaults.standard.set(tokenHex, forKey: Self.apnsDeviceTokenUserDefaultsKey)
         Task { [weak self] in

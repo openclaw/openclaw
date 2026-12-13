@@ -94,10 +94,14 @@ final class ChatScrollFollowState {
     }
 
     func pinHistory(from model: OpenClawChatViewModel) {
-        guard self.pinnedHistoryStorage == nil else { return }
-        self.pinnedHistoryStorage = ChatReaderHistorySnapshot(
-            messages: model.transcriptMessages,
-            deletionRevision: model.readerHistoryDeletionRevision)
+        let revision = model.readerHistoryDeletionRevision
+        guard self.pinnedHistoryStorage?.deletionRevision != revision else { return }
+        let snapshot = ChatReaderHistorySnapshot(messages: model.transcriptMessages, deletionRevision: revision)
+        if self.pinnedHistoryStorage == nil {
+            self.pinnedHistoryStorage = snapshot
+        } else {
+            self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = snapshot }
+        }
     }
 
     func releaseHistory() {
