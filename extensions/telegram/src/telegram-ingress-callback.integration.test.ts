@@ -105,6 +105,7 @@ it.each(["reply", "editMessage"] as const)(
       return false;
     };
     let monitor: ReturnType<typeof createTelegramTransportIngressMonitor> | undefined;
+    const runtimeErrors: unknown[] = [];
     try {
       const cfg: OpenClawConfig = {
         commands: { native: false, nativeSkills: false },
@@ -124,7 +125,7 @@ it.each(["reply", "editMessage"] as const)(
         botInfo: telegramBotInfoForTest,
         config: cfg,
         telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
-        runtime: fixture.runtime,
+        runtime: { ...fixture.runtime, error: (error) => runtimeErrors.push(error) },
       });
       await Promise.all(menuSyncs);
       monitor = createTelegramTransportIngressMonitor({
@@ -133,6 +134,7 @@ it.each(["reply", "editMessage"] as const)(
         accountId: "default",
         botInfo: telegramBotInfoForTest,
         pollIntervalMs: 10,
+        onError: (error) => runtimeErrors.push(error),
       });
       const chat = { id: 111, type: "private", first_name: "Ada" } as const;
       const actor = { id: 111, is_bot: false, first_name: "Ada" };
@@ -153,8 +155,10 @@ it.each(["reply", "editMessage"] as const)(
         update_id: 2,
         message: { ...message, message_id: 81, text: "Next message" },
       });
-      await vi.waitFor(() => expect(downstream).toHaveBeenCalledOnce());
       await monitor.waitForIdle();
+      await monitor.waitForDeferredClaims();
+      expect(runtimeErrors).toEqual([]);
+      expect(downstream).toHaveBeenCalledOnce();
       const sends = fixture.requests.filter(({ method }) => method === "sendMessage");
       expect(sends.length).toBeGreaterThan(1);
       expect(sends.map(({ fields }) => fields.text).join("")).toBe(text);
