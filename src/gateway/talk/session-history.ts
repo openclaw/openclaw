@@ -4,6 +4,12 @@ import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 type TalkHistoryItem = { role: "user" | "assistant"; text: string };
 
+export type TalkRealtimeInitialItems = {
+  items: TalkHistoryItem[];
+  /** Shared-session history remains outside the bounded preview scan. */
+  truncated?: true;
+};
+
 const REALTIME_VOICE_CONTEXT_MAX_ITEMS = 16;
 const REALTIME_VOICE_CONTEXT_MAX_ITEM_CHARS = 800;
 const REALTIME_VOICE_CONTEXT_MAX_UTF8_BYTES = 8_000;
@@ -11,7 +17,7 @@ const REALTIME_VOICE_CONTEXT_MAX_UTF8_BYTES = 8_000;
 export async function readTalkRealtimeInitialItems(
   target: PreparedTalkSessionTarget,
   assertCurrent: () => void,
-): Promise<TalkHistoryItem[]> {
+): Promise<TalkRealtimeInitialItems> {
   assertCurrent();
   const sessionTarget = {
     agentId: target.agentId,
@@ -20,7 +26,7 @@ export async function readTalkRealtimeInitialItems(
   };
   const sessionId = await resolveClientVoiceAgentSessionId(sessionTarget);
   if (!sessionId) {
-    return [];
+    return { items: [] };
   }
   const { readRestoredSessionTranscript } =
     await import("../../config/sessions/session-cold-storage-read.js");
@@ -35,7 +41,7 @@ export async function readTalkRealtimeInitialItems(
         "model-context",
       );
       assertCurrent();
-      const items = preview.filter(
+      const items = preview.items.filter(
         (item): item is TalkHistoryItem => item.role === "user" || item.role === "assistant",
       );
       // Retain the newest complete entries within the provider's context budget.
@@ -49,7 +55,10 @@ export async function readTalkRealtimeInitialItems(
         newestFirst.push(item);
         remainingBytes -= itemBytes;
       }
-      return newestFirst.toReversed();
+      return {
+        items: newestFirst.toReversed(),
+        ...(preview.truncated ? { truncated: true as const } : {}),
+      };
     },
     { assertCurrent },
   );

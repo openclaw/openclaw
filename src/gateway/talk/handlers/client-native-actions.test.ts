@@ -300,7 +300,7 @@ describe("native Talk action ownership through public plugin registration", () =
           { role: "user", text: retainedPrompt },
           ...retained.slice(1),
         ]);
-        const visible = await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800);
+        const visible = (await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800)).items;
         expect(JSON.stringify(visible)).not.toContain(delegated);
         expect(session.delegation?.ack_filler).toBe(false);
         expect(rawTranscriptRows()).toEqual(rawCompleted);
@@ -335,7 +335,7 @@ describe("native Talk action ownership through public plugin registration", () =
         append(`excluded sentinel ${index}`, { display: false, excludeFromContext: true });
       }
       const raw = rawTranscriptRows();
-      const display = await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800);
+      const display = (await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800)).items;
       expect.soft(display.map((item) => item.text)).toEqual(["ordinary", "display only"]);
       await waitForSessionTranscriptIndexReconcile({
         agentId: scope.agentId,
@@ -346,12 +346,14 @@ describe("native Talk action ownership through public plugin registration", () =
       await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
       const sql = observeMainThreadSql();
       try {
-        const context = await readSessionPreviewItemsFromTranscriptAsync(
-          { ...scope, sessionEntry },
-          16,
-          800,
-          "model-context",
-        );
+        const context = (
+          await readSessionPreviewItemsFromTranscriptAsync(
+            { ...scope, sessionEntry },
+            16,
+            800,
+            "model-context",
+          )
+        ).items;
         expect(context.map((item) => item.text)).toEqual(["ordinary", "context only"]);
         sql.expectIdle();
       } finally {
@@ -369,11 +371,11 @@ describe("native Talk action ownership through public plugin registration", () =
       append("post-reset excluded", { display: false, excludeFromContext: true });
       const resetRaw = rawTranscriptRows();
       expect(
-        (await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800, "model-context")).map(
-          (item) => item.text,
-        ),
+        (
+          await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800, "model-context")
+        ).items.map((item) => item.text),
       ).toEqual(["reset-kept"]);
-      expect(await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800)).toEqual([]);
+      expect((await readSessionPreviewItemsFromTranscriptAsync(scope, 16, 800)).items).toEqual([]);
       await connectNativeSession(fixture);
       expect(nativeBackgroundItems(await nativeCallSession())).toEqual([
         { role: "user", text: "reset-kept" },
@@ -382,12 +384,9 @@ describe("native Talk action ownership through public plugin registration", () =
       for (let index = 0; index < 20; index++) {
         append(`${index}:` + "x".repeat(30));
       }
-      const bounded = await readSessionPreviewItemsFromTranscriptAsync(
-        scope,
-        3,
-        20,
-        "model-context",
-      );
+      const bounded = (
+        await readSessionPreviewItemsFromTranscriptAsync(scope, 3, 20, "model-context")
+      ).items;
       expect(bounded).toEqual(
         [17, 18, 19].map((index) => ({ role: "user", text: `${index}:` + "x".repeat(14) + "..." })),
       );
