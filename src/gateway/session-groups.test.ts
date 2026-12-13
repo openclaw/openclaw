@@ -108,6 +108,14 @@ describe("session groups catalog", () => {
     expect(await put(["Personal"])).toEqual(groups("Personal"));
   });
 
+  it("keeps case-distinct group names distinct during registration", async () => {
+    expect(await put(["PRs"])).toEqual(groups("PRs"));
+    expect(await register("PRS")).toBe(true);
+    expect(catalog().groups).toEqual(groups("PRs", "PRS"));
+    expect(await register("PRs")).toBe(false);
+    expect(catalog().groups).toEqual(groups("PRs", "PRS"));
+  });
+
   it("rejects dropping a group that still has member sessions", async () => {
     const original = await put(["Keep", "Gone"]);
     const session = await seedMember("a", "Gone", "main", "a1");
