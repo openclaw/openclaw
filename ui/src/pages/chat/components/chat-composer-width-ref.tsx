@@ -26,10 +26,10 @@ export function transcriptColumnWidth(transcript: HTMLElement) {
 }
 
 function ColumnCap(props: {
-  transcript: () => HTMLElement | null | undefined;
+  transcript: HTMLElement | null | undefined;
   shell: () => HTMLElement | undefined;
 }) {
-  const transcript = createMemo(() => props.transcript());
+  const transcript = createMemo(() => props.transcript);
   const cap = () => {
     const element = transcript();
     props
@@ -72,7 +72,7 @@ export function ComposerWidthEdge(props: {
     <Show when={props.options().onComposerWidthChange}>
       <Show when={props.options().chatMessageMaxWidth}>
         <ColumnCap
-          transcript={() => props.options().getTranscriptElement?.()}
+          transcript={props.options().getTranscriptElement?.()}
           shell={() => props.shell?.()}
         />
       </Show>

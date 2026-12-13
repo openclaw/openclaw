@@ -488,4 +488,14 @@ it("reveals a newly active tab in the layout frame, not while the change is pend
 
   clock.flush();
   expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ left: 150, behavior: "instant" });
+
+  await renderStrip({ tabs, activeId: "tab-1", container });
+  clock.flush();
+  read.mockClear();
+  scrollBy.mockClear();
+  await renderStrip({ tabs, activeId: "tab-2", container });
+  tab.remove();
+  clock.flush();
+  expect(read).not.toHaveBeenCalled();
+  expect(scrollBy).not.toHaveBeenCalled();
 });

@@ -34,6 +34,8 @@ it("measures the transcript again only when the transcript changes", async () =>
     setCurrent(options(second.transcript));
     flush();
     expect(second.width).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event("resize"));
+    expect(second.width).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     for (const node of [shell, first.transcript, second.transcript]) {

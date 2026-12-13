@@ -92,10 +92,14 @@ export function createTabList(
     { active: null, value: undefined },
   );
 
-  const revealTab = (tab: HTMLElement) =>
-    typeof options.revealActive === "function"
+  const revealTab = (tab = nodes.get(active() ?? "")) => {
+    if (!tab?.isConnected) {
+      return;
+    }
+    return typeof options.revealActive === "function"
       ? options.revealActive(tab)
       : tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
 
   if (options.revealActive) {
     onCleanup(() => cancelLayout(nodes));
@@ -116,15 +120,10 @@ export function createTabList(
         focus: ({ focused }) => {
           queueMicrotask(() => {
             const selected = nodes.get(active() ?? "");
-            if (!root().isConnected || !selected) {
+            if (!selected?.isConnected) {
               return;
             }
-            scheduleLayout(nodes, () => {
-              const current = nodes.get(active() ?? "");
-              if (root().isConnected && current) {
-                revealTab(current);
-              }
-            });
+            scheduleLayout(nodes, revealTab);
             if (focused === selected && focusNeedsRecovery(selected)) {
               selected.focus({ preventScroll: true });
             }
