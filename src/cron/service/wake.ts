@@ -9,6 +9,7 @@ import {
 import { isCronJobActive, noteActiveCronJobDeferredNotice } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { computeNextRunAtMs } from "../schedule.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
 import type { CronJob } from "../types.js";
@@ -34,6 +35,8 @@ import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import { isCronRunPreservingCadence } from "./run-queue-wake.js";
 import type { CronServiceState } from "./state.js";
 import { preparesCronSessionEvents } from "./timer-session-route.js";
+
+const ACTIVE_WINDOW_LOOKAHEAD_MS = 48 * 3_600_000;
 
 function isRunningOnceReceiver(job: CronJob): boolean {
   return (
@@ -118,6 +121,23 @@ export function resolveDeferredReceiver(
     job.pacing &&
     activeHours.start !== activeHours.end
   ) {
+    if (reachable === "unknown") {
+      const opening = firstCronActiveTimeInRange(
+        activeHours,
+        runAt,
+        runAt + ACTIVE_WINDOW_LOOKAHEAD_MS,
+        userTimezone,
+      );
+      if (opening !== undefined) {
+        const later =
+          schedule.kind === "every"
+            ? computeNextRunAtMs({ ...schedule, anchorMs: runAt }, opening - 1)
+            : computeJobNextRunAtMs(job, opening - 1);
+        if (later !== undefined && isCronWithinActiveHours(activeHours, later, userTimezone)) {
+          return { ...occurrence, runAtMs: later };
+        }
+      }
+    }
     return { ...occurrence, awaitingNextCheck: true };
   }
   return reachable === "unknown" ? occurrence : undefined;
@@ -308,7 +328,8 @@ export async function wake(
   if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
     let receiverMayRunAtMs = Infinity;
-    let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
+    let bestAtMs =
+      inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + ACTIVE_WINDOW_LOOKAHEAD_MS;
     for (const slot of [...waiting.values(), ...closedRepeating]) {
       const { job, runAtMs } = slot;
       const pendingMs = Math.max(nowMs, runAtMs);

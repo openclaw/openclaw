@@ -269,6 +269,11 @@ describe("wake (cron timer)", () => {
       reason: expect.stringMatching(/try again/i),
     });
     expect(deferSessionEvent).not.toHaveBeenCalled();
+    job.schedule = { kind: "cron", expr: "0 8,9 * * *", tz: timezone, staggerMs: 300_000 };
+    expect(await wake(state, opts)).toEqual({ ok: true });
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
+    deferSessionEvent.mockClear();
+    job.schedule = { kind: "cron", expr: "0 8 * * *", tz: timezone, staggerMs: 300_000 };
     state.store!.jobs.push(
       receiverJob({ id: "fallback", state: { nextRunAtMs: runningAtMs + 120_000 } }),
     );
