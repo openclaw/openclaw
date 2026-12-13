@@ -107,7 +107,6 @@ async function readLegacyIdentitySource(stateDir: string, detected: LegacyDevice
   return snapshot;
 }
 
-/** Validate only inputs that automatic startup would import, without acquiring write custody. */
 export async function prepareLegacyDeviceIdentity(params: {
   stateDir: string;
   identities: readonly ClientCredentialDatabase["device_identities"][];
@@ -117,7 +116,6 @@ export async function prepareLegacyDeviceIdentity(params: {
   for (const source of detected.sources) {
     const canonical = params.identities.find((row) => row.identity_key === source.identityKey);
     if (canonical) {
-      // Automatic migration cannot rotate or repair a corrupt canonical identity.
       storedDeviceIdentityFromRow(canonical, source.identityKey);
     }
     source.hasLegacy =
@@ -132,7 +130,6 @@ export async function prepareLegacyDeviceIdentity(params: {
   return detected;
 }
 
-/** Copy-only import: retained JSON never becomes authoritative after its durable claim. */
 export async function migrateLegacyDeviceIdentity(params: {
   detected: LegacyDeviceIdentityDetection;
   stateDir: string;
@@ -235,9 +232,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
                 },
                 identityKey,
               );
-            } catch {
-              /* Explicit Doctor repair below. */
-            }
+            } catch {}
             if (!Number.isSafeInteger(existing.updated_at_ms) || existing.updated_at_ms < 0) {
               valid = undefined;
             }
