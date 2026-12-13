@@ -427,7 +427,7 @@ export async function tryReuseCodexLiveThread(
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
           preparedInstructionSources: sameInstructionScope
             ? creationPolicy?.instructionSources
-            : undefined,
+            : null,
           lifecycle: { action: "resumed" },
         },
       };
@@ -747,7 +747,7 @@ export async function tryReuseCodexLiveThread(
     });
     const liveThreadEphemeralPolicy = ephemeralPolicy && {
       ...ephemeralPolicy,
-      instructionSources: sameInstructionScope ? ephemeralPolicy.instructionSources : undefined,
+      instructionSources: sameInstructionScope ? ephemeralPolicy.instructionSources : null,
       refreshableInstructions: params.refreshableInstructions,
     };
     ownershipTransferred = true;

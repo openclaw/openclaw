@@ -2314,6 +2314,33 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
+  it("identifies an override in the mounted execution workspace", async () => {
+    const { workspaceDir, params } = createRunFixture();
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Use tabs.");
+    setAgentWorkspaceForTest(params, workspaceDir);
+    enableRuntimeTools(params);
+    params.sandbox = { ...createSandboxContext({}), workspaceDir, agentWorkspaceDir: workspaceDir };
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "thread/start"
+        ? { ...threadStartResult(), instructionSources: ["/workspace/AGENTS.override.md"] }
+        : undefined,
+    );
+    const result = await finishRun(
+      runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { experimental: { sandboxExecServer: true } } },
+      }),
+      harness,
+    );
+    expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+      expect.objectContaining({
+        name: "AGENTS.md",
+        injectionStatus: "overridden",
+        injectedChars: 0,
+      }),
+    );
+  });
+
   it("routes AGENTS.md natively and MEMORY.md through tools", async () => {
     const { workspaceDir, params } = createRunFixture();
     const agentsGuidance = "Follow AGENTS guidance.";

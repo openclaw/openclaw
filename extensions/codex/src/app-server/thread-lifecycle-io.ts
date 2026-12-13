@@ -382,7 +382,12 @@ export async function resumeExistingCodexThread(
       ),
       liveThreadEphemeralPolicy: createCodexPersistentThreadPolicy(params.refreshableInstructions),
       preparedOpenClawBaseInstructions: context.resolveOpenClawBaseInstructions(promptBinding),
-      preparedInstructionSources: response.instructionSources,
+      preparedInstructionSources:
+        params.environmentSelection ||
+        resumeBinding.environmentSelectionFingerprint !== undefined ||
+        response.cwd !== params.cwd
+          ? null
+          : response.instructionSources,
       lifecycle: {
         action: "resumed",
         ...(activeTurnIds.length ? { activeTurnIds } : {}),

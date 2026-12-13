@@ -164,7 +164,7 @@ export function buildCodexSystemPromptReport(params: {
   sourceTools?: readonly AnyAgentTool[];
   /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
-  instructionSources?: readonly string[];
+  instructionSources?: readonly string[] | null;
   remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
@@ -311,7 +311,7 @@ function matchInstructionSource(
   filePath: string,
 ) {
   if (!params.instructionSources) {
-    return undefined;
+    return params.instructionSources;
   }
   let target = filePath;
   if (params.remoteWorkspace) {
@@ -321,12 +321,13 @@ function matchInstructionSource(
       return "unlisted";
     }
   }
-  const sources = new Set(params.instructionSources.map(instructionPathKey));
-  if (sources.has(instructionPathKey(target))) {
-    return "selected";
+  const sources = params.instructionSources.map(instructionPathKey);
+  const index = sources.lastIndexOf(instructionPathKey(target));
+  if (index >= 0) {
+    return index === sources.length - 1 ? "last" : "earlier";
   }
   const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
-  return sources.has(instructionPathKey(override)) ? "overridden" : "unlisted";
+  return sources.includes(instructionPathKey(override)) ? "overridden" : "unlisted";
 }
 
 function buildCodexBootstrapInjectionStats(
@@ -366,11 +367,16 @@ function buildCodexBootstrapInjectionStats(
       const source = matchInstructionSource(params, pathValue);
       const overridden = source === "overridden";
       const nativeText = params.nativeModelContext?.agentsMd?.text;
-      if (
-        overridden ||
-        nativeText === null ||
-        (source !== "unlisted" && nativeText && content && nativeText.includes(content))
-      ) {
+      const recorded = nativeText?.trimEnd();
+      const complete = source === "earlier" ? `${file.content ?? ""}\n\n` : content;
+      const confirmed =
+        source !== "unlisted" &&
+        recorded &&
+        content &&
+        (source === "earlier"
+          ? recorded.startsWith(complete) || recorded.includes(`\n\n${complete}`)
+          : recorded === complete || (source !== null && recorded.endsWith(`\n\n${complete}`)));
+      if (overridden || nativeText === null || confirmed) {
         const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
           path: pathValue,

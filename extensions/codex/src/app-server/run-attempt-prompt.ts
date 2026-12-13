@@ -665,7 +665,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   };
   await rotateStartupBindingForProjectedTurn();
   // Codex-recorded context arrives after the turn; earlier reports omit it.
-  let instructionSources: readonly string[] | undefined;
+  let instructionSources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"];
+  let instructionWorkspace = appServer.remoteWorkspaceRoot;
   let nativeModelContext: CodexNativeModelContext | undefined;
   const buildSystemPromptReport = (omitWorkspaceReferences = false) =>
     buildCodexSystemPromptReport({
@@ -681,10 +682,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       sourceTools: toolBridge.availableTools,
       nativeModelContext,
       instructionSources,
-      remoteWorkspace: appServer.remoteWorkspaceRoot
+      remoteWorkspace: instructionWorkspace
         ? {
             localWorkspaceRoot: connection.resolvedWorkspace,
-            remoteWorkspaceRoot: appServer.remoteWorkspaceRoot,
+            remoteWorkspaceRoot: instructionWorkspace,
           }
         : undefined,
     });
@@ -717,6 +718,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     adoptThreadBaseInstructions: (thread: CodexAppServerThreadLifecycleBinding) => {
       reportedOpenClawBaseInstructions = thread.preparedOpenClawBaseInstructions;
       instructionSources = thread.preparedInstructionSources;
+      instructionWorkspace = sandbox?.enabled ? thread.cwd : appServer.remoteWorkspaceRoot;
       baseInDeveloperCarrier = hasAuthoredCodexBaseInstructions({
         nativeConfig: thread.preparedEffectiveConfig,
       });

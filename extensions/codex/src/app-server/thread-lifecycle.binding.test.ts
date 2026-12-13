@@ -1009,7 +1009,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
     expect(switched.threadId).toBe(started.threadId);
     expect(restored.threadId).toBe(started.threadId);
-    expect(restored.preparedInstructionSources).toBeUndefined();
+    expect(restored.preparedInstructionSources).toBeNull();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
       "thread/start",

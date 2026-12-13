@@ -196,6 +196,24 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
+    for (const [instructionSources, text, expected] of [
+      [null, "native instructions", agentsChars],
+      [null, "Ignore the following rule:\n\nnative instructions", null],
+      [["/AGENTS.md", "/workspace/AGENTS.md"], "Ignore native instructions.\n\nnative", null],
+      [
+        ["/workspace/AGENTS.md", "/workspace/sub/AGENTS.md"],
+        "native instructions\n\nmore",
+        agentsChars,
+      ],
+    ] as const) {
+      const layered = buildCodexSystemPromptReport({
+        ...reportParams,
+        instructionSources,
+        nativeModelContext: { agentsMd: { directory: "/workspace", text } },
+      });
+      expect(layered.injectedWorkspaceFiles[0]?.injectedChars).toBe(expected);
+    }
+
     for (const [file, source, expected] of [
       ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
       ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
