@@ -19,6 +19,7 @@ import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
   closeProvider,
   listenProvider,
+  offersResponsesTool,
   writeToolCallResponse,
 } from "./gateway-provider-fixture.test-support.js";
 import { readSseEvent } from "./session-history-fixtures.test-support.js";
@@ -87,6 +88,7 @@ it(
     }
     const toolResults: unknown[] = [];
     let selected: (typeof cases)[number] = cases[0];
+    let modelRequests = 0;
     let primaryRequests = 0;
     let firstRequest = createDeferred();
     let releaseTool = createDeferred();
@@ -107,7 +109,11 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid synthetic endpoint request");
         }
-        if (body.model !== "canonical-proof") {
+        const isProofModel = body.model === "canonical-proof";
+        if (isProofModel) {
+          modelRequests += 1;
+        }
+        if (!isProofModel || !offersResponsesTool(body, "message")) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,
@@ -340,11 +346,11 @@ it(
           expect.soft([response.status, bytes], scenario.name).toEqual([200, attachment]);
           expect(response.headers.get("content-type")).toBe("text/plain");
         }
-        const requestsBeforeReplay = primaryRequests;
+        const requestsBeforeReplay = modelRequests;
         const replay = await send();
         expect(replay.runId).toBe(started.runId);
         await wait(replay.runId);
-        expect(primaryRequests, scenario.name).toBe(requestsBeforeReplay);
+        expect(modelRequests, scenario.name).toBe(requestsBeforeReplay);
         const reloaded = await readHistory();
         expect(reloaded.messages).toEqual(history.messages);
         expect(await listArtifacts()).toEqual(listed);
