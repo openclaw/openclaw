@@ -4,10 +4,12 @@ import {
   MESSAGE_TOOL_DELIVERY_HINTS,
   MESSAGE_TOOL_ONLY_DELIVERY_HINT,
 } from "../../plugin-sdk/message-tool-delivery-hints.js";
+import { createTextProjection } from "../../shared/text/text-projection.js";
 import type { TemplateContext } from "../templating.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import {
+  createInboundMetadataStreamProjector,
   extractInboundSenderLabel,
   hasInboundMetadataSentinel,
   stripInboundMetadata,
@@ -57,6 +59,14 @@ const CHAT_HISTORY_PROSE_BLOCK = `${markInboundContextLabel("Chat history since 
 #1002 lee.chen: yeah it was wild`;
 
 describe("stripInboundMetadata", () => {
+  const streamProjection = () =>
+    createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
   it.each([
     ["Context header text", "\nContext: my project uses TypeScript\n"],
     ["mid-line Context mention", "\nSee the Context: section below\n"],
@@ -184,6 +194,250 @@ describe("stripInboundMetadata", () => {
       expect(strip(input)).toBe("Queued earlier user turn\n\nWhat should I grab on the way?");
     },
   );
+
+  it("primes metadata detection from a replaced cumulative snapshot", () => {
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+    const replacement = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+
+    projection.append("Visible.");
+    const result = projection.append("x\n", replacement);
+
+    expect(result.text).toBe(stripInboundMetadata(replacement));
+  });
+
+  it("releases a provisional bare context match when it becomes inline prose", () => {
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    projection.append("Context:");
+    const result = projection.append("x\n");
+
+    expect(result.text).toBe(stripInboundMetadata("Context:x\n"));
+  });
+
+  it("restores an active-memory block when a later character invalidates an EOF closer", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe("");
+    const result = projection.append("x");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source}x`));
+    expect(result.text).toContain("secret");
+  });
+
+  it("strips a channel context suffix like canonical stripping at every prefix", () => {
+    const header = markInboundContextLabel("Context:");
+    const sources = [
+      `${header}\nprivate context\n\nAnswer`,
+      `Hello.\n\n${header}\nprivate context\n\nAnswer`,
+    ];
+
+    for (const source of sources) {
+      for (const chunkSize of [1, 4]) {
+        const projection = streamProjection();
+        for (let offset = 0; offset < source.length; offset += chunkSize) {
+          const prefix = source.slice(0, offset + chunkSize);
+
+          expect(projection.append(source.slice(offset, offset + chunkSize)).text).toBe(
+            stripInboundMetadata(prefix),
+          );
+        }
+        expect(projection.append("").text).toBe(stripInboundMetadata(source));
+      }
+    }
+  });
+
+  it("restores a rejected header candidate instead of dropping its bytes", () => {
+    const source = `${markInboundContextLabel("Conversation info:")} please ignore`;
+    const projection = streamProjection();
+    let previous = "";
+
+    for (let offset = 0; offset < source.length; offset += 1) {
+      const result = projection.append(source.slice(offset, offset + 1));
+
+      expect(result.text).toBe(stripInboundMetadata(source.slice(0, offset + 1)));
+      expect(result.delta === null || previous + result.delta === result.text).toBe(true);
+      previous = result.text;
+    }
+    expect(previous).toBe(source);
+  });
+
+  it("reports a delta only when it extends the published text", () => {
+    for (const source of ["\nContext:A", `\n>${MESSAGE_TOOL_ONLY_DELIVERY_HINT}`]) {
+      const projection = streamProjection();
+      let previous = "";
+
+      for (let offset = 0; offset < source.length; offset += 1) {
+        const result = projection.append(source.slice(offset, offset + 1));
+
+        expect(result.delta === null || previous + result.delta === result.text).toBe(true);
+        previous = result.text;
+      }
+    }
+  });
+
+  it("preserves the published baseline when an invalidated active-memory closer reparses", () => {
+    const visiblePrefix = "Before.";
+    const source = `${visiblePrefix}\nContext:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>`;
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe(visiblePrefix);
+    const invalidated = projection.append("x");
+    const expected = stripInboundMetadata(`${source}x`);
+
+    expect(invalidated.text).toBe(expected);
+    expect(invalidated.delta).toBe(expected.slice(visiblePrefix.length));
+    expect(visiblePrefix + invalidated.delta).toBe(expected);
+  });
+
+  it("signals a replacement when a later valid closer retracts restored metadata", () => {
+    const source = "Before.\nContext:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    let delivered = projection.append(source).text;
+    const restored = projection.append("x\n");
+    const closing = "</active_memory_plugin>\nAnswer";
+    const result = projection.append(closing);
+    const expected = stripInboundMetadata(`${source}x\n${closing}`);
+    delivered = restored.delta === null ? restored.text : delivered + restored.delta;
+    delivered = result.delta === null ? result.text : delivered + result.delta;
+
+    expect(result.text).toBe(expected);
+    expect(result.delta).toBeNull();
+    expect(delivered).toBe(result.text);
+  });
+
+  it("keeps an active-memory closer provisional across whitespace appends", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe("");
+    expect(projection.append(" ").text).toBe("");
+    const result = projection.append("x");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source} x`));
+    expect(result.text).toContain("secret");
+  });
+
+  it("recognizes a later valid active-memory closer after an invalidated provisional one", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    projection.append(source);
+    expect(projection.append("x\n").text).toBe(stripInboundMetadata(`${source}x\n`));
+    const result = projection.append("</active_memory_plugin>\nAnswer");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source}x\n</active_memory_plugin>\nAnswer`));
+    expect(result.text).toBe("Answer");
+  });
+
+  it("does not skip an unterminated whitespace-only line after an active-memory close", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>\n";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: () => createInboundMetadataStreamProjector({ preserveBoundaryWhitespace: true }),
+      },
+    ]);
+
+    expect(projection.append(`${source} `).text).toBe(stripInboundMetadata(`${source} `));
+    const result = projection.append("Answer");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source} Answer`));
+    expect(result.text.endsWith("Answer")).toBe(true);
+  });
+
+  it("keeps a later leading timestamp once passthrough text is visible", () => {
+    const source = "[Mon 2026-10-24 12:34 UTC] First\n[Tue 2026-10-25 12:34 UTC] Second";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    const result = projection.append(source);
+
+    expect(result.text).toBe(stripInboundMetadata(source));
+    expect(result.text).toBe("First\n[Tue 2026-10-25 12:34 UTC] Second");
+  });
+
+  it.each([1, 4, 17])(
+    "keeps separators out of the passthrough span after a provisional close (%i-byte deltas)",
+    (size) => {
+      const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+      const tail = "\n\nAfter.";
+      const projection = createTextProjection([
+        {
+          transform: stripInboundMetadata,
+          create: () => createInboundMetadataStreamProjector({ preserveBoundaryWhitespace: true }),
+        },
+      ]);
+
+      const head = projection.append(source);
+      expect(head.text).toBe("");
+      let result = head;
+      for (let offset = 0; offset < tail.length; offset += size) {
+        result = projection.append(tail.slice(offset, offset + size));
+      }
+
+      expect(result.text).toBe(stripInboundMetadata(`${source}${tail}`));
+      expect(result.text).toBe("After.");
+    },
+  );
+
+  it("waits for a later historical requester companion instead of settling the json block", () => {
+    const source = `${metadataBlock("Conversation info:", {
+      requester_profile: { id: "human-1" },
+    })}\n\n`;
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe("");
+    const result = projection.append(`${LEGACY_REQUESTER_HINT}\n\nAnswer`);
+
+    expect(result.text).toBe(stripInboundMetadata(`${source}${LEGACY_REQUESTER_HINT}\n\nAnswer`));
+    expect(result.text).toBe("Answer");
+  });
 
   it.each([
     "Conversation info: please ignore",
