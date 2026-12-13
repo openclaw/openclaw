@@ -21,11 +21,16 @@ import {
   flushWorkerDiagnostics,
   setTrackedWorkerGcObserver,
 } from "./worker-cpu.js";
+import { diagnosticWorkerScriptForLinuxThread } from "./worker-diagnostic-script.js";
 import {
   getWorkerMessageMetrics,
   type WorkerMessageKind,
   type WorkerMessageDirection,
 } from "./worker-message-metrics.js";
+import {
+  closeDefaultRetainedNativeWorkerSource,
+  createRetainedNativeWorker,
+} from "./worker-native-lifecycle.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
 vi.mock("node:worker_threads", async (importOriginal) => ({
@@ -93,6 +98,39 @@ async function roundTrip(
   worker.postMessage(value, transferList);
   return reply;
 }
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
+  "names direct and retained worker roles in Linux procfs",
+  async () => {
+    const file = join(tempDirs.make("worker-role-"), "sqlite-store.worker.mjs");
+    await writeFile(
+      file,
+      `import { readFileSync } from "node:fs";
+       import { parentPort } from "node:worker_threads";
+       parentPort.on("message", () => {
+         parentPort.postMessage(readFileSync("/proc/thread-self/comm", "utf8").trim());
+       });`,
+    );
+    const url = pathToFileURL(file);
+    const direct = await createWorker(url);
+    const retained = createRetainedNativeWorker(url);
+    try {
+      for (const worker of [direct, retained]) {
+        const reply = Promise.withResolvers<unknown>();
+        worker.on("message", reply.resolve);
+        worker.on("error", reply.reject);
+        worker.postMessage("read-name");
+        const name = await reply.promise;
+        expect(typeof name === "string" && diagnosticWorkerScriptForLinuxThread(name)).toBe(
+          "sqlite-store.worker.js",
+        );
+      }
+    } finally {
+      await retained.terminate();
+      await closeDefaultRetainedNativeWorkerSource();
+    }
+  },
+);
 
 function metricDelta(kind: WorkerMessageKind, direction: WorkerMessageDirection) {
   const before = getWorkerMessageMetrics().find(

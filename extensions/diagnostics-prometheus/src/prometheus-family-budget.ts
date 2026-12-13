@@ -148,6 +148,7 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_worker_heap_space_used_bytes: 640,
   openclaw_worker_heap_used_bytes: 128,
   openclaw_worker_heap_used_high_water_bytes: 128,
+  openclaw_worker_matched_8byte_io_pairs_per_second: 128,
   openclaw_worker_message_payload_bytes_total: 512,
   openclaw_worker_authority_component_sampled_bytes_total: 128,
   openclaw_worker_authority_component_samples_total: 128,

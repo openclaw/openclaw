@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isMainThread } from "node:worker_threads";
+import { isMainThread, type WorkerOptions } from "node:worker_threads";
 import {
   createRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
@@ -33,6 +33,10 @@ for (const group of Object.values(runtimeProcessSealedManifest)) {
   }
 }
 const workerScriptNames = new Set(workerScripts.values());
+const linuxThreadNames = new Map(
+  [...workerScriptNames].toSorted().map((script, index) => [script, `ocw-${index}`]),
+);
+const linuxThreadScripts = new Map([...linuxThreadNames].map(([script, name]) => [name, script]));
 
 export function normalizeDiagnosticWorkerScript(value: unknown): string {
   return typeof value === "string" && workerScriptNames.has(value) ? value : "other";
@@ -47,6 +51,21 @@ export function workerScriptName(filename: string | URL, evalSource = false): st
       scriptBasename(filename instanceof URL ? fileURLToPath(filename) : filename),
     ) ?? "other"
   );
+}
+
+export function diagnosticWorkerOptions(
+  filename: string | URL,
+  options?: WorkerOptions,
+): WorkerOptions | undefined {
+  if (process.platform !== "linux" || options?.name !== undefined) {
+    return options;
+  }
+  const name = linuxThreadNames.get(workerScriptName(filename, options?.eval));
+  return name === undefined ? options : { ...options, name };
+}
+
+export function diagnosticWorkerScriptForLinuxThread(name: string): string | undefined {
+  return linuxThreadScripts.get(name);
 }
 
 export function currentWorkerDiagnosticIdentity() {

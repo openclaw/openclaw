@@ -26,6 +26,24 @@ function memorySample(
   return { type: "diagnostic.memory.sample" as const, memory: { ...memoryDefaults, ...memory } };
 }
 
+it("replaces the worker role for the highest matched I/O rate and drops missing samples", () => {
+  using metrics = createMetricsHarness();
+  const gauge = "openclaw_worker_matched_8byte_io_pairs_per_second";
+  metrics.record(
+    memorySample({ workerMatchedIo: { script: "sqlite-store.worker.js", pairsPerSecond: 75_000 } }),
+  );
+  expectMetrics(metrics.render())(`${gauge}{script="sqlite-store.worker.js"} 75000`);
+  metrics.record(
+    memorySample({
+      workerMatchedIo: { script: "session-transcript.worker.js", pairsPerSecond: 40_000 },
+    }),
+  );
+  expectMetrics(metrics.render())(`${gauge}{script="session-transcript.worker.js"} 40000`);
+  expect(metrics.render()).not.toContain(`${gauge}{script="sqlite-store.worker.js"}`);
+  metrics.record(memorySample({}));
+  expect(metrics.render()).not.toContain(gauge);
+});
+
 it("renders current main-isolate owner gauges and retires closed worker kinds", () => {
   using metrics = createMetricsHarness();
   const held = {

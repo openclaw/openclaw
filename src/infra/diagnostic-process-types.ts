@@ -201,6 +201,7 @@ export type DiagnosticMemoryUsage = {
     gc: { kind: GcSample["kind"]; count: number; durationMs: number; reclaimedBytes: number }[];
   }[];
   workerMessages?: WorkerMessageMetric[];
+  workerMatchedIo?: { script: string; pairsPerSecond: number };
   workerPoolAdmission?: { kind: WorkerRequestKind; tasks: number; inputBytes: number }[];
   sessionActorReplica?: { entries: number; estimatedBytes: number };
   sqliteCachedStatements?: number;

@@ -217,6 +217,7 @@ For traces, logs, OTLP push, and OpenTelemetry GenAI semantic attributes, see [O
 | `openclaw_worker_gc_collections_total`                    | counter   | `worker_class`, `script`, `kind`                                                          |
 | `openclaw_worker_gc_reclaimed_bytes_total`                | counter   | `worker_class`, `script`, `kind`                                                          |
 | `openclaw_worker_heap_space_used_bytes`                   | gauge     | `script`, `space`                                                                         |
+| `openclaw_worker_matched_8byte_io_pairs_per_second`       | gauge     | `script`                                                                                  |
 | `openclaw_worker_external_bytes`                          | gauge     | `script`                                                                                  |
 | `openclaw_worker_array_buffers_bytes`                     | gauge     | `script`                                                                                  |
 | `openclaw_code_mode_worker_memory_bytes`                  | gauge     | `slot`, `kind` (`external`, `array_buffers`)                                              |
@@ -1208,6 +1209,16 @@ counts all live Workers for that script, including those awaiting or missing a
 fresh sample, while `openclaw_worker_heap_sampled_count` counts its fresh samples.
 The original unlabeled series retain the aggregate totals. Select
 `{script!=""}` when summing script series to avoid counting the aggregate again.
+
+On Linux, `openclaw_worker_matched_8byte_io_pairs_per_second{script="..."}`
+reports the highest rate from a single named OpenClaw worker that was present
+in two consecutive diagnostics samples. Its read and write call counts must
+be within 10% of each other and their average sizes within 10% of eight bytes.
+This pattern can flag eventfd wakeups. The kernel counters include all thread
+I/O, so other traffic can resemble or mask wakeups. The gauge is absent until
+there is a matching sample and covers workers named by OpenClaw's worker hosts
+and PostgreSQL bridge. It uses the existing heartbeat without messaging workers.
+
 `openclaw_worker_heap_used_bytes{script="..."}` sums fresh heap samples for each
 Worker script. `openclaw_worker_external_bytes` and `openclaw_worker_array_buffers_bytes`
 sum the corresponding available counters from those same samples by `script`.

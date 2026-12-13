@@ -17,6 +17,7 @@ import { sampleMainThreadSqliteCachedStatements } from "../infra/kysely-sync-cac
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
 import { sampleWorkerPoolAdmission } from "../infra/worker-task-pool-registry.js";
+import { createWorkerIoSampler } from "./diagnostic-worker-io.js";
 import { createSubsystemLogger } from "./subsystem.js";
 
 const WARNING_RATIO = 0.8;
@@ -66,6 +67,7 @@ async function readProcessFootprint(): Promise<ProcessFootprint> {
 }
 
 export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
+  const sampleWorkerIo = createWorkerIoSampler();
   let pending = false;
   const sampleMemory = (
     emitSample: boolean,
@@ -87,26 +89,29 @@ export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
     }
     pending = true;
     const uptimeMs = Math.round(process.uptime() * 1000);
-    void readProcessFootprint().then((processFootprint) => {
-      pending = false;
-      if (isCurrent()) {
-        const publicationDelayMs = Math.round(performance.now() - sampledAt);
-        publishMemorySample(
-          {
-            ...memory,
-            ...processFootprint,
-            workerHeaps: memory.workerHeaps?.map((worker) =>
-              worker.sampleAgeMs === undefined
-                ? worker
-                : Object.assign({}, worker, {
-                    sampleAgeMs: worker.sampleAgeMs + publicationDelayMs,
-                  }),
-            ),
-          },
-          uptimeMs,
-        );
-      }
-    });
+    void Promise.all([readProcessFootprint(), sampleWorkerIo()]).then(
+      ([processFootprint, workerMatchedIo]) => {
+        pending = false;
+        if (isCurrent()) {
+          const publicationDelayMs = Math.round(performance.now() - sampledAt);
+          publishMemorySample(
+            {
+              ...memory,
+              ...processFootprint,
+              workerMatchedIo,
+              workerHeaps: memory.workerHeaps?.map((worker) =>
+                worker.sampleAgeMs === undefined
+                  ? worker
+                  : Object.assign({}, worker, {
+                      sampleAgeMs: worker.sampleAgeMs + publicationDelayMs,
+                    }),
+              ),
+            },
+            uptimeMs,
+          );
+        }
+      },
+    );
   };
   return {
     sampleMemory,
