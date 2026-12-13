@@ -90,6 +90,8 @@ export type SubagentCompletionState = {
   fallbackResultText?: string | null;
   fallbackCapturedAt?: number;
   terminalReply?: AgentRunTerminalReplySnapshot;
+  /** Durable original child run usage frozen at terminal completion before any rewind can clear it. */
+  usage?: { inputTokens: number; outputTokens: number };
 };
 
 type SwarmCollectorCompletion = NonNullable<SubagentRunReadRecord["collectorCompletion"]> & {

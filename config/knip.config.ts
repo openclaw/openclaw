@@ -1397,7 +1397,6 @@ const config = {
     "src/auto-reply/continuation/delegate-dispatch-recovery.ts": ["exports"],
     "src/auto-reply/continuation/delegate-dispatch.ts": ["exports"],
     "src/auto-reply/continuation/delegate-flow-store.ts": ["exports"],
-    "src/auto-reply/continuation/delegate-fold-payment.ts": ["exports"],
     "src/auto-reply/continuation/delegate-store-post-compaction.ts": ["exports"],
     "src/auto-reply/continuation/delegate-store.ts": ["exports"],
     "src/auto-reply/continuation/delegate-turn-admission.ts": ["exports"],

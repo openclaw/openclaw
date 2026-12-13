@@ -1,12 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { isInternalSessionEffectsKey } from "../../../config/sessions/internal-session-key.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { mergeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import { withSubagentOutcomeTiming } from "../announce/subagent-announce-output.js";
-import { resolveSubagentChildAuthority } from "../registry/subagent-child-owner-match.js";
+import {
+  matchesSubagentChildSessionIdentity,
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "../registry/subagent-child-owner-match.js";
 import {
   hasSubagentKill,
   matchesSubagentKillIntent,
@@ -441,6 +447,40 @@ function planTerminalCompletion(
         : undefined,
     );
   } else {
+    if (
+      !suppressSessionEffects &&
+      !sessionSuperseded &&
+      completion.usage === undefined &&
+      /\[continuation:chain-hop:\d+\]/.test(entry.task)
+    ) {
+      try {
+        const cfg = params.getRuntimeConfig();
+        const childAgentId = resolveSubagentChildAgentId(entry);
+        const storePath = resolveSessionStorePathCore(
+          typeof cfg.session?.store === "string" ? cfg.session.store : undefined,
+          { agentId: childAgentId },
+        );
+        const childEntry = loadSessionEntry({
+          hydrateSkillPromptRefs: false,
+          readConsistency: "latest",
+          sessionKey: entry.childSessionKey,
+          storePath,
+        });
+        if (
+          childEntry &&
+          matchesSubagentChildSessionIdentity(entry, childEntry) &&
+          (typeof childEntry.inputTokens === "number" ||
+            typeof childEntry.outputTokens === "number")
+        ) {
+          completion.usage = {
+            inputTokens: typeof childEntry.inputTokens === "number" ? childEntry.inputTokens : 0,
+            outputTokens: typeof childEntry.outputTokens === "number" ? childEntry.outputTokens : 0,
+          };
+        }
+      } catch {
+        // Best-effort usage capture; announce falls back to live matching entry or amountUnknown.
+      }
+    }
     updateSubagentArchiveAtMs(entry, params.getRuntimeConfig());
   }
   const delivery = entry.delivery;

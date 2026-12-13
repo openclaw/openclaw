@@ -34,7 +34,7 @@ export type ContinuationChainChargeScope = {
   agentId?: string;
 };
 
-export type ContinuationFoldPayment = {
+type ContinuationFoldPayment = {
   /** Cohorts the entry now carries, charged here or by an earlier commit. */
   charged: readonly ContinuationFoldCohort[];
   /** Cohorts this payer claimed whose charge did not land; they stay owed. */
@@ -50,7 +50,7 @@ export type ContinuationFoldPayment = {
   committedEntryTokens?: number;
 };
 
-export type ContinuationFoldChargeTarget = {
+type ContinuationFoldChargeTarget = {
   sessionId: string;
   chainId?: string;
   lifecycleRevision?: string;
@@ -221,7 +221,7 @@ function classifyReceipt(
  * cohortId with different binding or legacy bare ID) and never evicts receipts:
  * once the receipt window is full, any absent cohort is refused rather than fresh.
  */
-export async function chargeContinuationChainFold(
+async function chargeContinuationChainFold(
   scope: ContinuationChainChargeScope,
   cohorts: readonly Pick<ContinuationFoldCohort, "cohortId" | "amount">[],
   options?: { expectedTarget?: ContinuationFoldChargeTarget },

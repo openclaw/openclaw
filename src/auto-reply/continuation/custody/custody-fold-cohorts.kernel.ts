@@ -110,6 +110,11 @@ type CohortTargetRow = {
 };
 
 function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): ContinuationFoldCohort {
+  const inlineLifecycleRevision =
+    typeof (row as { target_lifecycle_revision?: unknown }).target_lifecycle_revision === "string"
+      ? (row as { target_lifecycle_revision: string }).target_lifecycle_revision
+      : undefined;
+  const resolvedLifecycleRevision = target?.target_lifecycle_revision ?? inlineLifecycleRevision;
   return {
     cohortId: row.cohort_id,
     ownerSessionKey: row.owner_session_key,
@@ -121,8 +126,8 @@ function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): Continuation
     ...(row.payer !== null ? { payer: row.payer } : {}),
     ...(row.target_session_id !== null ? { targetSessionId: row.target_session_id } : {}),
     ...(row.target_chain_id !== null ? { targetChainId: row.target_chain_id } : {}),
-    ...(target?.target_lifecycle_revision != null
-      ? { targetLifecycleRevision: target.target_lifecycle_revision }
+    ...(resolvedLifecycleRevision !== undefined
+      ? { targetLifecycleRevision: resolvedLifecycleRevision }
       : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
