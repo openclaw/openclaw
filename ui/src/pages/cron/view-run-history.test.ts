@@ -145,13 +145,16 @@ describe("cron view run history", () => {
   });
 
   it.each(["job", "overview"])(
-    "shows a matching execution error once in %s history",
+    "keeps one literal diagnostic per failed run in %s history",
     async (scope) => {
       const error = "The report source is unavailable.";
+      const literal = "Unexpected <br> in report";
       const container = await renderView(
         {
           runs: [
-            createRun({ ts: 3, status: "error", summary: error, error }),
+            createRun({ ts: 5, status: "error", summary: error, error }),
+            createRun({ ts: 4, status: "error", summary: error + " ", error: error + " " }),
+            createRun({ ts: 3, status: "error", summary: literal, error: literal }),
             createRun({ ts: 2, status: "error", summary: "Report failed", error }),
             createRun({ ts: 1, status: "error", error }),
           ],
@@ -159,13 +162,17 @@ describe("cron view run history", () => {
         scope,
       );
       const entries = container.querySelectorAll(".cron-run-entry");
-      expect(entries).toHaveLength(3);
       const check = () => {
-        for (const entry of entries) {
-          expect(entry.textContent?.split(error)).toHaveLength(2);
-        }
-        expect(entryText(entries[0], "summary")).toContain(error);
-        expect(entryText(entries[1], "summary")).toContain("Report failed");
+        expect
+          .soft(Array.from(entries, (entry) => entryText(entry, "error")))
+          .toEqual([error, error, literal, error, error]);
+        expect
+          .soft(
+            Array.from(container.querySelectorAll(".cron-run-entry__summary"), (el) =>
+              el.textContent?.trim(),
+            ),
+          )
+          .toEqual(["Report failed"]);
       };
       check();
       for (const entry of entries) {
@@ -174,11 +181,27 @@ describe("cron view run history", () => {
       await vi.waitFor(() =>
         expect(
           container.querySelectorAll(".cron-run-entry__header[aria-expanded=true]"),
-        ).toHaveLength(3),
+        ).toHaveLength(5),
       );
       check();
     },
   );
+
+  it("keeps the tooltip and details toggle when a long error repeats the summary", async () => {
+    const error = "Report failed. ".repeat(20).trim();
+    const container = await renderView({
+      runs: [createRun({ status: "error", summary: error, error })],
+    });
+    expect(container.querySelector(".cron-run-entry__summary")).toBeNull();
+    const preview = getElement(container, ".cron-error--clamped", HTMLDivElement);
+    expect(preview.title).toBe(error);
+    const toggle = getElement(container, ".cron-run-entry__error button", HTMLButtonElement);
+    expect(toggle.textContent).toBe("Show details");
+    toggle.click();
+    await vi.waitFor(() => expect(toggle.textContent).toBe("Hide details"));
+    expect(preview.classList.contains("cron-error--clamped")).toBe(false);
+    expect(preview.textContent).toBe(error);
+  });
 
   it("keeps literal diagnostics when Markdown changes the summary", async () => {
     const error = "Missing **input**";

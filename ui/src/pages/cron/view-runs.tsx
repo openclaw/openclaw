@@ -627,8 +627,12 @@ function Run(props: {
     props.entry.status === "error" && props.entry.triggerFired === false;
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
-  const summary = () =>
-    (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ?? props.entry.summary;
+  const summary = () => {
+    const text =
+      (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
+      props.entry.summary;
+    return text?.trim() === props.entry.error?.trim() ? undefined : text;
+  };
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
     const label = RUN_DELIVERY_LABELS.get(deliveryStatus);
@@ -651,10 +655,6 @@ function Run(props: {
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
   const error = () => formatUiExternalText(props.entry.error);
-  const distinctError = () => {
-    const text = error();
-    return text && text === summary() && text === flattenMarkdownToPlainText(text) ? "" : text;
-  };
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;
@@ -746,7 +746,7 @@ function Run(props: {
           </Show>
         )}
       </Show>
-      <Show when={distinctError()}>
+      <Show when={error()}>
         {(message) => (
           <div class="cron-run-entry__body">
             <RunError error={message()} />
