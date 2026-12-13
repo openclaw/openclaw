@@ -435,18 +435,28 @@ describe("terminal visible replies", () => {
     expectSingle(h, "Hello world");
   });
 
-  it("delivers the final answer at message_end after streamed commentary", async () => {
-    const h = setup();
+  it("completes corrected commentary before delivering the final answer at message_end", async () => {
+    const onAgentEvent = vi.fn();
+    const h = setup({ onAgentEvent });
     h.start();
-    responsePair(h, "Working...", "item_commentary", "commentary");
-    await Promise.resolve();
+    responsePair(h, "Checking files.", "item_commentary", "commentary", "Checking dates.");
+    await h.subscription.waitForPendingEvents();
     h.end({
       role: "assistant",
       content: [
-        block("Working...", "item_commentary", "commentary"),
+        block("Checking files.", "item_commentary", "commentary"),
         block("Done.", "item_final", "final_answer"),
       ],
     });
+    await h.subscription.waitForPendingEvents();
+    expect(
+      onAgentEvent.mock.calls
+        .filter(([event]) => event.stream === "item")
+        .map(([event]) => [event.data.phase, event.data.progressText]),
+    ).toEqual([
+      ["update", "Checking dates."],
+      ["end", "Checking files."],
+    ]);
     expectSingle(h, "Done.");
   });
 });
