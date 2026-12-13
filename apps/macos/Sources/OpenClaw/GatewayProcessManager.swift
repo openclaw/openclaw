@@ -1234,14 +1234,17 @@ final class GatewayProcessManager {
 
     @discardableResult
     func settleAppHostedStartAfterPortChange(generation: UInt64, port: Int) -> Bool {
-        guard self.status == .starting, !Task.isCancelled, self.isCurrentGatewayStart(generation),
-              !AppStateStore.shared.isPaused, !self.hostingChangeInProgress, !self.hasAppHostedGateway
-        else { return false }
-        let currentPort = GatewayEnvironment.gatewayPort()
-        guard currentPort != port, self.gatewayHosting == .app,
+        self.gatewayHosting == .app && self.settleStartAfterPortChange(
+            generation: generation, from: port, to: GatewayEnvironment.gatewayPort())
+    }
+
+    @discardableResult
+    private func settleStartAfterPortChange(generation: UInt64, from port: Int, to currentPort: Int) -> Bool {
+        guard currentPort != port, self.status == .starting, !Task.isCancelled, self.isCurrentGatewayStart(generation),
+              !AppStateStore.shared.isPaused, !self.hostingChangeInProgress, !self.hasAppHostedGateway,
               !CommandResolver.connectionModeIsRemote() || self.hostsLocalGatewayWithRemotePrimary
         else { return false }
-        if self.externalRecovery?.preventsAppHostedStart(on: currentPort) == true {
+        if self.gatewayHosting == .app, self.externalRecovery?.preventsAppHostedStart(on: currentPort) == true {
             self.status = .stopped
         } else {
             self.fail("The Gateway port changed from \(port) to \(currentPort) during startup. " +
@@ -1294,9 +1297,15 @@ final class GatewayProcessManager {
         let status = self.status
         let revision = self.launchAgentReadinessRevision
         let mayAttach = {
-            self.isCurrentGatewayStart(startGeneration) && self.status == status &&
-                self.launchAgentReadinessRevision == revision && GatewayEnvironment.gatewayPort() == configuredPort &&
-                !self.pendingSnapshotOwnsAttachment(port: port, generation: startGeneration)
+            guard self.isCurrentGatewayStart(startGeneration), self.status == status,
+                  self.launchAgentReadinessRevision == revision,
+                  !self.pendingSnapshotOwnsAttachment(port: port, generation: startGeneration)
+            else { return false }
+            let currentPort = GatewayEnvironment.gatewayPort()
+            if currentPort != configuredPort, self.gatewayHosting == .service {
+                self.settleStartAfterPortChange(generation: startGeneration, from: configuredPort, to: currentPort)
+            }
+            return currentPort == configuredPort
         }
         guard mayAttach() else { return true }
         let instance = await self.readinessListenerDescriptor(port)
