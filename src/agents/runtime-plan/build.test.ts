@@ -262,7 +262,6 @@ describe("AgentRuntimePlan", () => {
         providerId: "openai",
         canonicalModelId: "gpt-5.4",
       });
-      // This is the SDK input contract: canonical resolved data, without duplicate prompt fields.
       const supplied: PreparedModelProfile = { resolved: selected.resolved };
       const owner = vi.fn((_context: ProviderSystemPromptContributionContext) => ({
         dynamicSuffix: "Provider-owned turn policy.",
