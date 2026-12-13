@@ -160,6 +160,26 @@ export function readLastAnthropicIterationUsage(
   };
 }
 
+// Responses whose start or delta usage carried a valid cache read count.
+const reportedCacheReads = new WeakSet<Usage>();
+
+/**
+ * A placeholder zero is not a measured read: until some usage event of the response reports a valid
+ * `cache_read_input_tokens`, the read stays unmeasured. An explicit zero is measured.
+ */
+function settleAnthropicCacheTelemetry(target: Usage, usage: AnthropicUsagePayload): void {
+  if (readAnthropicUsageTokenCount(usage.cache_read_input_tokens) !== undefined) {
+    reportedCacheReads.add(target);
+  }
+  if (reportedCacheReads.has(target)) {
+    if (target.cacheTelemetry?.state === "unavailable") {
+      delete target.cacheTelemetry;
+    }
+  } else {
+    target.cacheTelemetry = { state: "unavailable" };
+  }
+}
+
 /** Rewrite inclusive `input_tokens` to the uncached bucket; omitted cache reads keep the last report. */
 function excludeCacheReadFromInput(
   target: Usage,
@@ -188,6 +208,7 @@ export function applyAnthropicMessageStartUsage(
     : 0;
   const resolved = readAnthropicBilledUsage(payload, 0);
   applyAnthropicBilledUsage(target, resolved);
+  settleAnthropicCacheTelemetry(target, reportedPayload);
   if (promptTokens > 0 && resolved.output !== undefined) {
     target.contextUsage = {
       state: "available",
@@ -213,6 +234,7 @@ export function applyAnthropicMessageDeltaUsage(
     : reportedUsage;
   const reported = readAnthropicBilledUsage(usage);
   applyAnthropicBilledUsage(target, reported);
+  settleAnthropicCacheTelemetry(target, reportedUsage);
   const iterationUsage = readLastAnthropicIterationUsage(usage);
   if (iterationUsage.state === "valid") {
     target.contextUsage = {
