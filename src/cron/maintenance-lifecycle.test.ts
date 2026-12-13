@@ -7,6 +7,7 @@ import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-t
 import * as hostMemory from "../infra/host-memory.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
@@ -206,6 +207,27 @@ it("retains config and transcript wakes while an earlier keep-warm pass is still
   } finally {
     result.resolve(Infinity);
   }
+});
+
+it("keeps tracking a keep-warm pass's own writes after the sweep that started it ends", async () => {
+  const release = createDeferredCore<void>();
+  const written = createDeferredCore<Promise<string>>();
+  mocks.keepWarm.mockImplementationOnce(async () => {
+    await release.promise;
+    const write = trackAsyncWork(async () => "written");
+    written.resolve(write);
+    await write.catch(() => undefined);
+    return Infinity;
+  });
+  start();
+  await clock.advanceBy(5_000);
+  await vi.waitFor(() => expect(mocks.keepWarm).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(mocks.registry).toHaveBeenCalledOnce());
+  await flushImmediate();
+  await clock.advanceBy(0);
+  await flushImmediate();
+  release.resolve();
+  await expect(await written.promise).resolves.toBe("written");
 });
 
 it("wakes keep-warm once after start and again when an interactive session's transcript settles", async () => {
