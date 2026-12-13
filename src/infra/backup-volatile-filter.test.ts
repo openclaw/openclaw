@@ -1,49 +1,73 @@
 import path from "node:path";
 import { expect, it } from "vitest";
 import {
-  isChromiumCacheBackupPath,
   isTransientSqliteBackupPath,
   isVolatileBackupPath,
-  resolveChromiumCacheRootPath,
+  matchChromiumCachePath,
 } from "./backup-volatile-filter.js";
 
 const stateDir = "/opt/openclaw/state";
 const plan = { stateDirs: [stateDir] };
+const browserRoot = `${stateDir}/browser/openclaw/user-data`;
 const expectVolatile = (relative: string, expected: boolean, root = stateDir) =>
   expect(isVolatileBackupPath(`${root}/${relative}`, { stateDirs: [root] })).toBe(expected);
 
 it.each([
-  [`${stateDir}/browser/openclaw/user-data/Default/Cache`, true],
-  [`${stateDir}/browser/openclaw/user-data/Default/Cache/project/notes.txt`, true],
-  [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
+  [`${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`, true],
+  [`${browserRoot}/Default/Cache/project/notes.txt`, `${browserRoot}/Default/Cache`, true],
+  [`${browserRoot}/Default/Code Cache/js/abc.123`, `${browserRoot}/Default/Code Cache`, true],
   // Only the managed-profile position counts; a cache-shaped profile root, a
   // process-wide shader cache, and a deeper cache-named directory are all archived.
-  [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, false],
-  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, false],
-  [`${stateDir}/browser/openclaw/user-data/Default/Extensions/abc/Cache/file`, false],
-  [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, false],
-  [`${stateDir}/agents/main/notes.txt`, false],
-])("recognizes %s as inside a pruned Chromium cache tree=%s", (p, expected) => {
-  expect(isChromiumCacheBackupPath(p, plan)).toBe(expected);
+  [`${browserRoot}/Cache/Bookmarks`, null, false],
+  [`${browserRoot}/ShaderCache/cache.dat`, null, false],
+  [`${browserRoot}/Default/Extensions/abc/Cache/file`, null, false],
+  [`${browserRoot}/Default/Bookmarks`, null, false],
+  [`${stateDir}/agents/main/notes.txt`, null, false],
+])("classifies %s as a prunable Chromium cache path=%s", (p, expectedRoot, expected) => {
+  const match = matchChromiumCachePath(p, plan);
+  expect(match?.root ?? null).toBe(expectedRoot);
+  expect(match?.prunable ?? false).toBe(expected);
 });
 
 it.each([
+  // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and Chromium
+  // keeps the last switch, so an operator can relocate the data root onto — or below — a
+  // cache position. Either way that position holds durable profile data.
+  [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`],
+  [`--user-data-dir=${browserRoot}/Default/Cache/profile-data`, `${browserRoot}/Default/Cache`],
   [
-    `${stateDir}/browser/openclaw/user-data/Default/Cache/project/notes.txt`,
-    `${stateDir}/browser/openclaw/user-data/Default/Cache`,
+    `--user-data-dir=${browserRoot}/Default/Cache/profile-data`,
+    `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
   ],
-  [
-    `${stateDir}/browser/openclaw/user-data/Default/Code Cache`,
-    `${stateDir}/browser/openclaw/user-data/Default/Code Cache`,
-  ],
-  // No pruned root above a cache-shaped profile root, a process-wide shader cache, or
-  // ordinary profile data.
-  [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, null],
-  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, null],
-  [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, null],
-  [`${stateDir}/agents/main/notes.txt`, null],
-])("resolves the pruned cache root of %s", (p, expected) => {
-  expect(resolveChromiumCacheRootPath(p, plan)).toBe(expected);
+  // A value the backup cannot resolve is not evidence that the tree is disposable.
+  ["--user-data-dir", `${browserRoot}/Default/Cache`],
+  ["--user-data-dir=relative-profile", `${browserRoot}/Default/Cache`],
+])("keeps the cache position archived for extraArgs %s", (arg, p) => {
+  const match = matchChromiumCachePath(p, { stateDirs: [stateDir], chromiumExtraArgs: [arg] });
+  expect(match?.root ?? null).toBe(`${browserRoot}/Default/Cache`);
+  expect(match?.prunable).toBe(false);
+});
+
+it.each([
+  ["--window-size=1920,1080", `${browserRoot}/Default/GPUCache/file_0`],
+  [`--user-data-dir=${browserRoot}`, `${browserRoot}/Default/Cache/file`],
+  [`--user-data-dir=${browserRoot}/`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+  // The redirect lands outside this profile, so nothing below the cache position is live.
+  ["--user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
+  // A sibling cache is still a cache when the redirect names another cache directory.
+  [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+])("still prunes the default layout for extraArgs %s", (arg, p) => {
+  const match = matchChromiumCachePath(p, { stateDirs: [stateDir], chromiumExtraArgs: [arg] });
+  expect(match?.prunable).toBe(true);
+});
+
+it("honors the last --user-data-dir the launcher forwards", () => {
+  const last = `${browserRoot}/Default/Cache`;
+  const match = matchChromiumCachePath(`${last}/Default/Bookmarks`, {
+    stateDirs: [stateDir],
+    chromiumExtraArgs: [`--user-data-dir=${browserRoot}`, `--user-data-dir=${last}`],
+  });
+  expect(match?.prunable).toBe(false);
 });
 
 it.each([

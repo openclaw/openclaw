@@ -128,6 +128,9 @@ export async function discoverBackupDatabasePaths(params: {
     agentRoots: [],
     pluginResources: retained,
     pluginRoots: plugins.plugins.map((plugin) => plugin.rootDir),
+    // Discovery must agree with the archive walker about which browser bytes are
+    // disposable, so it reads the same forwarded data-root switch.
+    chromiumExtraArgs: params.config.browser?.extraArgs,
   });
   const inventory = sealBackupResourceInventory(resources, []);
   // Core paths are already known; unrelated state cannot contribute plugin stores.

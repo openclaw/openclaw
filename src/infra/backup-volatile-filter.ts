@@ -83,21 +83,118 @@ function relativePathParts(filePosix: string, root: string): string[] {
     : [];
 }
 
+/** The Chromium data root a forwarded `--user-data-dir` switch would select. */
+type ChromiumUserDataDirOverride =
+  | { kind: "none" }
+  | { kind: "absolute"; path: string }
+  | { kind: "indeterminate" };
+
 /**
- * Returns the pruned cache root that contains a path, or `null`. Only the
- * `<user-data>/<profileDir>/<cache>` position is recognized; see the note above on why
- * the same names at the user-data root stay archived.
- *
- * The root is returned rather than a boolean because callers must inspect the directory
- * before pruning it. `browser.extraArgs` is appended after OpenClaw's own
- * `--user-data-dir`, and Chromium honors the last switch, so an operator can point the
- * browser's user-data root at a path that occupies a cache position. Reading the
- * directory is the only way to tell a cache from a redirected data root.
+ * Resolves the `--user-data-dir` switch Chromium would honor. The managed launcher
+ * appends `browser.extraArgs` after its own flag and Chromium keeps the last one, so a
+ * forwarded switch can relocate the browser's data root anywhere — including onto or
+ * below a cache position this filter would otherwise prune. A relative or empty value
+ * resolves against a working directory the backup cannot see, so it stays inconclusive.
  */
-export function resolveChromiumCacheRootPath(
+function resolveChromiumUserDataDirOverride(
+  extraArgs: readonly string[],
+): ChromiumUserDataDirOverride {
+  let value: string | undefined;
+  for (let index = 0; index < extraArgs.length; index += 1) {
+    const arg = extraArgs[index] ?? "";
+    if (arg === "--user-data-dir") {
+      const next = extraArgs[index + 1];
+      if (next !== undefined && !next.startsWith("-")) {
+        value = next;
+        index += 1;
+      } else {
+        value = "";
+      }
+      continue;
+    }
+    if (arg.startsWith("--user-data-dir=")) {
+      value = arg.slice("--user-data-dir=".length);
+    }
+  }
+  if (value === undefined) {
+    return { kind: "none" };
+  }
+  return resolveUserDataDirValue(value);
+}
+
+/** Normalizes the switch value so trailing separators cannot defeat a root comparison. */
+function resolveUserDataDirValue(value: string): ChromiumUserDataDirOverride {
+  const trimmed = value.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) {
+    return { kind: "indeterminate" };
+  }
+  const normalized = normalizePosix(trimmed).replace(/(?<!^)\/+$/u, "");
+  return { kind: "absolute", path: normalized || "/" };
+}
+
+export type ChromiumCacheMatch = Readonly<{
+  /** The `<user-data>/<profileDir>/<cache>` directory that contains the path. */
+  root: string;
+  /**
+   * Whether the tree may be omitted. A cache position is only disposable while the
+   * browser's effective data root sits outside it; everything beneath a real user-data
+   * root is durable, and an inconclusive switch is not evidence that a directory is.
+   */
+  prunable: boolean;
+}>;
+
+/** Recognizes the cache position inside one state directory; see the layout note above. */
+function matchChromiumCachePathInState(
+  filePosix: string,
+  stateDirPosix: string,
+  extraArgs: readonly string[] | undefined,
+): ChromiumCacheMatch | null {
+  const browserParts = relativePathParts(filePosix, path.posix.join(stateDirPosix, "browser"));
+  // [profileName, "user-data", profileDir, cache, ...rest]
+  if (browserParts[1] !== "user-data" || browserParts.length < 4) {
+    return null;
+  }
+  const cacheDirectory = browserParts[3];
+  if (!cacheDirectory || !CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(cacheDirectory)) {
+    return null;
+  }
+  const defaultUserDataRoot = path.posix.join(
+    stateDirPosix,
+    "browser",
+    browserParts[0] ?? "",
+    "user-data",
+  );
+  const root = path.posix.join(defaultUserDataRoot, browserParts[2] ?? "", cacheDirectory);
+  const override = resolveChromiumUserDataDirOverride(extraArgs ?? []);
+  const effectiveUserDataRoot =
+    override.kind === "absolute"
+      ? normalizePosix(override.path)
+      : override.kind === "none"
+        ? defaultUserDataRoot
+        : null;
+  return {
+    root,
+    // The redirect may name this very directory or something deeper inside it, and then
+    // these bytes are the live profile rather than a cache. An unresolvable switch is no
+    // proof either, so it also keeps the tree archived. A redirect that leaves this
+    // position out of the data root's ancestry keeps it a regenerable cache.
+    prunable: effectiveUserDataRoot !== null && !isUnder(effectiveUserDataRoot, root),
+  };
+}
+
+/**
+ * Classifies a path against the managed Chromium layout, returning the cache root it
+ * belongs to and whether that root may be omitted. One result drives both the omission
+ * and the exceptions callers grant to owners nested inside the tree, so the two never
+ * disagree about which directories are pruned.
+ *
+ * Only the `<user-data>/<profileDir>/<cache>` position is recognized; see the note above
+ * on why the same names at the user-data root stay archived.
+ */
+export function matchChromiumCachePath(
   absolutePath: string,
   plan: VolatileFilterPlan,
-): string | null {
+): ChromiumCacheMatch | null {
   if (!absolutePath) {
     return null;
   }
@@ -106,65 +203,36 @@ export function resolveChromiumCacheRootPath(
     if (!stateDir) {
       continue;
     }
-    const stateDirPosix = normalizePosix(stateDir);
-    const browserParts = relativePathParts(filePosix, path.posix.join(stateDirPosix, "browser"));
-    // [profileName, "user-data", profileDir, cache, ...rest]
-    if (browserParts[1] !== "user-data" || browserParts.length < 4) {
-      continue;
-    }
-    const cacheDirectory = browserParts[3];
-    if (!cacheDirectory || !CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(cacheDirectory)) {
-      continue;
-    }
-    return path.posix.join(
-      stateDirPosix,
-      "browser",
-      browserParts[0] ?? "",
-      "user-data",
-      browserParts[2] ?? "",
-      cacheDirectory,
+    const match = matchChromiumCachePathInState(
+      filePosix,
+      normalizePosix(stateDir),
+      plan.chromiumExtraArgs,
     );
+    if (match) {
+      return match;
+    }
   }
   return null;
-}
-
-function isChromiumCacheBackupPathAt(filePosix: string, stateDirPosix: string): boolean {
-  const browserParts = relativePathParts(filePosix, path.posix.join(stateDirPosix, "browser"));
-  if (browserParts[1] !== "user-data") {
-    return false;
-  }
-  const userDataParts = browserParts.slice(2);
-  return (
-    userDataParts.length >= 2 && CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(userDataParts[1] ?? "")
-  );
 }
 
 type VolatileFilterPlan = {
   /** Canonical state directories the filter should treat as volatile anchors. */
   stateDirs: string[];
+  /**
+   * Chrome launch arguments from `browser.extraArgs`. A `--user-data-dir` switch here
+   * relocates the browser's data root and protects the cache position it covers.
+   */
+  chromiumExtraArgs?: readonly string[];
 };
-
-/**
- * Reports whether a path belongs to a pruned Chromium disk-cache tree. Callers that
- * protect an owner nested inside one use this to keep the tree traversable instead of
- * dropping the owner along with its pruned ancestor.
- */
-export function isChromiumCacheBackupPath(absolutePath: string, plan: VolatileFilterPlan): boolean {
-  if (!absolutePath) {
-    return false;
-  }
-  const filePosix = normalizePosix(absolutePath);
-  return plan.stateDirs.some(
-    (stateDir) =>
-      Boolean(stateDir) && isChromiumCacheBackupPathAt(filePosix, normalizePosix(stateDir)),
-  );
-}
 
 export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterPlan): boolean {
   if (!absolutePath) {
     return false;
   }
   const filePosix = normalizePosix(absolutePath);
+  // Resolved once: the same match decides the cache omission here and the exception
+  // callers grant to owners nested inside that tree.
+  const chromiumCache = matchChromiumCachePath(filePosix, plan);
 
   for (const stateDir of plan.stateDirs) {
     if (!stateDir) {
@@ -187,8 +255,10 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
       return true;
     }
     // Matching the cache root itself, not just its children, lets both the tar walker
-    // and SQLite discovery skip the directory unopened instead of enumerating it.
-    if (isChromiumCacheBackupPathAt(filePosix, stateDirPosix)) {
+    // and SQLite discovery skip the directory unopened instead of enumerating it. A
+    // redirected data root keeps this position archived, so the match also decides
+    // whether the tree is durable.
+    if (chromiumCache?.prunable) {
       return true;
     }
 

@@ -204,6 +204,7 @@ async function resolveBackupPlanFromPaths(params: {
   agentRoots?: readonly BackupAgentRoot[];
   pluginInventory?: ActivatedPluginBackupInventory;
   configCapture?: BackupConfigCapture;
+  chromiumExtraArgs?: readonly string[];
   localCompanion?: boolean;
   includeWorkspace?: boolean;
   onlyConfig?: boolean;
@@ -274,6 +275,7 @@ async function resolveBackupPlanFromPaths(params: {
     agentRoots,
     pluginResources: params.pluginInventory?.resources ?? [],
     pluginRoots: params.pluginInventory?.pluginRoots ?? [],
+    chromiumExtraArgs: params.chromiumExtraArgs,
     localCompanion: params.localCompanion,
     onlyConfig,
     onProgress: params.onProgress,
@@ -726,6 +728,9 @@ async function resolveBackupPlanFromState(params: {
     agentRoots,
     pluginInventory,
     configCapture,
+    // The managed browser launcher forwards these after its own `--user-data-dir`, so a
+    // redirect here decides whether a cache position holds disposable or durable data.
+    chromiumExtraArgs: discoverySnapshot.config.browser?.extraArgs,
     localCompanion: params.localCompanion,
     includeWorkspace,
     onProgress: params.onProgress,

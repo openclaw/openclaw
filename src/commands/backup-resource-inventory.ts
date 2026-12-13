@@ -9,7 +9,7 @@ import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import {
   isTransientBackupPath,
   isVolatileBackupPath,
-  resolveChromiumCacheRootPath,
+  matchChromiumCachePath,
 } from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
@@ -72,6 +72,11 @@ export type BackupResourcePlan = BackupResourcePolicy &
     protectedPaths: readonly string[];
     excludedPaths: readonly string[];
     pluginResourceRoots: readonly string[];
+    /**
+     * Carried on the plan, not just in the policy closure: sealing rebuilds the policy
+     * from the plan, and both stages must judge the browser cache the same way.
+     */
+    chromiumExtraArgs?: readonly string[];
   }>;
 
 export type BackupResourceInventory = BackupResourcePolicy &
@@ -178,6 +183,12 @@ export async function createBackupResourcePlan(params: {
   agentRoots: readonly BackupAgentRoot[];
   pluginResources: readonly ResolvedPluginBackupResource[];
   pluginRoots: readonly string[];
+  /**
+   * Chrome launch arguments from `browser.extraArgs`. A forwarded `--user-data-dir`
+   * switch relocates the browser's data root, which decides whether a cache position is
+   * regenerable or holds durable profile data.
+   */
+  chromiumExtraArgs?: readonly string[];
   onlyConfig?: boolean;
   localCompanion?: boolean;
   onProgress?: ReportBackupProgress;
@@ -273,6 +284,7 @@ export async function createBackupResourcePlan(params: {
     protectedPaths,
     excludedPaths,
     pluginResourceRoots,
+    chromiumExtraArgs: params.chromiumExtraArgs,
   };
   return { ...resources, ...createBackupPathPolicy(resources) };
 }
@@ -283,10 +295,11 @@ function createBackupPathPolicy({
   regenerableRoots,
   protectedPaths,
   excludedPaths,
+  chromiumExtraArgs,
 }: Pick<
   BackupResourcePlan,
   "stateDir" | "agentRoots" | "regenerableRoots" | "protectedPaths" | "excludedPaths"
->): BackupResourcePolicy {
+> & { chromiumExtraArgs?: readonly string[] }): BackupResourcePolicy {
   const isIncludedByOwner = (candidate: string): boolean => {
     const exclusion = excludedPaths.find((excludedPath) => isPathInside(excludedPath, candidate));
     if (!exclusion) {
@@ -345,27 +358,13 @@ function createBackupPathPolicy({
     }
     return segments.includes("node_modules");
   };
-  const volatilePlan = { stateDirs: [stateDir] };
-  // Chromium honors the last `--user-data-dir`, and `browser.extraArgs` is appended after
-  // OpenClaw's own flag, so a cache position can hold an operator's redirected user-data
-  // root. Chromium always writes `Local State` there and never inside a disk cache, so the
-  // directory itself decides. Memoized because the walk asks once per entry.
-  const redirectedUserDataRoots = new Map<string, boolean>();
-  const isRedirectedUserDataRoot = (cacheRoot: string): boolean => {
-    const cached = redirectedUserDataRoots.get(cacheRoot);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const verdict = (() => {
-      try {
-        statSync(path.join(cacheRoot, "Local State"));
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    redirectedUserDataRoots.set(cacheRoot, verdict);
-    return verdict;
+  const volatilePlan = { stateDirs: [stateDir], chromiumExtraArgs };
+  // One classifier answers both questions below: whether a path sits in a Chromium cache
+  // tree and whether that tree is disposable. Reusing that single result keeps the
+  // omission and the exception for owners nested inside the tree from disagreeing.
+  const cacheMatch = (candidate: string) => {
+    const match = matchChromiumCachePath(candidate, volatilePlan);
+    return match?.prunable ? match : null;
   };
   const isVolatile = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
@@ -381,11 +380,7 @@ function createBackupPathPolicy({
     const ancestorOfProtectedPath = protectedPaths.some((protectedPath) =>
       isPathInside(candidate, protectedPath),
     );
-    const cacheRoot = resolveChromiumCacheRootPath(candidate, volatilePlan);
-    if (cacheRoot && isRedirectedUserDataRoot(cacheRoot)) {
-      return false;
-    }
-    const ancestorOfCacheOwner = ancestorOfProtectedPath && cacheRoot !== null;
+    const ancestorOfCacheOwner = ancestorOfProtectedPath && cacheMatch(candidate) !== null;
     return (
       (candidate !== stateDir && !ancestorOfProtectedPath && isTransientBackupPath(candidate)) ||
       (!ownedPath && !ancestorOfCacheOwner && isVolatileBackupPath(candidate, volatilePlan))

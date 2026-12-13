@@ -801,15 +801,17 @@ describe("createBackupArchive", () => {
       },
       async (state) => {
         const outputDir = state.path("backups");
+        const redirectedAbsolute = state.statePath("browser/openclaw/user-data/Default/Cache");
         await state.writeConfig({
           agents: { entries: { main: { workspace: state.workspaceDir } } },
+          // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and
+          // Chromium honors the last switch, so this cache position is the real data root.
+          browser: { extraArgs: [`--user-data-dir=${redirectedAbsolute}`] },
         });
         await fs.mkdir(outputDir, { recursive: true });
-        // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and
-        // Chromium honors the last switch, so a cache position can hold a redirected
-        // user-data root. Chromium writes `Local State` there; a disk cache never has it.
+        // Nothing in the archive may prune this position once it is the browser's data
+        // root, even though the directory name still looks like a cache.
         const redirected = "browser/openclaw/user-data/Default/Cache";
-        await state.writeText(`${redirected}/Local State`, "local state\n");
         await state.writeText(`${redirected}/Default/Bookmarks`, "bookmarks\n");
         await state.writeText(`${redirected}/Default/Preferences`, "preferences\n");
         // A normal cache sitting beside it is still pruned.
@@ -825,7 +827,6 @@ describe("createBackupArchive", () => {
         });
         const entries = await listArchiveEntries(result.archivePath);
 
-        expectArchivePath(entries, `/state/${redirected}/Local State`, true);
         expectArchivePath(entries, `/state/${redirected}/Default/Bookmarks`, true);
         expectArchivePath(entries, `/state/${redirected}/Default/Preferences`, true);
         expectArchivePath(
@@ -845,6 +846,59 @@ describe("createBackupArchive", () => {
         );
         expect(await fs.readFile(path.join(restored.targetPath, bookmarksEntry), "utf8")).toBe(
           "bookmarks\n",
+        );
+      },
+    );
+  });
+
+  it("keeps a user-data root redirected below a cache path", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-nested-redirect-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        const redirectedAbsolute = state.statePath(
+          "browser/openclaw/user-data/Default/Cache/profile-data",
+        );
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+          // Deeper than the cache directory itself: the cache position is only an ancestor
+          // of the data root here, and everything below it is the live profile.
+          browser: { extraArgs: [`--user-data-dir=${redirectedAbsolute}`] },
+        });
+        await fs.mkdir(outputDir, { recursive: true });
+        const cacheRoot = "browser/openclaw/user-data/Default/Cache";
+        await state.writeText(`${cacheRoot}/profile-data/Default/Bookmarks`, "bookmarks\n");
+        await state.writeText(`${cacheRoot}/profile-data/Default/Cookies`, "cookies\n");
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: false,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        for (const relativePath of [
+          `${cacheRoot}/profile-data/Default/Bookmarks`,
+          `${cacheRoot}/profile-data/Default/Cookies`,
+        ]) {
+          expectArchivePath(entries, `/state/${relativePath}`, true);
+        }
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const cookiesEntry = expectDefined(
+          entries.find((entry) => entry.endsWith(`${cacheRoot}/profile-data/Default/Cookies`)),
+          "redirected cookies",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, cookiesEntry), "utf8")).toBe(
+          "cookies\n",
         );
       },
     );

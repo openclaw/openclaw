@@ -52,3 +52,34 @@ it.each(["plan", "inventory"] as const)(
     });
   },
 );
+
+it.each(["plan", "inventory"] as const)(
+  "%s keeps transient rules inside a redirected browser data root",
+  async (kind) => {
+    await withTempDir("backup-resource-redirect-", async (root) => {
+      const stateDir = await fs.realpath(root);
+      const cacheRoot = path.join(stateDir, "browser", "openclaw", "user-data", "Default", "Cache");
+      await fs.mkdir(path.join(cacheRoot, "Default"), { recursive: true });
+      const resources = await createBackupResourcePlan({
+        stateDir,
+        configPaths: [],
+        oauthDirs: [],
+        workspaceDirs: [],
+        excludedWorkspaceDirs: [],
+        agentRoots: [],
+        pluginResources: [],
+        pluginRoots: [],
+        // The operator moved the browser's data root below the cache position, so the
+        // cache rule must stand down while the unrelated transient rules keep working.
+        chromiumExtraArgs: [`--user-data-dir=${path.join(cacheRoot, "profile-data")}`],
+      });
+      const policy = kind === "plan" ? resources : sealBackupResourceInventory(resources, []);
+
+      expect(policy.isVolatile(path.join(cacheRoot, "Default", "Bookmarks"))).toBe(false);
+      expect(policy.isVolatile(path.join(cacheRoot, "Default", "Cookies"))).toBe(false);
+      // A staged atomic write is transient regardless of the redirect.
+      expect(policy.isVolatile(path.join(cacheRoot, "Default", "Preferences.tmp"))).toBe(true);
+      expect(policy.isVolatile(path.join(stateDir, "agents", "main", "session.sock"))).toBe(true);
+    });
+  },
+);
