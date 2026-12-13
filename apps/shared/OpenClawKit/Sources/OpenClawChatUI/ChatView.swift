@@ -52,6 +52,7 @@ public struct OpenClawChatView: View {
     @State private var listHistory = ChatAssistantListCell.History()
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
     @State private var olderHistory = ChatOlderHistoryReader()
+    @State private var replyHighlight: (message: UUID, request: UUID)?
     #endif
     @State private var isKeyboardVisible = false
     @State private var hoveredMessageID: UUID?
@@ -624,6 +625,11 @@ extension OpenClawChatView {
             self.postErrorToast(text, transcriptHasContent: hasVisibleContent)
         }
         #if os(iOS)
+        .task(id: self.replyHighlight?.request) {
+            guard self.replyHighlight != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            self.replyHighlight = nil
+        }
         .modifier(ChatScrollCommandModifier(
             command: self.$scrollCommand,
             currentSessionTarget: { self.viewModel.currentSessionTarget },
@@ -661,6 +667,7 @@ extension OpenClawChatView {
             self.isOnScreen = false
             #if os(iOS)
             self.widgetPages.scope = nil
+            self.replyHighlight = nil
             #endif
             self.viewModel.setComposerPresentationActive(false)
             self.speech?.stop()
@@ -713,6 +720,7 @@ extension OpenClawChatView {
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.readerHistorySnapshot = nil
         self.olderHistory.reset()
+        self.replyHighlight = nil
         self.scroll.isKeyboardTransitioning = false
         self.scroll.readingPosition.reset()
         #endif
@@ -899,6 +907,12 @@ extension OpenClawChatView {
     {
         switch row {
         case let .message(message):
+            #if os(iOS)
+            let highlighted = self.searchMessageID == message.id || self.replyHighlight?.message == message
+                .presentationID
+            #else
+            let highlighted = self.searchMessageID == message.id
+            #endif
             self.messageRow(
                 for: message,
                 metadata: message.presentationOwnsFooter ? metadata[message.id] : nil,
@@ -906,11 +920,11 @@ extension OpenClawChatView {
                 showsActions: desktopActionGroup == nil || message.presentationID == desktopActionGroup?.answerID)
                 .background(
                     RoundedRectangle(cornerRadius: 12)
-                        .fill(OpenClawChatTheme.accent.opacity(self.searchMessageID == message.id ? 0.08 : 0)))
+                        .fill(OpenClawChatTheme.accent.opacity(highlighted ? 0.08 : 0)))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
                         .strokeBorder(
-                            OpenClawChatTheme.accent.opacity(self.searchMessageID == message.id ? 0.55 : 0),
+                            OpenClawChatTheme.accent.opacity(highlighted ? 0.55 : 0),
                             lineWidth: 1))
         case let .systemNotice(notice):
             ChatSystemNoticeRow(notice: notice)
@@ -1673,6 +1687,9 @@ extension OpenClawChatView {
 
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
+        #if os(iOS)
+        self.replyHighlight = (messageID, UUID())
+        #endif
         guard !self.scroll.revealReplyOriginal(messageID) else { return }
         self.moveScrollPosition(to: messageID, anchor: .top)
     }

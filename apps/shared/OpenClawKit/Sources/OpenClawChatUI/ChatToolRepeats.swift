@@ -168,11 +168,15 @@ struct ChatTranscriptPresentation {
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             let prepared: PreparedHistory
+            #if !os(iOS)
             var replyLines: [UUID: ChatReplyLine]?
+            #endif
             if let last, last.inputs.history == inputs.history {
                 if last.inputs.state == inputs.state { return last.presentation }
                 prepared = last.prepared
+                #if !os(iOS)
                 replyLines = last.presentation.replyLines
+                #endif
             } else if let last, let suffix = inputs.history.plainAppend(after: last.inputs.history) {
                 prepared = PreparedHistory(
                     rows: last.prepared.rows + suffix.compactMap(ChatTranscriptRow.init),
@@ -182,7 +186,12 @@ struct ChatTranscriptPresentation {
                 prepared = self.prepare(inputs.history)
             }
             var presentation = self.projectTail(inputs, prepared: prepared)
+            #if os(iOS)
+            // A reply line links only to an original the reader can see, so it follows the shown rows.
+            presentation.replyLines = ChatReplyAttribution.lines(in: presentation.rows)
+            #else
             presentation.replyLines = replyLines ?? ChatReplyAttribution.lines(in: prepared.rows)
+            #endif
             self.last = (inputs, prepared, presentation)
             return presentation
         }
