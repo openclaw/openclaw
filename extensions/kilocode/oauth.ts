@@ -32,6 +32,7 @@ import {
   KILOCODE_OAUTH_SCOPE,
   KILOCODE_OAUTH_TOKEN_URL,
 } from "./oauth-registration.js";
+import { KILOCODE_DEFAULT_MODEL_ID } from "./provider-models.js";
 
 export { KILOCODE_OAUTH_CLIENT_ID, KILOCODE_OAUTH_ISSUER };
 
@@ -991,6 +992,23 @@ export function assertCompatibleKilocodeOAuthConfig(config: OpenClawConfig): voi
     throw new ProviderAuthFailure("client_misconfigured", {
       providerDetail:
         "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or open Models and choose Kilo Gateway API key.",
+    });
+  }
+  const configuredModel = config.agents?.defaults?.model;
+  const primaryRef =
+    typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
+  const trimmedPrimary = primaryRef?.trim();
+  const selectedModelId = trimmedPrimary?.startsWith("kilocode/")
+    ? trimmedPrimary.slice("kilocode/".length)
+    : KILOCODE_DEFAULT_MODEL_ID;
+  const selectedModel = provider.models?.find((model) => model.id === selectedModelId);
+  if (
+    selectedModel?.headers &&
+    Object.keys(selectedModel.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
+  ) {
+    throw new ProviderAuthFailure("client_misconfigured", {
+      providerDetail:
+        "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the selected model sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or open Models and choose Kilo Gateway API key.",
     });
   }
 }

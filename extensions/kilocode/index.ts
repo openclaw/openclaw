@@ -90,12 +90,15 @@ export default defineSingleProviderPluginEntry({
           if (configPatch) {
             const existingProvider = oauth.findConfiguredKilocodeProvider(ctx.config);
             const patchedProvider = configPatch.models?.providers?.kilocode;
-            if (existingProvider && patchedProvider) {
-              if (existingProvider.baseUrl) {
-                patchedProvider.baseUrl = existingProvider.baseUrl;
-              }
-              if (existingProvider.api) {
-                patchedProvider.api = existingProvider.api;
+            if (patchedProvider) {
+              patchedProvider.models = existingProvider?.models ?? [];
+              if (existingProvider) {
+                if (existingProvider.baseUrl) {
+                  patchedProvider.baseUrl = existingProvider.baseUrl;
+                }
+                if (existingProvider.api) {
+                  patchedProvider.api = existingProvider.api;
+                }
               }
             }
           }

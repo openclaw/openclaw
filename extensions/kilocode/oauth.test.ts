@@ -16,6 +16,8 @@ import {
   revokeKilocodeOAuth,
 } from "./oauth.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { buildKilocodeProvider } from "./provider-catalog.js";
+import { KILOCODE_DEFAULT_MODEL_ID } from "./provider-models.js";
 
 const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
@@ -31,6 +33,7 @@ const REFRESH_3 = "c".repeat(43);
 const FENCE_REFRESH = `openclaw-oauth-refresh-fence:v1:${"0".repeat(32)}:failed:refresh:${"d".repeat(64)}`;
 const FENCE_ACCESS = `openclaw-oauth-refresh-fence:v1:${"0".repeat(32)}:failed:access:${"e".repeat(64)}`;
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature";
+const CATALOG_MODEL_ROW = buildKilocodeProvider().models[0]!;
 const DEVICE_PAYLOAD = {
   device_code: "d".repeat(43),
   user_code: "ABCD-EFGH",
@@ -1043,9 +1046,7 @@ describe("plugin wiring", () => {
     await vi.advanceTimersByTimeAsync(100);
     const result = await pending;
     expect(result.profiles).toHaveLength(1);
-    expect(
-      result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
-    ).toEqual(["kilo-auto/balanced"]);
+    expect(result.configPatch?.models?.providers?.kilocode?.models).toEqual([]);
     expect(result.configPatch?.agents?.defaults?.models?.["kilocode/kilo-auto/balanced"]).toEqual({
       alias: "Kilo Gateway",
     });
@@ -1062,7 +1063,11 @@ describe("plugin wiring", () => {
         models: {
           mode: "replace",
           providers: {
-            kilocode: { api: "openai-responses", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+            kilocode: {
+              api: "openai-responses",
+              baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+              models: [{ ...CATALOG_MODEL_ROW, id: "custom-model" }],
+            },
           },
         },
       },
@@ -1078,7 +1083,7 @@ describe("plugin wiring", () => {
     });
     expect(
       result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
-    ).toEqual(["kilo-auto/balanced"]);
+    ).toEqual(["custom-model"]);
   });
 
   it("preserves an authored Kilo endpoint under a mixed-case provider key", async () => {
@@ -1106,9 +1111,7 @@ describe("plugin wiring", () => {
       api: "openai-responses",
       baseUrl: "https://ai-gateway.kilo.ai/api/v1",
     });
-    expect(
-      result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
-    ).toEqual(["kilo-auto/balanced"]);
+    expect(result.configPatch?.models?.providers?.kilocode?.models).toEqual([]);
   });
 
   it("rejects full OAuth onboarding with an unapproved Kilo baseUrl before consent", async () => {
@@ -1223,6 +1226,103 @@ describe("plugin wiring", () => {
       /OrganizationId.*open Models and choose Kilo Gateway API key/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a default model organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: KILOCODE_DEFAULT_MODEL_ID,
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a primary-selected model organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/custom-model" } } },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                { ...CATALOG_MODEL_ROW, id: KILOCODE_DEFAULT_MODEL_ID, headers: {} },
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "custom-model",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows an organization header on a non-selected model during onboarding", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: {
+          defaults: { model: { primary: `kilocode/${KILOCODE_DEFAULT_MODEL_ID}` } },
+        },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                { ...CATALOG_MODEL_ROW, id: KILOCODE_DEFAULT_MODEL_ID, headers: {} },
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "other-model",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+    expect(
+      result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
+    ).toEqual([KILOCODE_DEFAULT_MODEL_ID, "other-model"]);
   });
 
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
