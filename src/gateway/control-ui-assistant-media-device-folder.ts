@@ -49,7 +49,7 @@ export function deviceFolderAssetPath(
   }
   const joined = path.posix.join(path.posix.dirname(document), relativePath);
   return path.posix.isAbsolute(joined) ||
-    path.win32.isAbsolute(joined) ||
+    folderPath(folder).isAbsolute(joined) ||
     joined === ".." ||
     joined.startsWith("../")
     ? undefined

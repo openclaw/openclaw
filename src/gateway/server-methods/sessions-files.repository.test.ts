@@ -1331,14 +1331,19 @@ it.skipIf(process.platform === "win32")(
     writeFile("index.html", '<link rel="stylesheet" href="docs%5Carchive/style.css">');
     writeFile("docs\\archive/style.css", "body { color: teal; }\n");
     writeFile("docs/archive/style.css", "body { color: red; }\n");
+    writeFile("\\style.css", "body { color: navy; }\n");
     const { assets } = await files.ok("assets", {
       path: "index.html",
-      refs: ["docs%5Carchive/style.css"],
+      refs: ["docs%5Carchive/style.css", "%5Cstyle.css"],
     });
     expect(assets).toEqual([
       expect.objectContaining({
         ref: "docs%5Carchive/style.css",
         content: Buffer.from("body { color: teal; }\n").toString("base64"),
+      }),
+      expect.objectContaining({
+        ref: "%5Cstyle.css",
+        content: Buffer.from("body { color: navy; }\n").toString("base64"),
       }),
     ]);
   },
