@@ -259,7 +259,7 @@ export function withStagedLateSubagentBracketCommitFence(
  * throws so cleanupCompletedAt is never published without custody.
  */
 export function assertNoCommittedLateBracketBeforeCleanupPublish(
-  stateDb: Pick<DatabaseSync, "prepare">,
+  stateDb: ReturnType<typeof openOpenClawStateDatabase>["db"],
   row: {
     run_id: string;
     child_session_key: string;
