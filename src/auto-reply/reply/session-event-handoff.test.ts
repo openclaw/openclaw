@@ -243,6 +243,7 @@ describe("session event target custody", () => {
     { channel: "discord", recipient: "222222222222222222", chatType: "direct" },
     { channel: "slack", recipient: "team:T01234567:user:U01234567", chatType: "direct" },
     { channel: "slack", recipient: "team:T01234567:channel:C01234567", chatType: "channel" },
+    { channel: "telegram", recipient: "-1001234567890:topic:42", chatType: "group" },
     {
       channel: "slack",
       recipient: "team:T01234567:user:U01234567",
@@ -271,17 +272,24 @@ describe("session event target custody", () => {
       const sharedKey = "agent:main:main";
       const firstPeer = channel === "discord" ? "111111111111111111" : "U01234567";
       const nativeChannelId = channel === "discord" ? "123456789012345678" : "D01234567";
-      const to = channel === "discord" ? `user:${recipient}` : recipient;
+      const to =
+        channel === "discord"
+          ? `user:${recipient}`
+          : channel === "telegram"
+            ? `telegram:${recipient}`
+            : recipient;
       const previousTo =
         channel === "slack" ? "team:T01234567:user:U01234567" : `user:${firstPeer}`;
       const expectedNativeId =
-        "changedWorkspace" in testCase
-          ? undefined
-          : chatType === "channel"
-            ? "C01234567"
-            : channel === "slack" || recipient === firstPeer
-              ? nativeChannelId
-              : undefined;
+        channel === "telegram"
+          ? "-1001234567890"
+          : "changedWorkspace" in testCase
+            ? undefined
+            : chatType === "channel"
+              ? "C01234567"
+              : channel === "slack" || recipient === firstPeer
+                ? nativeChannelId
+                : undefined;
       const database = openOpenClawAgentDatabase({ agentId: "main", env });
       writeSessionEntry(database, sharedKey, {
         sessionId: "shared-dm-session",
@@ -315,6 +323,7 @@ describe("session event target custody", () => {
           chatType,
           from: `${channel}:${recipient}`,
           to,
+          ...(channel === "telegram" ? { nativeChannelId: "-1001234567890", threadId: 42 } : {}),
           ...(channel === "slack"
             ? chatType === "direct"
               ? { nativeDirectUserId: firstPeer }
@@ -340,6 +349,9 @@ describe("session event target custody", () => {
       expect(target.settings?.nativeChannelId).toBe(expectedNativeId);
       expect(ctx.ChatId).toBe(expectedNativeId);
       expect(ctx.OriginatingTo).toBe(to);
+      if (channel === "telegram") {
+        expect(String(ctx.MessageThreadId)).toBe("42");
+      }
     },
   );
 

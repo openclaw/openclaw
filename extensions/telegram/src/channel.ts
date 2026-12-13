@@ -453,6 +453,9 @@ export const telegramPlugin = createChatChannelPlugin({
               : `telegram:${conversationId}`,
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
+        if (recipientSessionExact) {
+          baseRoute.nativeChannelId = chatId;
+        }
         if (isGroup) {
           return baseRoute;
         }
