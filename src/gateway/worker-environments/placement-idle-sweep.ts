@@ -16,6 +16,7 @@ class WorkerPlacementAutoSuspendBusyError extends Error {}
 export function createWorkerPlacementIdleSweep(options: {
   placements: WorkerSessionPlacementStore;
   environments: Pick<WorkerEnvironmentService, "get">;
+  hasDesktopSession?: (environmentId: string, ownerEpoch: number) => boolean;
   dispatch: Pick<WorkerPlacementDispatchService, "reclaim">;
   reportChanges: (operation: () => Promise<void>) => Promise<void>;
   getConfig: () => OpenClawConfig;
@@ -130,6 +131,7 @@ export function createWorkerPlacementIdleSweep(options: {
               if (
                 options.getConfig().cloudWorkers?.profiles?.[environment.profileId]
                   ?.suspendAfter !== suspendAfter ||
+                options.hasDesktopSession?.(placement.environmentId, placement.activeOwnerEpoch) ||
                 hasSessionWork?.()
               ) {
                 throw new WorkerPlacementAutoSuspendBusyError();

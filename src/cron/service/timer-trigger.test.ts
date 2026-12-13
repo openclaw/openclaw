@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
+import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import * as profileReads from "../../state/user-profile-reads.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
@@ -22,10 +27,15 @@ function makeJob(scheduleKind: "at" | "every") {
   });
 }
 
-async function executeAndApply(job: ReturnType<typeof makeJob>, deps: Partial<CronServiceDeps>) {
+async function executeAndApply(
+  job: ReturnType<typeof makeJob>,
+  deps: Partial<CronServiceDeps>,
+  attemptAt = startedAt,
+) {
+  const completedAt = attemptAt + (endedAt - startedAt);
   const state = createCronRegressionState({
     storePath: "/tmp/cron-retry-classification.json",
-    nowMs: () => endedAt,
+    nowMs: () => completedAt,
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     ...deps,
   });
@@ -42,9 +52,9 @@ async function executeAndApply(job: ReturnType<typeof makeJob>, deps: Partial<Cr
         result.provider,
         result.errorClassification,
       ),
-      executionStarted: true,
-      startedAt,
-      endedAt,
+      executionStarted: result.executionStarted ?? true,
+      startedAt: attemptAt,
+      endedAt: completedAt,
     },
     { deferredNotifications },
   );
@@ -52,8 +62,65 @@ async function executeAndApply(job: ReturnType<typeof makeJob>, deps: Partial<Cr
 }
 
 describe("resolveTransientCronRetryDecision", () => {
+  it("emits only a plain alert when the automation's human owner is missing", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const job = makeJob("at");
+      job.ownerProfileId = "removed-profile";
+      job.owner = { sessionKey: "agent:main:owner" };
+      job.failureAlert = { after: 1 };
+      job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
+      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+
+      const notices = await executeAndApply(job, { runIsolatedAgentJob });
+
+      expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(notices).toMatchObject([
+        {
+          kind: "failure-alert",
+          plainOnly: true,
+          payload: { text: expect.stringContaining("Ask an administrator to review the owner") },
+        },
+      ]);
+    });
+  });
+
+  it("keeps a due one-shot pending while its owner profile store is unavailable", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const job = makeJob("at");
+      job.ownerProfileId = ensureProfileForEmail("scheduled-owner@example.test").id;
+      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+
+      const readProfile = profileReads.prepareCurrentUserProfileIdentity;
+      using _ = vi
+        .spyOn(profileReads, "prepareCurrentUserProfileIdentity")
+        .mockImplementationOnce(async (...args) => {
+          // Maintenance starts after queue preparation and releases the store before the retry.
+          const maintenance = acquireStateDatabaseSchemaLease(resolveOpenClawStateSqlitePath());
+          try {
+            return await readProfile(...args);
+          } finally {
+            maintenance.release();
+          }
+        });
+      await executeAndApply(job, { runIsolatedAgentJob });
+
+      expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(job.state.lastError).toContain("profile catalog is not ready");
+      expect(job.enabled).toBe(true);
+      expect(job.schedule).toEqual({ kind: "at", at: new Date(startedAt).toISOString() });
+      const retryAt = job.state.nextRunAtMs!;
+      expect(retryAt).toBeGreaterThan(endedAt);
+
+      await executeAndApply(job, { runIsolatedAgentJob }, retryAt);
+
+      expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
+      expect(job.state.lastRunStatus).toBe("ok");
+      expect(job.state.nextRunAtMs).toBeUndefined();
+    });
+  });
+
   it.each([false, true])(
-    "disables an invalid-target one-shot with a visible reason (alert route: %s)",
+    "ends an invalid-target one-shot, alerting only through a route (alert route: %s)",
     async (route) => {
       const job = makeJob("at");
       job.sessionTarget = "main";
@@ -70,16 +137,14 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(job.enabled).toBe(false);
       expect(job.state.nextRunAtMs).toBeUndefined();
       expect(job.state.lastError).toBe("Automation has no valid session destination");
-      expect(notifications).toHaveLength(1);
-      const notice = notifications[0];
-      const text =
-        notice?.kind === "failure-alert"
-          ? notice.payload.text
-          : notice?.kind === "auto-disabled"
-            ? notice.text
-            : undefined;
-      expect(text).toContain("auto-disabled");
-      expect(text).toContain("invalid automation target");
+      expect(job.state.autoDisabled).toBeUndefined();
+      expect(notifications).toHaveLength(route ? 1 : 0);
+      if (route) {
+        const notice = notifications[0];
+        expect(notice?.kind === "failure-alert" && notice.payload.text).toContain(
+          "invalid automation target",
+        );
+      }
     },
   );
 

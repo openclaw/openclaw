@@ -61,7 +61,10 @@ describe("isolated completion token budgets", () => {
       );
       expect(completion).toHaveBeenNthCalledWith(
         5,
-        expect.objectContaining({ thinkLevel: "off", streamParams: { maxTokens: 300 } }),
+        expect.objectContaining({
+          thinkLevel: "off",
+          streamParams: { maxTokens: route === "cli" ? 300 : 1_324 },
+        }),
       );
     },
   );

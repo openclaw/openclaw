@@ -55,7 +55,7 @@ it("runs a turn its own mutation requests ahead of the inputs that mutation keep
     target,
     kind: "compaction",
     policy: "preempt",
-    preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep" },
+    preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep", cause: "compact" },
     run: async () => {
       const turn = withSessionTurn(
         { ...turnParams(target), abortSignal: cancel.signal },

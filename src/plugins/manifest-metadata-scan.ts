@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isSourceCheckoutRoot, resolveBundledPluginsDir } from "./bundled-dir.js";
@@ -56,7 +57,7 @@ function listChildPluginDirs(
       left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
     );
     for (const entry of entries) {
-      if (entry.isDirectory()) {
+      if (entry.isDirectory() && !entry.name.startsWith(INSTALL_TRANSACTION_DIR_PREFIX)) {
         dirs.push({ pluginDir: path.join(root, entry.name), rank, order: order++, origin });
       }
     }

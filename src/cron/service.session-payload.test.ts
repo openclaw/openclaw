@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import {
   readCronRunRecordsForTests,
   readCronRunHistoryPageForTests,
@@ -18,6 +21,7 @@ import type { CronServiceDeps } from "./service/state.js";
 import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { loadCronStore } from "./store.js";
+import { decodeStoredCronJobConfig, stripJobRuntimeFields } from "./store/job-config-codec.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
 import type { CronJobCreate, CronJobExecutionResult, CronRunOutcome } from "./types.js";
@@ -29,7 +33,7 @@ const { logger, makeStorePath } = setupCronServiceSuite({
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) {
+  for (const cleanup of cleanups.splice(0).toReversed()) {
     await cleanup();
   }
 });
@@ -83,15 +87,65 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
 describe("ordinary session agent turns", () => {
+  it("keeps the original due time without an offer when the receiver already authorized this job", async () => {
+    const profiles = await createOpenClawTestState({
+      scenario: "minimal",
+      prepareProfileCatalog: true,
+    });
+    cleanups.push(() => profiles.cleanup());
+    const alice = ensureProfileForEmail("transfer-owner@example.test").id;
+    const bob = ensureProfileForEmail("transfer-recipient@example.test").id;
+    const { cron, storePath } = await service();
+    await cron.start();
+    const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
+    // The receiver, not the outgoing manager, is the already-recorded execution principal.
+    const job = await cron.add(jobInput({ enabled: true, sessionTarget: "isolated" }), {
+      createdActor: { type: "human", source: "profile", id: alice },
+      operatorSource: {
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: "recipient-issued",
+        snapshot: { ...snapshot, profileId: bob },
+      },
+    });
+    expect(job.operatorSource?.source.snapshot.profileId).toBe(bob);
+    await cron.update(job.id, { ownerProfileId: bob });
+    const saved = (await loadCronStore(storePath)).jobs.find((j) => j.id === job.id);
+    expect(saved).toMatchObject({
+      ownerProfileId: bob,
+      enabled: true,
+      schedule: job.schedule,
+      state: { nextRunAtMs: job.state.nextRunAtMs },
+    });
+    expect(saved?.pendingOwnerProfileId).toBeUndefined();
+    expect(saved?.operatorSource).toEqual(job.operatorSource);
+    expect(saved?.ownerTransferPending).toBeUndefined();
+    // Old transfer-aware readers see a hold instead of using a former owner’s session account.
+    const oldWire = stripJobRuntimeFields({ ...job, useTransferredOwnerAccount: true });
+    expect(oldWire.ownerTransferPending).toBe(true);
+    expect(decodeStoredCronJobConfig(oldWire).ownerTransferPending).toBeUndefined();
+    expect(
+      decodeStoredCronJobConfig({ ...oldWire, useTransferredOwnerAccount: undefined })
+        .ownerTransferPending,
+    ).toBe(true);
+  });
   it.each(["isolated", "main", "session:agent:main:project:inbox"] as const)(
     "requires fresh authority after a human transfer on %s, including a transfer back",
     async (sessionTarget) => {
+      const profiles = await createOpenClawTestState({
+        scenario: "minimal",
+        prepareProfileCatalog: true,
+      });
+      cleanups.push(() => profiles.cleanup());
+      const alice = ensureProfileForEmail("alice@example.test");
+      const bob = ensureProfileForEmail("bob@example.test");
       const { cron, storePath, run } = await service();
       await cron.start();
       const job = await cron.add(jobInput({ enabled: false, sessionTarget }), {
-        createdActor: { type: "human", source: "profile", id: "alice" },
+        createdActor: { type: "human", source: "profile", id: alice.id },
       });
-      for (const ownerProfileId of ["bob", "alice"]) {
+      for (const ownerProfileId of [bob.id, alice.id]) {
         await cron.update(job.id, { ownerProfileId });
         await cron.run(job.id, "force");
         expect(run).not.toHaveBeenCalled();
@@ -104,22 +158,26 @@ describe("ordinary session agent turns", () => {
           enabled: false,
         });
       }
+      // An ordinary edit carries no operator source and keeps the hold.
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // A kept or retained source (a timing edit that is not a fresh capture) keeps the hold.
+      const { source } = createTestCronOperatorSource("agent:main:main");
+      await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
+      await cron.run(job.id, "force");
+      expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,
-        {},
-        {
-          inferenceBinding: {
-            version: 1,
-            provider: "openai",
-            profileId: "synthetic-owner-account",
-            authorizationId: "a".repeat(64),
-            authRequirement: "api-key",
-            source: "user",
-          },
-        },
+        { enabled: true },
+        { operatorSource: source, operatorSourceCaptured: true },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();
@@ -211,19 +269,111 @@ describe("ordinary session agent turns", () => {
 });
 
 describe("unstarted scheduled admission", () => {
+  it("records the skipped manual request without consuming the one-shot", async () => {
+    const { cron, storePath, scheduler } = await service();
+    const dueAt = scheduler.now() + 3_600_000;
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "00:00", end: "00:00", timezone: "UTC" },
+        payload: { kind: "systemEvent", text: "probe" },
+      }),
+    );
+    await cron.start();
+    const request = await cron.enqueueRun(job.id, "force");
+    if (!("runId" in request)) {
+      throw new Error("Expected a queued manual run");
+    }
+    await cron.waitForManualRun(request.runId, 5_000);
+    expect(
+      readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(storePath),
+        jobId: job.id,
+        runId: request.runId,
+      }).entries,
+    ).toMatchObject([{ runId: request.runId, status: "skipped" }]);
+    expect(cron.getJob(job.id)).toMatchObject({ enabled: true, state: { nextRunAtMs: dueAt } });
+  });
+
+  it("runs the scheduled one-shot on time after a busy manual skip", async () => {
+    const dueAt = Date.parse("2026-10-20T16:59:50Z");
+    let idle = false;
+    const { cron, run, tick } = await service({ isExecutionIdle: () => idle }, dueAt - 5_000);
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+        idleOnly: true,
+        payload: { kind: "systemEvent", text: "Reminder" },
+      }),
+    );
+    await cron.start();
+    await cron.run(job.id, "force");
+    expect(run).not.toHaveBeenCalled();
+    idle = true;
+    expect((await cron.status()).nextWakeAtMs).toBe(dueAt);
+    await tick(dueAt);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("runs a waiting one-shot before its window closes when idle-only is turned off", async () => {
+    const dueAt = Date.parse("2026-10-20T16:59:50Z");
+    const { cron, run, tick } = await service({ isExecutionIdle: () => false }, dueAt - 1_000);
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "16:59", end: "17:00", timezone: "UTC" },
+        idleOnly: true,
+        payload: { kind: "systemEvent", text: "Reminder" },
+      }),
+    );
+    await cron.start();
+    await tick(dueAt);
+    expect(run).not.toHaveBeenCalled();
+
+    await cron.update(job.id, { idleOnly: false });
+    await tick(dueAt + MIN_REFIRE_GAP_MS);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("runs a deferred one-shot in its edited active window", async () => {
+    const dueAt = Date.parse("2026-10-20T09:55:00Z");
+    const { cron, run, tick } = await service({}, dueAt - 60_000);
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        deleteAfterRun: false,
+        activeHours: { start: "00:00", end: "00:00", timezone: "UTC" },
+        payload: { kind: "systemEvent", text: "Run in the edited window" },
+      }),
+    );
+    await cron.start();
+    await tick(dueAt);
+    await tick((await cron.status()).nextWakeAtMs!);
+    await tick((await cron.status()).nextWakeAtMs!);
+    const opensAt = dueAt + 120_000;
+    expect((await cron.status()).nextWakeAtMs).toBeGreaterThan(opensAt + 60_000);
+
+    await cron.update(job.id, { activeHours: { start: "09:57", end: "09:58", timezone: "UTC" } });
+    await tick(opensAt);
+    expect(run).toHaveBeenCalledOnce();
+    expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
+    expect(cron.getJob(job.id)?.enabled).toBe(false);
+  });
+
   it.each(["at", "every", "cron"] as const)(
     "retains only one-shot occurrences outside active hours (%s)",
     async (scheduleKind) => {
       const { cron, storePath, run, events, tick, scheduler } = await service(
-        {},
-        Date.parse("2026-10-20T08:59:00Z"),
+        { resolveUserTimezone: () => "America/New_York" },
+        Date.parse("2026-10-20T09:54:00Z"),
       );
       const job = await cron.add(
         jobInput({
           name: `Active hours ${scheduleKind}`,
           deleteAfterRun: false,
-          schedule: schedule(scheduleKind, Date.parse("2026-10-20T09:00:00Z")),
-          activeHours: { start: "10:00", end: "17:00", timezone: "UTC" },
+          schedule: schedule(scheduleKind, Date.parse("2026-10-20T09:55:00Z")),
+          activeHours: { start: "06:00", end: "06:01", timezone: "user" },
           payload: { kind: "agentTurn", message: "Run inside active hours" },
         }),
       );
@@ -236,20 +386,29 @@ describe("unstarted scheduled admission", () => {
       if (scheduleKind === "at") {
         expect(waiting.state.nextRunAtMs).toBe(dueAt);
         expect(waiting.state.lastRunStatus).toBeUndefined();
-        expect(readCronRunRecordsForTests(job.id)).toEqual([]);
         expect(events.filter((event) => event.action === "finished")).toEqual([]);
       } else {
         expect(waiting.state.nextRunAtMs).toBeGreaterThan(dueAt);
         expect(waiting.state.lastRunStatus).toBe("skipped");
-        expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
       }
+      expect(readCronRunRecordsForTests(job.id)).toEqual([]);
       expect(waiting.state.runningReceiptId).toBeUndefined();
       expect(inspectActiveCronRunReceipt({ storePath, jobId: job.id })).toBeUndefined();
 
-      await tick(Date.parse("2026-10-20T10:00:00Z"));
+      const opensAt = Date.parse("2026-10-20T10:00:00Z");
+      if (scheduleKind === "at") {
+        while (scheduler.now() < opensAt) {
+          const nextWake = (await cron.status()).nextWakeAtMs!;
+          expect(nextWake).toBeGreaterThan(scheduler.now());
+          expect(nextWake).toBeLessThanOrEqual(opensAt);
+          await tick(nextWake);
+        }
+      } else {
+        await tick(opensAt);
+      }
       expect(run).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)!.state.lastRunStatus).toBe("ok");
-      expect(readCronRunRecordsForTests(job.id)).toHaveLength(scheduleKind === "at" ? 1 : 2);
+      expect(readCronRunRecordsForTests(job.id)).toMatchObject([{ status: "succeeded" }]);
       if (scheduleKind === "at") {
         expect(cron.getJob(job.id)!.enabled).toBe(false);
         expect(cron.getJob(job.id)!.state.nextRunAtMs).toBeUndefined();
@@ -380,8 +539,9 @@ describe("unstarted scheduled admission", () => {
           payload: { kind: "agentTurn", message: "Do not replay started work" },
         }),
       );
-      await cron.start();
+      // A trigger's first occurrence is due at the save, so read it before startup can run it.
       const dueAt = cron.getJob(job.id)!.state.nextRunAtMs!;
+      await cron.start();
       await tick(dueAt);
       const settled = cron.getJob(job.id)!;
       expect(settled.state.lastRunStatus).toBe("skipped");

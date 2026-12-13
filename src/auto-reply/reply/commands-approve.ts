@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 // Implements approval commands for pending exec, plugin, and OpenClaw change requests.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import {
   getChannelPlugin,
   resolveChannelApprovalCapability,
@@ -34,6 +35,7 @@ async function resolveApprovalCommandAuthorization(params: {
   channel?: string | null;
   accountId?: string | null;
   senderId?: string | null;
+  conversationId?: string;
   kind: ChannelApprovalKind;
 }): Promise<ApprovalCommandAuthorization> {
   const channel = normalizeMessageChannel(params.channel);
@@ -58,6 +60,7 @@ async function resolveApprovalCommandAuthorization(params: {
     cfg: params.cfg,
     accountId: params.accountId,
     senderId: params.senderId,
+    conversationId: params.conversationId,
     action: "approve",
     approvalKind: params.kind,
   });
@@ -164,6 +167,11 @@ export async function handleApproveCommandFromContext(
   }
 
   const effectiveAccountId = resolveChannelAccountId(params);
+  const conversationId =
+    readConversationBindingRouteFacts(params.ctx)?.conversation.conversationId ??
+    params.ctx.OriginatingTo ??
+    params.ctx.NativeChannelId ??
+    params.command.to;
   const approvalCapability = resolveChannelApprovalCapability(
     getChannelPlugin(params.command.channel),
   );
@@ -183,6 +191,7 @@ export async function handleApproveCommandFromContext(
       channel: params.command.channel,
       accountId: effectiveAccountId,
       senderId: kind === "plugin" ? pluginReviewerSenderId : params.command.senderId,
+      conversationId,
       kind,
     });
   const [exec, plugin, systemAgent] = await Promise.all([
@@ -256,6 +265,7 @@ export async function handleApproveCommandFromContext(
             channel: params.command.channel,
             accountId: effectiveAccountId,
             senderId: approvalKind === "plugin" ? pluginReviewerSenderId : params.command.senderId,
+            conversationId,
           }
         : {};
     const clientDisplayName = `Chat approval (${resolvedBy})`;
@@ -269,13 +279,6 @@ export async function handleApproveCommandFromContext(
       });
       if (!isSystemAgentApproval) {
         throw new Error("unknown or expired approval id");
-      }
-      if (systemAgentNeedsOwner) {
-        try {
-          params.command.assertOwnerCurrent?.();
-        } catch {
-          throw new Error("your owner authority changed; send /approve again");
-        }
       }
     }
     const request = {

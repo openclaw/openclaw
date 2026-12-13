@@ -192,10 +192,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     try {
       await admin.query("SET LOCAL lock_timeout = '5s'");
       await admin.query("SELECT pg_advisory_xact_lock($1)", [lockKey]);
-      expect(await backendRows(firstPid)).toEqual([]);
     } finally {
       await admin.query("ROLLBACK");
     }
+    await expect.poll(() => backendRows(firstPid), { timeout: 10_000, interval: 50 }).toEqual([]);
   });
 
   it.each(["retained", "pooled"])(
@@ -365,4 +365,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(prepared()).toBe(0);
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
+
+  it("lets maintenance statements outlive the runtime statement limit and client cutoff", () => {
+    // 12s exceeds this connection's 1s statement limit and the 11s client cutoff derived from it.
+    const db = open(connection!, schema, { statementTimeoutMs: 1000 });
+    const sleep = () => db.query("SELECT 7 AS value FROM pg_sleep(12)").rows;
+    expect(run(() => db.runTransaction(sleep, { maintenance: true }))).toEqual([{ value: 7 }]);
+    expect(get(db, "SHOW statement_timeout")).toEqual({ statement_timeout: "1s" });
+  }, 60_000);
 });

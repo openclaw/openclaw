@@ -17,13 +17,13 @@ import {
   type SessionWatchdogSnapshot,
 } from "./session-controller.watchdog-state.js";
 import type {
-  DiagnosticToolAwaiting,
   SessionControllerWatchdog,
   SessionControllerWatchdogAttempt,
   SessionWatchdogEffect,
   SessionWatchdogEffectResult,
   SessionWatchdogProgress,
   SessionWatchdogWait,
+  TrackedWatchdogTool,
 } from "./session-controller.watchdog.types.js";
 
 export type {
@@ -58,7 +58,8 @@ export function createSessionControllerWatchdog(params: {
   expireCleanup: (
     effect: SessionWatchdogEffect,
   ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
-  onBlocked?: (decision: SessionWatchdogDecision) => void;
+  /** Reports each stop or cleanup expiry it requests, and a hung one once as blocked. */
+  onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
@@ -70,8 +71,9 @@ export function createSessionControllerWatchdog(params: {
   // While an opted-in runtime-owned wait is live, the native runtime owns liveness, so
   // that interval is never semantically stale. Its release (a native turn that just
   // completed) starts the semantic horizon; it must not make the masked interval
-  // retroactively expire and stop a run that is finalizing. Other waits keep their
-  // retroactive horizon and publish progress themselves when they end.
+  // retroactively expire and stop a run that is finalizing. Nested maintenance
+  // (compaction) owns liveness the same way until its own execution deadline. Other
+  // waits keep their retroactive horizon and publish progress themselves when they end.
   let runtimeOwnedThroughAt: number | undefined;
   const progressOrigin = () => Math.max(semanticAt, runtimeOwnedThroughAt ?? semanticAt);
   let retryAllowanceAt: number | undefined;
@@ -91,20 +93,23 @@ export function createSessionControllerWatchdog(params: {
     | undefined;
   const requests = new Set<{ requestTimeoutMs?: number; deadlineAtMs?: number }>();
   const waits = new Set<OwnedWait>();
-  const tools = new Set<
-    SessionWatchdogSnapshot["tools"][number] & {
-      touch(): void;
-      awaiting?: readonly DiagnosticToolAwaiting[];
-    }
-  >();
+  const tools = new Set<TrackedWatchdogTool>();
   const executions = new Set<OwnedExecution>();
+  const maintenance = new Set<OwnedExecution>();
   const finalizationWork = new Set<{ deadlineAtMs: number }>();
   const current = () => !closed && live(params.isCurrent);
+  const releaseMaintenance = (work: OwnedExecution) => {
+    // Releasing live maintenance starts the semantic horizon, never retroactively.
+    if (maintenance.delete(work) && work.deadlineAtMs !== undefined && current() && !recovery) {
+      runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
+    }
+  };
   const semanticDeadline = () =>
     Math.max(
       progressOrigin() + abortMs,
       requestRecoveryAt ?? 0,
       ...[...requests].map((request) => request.deadlineAtMs ?? 0),
+      ...[...maintenance].map((work) => work.deadlineAtMs ?? 0),
     );
 
   const assessment = createWatchdogAssessment(
@@ -271,7 +276,7 @@ export function createSessionControllerWatchdog(params: {
         recovery.status = "blocked";
         pendingTick?.resolve(decision);
         pendingTick = undefined;
-        params.onBlocked?.(decision);
+        params.onRecovery?.(decision);
       }
       return decision;
     }
@@ -349,6 +354,7 @@ export function createSessionControllerWatchdog(params: {
     // Recovery can abort and drain tools before abortForStall describes this stop.
     recoveryPendingTools = readPendingTools();
     recoveryAction = decision.action;
+    params.onRecovery?.(decision);
     let ownedPendingTick: typeof pendingTick;
     const deadlineResult = new Promise<SessionWatchdogDecision>((resolve) => {
       ownedPendingTick = { decision, resolve };
@@ -449,6 +455,7 @@ export function createSessionControllerWatchdog(params: {
       requests.clear();
       finalizationWork.clear();
       executions.clear();
+      maintenance.clear();
       attempt = undefined;
       attemptReleases = undefined;
     },
@@ -539,6 +546,7 @@ export function createSessionControllerWatchdog(params: {
       const maintenanceExecution: OwnedExecution | undefined = parent ? {} : undefined;
       if (maintenanceExecution) {
         executions.add(maintenanceExecution);
+        maintenance.add(maintenanceExecution);
       }
       let attemptClosed = false;
       const ownedReleases = new Set<() => void>();
@@ -560,6 +568,7 @@ export function createSessionControllerWatchdog(params: {
         parentReleases?.delete(closeAttempt);
         if (maintenanceExecution) {
           executions.delete(maintenanceExecution);
+          releaseMaintenance(maintenanceExecution);
         }
         for (const release of ownedReleases) {
           release();

@@ -60,6 +60,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     promise: Promise<void>;
   };
   type RestoringRoom = { historical: boolean; generation: number; until?: number };
+  type RecoveryRange = { since?: number; until?: number };
 
   const historicalRooms = new Set<string>();
   const historyPages = new Map<string, { count: number; oldest: number }>();
@@ -424,7 +425,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   }
 
   const historyTails = new Map<string, Promise<void>>();
-  const catchUpHistory = async (channelIds: string[], recoveryUntil?: number): Promise<void> => {
+  const catchUpHistory = async (channelIds: string[], recovery?: RecoveryRange): Promise<void> => {
     await Promise.all(
       channelIds.map((channelId) => {
         const task = (historyTails.get(channelId) ?? Promise.resolve())
@@ -432,17 +433,17 @@ export async function createBuzzRoomMembershipTracker(params: {
             for (let attempt = 0; ; attempt++) {
               try {
                 const page = historyPages.get(channelId);
-                const until = recoveryUntil ?? page?.oldest;
+                const until = recovery?.until ?? page?.oldest;
                 if (params.signal?.aborted) {
                   return;
                 }
                 if (
                   until === undefined ||
-                  (recoveryUntil === undefined && page && page.count < params.messageLimit)
+                  (recovery?.until === undefined && page && page.count < params.messageLimit)
                 ) {
                   return;
                 }
-                const since = params.messageSince(channelId);
+                const since = Math.max(params.messageSince(channelId), recovery?.since ?? 0);
                 const limit = params.messageLimit;
                 const outcome = await (async (): Promise<BuzzRoomHistoryCatchUp> => {
                   async function queryBuzzRoomHistoryPage(range: {
@@ -688,7 +689,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         replaceMembership(confirmed);
         params.signal?.throwIfAborted();
         restoringRooms.delete(channelId);
-        await catchUpHistory([channelId], restoring.until);
+        await catchUpHistory([channelId], { until: restoring.until });
         return;
       }
       return;
@@ -698,6 +699,8 @@ export async function createBuzzRoomMembershipTracker(params: {
   return {
     memberships: effectiveMemberships,
     catchUpHistory: () => catchUpHistory(initialRoomIds),
+    recoverHistory: (channelId: string, range: { since: number; until: number }) =>
+      catchUpHistory([channelId], range),
     handleNotification: (notification: BuzzRoomMembershipNotification) => {
       if (params.signal?.aborted || seenEventIds.has(notification.eventId)) {
         return true;

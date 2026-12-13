@@ -29,6 +29,7 @@ const STDERR_TAIL_CHARS = 4_096;
 type ManagedResources = {
   tempDir: string;
   passwordFile: string;
+  xauthorityFile: string;
   password: string;
   display: number;
   port: number;
@@ -96,8 +97,25 @@ function buildTigerVncArgv(resources: ManagedResources): string[] {
     "-AcceptSetDesktopSize",
     "-nolisten",
     "tcp",
-    "-ac",
+    "-auth",
+    resources.xauthorityFile,
   ];
+}
+
+/** Encodes a private MIT-MAGIC-COOKIE-1 credential in the Xauthority wire format. */
+function buildXauthorityEntry(display: number): Buffer {
+  const field = (value: Buffer) => {
+    const length = Buffer.alloc(2);
+    length.writeUInt16BE(value.length);
+    return Buffer.concat([length, value]);
+  };
+  return Buffer.concat([
+    Buffer.from([0xff, 0xff]), // FamilyWild also works if the hostname changes.
+    field(Buffer.alloc(0)),
+    field(Buffer.from(String(display))),
+    field(Buffer.from("MIT-MAGIC-COOKIE-1")),
+    field(crypto.randomBytes(16)),
+  ]);
 }
 
 function chooseDisplayNumber(socketNames: readonly string[]): number {
@@ -269,6 +287,7 @@ export function createManagedLinuxDesktop(
     const tempDir = await fs.mkdtemp(path.join(tempRoot, "openclaw-managed-desktop-"));
     await fs.chmod(tempDir, 0o700);
     const passwordFile = path.join(tempDir, "passwd");
+    const xauthorityFile = path.join(tempDir, "Xauthority");
     try {
       const password = crypto.randomBytes(12).toString("base64url").slice(0, 8);
       registerSecretValueForRedaction(password);
@@ -286,9 +305,15 @@ export function createManagedLinuxDesktop(
       const display = chooseDisplayNumber(
         await readDisplaySocketNames(x11SocketDir, unixSocketTable),
       );
+      // The local X11 socket needs its own credential, independently of VNC auth.
+      await fs.writeFile(xauthorityFile, buildXauthorityEntry(display), {
+        mode: 0o600,
+        flag: "wx",
+      });
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         DISPLAY: `:${display}`,
+        XAUTHORITY: xauthorityFile,
         DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(tempDir, "bus")}`,
         XDG_SESSION_TYPE: "x11",
       };
@@ -296,7 +321,15 @@ export function createManagedLinuxDesktop(
       delete env.SESSION_MANAGER;
       delete env.AT_SPI_BUS_ADDRESS;
       delete env.DBUS_SESSION_BUS_PID;
-      return { tempDir, passwordFile, password, display, port, env: Object.freeze(env) };
+      return {
+        tempDir,
+        passwordFile,
+        xauthorityFile,
+        password,
+        display,
+        port,
+        env: Object.freeze(env),
+      };
     } catch (error) {
       await fs.rm(tempDir, { recursive: true, force: true });
       throw error;

@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
   describeSecretResolutionOperatorDiagnostic,
   describeSecretResolutionOperatorRecovery,
@@ -172,6 +173,10 @@ export async function resolveGatewayProbeAuthSafeWithSecretInputs(
           .join(". "),
         warningCode: error.code,
       };
+    }
+    const maintenanceError = findStartupMaintenanceRequiredError(error);
+    if (maintenanceError) {
+      return { auth: {}, warning: maintenanceError.message };
     }
     return {
       auth: {},

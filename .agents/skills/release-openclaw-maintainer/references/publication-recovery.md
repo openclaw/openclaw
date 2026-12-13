@@ -4,7 +4,7 @@ Use `$one-password` before any credential operation, and `$release-private`
 when available for maintainer credential locators. Core package publishing is
 GitHub OIDC trusted publishing; never substitute `NPM_TOKEN` or plugin OTP
 commands. GitHub's `npm-release` environment must be approved by
-`@openclaw/openclaw-release-managers` once on the parent. Its attested approval
+`@openclaw/release-managers-openclaw` once on the parent. Its attested approval
 receipt lets npm and ClawHub children skip their human gates. npm trusted
 publishers use `npm-publish`, which admits only protected `release-publish/*`
 tags. Direct human npm recovery keeps a separate `npm-release` approval job.
@@ -88,7 +88,7 @@ Classify a failure before changing Git state:
 - Changelog-only defect: replace Release SHA and reuse Code SHA evidence only
   after proving the exact changelog delta.
 - Qualification harness/contract defect: a tooling-only repair can preserve C
-  and select an explicit reviewed main-ancestor Q through a new admission and
+  and select an explicit reviewed exact Q through a new admission and
   successful parent. Missing contracts need a deliberate Q repair or candidate
   backport, not a moving-main fallback. Follow the
   [frozen-C recovery procedure](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
@@ -96,6 +96,13 @@ Classify a failure before changing Git state:
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
   Change independent P only when needed; preserve original producer identities.
+- Stale notes on an already signed regular stable tag (first seen in the
+  [2026.12.2 recovery](https://github.com/openclaw/openclaw/pull/211596) after
+  [#211194](https://github.com/openclaw/openclaw/pull/211194)): regenerate the notes and
+  contribution record for the exact tagged SHA, land them on main, and pin the
+  publisher to that reviewed tooling commit. Preflight, stable carry, and GitHub
+  rendering use the repaired notes only when the record names the exact signed
+  candidate. Neither the signed tag nor its qualification evidence changes.
 - Uncertain qualification dispatch: reconcile the retained request read-only.
   Explicit resume is allowed only before any Q ref mutation or FRV POST; never
   retry an uncertain mutation or relabel historical requests as candidate-owned.
@@ -106,9 +113,12 @@ limits count admitted product attempts, not infrastructure retries.
 
 ## Published version, failed parent
 
-Registry propagation may briefly return E404 after a successful npm child.
-Use bounded `--prefer-online` reads and preserve the verified tarball/integrity
-metadata. For an already-published version, run:
+Registry propagation may return E404 after a successful npm child. For direct
+publication, use the failed parent's recovery command: it pins the original core
+child and only dispatches closeout after a read-only `--prefer-online` check
+can see the exact version. If it is still absent, repeat the read after propagation;
+do not dispatch a fresh publisher. Registry visibility does not replace verification
+of the tarball, original child provenance, or existing approvals.
 
 If `npm publish` returns E409 with `Cannot publish over previously staged
 version`, treat that exact package and version as staged or completed, not
@@ -209,9 +219,11 @@ packages recorded as `npm-token-bootstrap` on the approved
 [first-package route](first-package.md); their recovery does not wait on this
 exchange. If no recovered package uses `npm-oidc`, skip this check.
 
-A regular release parent with core npm publication enabled may continue when one or more
-`npm-oidc` matrix entries return the exact npm `ENEEDAUTH` code. Each deferred
-entry uploads a `plugin-npm-deferred-auth-*` checkpoint. Treat every checkpoint
+A regular release parent with core npm publication enabled continues core
+publication, without a rerun or approval, when one or more `npm-oidc` matrix
+entries return the exact npm `ENEEDAUTH` code. Each deferred entry uploads a
+`plugin-npm-deferred-auth-*` checkpoint, and the parent's
+`report_auth_deferred_plugin_npm` job fails so the run finishes red. Treat every checkpoint
 as an unpublished package, not a successful plugin publication. After the npm
 trusted-publisher binding is repaired, run the read-only exchange above for all
 deferred package names, then publish only that selected set:
@@ -309,15 +321,15 @@ If the parent fails after staging, retain the original parent, child, and public
 attempt IDs. A resumed parent may unblock finalization, but does not adopt or
 prove the original ClawHub publication; verify it separately with this command.
 Escalate sustained lack of movement to the ClawHub owner. Elapsed time alone is
-not failure; see the pending-versus-failed history in PR #168153.
+not failure.
 
 ClawHub publication and recovery run independently from the existing dispatch
 point. A ClawHub failure must not fail or stall core publication, GitHub
 finalization, main closeout, or the retrospective PR; a core-parent failure
 must not cancel already-authorized ClawHub work. Retain the original authorization
-and revalidate the ClawHub lane's own authority before effects. Historical
-`wait_for_clawhub=true` parents could fail on one plugin and strand staged
-siblings; recover those ClawHub attempts separately, without holding core recovery.
+and revalidate the ClawHub lane's own authority before effects. Older coupled
+parents could fail on one plugin and strand staged siblings; recover those
+ClawHub attempts separately, without holding core recovery.
 The release plan checks the public version publication-state endpoint: pending
 and failed versions are excluded from republishing, while only absent versions become
 candidates. Reconcile pending attempts with their original publication owner;
@@ -354,6 +366,18 @@ require original-child log/owner reconciliation, never guessed republishing:
 JSON uploads currently run only after successful publish steps. Review commands
 before executing; never automatically override scan failures. Verify recovered
 versions publicly before final release verification.
+
+For a terminal, partially executed child, the release parent can instead reuse
+original packed artifacts for an explicit selected subset only when every selected
+entry has an authenticated `unavailable` receipt with no attempt ID and the
+authoritative publication endpoint reports `absent`. This is initial publication
+of retained bytes, not attempt recovery. The original full roster, FRV admission,
+artifact producers, and current parent approval still authenticate before selection;
+pending, published, failed, or unknown selected states cannot enter this route.
+The prepared-artifact owner rechecks absence and current authority before exposing
+restored bytes and again at the existing publication approval boundary. Keep the
+original child identity and tarballs; never replace this binding with a normal
+selected plan that repacks source.
 
 Watch the independent ClawHub child until every package's
 `versions/<version>` returns 200. Seen in 2026.9.6: Convex 512 MB out-of-memory
@@ -401,14 +425,14 @@ node --import tsx .release-tooling/scripts/plugin-npm-security-scan.mts \
 ```
 
 If it fails the same way, review the flagged file. Record the new hash on `main`
-only after review confirms the flagged logic is unchanged (see #192489), then
+only after review confirms the flagged logic is unchanged, then
 publish from protected tooling that contains the update. If it passes, diagnose
 the runner before you dispatch again.
 
 ## Docker mirror
 
 The Vercel Container Registry mirror is advisory and fails without failing the
-parent. 2026.9.6 hit a stale 500 MB layer cap, which #156954 raised to 2 GB.
+parent. The mirror's layer cap is 2 GB.
 After a failed mirror, dispatch `vercel-container-registry-publish.yml` from
 `main` with `version`, `include_browser`, and the `source_digests` block copied
 from the parent's mirror job log. Verify the `latest`, `main`, `slim`, and
@@ -435,10 +459,9 @@ version; it does not publish stable or substitute for stable validation. npm
 selector management requires `NPM_TOKEN`. Verify cache-bypassed registry readback
 after an approved change.
 
-To promote an already-published core version to `extended-stable`, use
-`mode=promote_extended_stable` with an exact public final release tag after
-[openclaw/releases#27](https://github.com/openclaw/releases/pull/27) is merged
-and available on the release repository's `main`:
+To promote an already-published core version to `extended-stable`, confirm that
+[the dist-tag workflow on `openclaw/releases` main](https://github.com/openclaw/releases/blob/main/.github/workflows/openclaw-npm-dist-tags.yml)
+offers `promote_extended_stable`. Dispatch that mode with the exact public final release tag:
 
 ```bash
 gh workflow run openclaw-npm-dist-tags.yml \

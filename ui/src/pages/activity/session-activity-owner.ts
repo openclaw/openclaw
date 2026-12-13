@@ -364,15 +364,22 @@ export function createSessionActivity(notify: () => void) {
         if (currentResult) {
           const next =
             currentFilters === "current"
-              ? reconcileCurrentWork(currentResult, changes)
+              ? reconcileCurrentWork(currentResult, changes, "event")
               : !currentFilters.personId && !currentFilters.query
                 ? reconcileSessionActivity(currentResult, changes, historyRows, ++historyRevision)
                 : undefined;
           if (next) {
-            currentResult = next.result;
             requiresRefresh = next.requiresRefresh;
-            incomplete ||= currentFilters === "current" && requiresRefresh;
-            notify();
+            const nextIncomplete = incomplete || (currentFilters === "current" && requiresRefresh);
+            if (
+              currentFilters !== "current" ||
+              next.result !== currentResult ||
+              nextIncomplete !== incomplete
+            ) {
+              currentResult = next.result;
+              incomplete = nextIncomplete;
+              notify();
+            }
           }
         }
         if (pendingRequest && currentFilters === "current") {
@@ -453,6 +460,7 @@ export function createSessionActivity(notify: () => void) {
             includePeople: true,
             activityPulseBoundaries: boundaries,
             excludeSubagents: true,
+            excludeSystem: true,
             includeActivitySummary: true,
             sortBy: "activity" as const,
             ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
@@ -550,7 +558,7 @@ export function createSessionActivity(notify: () => void) {
       .then((result) => {
         if (result && pendingRequest === pending) {
           if (filters === "current") {
-            const next = reconcileCurrentWork(result, pendingChanges);
+            const next = reconcileCurrentWork(result, pendingChanges, "list");
             incomplete = changesOverflowed || next.requiresRefresh;
             if (incomplete) {
               eventRefresh.schedule();

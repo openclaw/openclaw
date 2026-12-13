@@ -304,6 +304,7 @@ it.for([
           : [],
       );
     const actualReporter = usageOverviewReport.createUsageOverviewReporter;
+    let reportRuns = 0;
     // Hold every worker report after it completes, so access can change before publication.
     const reporter = vi
       .spyOn(usageOverviewReport, "createUsageOverviewReporter")
@@ -313,6 +314,7 @@ it.for([
           created && {
             ...created,
             async run(rows) {
+              reportRuns += 1;
               const slice = await created.run(rows);
               aggregated.resolve();
               await release.promise;
@@ -432,6 +434,7 @@ it.for([
     }
     release.resolve();
     await request;
+    expect(reportRuns).toBe(offset === 0 ? 2 : 1);
     expect(respond).toHaveBeenCalledOnce();
     const [ok, payload] = expectDefined(respond.mock.calls[0], "usage response");
     expect(ok).toBe(true);
@@ -481,6 +484,13 @@ it.for([
       expect(dispatches()).toEqual(["prepare", "report"]);
       expect(contextOnly.totals.totalTokens).toBe(17);
       expect(contextOnly.sessions.map((row) => row.sessionId)).toEqual([sessions[0]!.sessionId]);
+      const minimumTokens = await read("minTokens:1");
+      expect(minimumTokens.totals.totalTokens).toBe(40);
+      expect(minimumTokens.sessions[0]).toMatchObject({
+        sessionId: sessions[0]!.sessionId,
+        hasContextWeight: true,
+      });
+      expect(dispatches()).toEqual(["report"]);
       const withContext = await read("model:synthetic", true);
       expect(dispatches()).toEqual(["prepare", "cohorts"]);
       expect(withContext.totals.totalTokens).toBe(40);

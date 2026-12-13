@@ -1,18 +1,13 @@
-/**
- * The Telegram "Current message:" block, split out of inbound-meta.test.ts so that
- * file stays under the line cap (the ratchet rejects growth on a file that is
- * already over it). Subject: src/auto-reply/reply/inbound-meta.current-message.ts.
- */
 import { describe, expect, it } from "vitest";
 import type { TemplateContext } from "../templating.js";
 import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";
-import { buildInboundUserContextPrefix } from "./inbound-meta.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 
 // The carrier projection of the inbound user-context prefix, as reply preparation
 // (get-reply-run-context.ts) builds it for the separate runtime-context carrier.
 function buildCarrierContext(ctx: TemplateContext): string {
   return projectTelegramCurrentMessageCarrier(
-    buildInboundUserContextPrefix(ctx, { timezone: "utc" }),
+    buildInboundUserContext(ctx, { timezone: "utc" }).text,
     ctx,
   );
 }

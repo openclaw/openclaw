@@ -190,6 +190,12 @@ export function prepareTelegramConversationRouteInspection(
   const prepared = prepareTelegramConversationRoute(params);
   return {
     conversation: prepared.conversation,
+    explicitlyBound:
+      prepared.bindingMode.kind === "configured" ||
+      Boolean(params.topicAgentId?.trim()) ||
+      prepared.route.matchedBy === "binding.peer" ||
+      prepared.route.matchedBy === "binding.peer.parent" ||
+      prepared.route.matchedBy === "binding.peer.wildcard",
     resolve(inspection: ConversationBindingInspection) {
       return applyTelegramRuntimeRoute(
         prepared,
@@ -245,6 +251,19 @@ export function resolveTelegramOutboundDirectBaseSessionKey(params: {
   });
 }
 
+/** A DM thread gets a session of its own unless a binding selects the session. */
+export function hasTelegramDmThreadSession(params: {
+  bindingMode: TelegramConversationBindingMode;
+  dmThreadId?: number;
+  botHasTopicsEnabled?: boolean;
+}): boolean {
+  return (
+    params.bindingMode.kind !== "runtime-bound" &&
+    params.bindingMode.kind !== "configured" &&
+    shouldUseTelegramDmThreadSession(params)
+  );
+}
+
 export function resolveTelegramTargetSession(params: {
   cfg: OpenClawConfig;
   route: TelegramResolvedRoute;
@@ -263,7 +282,7 @@ export function resolveTelegramTargetSession(params: {
     resolveDefaultTelegramAccountId(params.cfg),
     params,
   );
-  return shouldUseTelegramDmThreadSession(params) && params.dmThreadId != null
+  return hasTelegramDmThreadSession(params) && params.dmThreadId != null
     ? resolveThreadSessionKeys({
         baseSessionKey,
         threadId: `${params.chatId}:${params.dmThreadId}`,

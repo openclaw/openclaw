@@ -86,6 +86,9 @@ export async function resolveOpenClawToolsForMcp(
 }
 
 async function serveOpenClawToolsMcp(): Promise<void> {
+  const { selectStandaloneProcessDatabaseEngine } =
+    await import("../commands/config-preflight-snapshot.js");
+  await selectStandaloneProcessDatabaseEngine();
   const server = createToolsMcpServer({
     name: "openclaw-tools",
     tools: await resolveOpenClawToolsForMcp({

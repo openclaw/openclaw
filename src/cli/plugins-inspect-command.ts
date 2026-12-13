@@ -3,6 +3,7 @@ import { sanitizeTerminalText, terminalText } from "../../packages/terminal-core
 import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { consoleReportWithFoldedSeparators } from "../logging/console.js";
 import { formatConsoleDiagnosticLine } from "../logging/json-console-line.js";
 import { normalizePluginId } from "../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
@@ -431,6 +432,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    defaultRuntime.log(consoleReportWithFoldedSeparators(output));
   }
 }

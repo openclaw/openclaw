@@ -12,11 +12,11 @@ import {
   agentRouteFromPath,
   canonicalPluginTabLocation,
   dynamicRouteFromPath,
+  isApplicationEntryPath,
   isSessionRouteId,
   pathForAgentPanel,
   pathForRoute,
   locationForRoute,
-  pluginSlugCandidate,
   pluginTabSlugFromPath,
   routeIdFromPath,
   setPluginTabSlugs,
@@ -30,6 +30,8 @@ import { gatewayPresentationScope } from "./app/gateway-presentation-scope.ts";
 import { retryControlUiImport } from "./app/stale-chunk-reload.ts";
 import { i18n } from "./i18n/lib/translate.ts";
 import { page as aboutPage } from "./pages/about/route.ts";
+import { retiredAccessPluginLocation } from "./pages/access/access-location.ts";
+import { page as accessPage } from "./pages/access/route.tsx";
 import { page as activityPage } from "./pages/activity/route.ts";
 import { page as agentsPage } from "./pages/agents/route.ts";
 import { page as approvalsPage } from "./pages/approvals/route.ts";
@@ -62,10 +64,13 @@ import { canonicalPluginsRouteLocation } from "./pages/plugins/route-data.ts";
 import { pages as pluginsPages } from "./pages/plugins/route.tsx";
 import { page as portalsPage } from "./pages/portals/route.ts";
 import { page as profilePage } from "./pages/profile/route.ts";
+import { page as projectsPage } from "./pages/projects/route.tsx";
+import { page as rolesPage } from "./pages/roles/route.tsx";
 import { page as searchPage } from "./pages/search/route.ts";
 import { page as secretsPage } from "./pages/secrets/route.ts";
 import { page as sessionsPage } from "./pages/sessions/route.ts";
 import { page as skillWorkshopPage } from "./pages/skill-workshop/route.ts";
+import { canonicalSkillsRouteLocation } from "./pages/skills/route-location.ts";
 import { pages as skillsPages } from "./pages/skills/route.ts";
 import { page as systemsPage } from "./pages/systems/route.ts";
 import { page as clawsPage } from "./pages/templates/route.ts";
@@ -96,6 +101,7 @@ const APP_ROUTE_TREE = [
   newSessionPage,
   terminalPage,
   activityPage,
+  accessPage,
   meetingsPage,
   dashboardsPage,
   appsPage,
@@ -103,6 +109,7 @@ const APP_ROUTE_TREE = [
   clawsPage,
   agentsPage,
   approvalsPage,
+  rolesPage,
   channelsPage,
   cloudWorkersPage,
   connectionPage,
@@ -116,6 +123,7 @@ const APP_ROUTE_TREE = [
   profilePage,
   workboardPage,
   worktreesPage,
+  projectsPage,
   sessionsPage,
   systemsPage,
   secretsPage,
@@ -169,6 +177,9 @@ function canonicalRouteLocation(
   location: RouteLocation,
   basePath: string,
 ): RouteLocation {
+  if (isApplicationEntryPath(location.pathname, basePath)) {
+    return { ...location, pathname: pathForRoute("chat", basePath) };
+  }
   return (
     canonicalSettingsLocation(routeId, location, basePath) ??
     (routeId === "model-setup"
@@ -176,10 +187,13 @@ function canonicalRouteLocation(
       : routeId === "workboard"
         ? (resolveWorkboardRouteLocation(location, basePath).canonicalLocation ?? location)
         : routeId === "plugin"
-          ? canonicalPluginTabLocation(location, basePath)
+          ? (retiredAccessPluginLocation(location, basePath) ??
+            canonicalPluginTabLocation(location, basePath))
           : routeId === "plugins" || routeId === "plugin-settings"
             ? (canonicalPluginsRouteLocation(location, basePath) ?? location)
-            : location)
+            : routeId === "skills"
+              ? (canonicalSkillsRouteLocation(location, basePath) ?? location)
+              : location)
   );
 }
 
@@ -270,17 +284,6 @@ export async function startApplicationRouter(
     history.replace({
       ...location,
       pathname: pathForAgentPanel(initialAgentRoute.agentId, null, basePath),
-    });
-    location = history.location();
-  }
-  // Single-segment plugin deep links wait for hello before outlet recovery.
-  if (
-    routeIdFromPath(location.pathname, basePath) === null &&
-    !pluginSlugCandidate(location.pathname, basePath)
-  ) {
-    history.replace({
-      ...location,
-      pathname: router.pathForRoute("chat", basePath),
     });
     location = history.location();
   }

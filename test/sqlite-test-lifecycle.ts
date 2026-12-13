@@ -1,11 +1,13 @@
 import path from "node:path";
 import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
 import { vi } from "vitest";
+import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 
 const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
 const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
 const agentKey = Symbol.for("openclaw.agentDatabaseLifecycle");
 const brokerKey = Symbol.for("openclaw.sqliteWorkerBroker");
+const stateKey = Symbol.for("openclaw.stateDatabaseLifecycle");
 const diskBudgetKey = Symbol.for("openclaw.sessionDiskBudgetWorkers");
 const sessionStateNoticesKey = Symbol.for("openclaw.sessionStateNotices");
 const resetKey = Symbol.for("openclaw.globalSingletonLifecycleResets");
@@ -29,7 +31,12 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
     source("src/infra/device-pairing-publication.ts"),
     [Symbol.for("openclaw.devicePairingPublications")],
   ],
-  [source("src/state/openclaw-state-db-cache.ts"), [Symbol.for("openclaw.stateDatabaseLifecycle")]],
+  // A Gateway still unwinding after a timeout must not lend its retired store to the next file.
+  [
+    source("src/agents/session-placement-admission.ts"),
+    [Symbol.for("openclaw.sessionPlacementAdmissionState")],
+  ],
+  [source("src/state/openclaw-state-db-cache.ts"), [stateKey]],
   [
     source("src/state/openclaw-state-db-snapshot-owner.ts"),
     [Symbol.for("openclaw.stateSnapshotOwners")],
@@ -40,6 +47,11 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
   [
     source("src/state/openclaw-agent-db-borrower.ts"),
     [Symbol.for("openclaw.agentDatabaseBorrowers")],
+  ],
+  // Entry points install a once-per-process role; a later file must not inherit it.
+  [
+    source("src/infra/database-engine/admission-scope.ts"),
+    [Symbol.for("openclaw.databaseProcessRole")],
   ],
   [source("src/infra/agent-database-readers.ts"), [Symbol.for("openclaw.agentDatabaseReaders")]],
   [
@@ -291,6 +303,9 @@ export function retireSqliteTestSingleton(key: symbol, testFiles: string): void 
     }
   }
   if (Object.hasOwn(globalStore, key)) {
+    if (key === stateKey) {
+      nativeSdkTestGraph.generation++;
+    }
     console.warn(`[sqlite-test-lifecycle] ${testFiles}: retiring ${key.description}`);
   }
   Reflect.deleteProperty(globalStore, key);

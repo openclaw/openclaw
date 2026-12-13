@@ -260,7 +260,7 @@ defineDiscordVoiceTests(
         original.bridgeParams.onTranscript?.("assistant", "Budget comes first.", true);
         agentCommandMock.mockImplementationOnce(async () => {
           const input = lastAgentCommandArgs();
-          expect(input.senderIsOwner).toBe(false);
+          expect(input).toMatchObject({ runContext: { senderId: "u-guest" } });
           expect(bindRun).toHaveBeenCalledOnce();
           const binding = bindRun.mock.calls[0]![0];
           expect(input.runId).toBe(binding.runId);
@@ -282,7 +282,6 @@ defineDiscordVoiceTests(
         const replacement = lastRealtimeBridge();
         expect(replacement.session).not.toBe(original.session);
         expect(replacement.bridgeParams.instructions).toContain("Budget comes first.");
-        expect(replacement.bridgeParams.instructions).toContain("quoted conversation history");
         expect(original.session.close).toHaveBeenCalledExactlyOnceWith({ disposition: "detach" });
         expect(selectionOwner().read()).toMatchObject({ voice: "cedar" });
         expect(

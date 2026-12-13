@@ -66,55 +66,80 @@ beforeAll(async () => {
 
 afterAll(() => configureAiTransportHost(originalHost));
 
+const requiredCases = [
+  ["action"],
+  ["action", "targetId"],
+  ["action", "limit"],
+  ["action", "verbose"],
+  ["action", "targetId", "limit"],
+  ["action", "targetId", "verbose"],
+  ["action", "limit", "verbose"],
+  ["action", "targetId", "limit", "verbose"],
+];
 it.each(
-  (["managed", "direct"] as const).flatMap((mode) => routes.map((route) => ({ mode, route }))),
-)("OpenRouter preserves optional inputs for $mode $route.name", async ({ mode, route }) => {
-  const { omitStrict, ...input } = route;
-  const model = { ...normalizeModelCompat(input), api: input.api };
-  const parameters = Type.Object(
-    {
-      action: Type.String(),
-      targetId: Type.Optional(Type.String()),
-    },
-    { additionalProperties: false },
-  );
-  const tools = [
-    {
-      name: "browser",
-      label: "Browser",
-      description: "Manage browser tabs.",
-      parameters,
-      execute: async () => ({ content: [], details: {} }),
-    },
-  ];
-  const providerContext = { provider: model.provider, modelId: model.id, model };
-  // Run the bundled plugin's schema and payload hooks before the managed transport.
-  const context: Context = {
-    messages: [{ role: "user", content: "List the open browser tabs.", timestamp: 1 }],
-    tools:
-      provider.normalizeToolSchemas?.({ ...providerContext, modelApi: model.api, tools }) ?? tools,
-  };
-  const baseStream: StreamFn =
-    mode === "managed"
-      ? createOpenAICompletionsTransportStreamFn()
-      : (runtimeModel, runtimeContext, options) =>
-          streamOpenAICompletions(
-            { ...runtimeModel, api: "openai-completions" },
-            runtimeContext,
-            options,
-          );
-  const streamFn =
-    provider.wrapStreamFn?.({ ...providerContext, streamFn: baseStream }) ?? baseStream;
-  const result = await (await streamFn(model, context, { apiKey: "synthetic-key" })).result();
-  expect(result.stopReason).toBe("stop");
-  expect(captured.url).toBe(`${route.baseUrl}/chat/completions`);
-  expect(captured.body.model).toBe(route.id);
-  const tool = captured.body.tools[0]!.function;
-  if (omitStrict) {
-    expect(tool).not.toHaveProperty("strict");
-  } else {
-    expect(tool.strict).toBe(false);
-  }
-  expect(tool.parameters.required).toEqual(["action"]);
-  expect(tool.parameters.properties).toHaveProperty("targetId");
-});
+  requiredCases.flatMap((required) =>
+    (["managed", "direct"] as const).flatMap((mode) =>
+      routes.map((route) => ({ required, mode, route })),
+    ),
+  ),
+)(
+  "OpenRouter preserves authored requirements $required for $mode $route.name",
+  async ({ required, mode, route }) => {
+    const { omitStrict, ...input } = route;
+    const model = { ...normalizeModelCompat(input), api: input.api };
+    const parameters = Type.Object(
+      {
+        action: Type.String(),
+        targetId: required.includes("targetId") ? Type.String() : Type.Optional(Type.String()),
+        limit: required.includes("limit") ? Type.Integer() : Type.Optional(Type.Integer()),
+        verbose: required.includes("verbose") ? Type.Boolean() : Type.Optional(Type.Boolean()),
+      },
+      { additionalProperties: false },
+    );
+    const tools = [
+      {
+        name: "browser",
+        label: "Browser",
+        description: "Manage browser tabs.",
+        parameters,
+        execute: async () => ({ content: [], details: {} }),
+      },
+    ];
+    const providerContext = { provider: model.provider, modelId: model.id, model };
+    // Run the bundled plugin's schema and payload hooks before the managed transport.
+    const context: Context = {
+      messages: [{ role: "user", content: "List the open browser tabs.", timestamp: 1 }],
+      tools:
+        provider.normalizeToolSchemas?.({ ...providerContext, modelApi: model.api, tools }) ??
+        tools,
+    };
+    const baseStream: StreamFn =
+      mode === "managed"
+        ? createOpenAICompletionsTransportStreamFn()
+        : (runtimeModel, runtimeContext, options) =>
+            streamOpenAICompletions(
+              { ...runtimeModel, api: "openai-completions" },
+              runtimeContext,
+              options,
+            );
+    const streamFn =
+      provider.wrapStreamFn?.({ ...providerContext, streamFn: baseStream }) ?? baseStream;
+    const result = await (await streamFn(model, context, { apiKey: "synthetic-key" })).result();
+    expect(result.stopReason).toBe("stop");
+    expect(captured.url).toBe(`${route.baseUrl}/chat/completions`);
+    expect(captured.body.model).toBe(route.id);
+    const tool = captured.body.tools[0]!.function;
+    if (omitStrict) {
+      expect(tool).not.toHaveProperty("strict");
+    } else {
+      expect(tool.strict).toBe(false);
+    }
+    expect(tool.parameters.required).toEqual(required);
+    expect(tool.parameters.properties).toEqual({
+      action: { type: "string" },
+      targetId: { type: "string" },
+      limit: { type: "integer" },
+      verbose: { type: "boolean" },
+    });
+  },
+);

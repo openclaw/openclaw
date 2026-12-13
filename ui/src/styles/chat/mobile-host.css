@@ -10,7 +10,6 @@
   ) {
   --chat-surface: var(--bg);
   --mobile-safe-top: env(safe-area-inset-top, 0px);
-  --mobile-sheet-radius: 26px;
   --mobile-content-inset: 16px;
   --mobile-dock-size: max(
     var(--mobile-min-height, 152px),
@@ -55,7 +54,7 @@
   height: var(--mobile-live-height, var(--mobile-dock-size));
   min-height: 0;
   overflow: hidden;
-  background: var(--popover);
+  background: var(--mobile-panel-surface);
   --rail-header-background: var(--mobile-panel-rail-background);
   color: var(--text);
   border-radius: 0;
@@ -121,36 +120,9 @@
 }
 
 .sidebar-region--mobile-host > .chat-mobile-host > .chat-mobile-host__header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   flex: 0 0 52px;
-  padding: 8px;
   /* Empty header space drags the sheet, like an iOS sheet's navigation bar. */
   touch-action: none;
-
-  .chat-mobile-host__circle {
-    display: grid;
-    place-items: center;
-    flex: 0 0 36px;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border: 1px solid var(--border-strong);
-    border-radius: 50%;
-    color: var(--muted);
-    background: var(--bg-hover);
-  }
-
-  .chat-mobile-host__circle:is(:hover, :focus-visible) {
-    border-color: var(--border-hover);
-    color: var(--text-strong);
-  }
-
-  .chat-mobile-host__circle svg {
-    width: 18px;
-    height: 18px;
-  }
 
   .chat-mobile-host__segments {
     position: relative;
@@ -201,18 +173,6 @@
   }
 
   .chat-mobile-host__title {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    font-family: var(--font-body);
-    font-size: 16px;
-    line-height: 24px;
-    font-weight: 500;
-    color: var(--text-strong);
-    overflow: hidden;
-    text-overflow: clip;
-    white-space: nowrap;
-
     /* Selected PR is the sole two-line heading exception. Keep the header height. */
     &[data-details-route="pull-request"] {
       display: -webkit-box;
@@ -648,7 +608,7 @@
   position: absolute;
   inset: 0;
   z-index: 6;
-  background: color-mix(in srgb, var(--overlay-palette-backdrop) 50%, transparent);
+  background: var(--mobile-panel-backdrop);
   touch-action: none;
   /* Dimming follows the sheet's spring in both directions. */
   transition:

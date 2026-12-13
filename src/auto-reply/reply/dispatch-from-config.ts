@@ -1,6 +1,8 @@
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
+import { markCommandReplyForDelivery } from "../reply-payload.js";
 import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
 import { createInboundMessageAuditTerminal } from "./dispatch-from-config.audit.js";
 import { chooseDispatchRoute } from "./dispatch-from-config.choose-route.js";
@@ -20,6 +22,22 @@ import { prepareInternalGetReplyOptions } from "./get-reply.types.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 
 export type { DispatchFromConfigResult } from "./dispatch-from-config.types.js";
+
+type DispatchRuntimeResources = {
+  stack: AsyncDisposableStack;
+  lease?: ReturnType<typeof scopePreparedModelRuntimeLease>;
+};
+
+function retainDispatchRuntimeLease(
+  this: DispatchRuntimeResources,
+  lease: Parameters<typeof scopePreparedModelRuntimeLease>[0],
+): void {
+  this.lease = this.stack.use(scopePreparedModelRuntimeLease(lease));
+}
+
+function releaseDispatchRuntimeLeaseReference(this: DispatchRuntimeResources): void {
+  this.lease = undefined;
+}
 
 export async function dispatchReplyFromConfig(
   params: DispatchFromConfigParams,
@@ -87,15 +105,16 @@ async function dispatchReplyFromConfigInner(
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
   await using runtimeResources = new AsyncDisposableStack();
-  let runtimeLease: ReturnType<typeof scopePreparedModelRuntimeLease> | undefined;
+  const runtime: DispatchRuntimeResources = { stack: runtimeResources };
+  // Gathered callbacks outlive dispatch in native async contexts. Bind only this
+  // resource cell, not the execution context; LIFO clears it after its leases drain.
+  runtimeResources.defer(releaseDispatchRuntimeLeaseReference.bind(runtime));
   const gathered = await gatherDispatchRequest(
     params,
     messageAuditTerminal,
     allowActiveQueueResolution,
-    (lease) => {
-      runtimeLease = runtimeResources.use(scopePreparedModelRuntimeLease(lease));
-    },
-    (dispose) => runtimeResources.defer(dispose),
+    retainDispatchRuntimeLease.bind(runtime),
+    runtimeResources.defer.bind(runtimeResources),
   );
   if (gathered.status === "complete") {
     return gathered.result;
@@ -141,6 +160,36 @@ async function dispatchReplyFromConfigInner(
       if (isDispatchReplyOperationAbortedError(err)) {
         return finishReplyOperationAbortedDispatch();
       }
+      if (err instanceof OperatorRefusalError) {
+        // A definite admission refusal settles the input. It must not become
+        // a durable-ingress retry or write a transcript on the denied target.
+        const payload = { text: err.message, isError: true };
+        markCommandReplyForDelivery(payload);
+        let queuedFinal = false;
+        let routedFinalCount = 0;
+        if (!errorState.sendPolicyDenied) {
+          const routed = await errorState.routeReplyToOriginating(payload, { mirror: false });
+          if (routed) {
+            queuedFinal = routed.ok;
+            routedFinalCount = errorState.isRoutedReplyDelivered(routed) ? 1 : 0;
+          } else {
+            errorState.markInboundDedupeReplayUnsafe();
+            queuedFinal = errorState.turnLedger.sendQueued("final", payload).queued;
+          }
+        }
+        errorState.commitInboundDedupeIfClaimed();
+        recordAgentDispatchCompleted("completed", { reason: "operator_refused" });
+        recordProcessed("skipped", { reason: "operator_refused" });
+        markIdle("message_completed");
+        failDispatchReplyOperation(err);
+        const counts = errorState.dispatcher.getQueuedCounts();
+        counts.final += routedFinalCount;
+        return errorState.attachSourceReplyDeliveryMode({
+          queuedFinal,
+          counts,
+          ...(errorState.sendPolicyDenied ? { deliberateSilentTerminalReply: true as const } : {}),
+        });
+      }
       if (inboundDedupeClaim.status === "claimed") {
         if (errorState.turnAdoptionState?.adopted || errorState.inboundDedupeReplayUnsafe) {
           inboundDedupeClaim.commit();
@@ -164,5 +213,5 @@ async function dispatchReplyFromConfigInner(
   };
   const runWithRegistry = () =>
     withPluginRuntimeRegistryScope(gathered.state.pluginRegistry, execute);
-  return runtimeLease ? await runtimeLease.run(runWithRegistry) : await runWithRegistry();
+  return runtime.lease ? await runtime.lease.run(runWithRegistry) : await runWithRegistry();
 }

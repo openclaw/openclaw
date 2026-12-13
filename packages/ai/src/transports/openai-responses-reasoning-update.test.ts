@@ -1,5 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import {
   claimOpenAIResponsesHttpContinuation,
   resolveResponsesContinuationRequest,
@@ -79,10 +79,6 @@ it.each<[string, Record<string, unknown>, "pro"?]>([
   ["pro mode", {}, "pro"],
   ["multi-agent", { multi_agent: { enabled: true } }],
   ["automatic truncation", { truncation: "auto" }],
-  [
-    "automatic compaction",
-    { context_management: [{ type: "compaction", compact_threshold: 1000 }] },
-  ],
 ])("leaves %s on request-level effort", (_name, extra, mode) => {
   expectUnchanged(next("high", extra, mode), initial(extra, mode));
 });
@@ -112,7 +108,7 @@ it("replays unstored HTTP input and resets to the chosen effort after cache expi
   vi.useFakeTimers();
   const claim = (request: ResponsesContinuationRequest) =>
     claimOpenAIResponsesHttpContinuation({
-      sessionId: "reasoning-session",
+      scope: claimConversationProviderState("reasoning-session"),
       apiKey: "test-api-key",
       baseUrl: "https://api.openai.com/v1",
       headers: {},

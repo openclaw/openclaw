@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
@@ -16,16 +17,17 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   hasContentBeforeProgress?: boolean;
   /** Prepared beside the working indicator, before first text changes row membership. */
   streamOnset?: Extract<ChatItem, { kind: "stream" }>;
-  /** Display history after heartbeat/commentary filtering and composition. */
-  history?: readonly unknown[];
+  /** Heartbeat filtering and placement depend only on the published messages array. */
+  history?: unknown[];
   completionIds?: ReadonlySet<string>;
-  /** First history message owning each persisted canvas identity or inline view key. */
+  /** First source owning a persisted canvas, inline view, or automation plan/result key. */
   firsts: Map<string, unknown>;
   /** History messages whose divider key includes their transcript index. */
   indexedDividers: unknown[];
   /** Model-selection state entering this message. */
   probe?: unknown;
   modelBefore?: string;
+  fallbackBefore?: string;
 };
 
 /** Hidden commentary still owns a boundary between neighboring activity batches. */
@@ -47,6 +49,10 @@ export function displayChatHistory(props: {
   persistCommentary?: boolean;
 }): unknown[] {
   return composeTranscriptDisplay(
-    props.messages.filter((message) => !isAssistantHeartbeatAckForDisplay(message)),
+    props.messages.filter(
+      (message) =>
+        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity !== true &&
+        !isAssistantHeartbeatAckForDisplay(message),
+    ),
   );
 }

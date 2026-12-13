@@ -112,6 +112,7 @@ export type DeleteSessionEntryLifecycleParams = {
   archiveTranscript: boolean;
   /** Delete transcript rows without writing an archive artifact. */
   deleteTranscriptWithoutArchive?: boolean;
+  reclaimColdWithoutArchive?: true;
   /** Full teardown only: delete durable operations sourced from this logical session. */
   deleteDeliveryArtifacts?: boolean;
   /** Optional exact row guard checked under the storage writer lock. */
@@ -197,6 +198,7 @@ export type SessionEntryLifecycleMutationResult = {
   beforeCount: number;
   removedEntries: number;
   removedSessionKeys: string[];
+  publicShareRevokedKeys?: string[];
   archived: number;
   capArchived?: number;
   modelRunPruned: number;

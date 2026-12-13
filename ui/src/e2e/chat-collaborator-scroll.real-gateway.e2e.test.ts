@@ -499,6 +499,12 @@ suite.define(() => {
                 message: "local submit follows its assistant stream",
               })
               .toBeLessThanOrEqual(8);
+            await wheel(reader, -96);
+            await reader.mouse.wheel(0, (await chatThreadDistanceFromBottom(reader)) - 4);
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBe(4);
+            await local.append(paragraphs("resumed near the end", 14));
+            await waitForDelta(a, "resumed near the end paragraph 14.");
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBe(0);
             await local.finish();
             for (const page of pages) {
               await waitForSettlement(page);

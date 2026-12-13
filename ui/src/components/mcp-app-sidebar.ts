@@ -75,7 +75,7 @@ export function requestMcpAppDisplayMode(
                 view,
                 appIdentity,
               });
-              openAppPanel?.();
+              openAppPanel?.("detail");
             } else if (
               state.sidebarContent?.kind === "mcp-app-preview" &&
               state.sidebarContent.view === view

@@ -6,9 +6,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
-import { resolveInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import { isOptionalPluginManifestFile } from "../plugins/installed-plugin-index-manifest.js";
 import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
+import { createInstalledPluginOwnershipResolver } from "../plugins/installed-plugin-package-ownership.js";
 import { resolvePackageExtensionEntries, type PackageManifest } from "../plugins/manifest.js";
 import { validatePackageExtensionEntriesForInstall } from "../plugins/package-entry-resolution.js";
 import {
@@ -70,13 +70,17 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   }
 
   const enabledPlugins = installs.plugins.filter((record) => record.enabled);
+  const ownership = createInstalledPluginOwnershipResolver(installs);
   const installRecords = Object.fromEntries(
-    Object.entries(installs.installRecords).filter(([id]) =>
-      enabledPlugins.some(
-        (record) =>
-          record.pluginId === id || resolveInstalledPluginIndexInstallOwner(record) === id,
-      ),
-    ),
+    enabledPlugins.flatMap((plugin) => {
+      if (plugin.origin === "bundled") {
+        return [];
+      }
+      const update = ownership.resolveUpdate(plugin.pluginId);
+      return update.ok && update.value.kind === "package"
+        ? [[update.value.installOwner, update.value.installRecord] as const]
+        : [];
+    }),
   );
   // Post-upgrade validates the newly installed CLI even while the old Gateway
   // is still running; the persisted index owns the selected plugins' enablement.
@@ -94,7 +98,7 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
       : updateCommand
-        ? `Run \`${updateCommand}\`, then restart the Gateway.`
+        ? `Stop the Gateway, run \`${updateCommand}\`, then start the Gateway.`
         : "No confirmed repair target is available; check registry availability and rerun this command.";
     findings.push({
       level: "warn",

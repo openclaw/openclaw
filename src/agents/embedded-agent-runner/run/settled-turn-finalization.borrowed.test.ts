@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -12,8 +12,10 @@ import {
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createColdPluginFixture } from "../../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { setSessionMcpRuntimeScheduler } from "../../agent-bundle-mcp-manager-api.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../prepared-model-runtime.test-support.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
@@ -36,6 +38,10 @@ afterEach(() => {
 it.each([false, true])(
   "keeps borrowed finalization custody after private replacement (revoked=%s)",
   async (revoked) => {
+    // A session lists its whole tool set, so the run starts the session MCP runtime.
+    const scheduler = createTestGatewayScheduler();
+    onTestFinished(() => scheduler.stop());
+    await setSessionMcpRuntimeScheduler(scheduler);
     await withOpenClawTestState({ label: "borrowed-finalization" }, async (state) => {
       const pluginId = "borrowed-finalization-provider";
       const bundled = state.path("bundled");
@@ -172,7 +178,9 @@ it.each([false, true])(
               });
               const result = revoked
                 ? await expect(pending)
-                    .rejects.toThrow("admitted run authority is no longer active")
+                    .rejects.toThrow(
+                      "This agent run is no longer active. Start a new turn to retry.",
+                    )
                     .then(() => undefined)
                 : await pending;
               expect(await fs.readFile(path.join(state.workspaceDir, "note.txt"), "utf8")).toBe(

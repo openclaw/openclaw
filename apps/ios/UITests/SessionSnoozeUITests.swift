@@ -39,16 +39,18 @@ final class SessionSnoozeUITests: XCTestCase {
         app.buttons["Go to Chat"].tap()
         XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
         app.buttons["RootTabs.Sidebar.Show"].tap()
-        let sessions = app.buttons["All Sessions…"]
+        let sessions = app.buttons["RootTabs.Sidebar.Destination.sessions"]
         XCTAssertTrue(sessions.waitForExistence(timeout: 10))
         for _ in 0..<5 where !sessions.isHittable {
             app.swipeUp()
         }
         XCTAssertTrue(sessions.isHittable)
         sessions.tap()
-        XCTAssertTrue(app.staticTexts["Recent sessions"].waitForExistence(timeout: 15))
-        let active = self.sessionRow("Planning notes", in: app)
-        let snoozed = self.sessionRow("Follow-up notes", in: app)
+        let scope = app.buttons["Sessions.StatusScope"]
+        XCTAssertTrue(scope.waitForExistence(timeout: 15))
+        XCTAssertEqual(scope.value as? String, "Active")
+        let active = app.buttons["SessionDashboard.Session.agent:main:snooze-active"]
+        let snoozed = app.buttons["SessionDashboard.Session.agent:main:snooze-later"]
         XCTAssertTrue(active.waitForExistence(timeout: 10))
         XCTAssertTrue(active.isHittable)
         XCTAssertFalse(snoozed.exists)
@@ -68,8 +70,8 @@ final class SessionSnoozeUITests: XCTestCase {
         app.buttons["RootTabs.Sidebar.Show"].tap()
         let home = app.buttons["RootTabs.Sidebar.Destination.chat"]
         XCTAssertTrue(home.waitForExistence(timeout: 10))
-        XCTAssertEqual(home.label, "Home")
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Home")).count, 1)
+        XCTAssertEqual(home.label, "Main chat")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Main chat")).count, 1)
         for _ in 0..<5 where !sessions.isHittable {
             app.swipeUp()
         }
@@ -91,8 +93,11 @@ final class SessionSnoozeUITests: XCTestCase {
         }
         sessions.tap()
         XCTAssertTrue(active.waitForExistence(timeout: 10))
-        XCTAssertTrue(main.staticTexts["open"].exists)
-        XCTAssertTrue(active.staticTexts["recent"].exists)
+        let recent = app.buttons["Sessions.Group.recent"]
+        recent.tap()
+        XCTAssertTrue(active.waitForNonExistence(timeout: 5))
+        recent.tap()
+        XCTAssertTrue(active.waitForExistence(timeout: 5))
         active.press(forDuration: 1)
         let snoozeMenu = app.buttons["Snooze"]
         XCTAssertTrue(snoozeMenu.waitForExistence(timeout: 5), app.debugDescription)
@@ -103,13 +108,13 @@ final class SessionSnoozeUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.94)).tap()
         XCTAssertTrue(hour.waitForNonExistence(timeout: 5))
 
-        let snoozedScope = app.segmentedControls.firstMatch.buttons["Snoozed"]
+        scope.tap()
+        let snoozedScope = app.buttons["Snoozed"]
         XCTAssertTrue(snoozedScope.waitForExistence(timeout: 5))
         snoozedScope.tap()
         XCTAssertTrue(snoozed.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(active.exists)
-        XCTAssertTrue(snoozed.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Wakes "))
-            .firstMatch.exists)
+        XCTAssertEqual(scope.value as? String, "Snoozed")
         self.capture(app, named: "after-sessions-snoozed")
         snoozed.press(forDuration: 1)
         let wake = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Wake session ·")).firstMatch
@@ -124,12 +129,6 @@ final class SessionSnoozeUITests: XCTestCase {
         }
 
         let requests: [Request]
-    }
-
-    private func sessionRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        // The retained sidebar exposes the same title, even while visually hidden.
-        app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH %@ AND label CONTAINS %@", "\(title),", ", chat,")).firstMatch
     }
 
     private func capture(_ app: XCUIApplication, named name: String) {

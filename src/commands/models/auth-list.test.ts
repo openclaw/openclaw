@@ -20,7 +20,9 @@ const mocks = vi.hoisted(() => ({
   externalCliDiscoveryForProviderAuth: vi.fn(() => ({ kind: "none" })),
   loadModelsConfig: vi.fn(),
   resolveAuthProfileDisplayLabel: vi.fn(({ profileId }: { profileId: string }) => profileId),
-  resolveAuthStatePathForDisplay: vi.fn((agentDir: string) => `${agentDir}/openclaw-agent.sqlite`),
+  resolveAuthStatePathForDisplayAsync: vi.fn(
+    async (agentDir: string) => `${agentDir}/openclaw-agent.sqlite`,
+  ),
   resolveModelsTargetAgent: vi.fn((_cfg: OpenClawConfig, rawAgentId?: string) => {
     const agentId = rawAgentId ?? "main";
     return { agentDir: `/tmp/openclaw/agents/${agentId}`, agentId };
@@ -38,7 +40,7 @@ vi.mock("../../agents/auth-profiles.js", () => ({
   setAuthProfileOrder: mocks.setAuthProfileOrder,
   externalCliDiscoveryForProviderAuth: mocks.externalCliDiscoveryForProviderAuth,
   resolveAuthProfileDisplayLabel: mocks.resolveAuthProfileDisplayLabel,
-  resolveAuthStatePathForDisplay: mocks.resolveAuthStatePathForDisplay,
+  resolveAuthStatePathForDisplayAsync: mocks.resolveAuthStatePathForDisplayAsync,
 }));
 
 // mock-isolation: Use fixture config without reading host config or resolving its secrets.
@@ -78,22 +80,17 @@ function setOAuthProfile(
   provider: string,
   usage: NonNullable<AuthProfileStore["usageStats"]>[string],
 ) {
+  const profile = createOAuthRefreshCredential({ provider, expires: 1_900_000_000_000 });
   mocks.ensureAuthProfileStore.mockReturnValue({
-    ...createAuthProfileStoreFixture({
-      [id]: createOAuthRefreshCredential({
-        provider,
-        access: "secret",
-        refresh: "secret",
-        expires: 1_900_000_000_000,
-      }),
-    }),
+    version: 1,
+    profiles: { [id]: profile },
     usageStats: { [id]: usage },
   } satisfies AuthProfileStore);
 }
 
 const block = (
   blockedUntil: number,
-  fields: NonNullable<AuthProfileStore["usageStats"]>[string] = {},
+  fields: NonNullable<AuthProfileStore["usageStats"]>[string],
 ) => ({
   blockedUntil,
   blockedReason: "subscription_limit" as const,
@@ -106,12 +103,31 @@ describe("modelsAuthListCommand", () => {
     vi.clearAllMocks();
     mocks.loadModelsConfig.mockReset().mockResolvedValue({} as OpenClawConfig);
     mocks.ensureAuthProfileStore.mockReset();
-    mocks.resolveAuthStatePathForDisplay
+    mocks.resolveAuthStatePathForDisplayAsync
       .mockReset()
-      .mockImplementation((agentDir: string) => `${agentDir}/openclaw-agent.sqlite`);
+      .mockImplementation(async (agentDir: string) => `${agentDir}/openclaw-agent.sqlite`);
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([NOW - 1, NOW])(
+    "omits expired cooldown and disabled diagnostics (until=%s)",
+    async (until) => {
+      vi.spyOn(Date, "now").mockReturnValue(NOW);
+      setOAuthProfile("anthropic:expired", "anthropic", {
+        cooldownUntil: until,
+        cooldownReason: "auth",
+        cooldownClassification: "wham_token_expired",
+        disabledUntil: until,
+        disabledReason: "billing",
+      });
+      const { text, json } = await listBoth();
+      expect(text.at(-1)).not.toMatch(/cooldown|disabled|Top up credits/u);
+      expect((json as { profiles: unknown[] }).profiles).toEqual([
+        summary("anthropic:expired", "oauth", { expiresAt: "2030-03-17T17:46:40.000Z" }),
+      ]);
+    },
+  );
 
   it("escapes profile labels, model blocks and store paths only in terminal output", async () => {
     const profileId = "openai:café\x1b[31m\nforged\tprofile\r\x00\x85";
@@ -121,7 +137,7 @@ describe("modelsAuthListCommand", () => {
       "openai",
       block(1_900_000_100_000, { blockedModel: model, blockedScope: "model" }),
     );
-    mocks.resolveAuthStatePathForDisplay.mockReturnValue("/tmp/café\x1b[31m\nstore.sqlite");
+    mocks.resolveAuthStatePathForDisplayAsync.mockResolvedValue("/tmp/café\x1b[31m\nstore.sqlite");
     const { text, json } = await listBoth();
 
     expect(text[1]).toBe("Auth state store: /tmp/café\\nstore.sqlite");
@@ -265,8 +281,6 @@ describe("modelsAuthListCommand", () => {
     async (expires, expectedExpiry) => {
       const store: AuthProfileStore = createAuthProfileStoreFixture({
         "openai:user@example.com": createOAuthRefreshCredential({
-          access: "access-secret",
-          refresh: "refresh-secret",
           expires,
           email: "user@example.com",
         }),
@@ -301,7 +315,7 @@ describe("modelsAuthListCommand", () => {
   it("prints an empty profile list with the actual shared auth path", async () => {
     const authStatePath = "/tmp/openclaw/state/openclaw.sqlite";
     mocks.ensureAuthProfileStore.mockReturnValue({ version: 1, profiles: {} });
-    mocks.resolveAuthStatePathForDisplay.mockReturnValue(authStatePath);
+    mocks.resolveAuthStatePathForDisplayAsync.mockResolvedValue(authStatePath);
     const runtime = await list();
 
     expect(runtime.logs).toEqual([
@@ -310,21 +324,73 @@ describe("modelsAuthListCommand", () => {
       "Profiles: (none)",
     ]);
   });
+
+  it("resolves endpoint-gated provider auth aliases from config while keeping stored credential realms", async () => {
+    const cfg = {
+      models: {
+        providers: {
+          arcee: {
+            baseUrl: "https://openrouter.ai/api/v1",
+            models: [],
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "arcee",
+          origin: "bundled",
+          providers: ["arcee"],
+          providerAuthAliases: {
+            arcee: {
+              provider: "openrouter",
+              baseUrls: ["https://openrouter.ai/api/v1", "https://openrouter.ai/v1"],
+            },
+          },
+        },
+      ],
+    });
+    mocks.loadModelsConfig.mockResolvedValue(cfg);
+    mocks.ensureAuthProfileStore.mockReturnValue(
+      createAuthProfileStoreFixture({
+        "openrouter:default": createApiKeyCredential("openrouter", "sk-or-test"),
+        "arcee:default": createApiKeyCredential("arcee", "sk-arcee-direct"),
+      }),
+    );
+
+    const { filtered, unfiltered } = await withPluginMetadataSnapshotScope(
+      snapshot,
+      async () => ({
+        filtered: await list({ provider: "arcee", json: true }),
+        unfiltered: await list({ json: true }),
+      }),
+      { trustConfigIdentity: true },
+    );
+
+    expect(mocks.externalCliDiscoveryForProviderAuth).toHaveBeenCalledWith({
+      cfg,
+      provider: "openrouter",
+    });
+    expect(filtered.jsonPayloads[0]).toMatchObject({
+      provider: "openrouter",
+      profiles: [summary("openrouter:default", "api_key")],
+    });
+    expect(unfiltered.jsonPayloads[0]).toMatchObject({
+      provider: null,
+      profiles: [summary("arcee:default", "api_key"), summary("openrouter:default", "api_key")],
+    });
+  });
 });
 
 describe("models auth order", () => {
   const order = ["anthropic:b", "anthropic:a"];
   let runtime: ReturnType<typeof createRuntimeEnv>;
   function store(ids: string[], savedOrder?: string[], provider = "anthropic"): AuthProfileStore {
+    const credential = (id: string) => createOAuthRefreshCredential({ provider: id });
     return {
-      ...createAuthProfileStoreFixture(
-        Object.fromEntries(
-          ids.map((id) => [
-            id,
-            createOAuthRefreshCredential({ provider: id.split(":")[0], access: "tok" }),
-          ]),
-        ),
-      ),
+      version: 1,
+      profiles: Object.fromEntries(ids.map((id) => [id, credential(id.slice(0, id.indexOf(":")))])),
       ...(savedOrder ? { order: { [provider]: savedOrder } } : {}),
     };
   }
@@ -352,28 +418,21 @@ describe("models auth order", () => {
   });
 
   it.each([
-    { agent: "ops", order, message: "Auth profile order override: anthropic:b, anthropic:a" },
-    {
-      agent: undefined,
-      order: null,
-      message: expect.stringContaining("Auth profile order override cleared"),
-    },
-  ])(
-    "writes order $order for $agent and refreshes the gateway",
-    async ({ agent, order: ids, message }) => {
-      await modelsAuthOrderUpdateCommand({ provider: "anthropic", agent, order: ids }, runtime);
-      expectWrite(agent ?? "main", "anthropic", ids);
-      expect(mocks.resolveModelsTargetAgent).toHaveBeenCalledWith(expect.anything(), agent, {
-        kind: "mutation",
-      });
-      expect(mocks.refreshRunningGatewayAuthState).toHaveBeenCalledWith(
-        agent ?? "main",
-        "update",
-        runtime,
-      );
-      expect(runtime.log).toHaveBeenCalledWith(message);
-    },
-  );
+    ["ops", order, "Auth profile order override: anthropic:b, anthropic:a"],
+    [undefined, null, expect.stringContaining("Auth profile order override cleared")],
+  ] as const)("writes order %s and refreshes the gateway", async (agent, ids, message) => {
+    await modelsAuthOrderUpdateCommand({ provider: "anthropic", agent, order: ids }, runtime);
+    expectWrite(agent ?? "main", "anthropic", ids);
+    expect(mocks.resolveModelsTargetAgent).toHaveBeenCalledWith(expect.anything(), agent, {
+      kind: "mutation",
+    });
+    expect(mocks.refreshRunningGatewayAuthState).toHaveBeenCalledWith(
+      agent ?? "main",
+      "update",
+      runtime,
+    );
+    expect(runtime.log).toHaveBeenCalledWith(message);
+  });
 
   it("accepts alias-provider profiles and reports the canonical stored order", async () => {
     mocks.ensureAuthProfileStore.mockReturnValue(store(["xai:a"]));

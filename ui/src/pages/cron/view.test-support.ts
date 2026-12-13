@@ -25,8 +25,9 @@ export function createCronViewJob(id: string, overrides: Partial<CronJob> = {}):
     sessionTarget: "main",
     wakeMode: "next-heartbeat",
     payload: { kind: "systemEvent", text: "ping" },
+    state: {},
     ...overrides,
-  } as CronJob;
+  };
 }
 
 export function scheduledJob(id: string, overrides: Partial<CronJob> = {}): CronJob {
@@ -50,6 +51,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     status: { enabled: true, triggersEnabled: true, jobs: overrides.jobs?.length ?? 0 },
     jobs: [],
     error: null,
+    statusError: null,
     notice: null,
     busy: false,
     form: { ...DEFAULT_CRON_FORM },
@@ -58,14 +60,18 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     fieldErrors: {},
     canSubmit: true,
     editingJob: null,
+    cloning: false,
     createOpen: false,
     activityOpen: false,
+    unresolvedJob: false,
     detailTab: "settings",
     channels: [],
     channelLabels: {},
     runs: [],
     runsState: "ready",
+    runsError: null,
     runsHasMore: false,
+    scriptOffer: null,
     runsLoadingMore: false,
     runsStatuses: [],
     runsDeliveryStatuses: [],
@@ -77,19 +83,20 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     deliveryToSuggestions: [],
     failureAlertToSuggestions: [],
     accountSuggestions: [],
-    onDetailTabChange: () => undefined,
+    onOpenJobSettings: () => undefined,
     onCancelEdit: () => undefined,
     onFormChange: () => undefined,
     onRefresh: () => Promise.resolve(),
     onSubmit: () => undefined,
-    onSelectJob: () => undefined,
     onOpenCreate: () => undefined,
     onClosePanel: () => undefined,
     onClone: () => undefined,
     onToggle: () => undefined,
     onRun: () => undefined,
+    onSwitchToScript: () => undefined,
     onRemove: async () => undefined,
     onLoadMoreRuns: () => undefined,
+    onRetryRuns: () => undefined,
     onRunsFiltersChange: () => undefined,
     ...overrides,
   };
@@ -143,13 +150,8 @@ const SENTENCE_FREQUENCY: Record<string, string> = {
   event: "event",
 };
 
-/** Chooses a schedule kind as a person does: Repeat for kinds with their own controls, else the sentence's frequency. */
+/** Chooses a schedule kind from the frequency menu. */
 export function chooseSchedule(root: Pick<ParentNode, "querySelector">, kind: string) {
-  const segmented = root.querySelector<HTMLElement>(`[data-test-id="cron-schedule-kind-${kind}"]`);
-  if (segmented) {
-    getElement(segmented, "input.settings-segmented__input", HTMLInputElement).click();
-    return;
-  }
   getElement(root, '[data-test-id="cron-schedule-frequency"]', HTMLElement).click();
   getElement(
     root,

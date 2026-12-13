@@ -28,6 +28,7 @@ export function createDirectDictationTextarea(read: () => HTMLTextAreaElement | 
             start: textarea.selectionStart,
             end: textarea.selectionEnd,
             value: textarea.value,
+            maxLength: textarea.maxLength,
           })?.value
         : undefined;
     },
@@ -49,6 +50,7 @@ export function createDirectDictationTextarea(read: () => HTMLTextAreaElement | 
             start: late ? target.selectionStart : target.value.length,
             end: late ? target.selectionEnd : target.value.length,
             value: target.value,
+            maxLength: target.maxLength,
           },
           late,
           preservePreview,
@@ -86,6 +88,7 @@ type DirectDictationOptions = {
   onMessage: (message: string) => void;
   onError: (message: string) => void;
   onSubmit: () => void;
+  onOpenDictationSettings?: () => void;
 };
 
 /**
@@ -119,6 +122,10 @@ export class DirectDictationControl extends EventTarget {
 
   get active(): boolean {
     return this.session?.active === true;
+  }
+
+  get talkReady(): boolean {
+    return this.devicePicker.realtimeStatus === "ready";
   }
 
   previewDraft(): string | undefined {
@@ -156,7 +163,7 @@ export class DirectDictationControl extends EventTarget {
         })
           ? this.options.prepareSession
           : undefined,
-      dictationAvailable: this.devicePicker.dictationStatus === "ready",
+      readDictationReady: this.devicePicker.readDictationReady,
       realtimeTalkActive: false,
       onCommit: (transcript: string, late?: true, preservePreview?: true) => {
         // Owner changes replace draft ownership. Object identity keeps even an
@@ -179,7 +186,9 @@ export class DirectDictationControl extends EventTarget {
           this.options.onError(message);
         }
       },
-      onDictationUnavailable: this.devicePicker.handleOpen,
+      onOpenDictationSettings: this.devicePicker.canConfigure
+        ? this.options.onOpenDictationSettings
+        : undefined,
     };
     if (!this.session) {
       this.session = new ComposerDictationOwner(dictationOptions);

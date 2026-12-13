@@ -1,5 +1,6 @@
 /** Selected turn/source associations and their retained cleanup fence. */
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -83,6 +84,9 @@ export function attachSessionControllerInputOperation(
   settleSessionControllerSourceInjectionOrder(input, false);
   input.claim = claim;
   input.phase = "claimed";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
 }
 
 /** The execution producer alone reports a closed, pre-execution refusal.
@@ -150,6 +154,7 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
       }
     } finally {
       mailbox.clearing = wasClearing;
+      notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
       void Promise.allSettled(
         claim.inputs
           .filter((input) => input.claim === claim)

@@ -574,13 +574,13 @@ it("validates a folded sibling before selecting or preparing the exact opaque ta
     expect(() => listSessionEntriesReadOnly({ ...listing, projection })).toThrow(
       "non-canonical persisted row",
     );
-    await expect(
+    expect(() =>
       readSessionEntryList({
         kind: "session-entry-list",
         database: { agentId: database.agentId, path: database.path },
         scope: { ...listing, projection },
       }),
-    ).rejects.toThrow("non-canonical persisted row");
+    ).toThrow("non-canonical persisted row");
   }
   const shouldAppend = vi.fn(() => true);
   await expect(

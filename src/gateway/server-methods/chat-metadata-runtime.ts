@@ -32,7 +32,9 @@ import {
   assertPreparedAgentCurrent,
   authStoresCurrent,
   captureGenerationFacts,
+  ChatMetadataOwnerRetiredError,
   ChatMetadataSnapshotUnavailableError,
+  ChatMetadataStartingError,
   generationFactsMatch,
   type PreparedGenerationFacts,
 } from "./chat-metadata-facts.js";
@@ -104,12 +106,16 @@ export function createGatewayChatMetadataRuntime(params: {
   refresh: (options?: ChatMetadataRefreshOptions) => Promise<void>;
   stop: () => Promise<void>;
   read: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
-  readModelsList: (params: PreparedModelsListRequest) => Promise<ModelsListResult | undefined>;
+  readModelsList: (
+    params: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
+  ) => Promise<ModelsListResult | undefined>;
   readStartup: (
     params: ChatStartupProjectionReadParams,
   ) => Promise<ChatStartupProjectionResult | undefined>;
 } {
   let current: PreparedMetadataGeneration | undefined;
+  let hasPublished = false;
   let lastError: Error | undefined;
   let replacement: Deferred | undefined;
   let failed = false;
@@ -329,6 +335,7 @@ export function createGatewayChatMetadataRuntime(params: {
       assertOpen();
       // Mid-refresh config changes are best effort; the next publication refreshes these facts.
       current = generation;
+      hasPublished ||= facts.agents.length > 0;
       notifyChanged(facts, options.notifyIfUnchanged);
     } else if (options.notifyIfUnchanged) {
       notifyChanged(facts, true);
@@ -377,6 +384,10 @@ export function createGatewayChatMetadataRuntime(params: {
     project: (generation: PreparedMetadataGeneration) => Promise<PreparedProjection<Result>>,
   ): Promise<Result> => {
     assertOpen();
+    // Empty startup catch-up is not a publication; terminal failures and retired owners stay errors.
+    if (!hasPublished && !lastError) {
+      throw new ChatMetadataStartingError("Chat metadata is starting; retry shortly.");
+    }
     await pending;
     if (!current && replacement) {
       await replacement.promise;
@@ -392,7 +403,21 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!generation) {
       throw lastError ?? new ChatMetadataSnapshotUnavailableError();
     }
-    const readProjection = await project(generation);
+    const readProjection = await project(generation).catch((error: unknown) => {
+      // Only owner retirement can move this read to a published replacement, never access loss.
+      if (error instanceof ChatMetadataOwnerRetiredError && current) {
+        const id = normalizeAgentId(agentId);
+        const ownerForAgent = (facts: PreparedGenerationFacts) =>
+          facts.agents.find((agent) => agent.agentId === id)?.owner;
+        const retired = ownerForAgent(generation.facts);
+        const successor = ownerForAgent(current.facts);
+        // A config stamp can wrap the same owner without changing its currency predicate.
+        if (successor && successor.isCurrent !== retired?.isCurrent) {
+          return project(current);
+        }
+      }
+      throw error;
+    });
     assertOpen();
     if (!readProjection.isCurrent()) {
       throw new ChatMetadataSnapshotUnavailableError();
@@ -433,6 +458,7 @@ export function createGatewayChatMetadataRuntime(params: {
   };
   const readModelsList = async (
     request: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ): Promise<ModelsListResult | undefined> => {
     assertAgentDatabaseReadAdmitted(request.agentId);
     const agentId = normalizeAgentId(request.agentId);
@@ -451,16 +477,23 @@ export function createGatewayChatMetadataRuntime(params: {
       !authStoresCurrent(current.facts) ||
       current.facts.agents.some((agent) => !agent.owner.isCurrent());
     const retained = rebuilding ? await retainedModelsList(key, request) : undefined;
-    if (retained) {
+    if (retained || options?.retainedOnly) {
       return retained;
     }
     let generation: PreparedMetadataGeneration | undefined;
     let result: ModelsListResult | undefined;
-    try {
-      result = await readCurrent(request.agentId, async (read) => {
+    const readPrepared = () =>
+      readCurrent(request.agentId, async (read) => {
         generation = read;
         const prepared = await read.modelLists.read(request);
         return prepared ?? { isCurrent: () => true, read: () => undefined };
+      });
+    try {
+      result = await readPrepared().catch((error: unknown) => {
+        if (error instanceof ChatMetadataSnapshotUnavailableError) {
+          return readPrepared();
+        }
+        throw error;
       });
     } catch (error) {
       // A publication that retires the read's owner mid-flight is not a user-visible failure.
@@ -710,7 +743,7 @@ export function createGatewayChatMetadataRuntime(params: {
     fail,
     invalidate,
     read: (readParams) => trackWork(read(readParams)),
-    readModelsList: (request) => trackWork(readModelsList(request)),
+    readModelsList: (request, options) => trackWork(readModelsList(request, options)),
     readStartup: (startupParams) => trackWork(readStartup(startupParams)),
     refresh: (options) => trackWork(refresh(options)),
     stop,

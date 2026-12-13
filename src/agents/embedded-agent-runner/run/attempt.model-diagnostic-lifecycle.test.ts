@@ -119,6 +119,7 @@ async function completeSuppressedReasoning(params: {
   sessionKey?: string;
   model?: string;
   suppressed?: boolean;
+  reasoning?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
@@ -147,6 +148,7 @@ async function completeSuppressedReasoning(params: {
     provider: "ollama",
     id: params.model ?? "qwen3:4b",
     baseUrl: "http://localhost:11434",
+    reasoning: params.reasoning ?? false,
   });
   const stream = await wrap(source, {
     ...(params.sessionId === null ? {} : { sessionId: params.sessionId ?? "session-1" }),
@@ -474,6 +476,35 @@ describe("model diagnostic lifecycle", () => {
       expect(JSON.stringify(events)).not.toMatch(/private-(?:answer|payload|prompt)/);
     },
   );
+
+  it("reports only the kind of new output, not keepalives or cumulative snapshots", async () => {
+    const source = createAssistantMessageEventStream();
+    const partial = makeAssistantMessageFixture({
+      content: [{ type: "text", text: "already seen" }],
+    });
+    source.push({ type: "start", partial });
+    for (const type of ["thinking_delta", "text_delta", "toolcall_delta"] as const) {
+      source.push({ type, delta: "", contentIndex: 0, partial });
+      source.push({ type, delta: "private delta", contentIndex: 0, partial });
+    }
+    source.end(partial);
+    const onOutputDelta = vi.fn();
+    const stream = await wrap(() => source, { onOutputDelta })(
+      makeProviderModelFixture({
+        id: "synthetic",
+        provider: "synthetic",
+        api: "openai-responses",
+        baseUrl: "https://example.invalid",
+      }),
+      { messages: [] },
+    );
+    await drain(stream);
+    expect(onOutputDelta.mock.calls).toEqual([
+      ["thinking_delta"],
+      ["text_delta"],
+      ["toolcall_delta"],
+    ]);
+  });
 
   it("does not assimilate concrete event values as promises", async () => {
     let assimilations = 0;
@@ -954,6 +985,12 @@ describe("model diagnostic lifecycle", () => {
 });
 
 describe("suppressed reasoning diagnostics", () => {
+  it("does not report a configuration mismatch when a thinking model hides reasoning", async () => {
+    const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+    await completeSuppressedReasoning({ reasoning: true });
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => resetDiagnosticSessionStateForTest());
   afterEach(() => {
     resetDiagnosticSessionStateForTest();

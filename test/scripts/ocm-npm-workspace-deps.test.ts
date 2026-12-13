@@ -126,7 +126,7 @@ it("does not let a failed concurrent owner restore the active pack lifecycle", a
   const activeChangelog = readFileSync(join(root, "CHANGELOG.md"), "utf8");
   let packCalled = false;
 
-  expect(() =>
+  await expect(
     runPreparedRuntimePack(
       () => runNode(root, packageDocsMapPath, "prepare"),
       () => {
@@ -135,7 +135,7 @@ it("does not let a failed concurrent owner restore the active pack lifecycle", a
       },
       () => runNode(root, postpackPath),
     ),
-  ).toThrow();
+  ).rejects.toThrow();
 
   expect([
     packCalled,

@@ -5,6 +5,7 @@ import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -294,11 +295,10 @@ async function runGuidedOnboardingFlow(
       throw new Error("Another onboarding run replaced this setup operation. Retry onboarding.");
     }
   };
+  const setupAgentId =
+    resumingSetup && hasAuthoredRoster ? localSetup?.teamCoordinatorId : undefined;
   const activate: NonNullable<GuidedOnboardingDeps["activate"]> = async (params) => {
-    const activationParams =
-      resumingSetup && hasAuthoredRoster && localSetup?.teamCoordinatorId
-        ? { ...params, agentId: localSetup.teamCoordinatorId }
-        : params;
+    const activationParams = setupAgentId ? { ...params, agentId: setupAgentId } : params;
     if (
       !localOnboarding ||
       (!resumingSetup && (existingConfig.gateway || detection?.setupComplete === true))
@@ -382,18 +382,21 @@ async function runGuidedOnboardingFlow(
     }
   } else {
     // Declined discovery: build the manual picker from config/manifests only.
-    const { listManualSetupInferenceOptions } = await import("../system-agent/setup-inference.js");
-    detection = {
-      candidates: [],
-      unavailableCandidates: [],
-      // Install suggestions come from scanning; a declined scan offers none.
-      recommendedInstalls: [],
-      ...(await listManualSetupInferenceOptions()),
-    };
+    const { listManualSetupInferenceDetection } =
+      await import("../system-agent/setup-inference.js");
+    detection = await listManualSetupInferenceDetection();
   }
 
   const resultLines = await runManualStage({
     detection,
+    ...(wantsDiscovery
+      ? {
+          refreshSavedCandidates: async () =>
+            (
+              await import("../system-agent/setup-inference-detect.js")
+            ).listSavedSetupInferenceRetryCandidates(setupAgentId),
+        }
+      : {}),
     config: existingConfig,
     workspace,
     runtime,
@@ -401,6 +404,11 @@ async function runGuidedOnboardingFlow(
     activate,
   });
   const skippedInference = resultLines === null;
+  const resolveNextStepCommands = async () => ({
+    onboardCommand: await formatUserCliCommand("onboard"),
+    channelsCommand: await formatUserCliCommand("channels add"),
+    dashboardCommand: await formatUserCliCommand("dashboard"),
+  });
   if (localOnboarding && (resumingSetup || (!existingConfig.gateway && !detection.setupComplete))) {
     const { withConfigMutationExclusive } = await import("../config/config.js");
     // A verified existing route may need no config write. Claim before provisioning
@@ -429,7 +437,10 @@ async function runGuidedOnboardingFlow(
   if (!custodianMode) {
     if (skippedInference) {
       await prompter.note(
-        t("wizard.guided.nextStepsWithoutAi", { workspace }),
+        t("wizard.guided.nextStepsWithoutAi", {
+          workspace,
+          ...(await resolveNextStepCommands()),
+        }),
         t("wizard.guided.nextStepsTitle"),
       );
       return null;
@@ -612,10 +623,13 @@ async function runGuidedOnboardingFlow(
     : appliedWorkspace;
   if (skippedInference) {
     await prompter.note(
-      t("wizard.guided.nextStepsWithoutAi", { workspace: agentWorkspace }),
+      t("wizard.guided.nextStepsWithoutAi", {
+        workspace: agentWorkspace,
+        ...(await resolveNextStepCommands()),
+      }),
       t("wizard.guided.nextStepsTitle"),
     );
-    await prompter.outro(t("wizard.guided.setupDone"));
+    await prompter.outro(t("wizard.guided.completeWithoutAi"));
     return null;
   }
   const { runMemorySetupFlow } = await import("../flows/memory-setup.js");
@@ -640,7 +654,7 @@ async function runGuidedOnboardingFlow(
     })?.modelTarget === "utility";
   if (setupOnly) {
     await prompter.note(
-      "Your setup and utility model is ready. It can help finish setup here. Choose a primary model in Model Setup or run openclaw onboard before regular agent chat.",
+      `Your setup and utility model is ready. It can help finish setup here. Choose a primary model in Model Setup or run ${await formatUserCliCommand("onboard")} before regular agent chat.`,
       "Setup and utility inference",
     );
   }

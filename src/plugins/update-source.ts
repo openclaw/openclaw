@@ -21,7 +21,7 @@ import {
   expectedIntegrityForUpdate,
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
-import type { UpdateChannel } from "../infra/update-channels.js";
+import { selectNpmChannelVersion, type UpdateChannel } from "../infra/update-channels.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
@@ -381,12 +381,16 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
   if (detail.package.tags?.[parsed.version] != null) {
     return undefined;
   }
-  const betaVersion = detail.package.tags?.beta;
-  const registryLine = params.updateChannel === "beta" && betaVersion ? "beta" : "latest";
-  const version = registryLine === "beta" ? betaVersion : resolveLatestVersionFromPackage(detail);
+  const latest = { version: resolveLatestVersionFromPackage(detail) };
+  const selected =
+    params.updateChannel === "beta"
+      ? selectNpmChannelVersion({ version: detail.package.tags?.beta ?? null }, latest)
+      : latest;
+  const { version } = selected;
   if (!version || comparePackageUpdateVersions(version, params.currentVersion) <= 0) {
     return undefined;
   }
+  const registryLine = selected === latest ? "latest" : "beta";
   return { packageName: parsed.name, registryLine, version };
 }
 
@@ -519,7 +523,7 @@ export function resolveNpmUpdateTarget(params: {
   };
 }
 
-export function resolveClawHubUpdateSpecs(params: {
+export async function resolveClawHubUpdateSpecs(params: {
   record: PluginInstallRecord;
   officialSpec?: string;
   officialSpecOverride?: string;
@@ -527,13 +531,14 @@ export function resolveClawHubUpdateSpecs(params: {
   officialPackageName?: string;
   coreVersion?: string;
   versionBoundToCore?: boolean;
-}): {
+  timeoutMs?: number;
+}): Promise<{
   installSpec?: string;
   recordSpec?: string;
   fallbackSpec?: string;
   fallbackLabel?: string;
   minimumStableVersion?: string;
-} {
+}> {
   const clawhubPackage =
     params.record.clawhubPackage ??
     parseClawHubPluginSpec(params.record.spec ?? "")?.name ??
@@ -566,6 +571,8 @@ export function resolveClawHubUpdateSpecs(params: {
   return resolveClawHubInstallSpecsForUpdateChannel({
     spec: stableSpec || unpinnedSpec ? `clawhub:${stableSpec ?? unpinnedSpec}` : recordSpec,
     updateChannel: params.updateChannel,
+    baseUrl: params.record.clawhubUrl,
+    timeoutMs: params.timeoutMs,
     officialPackageName: params.officialPackageName,
     coreVersion: params.coreVersion ?? (stableSpec ? resolveCompatibilityHostVersion() : undefined),
     versionBoundToCore: params.versionBoundToCore,

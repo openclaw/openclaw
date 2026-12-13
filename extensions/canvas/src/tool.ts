@@ -19,11 +19,7 @@ export function createCanvasTool(options?: { agentSessionKey?: string }): AnyAge
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const action = readStringParam(params, "action", { required: true });
-      const gatewayOpts = {
-        gatewayUrl: readStringParam(params, "gatewayUrl", { trim: false }),
-        gatewayToken: readStringParam(params, "gatewayToken", { trim: false }),
-        timeoutMs: readPositiveIntegerParam(params, "timeoutMs"),
-      };
+      const gatewayOpts = { timeoutMs: readPositiveIntegerParam(params, "timeoutMs") };
       const nodeQuery = readStringParam(params, "node", { trim: true });
 
       const invoke = async (command: string, invokeParams?: Record<string, unknown>) => {

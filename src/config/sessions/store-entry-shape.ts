@@ -35,6 +35,7 @@ export function projectCanonicalSessionEntryShape(
       | "transcriptPath"
       | "conversationLink"
       | "mainRestartRecovery"
+      | "skillLibraryAuthoringPresentation"
       | "resumeAfterRestart"
       | "titleRefinement"
       | "owner"
@@ -73,10 +74,11 @@ export function projectCanonicalSessionEntryShape(
   } else {
     delete canonicalValue.mainRestartRecovery;
   }
-  // Retired execution-recovery metadata is inert on existing installs.
+  // Retired execution-recovery and delivery-notice metadata is inert on existing installs.
   for (const key of Object.keys(canonicalValue)) {
     if (
       key === "pendingExecNotifications" ||
+      key === "pendingDeliveryNotice" ||
       key === "subagentRecovery" ||
       key.startsWith("restartRecovery")
     ) {
@@ -102,6 +104,25 @@ export function projectCanonicalSessionEntryShape(
         ].toSorted()
       : undefined,
   );
+  const presentation = canonicalValue.skillLibraryAuthoringPresentation;
+  setOptionalField(
+    "skillLibraryAuthoringPresentation",
+    isRecord(presentation) &&
+      typeof presentation.sessionId === "string" &&
+      presentation.sessionId === canonicalValue.sessionId &&
+      (typeof presentation.lifecycleRevision === "string" ||
+        presentation.lifecycleRevision === null) &&
+      presentation.lifecycleRevision === (canonicalValue.lifecycleRevision ?? null) &&
+      (presentation.defaultTarget === "workspace" || presentation.defaultTarget === "personal") &&
+      typeof presentation.multipleProfiles === "boolean"
+      ? {
+          sessionId: presentation.sessionId,
+          lifecycleRevision: presentation.lifecycleRevision,
+          defaultTarget: presentation.defaultTarget,
+          multipleProfiles: presentation.multipleProfiles,
+        }
+      : undefined,
+  );
   const icon =
     typeof canonicalValue.icon === "string" ? normalizeSessionIconValue(canonicalValue.icon) : null;
   setOptionalField("icon", icon);
@@ -113,10 +134,6 @@ export function projectCanonicalSessionEntryShape(
   setOptionalField(
     "pendingFinalDelivery",
     normalizePendingFinalDelivery(canonicalValue.pendingFinalDelivery),
-  );
-  setOptionalField(
-    "pendingDeliveryNotice",
-    normalizePendingDeliveryNotice(canonicalValue.pendingDeliveryNotice),
   );
   setOptionalField(
     "pendingTranscriptRepair",
@@ -223,21 +240,6 @@ function normalizePendingFinalDeliveries(
         : [];
     });
   return deliveries.length > 0 ? deliveries : undefined;
-}
-
-function normalizePendingDeliveryNotice(
-  value: unknown,
-): SessionEntry["pendingDeliveryNotice"] | undefined {
-  if (!isRecord(value) || !isRecord(value.context)) {
-    return undefined;
-  }
-  const createdAt = normalizeOptionalTimestamp(value.createdAt);
-  const intentId = normalizeOptionalString(value.intentId);
-  return createdAt !== undefined &&
-    intentId &&
-    (value.state === "owed" || value.state === "unresolved" || value.state === "acknowledged")
-    ? { createdAt, context: value.context, intentId, state: value.state }
-    : undefined;
 }
 
 function normalizePendingTranscriptRepair(

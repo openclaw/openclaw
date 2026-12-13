@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as checkpoint } from "node:timers/promises";
+import * as workerThreads from "node:worker_threads";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   openFixtureReceiptChannel,
@@ -37,6 +38,7 @@ import {
   closePreparedModelRuntimeSnapshots,
   registerPreparedModelRuntimeClose,
 } from "./prepared-model-runtime.lifecycle.js";
+import { resolvePreparedModelRuntimeOwnerBySnapshot } from "./prepared-model-runtime.owner.js";
 import { createCatalogFleetFixture } from "./test-helpers/prepared-model-catalog-fleet-fixture.js";
 import {
   loadCompletedFullCatalog,
@@ -65,6 +67,7 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 
 const {
   makeTempDir,
+  waitForWorkers,
   observeCatalogEntry: observeEntry,
   observeWorkers,
 } = usePreparedCatalogWorkerFixtures({ observeCatalogWork: true });
@@ -160,6 +163,16 @@ afterAll(async () => {
   await receipts.close();
 });
 
+function installCatalogWorkerProbe(source: string) {
+  const probe = path.join(makeTempDir("openclaw-catalog-routes-"), "probe.cjs");
+  fs.writeFileSync(probe, source);
+  vi.stubEnv(
+    "NODE_OPTIONS",
+    [process.env.NODE_OPTIONS, `--require=${JSON.stringify(probe)}`].filter(Boolean).join(" "),
+  );
+  return probe;
+}
+
 function observeCatalogEntry(marker: string, agentDir: string) {
   return observeEntry(receipts, { marker, agentDir });
 }
@@ -171,6 +184,76 @@ describe("Gateway catalog worker pool", () => {
   beforeEach(() => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
   });
+  it.skipIf(Boolean(process.versions.bun))(
+    "removes live nested worker routes on catalog retirement",
+    async () => {
+      const probe = installCatalogWorkerProbe(`
+      const { getEnvironmentData, setEnvironmentData, threadId, workerData, isInternalThread } = require("node:worker_threads");
+      if (!isInternalThread) {
+        const catalog = getEnvironmentData(__filename);
+        if (catalog !== undefined) {
+          process.on("workerMessage", () => {});
+          require("node:fs").appendFileSync(__filename + "." + catalog, threadId + "\\n");
+        } else if (workerData?.sourceCaptureDirectory) {
+          setEnvironmentData(__filename, threadId);
+        }
+      }
+    `);
+      const observed = observeWorkers();
+      const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+      const [catalog] = await loadFleetCatalogs(fixture);
+      expectGeneration(catalog!);
+      expect(observed.spawned).toHaveLength(1);
+      const [worker] = observed.spawned;
+      const routes = fs
+        .readFileSync(`${probe}.${worker!.threadId}`, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map(Number);
+      expect(routes.length).toBeGreaterThan(0);
+      const deliver = (id: number) => workerThreads.postMessageToThread(id, null, [], 3_000);
+      await Promise.all(routes.map(deliver));
+
+      await retireFleet(fixture);
+      await waitForWorkers({ requireCreated: true });
+      await checkpoint();
+      await Promise.all(
+        routes.map((id) =>
+          expect(deliver(id)).rejects.toMatchObject({ code: "ERR_WORKER_MESSAGING_FAILED" }),
+        ),
+      );
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "joins the catalog worker when its retirement reply is lost",
+    async () => {
+      const probe = installCatalogWorkerProbe(`
+      const { workerData, parentPort } = require("node:worker_threads");
+      if (workerData?.sourceCaptureDirectory) {
+        const send = parentPort.postMessage.bind(parentPort);
+        parentPort.postMessage = (message, ...args) => {
+          if (message?.value === "retired") {
+            require("node:fs").writeFileSync(__filename + ".lost", "");
+            return;
+          }
+          return send(message, ...args);
+        };
+      }
+    `);
+      const observed = observeWorkers();
+      const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+      await loadFleetCatalogs(fixture);
+      expect(observed.spawned).toHaveLength(1);
+      const worker = observed.spawned[0]!;
+      await closePreparedModelRuntimeSnapshots();
+      expect(worker.threadId).toBe(-1);
+      expect(fs.existsSync(`${probe}.lost`)).toBe(true);
+      expect(observed.spawned).toEqual([worker]);
+      await expect(renew(fixture.snapshots[0]!)).rejects.toThrow();
+    },
+  );
+
   it("keeps Gateway catalogs available across temporary skill environments", async () => {
     const observed = observeWorkers();
     const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 2 });
@@ -305,6 +388,60 @@ describe("Gateway catalog worker pool", () => {
     } finally {
       vi.useRealTimers();
       await work[Symbol.asyncDispose]();
+      unregister();
+    }
+  });
+
+  it("backs off expiry reads across consecutive real worker failures", async ({ signal }) => {
+    const observed = observeWorkers();
+    const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+    await loadFleetCatalogs(fixture);
+    const inventory = () =>
+      resolvePreparedModelRuntimeOwnerBySnapshot(currentRuntime(fixture))!.catalogInventory!;
+    const { failures, unregister } = observeFailures();
+    const hold = `${fixture.marker}.hold`;
+    fs.writeFileSync(hold, "");
+    await using work = pendingCatalogWork(hold);
+    // Worker transport keeps real timers; only the expiry-read clock advances.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000_000);
+      inventory().providers.get(PROVIDER_ID)!.expiresAt = 999_999;
+      currentRuntime(fixture).refreshExpiredModelCatalog!();
+      for (const [attempt, delay] of [
+        [1, 30_000],
+        [2, 60_000],
+        [3, 120_000],
+      ] as const) {
+        await withinTest(receipts.waitFor(fixture.marker, "start", attempt + 1), signal);
+        const replaced = createDeferredCore();
+        const unlisten = registerPreparedModelRuntimePublicationListener((event) => {
+          if (event.phase === "published") {
+            replaced.resolve();
+          }
+        });
+        try {
+          await observed.spawned.at(-1)!.terminate();
+          await work.track(withinTest(replaced.promise, signal));
+        } finally {
+          unlisten();
+        }
+        expect(inventory().providers.get(PROVIDER_ID)).toMatchObject({
+          discoveryFailures: attempt,
+          expiresAt: Date.now() + delay,
+        });
+        expect(currentRuntime(fixture).readFullModelCatalog!()?.pendingProviders).toBeUndefined();
+        expect(failures).toHaveLength(1);
+        vi.setSystemTime(Date.now() + delay - 1);
+        currentRuntime(fixture).refreshExpiredModelCatalog!();
+        expect(observed.spawned).toHaveLength(attempt);
+        if (attempt < 3) {
+          vi.setSystemTime(Date.now() + 1);
+          currentRuntime(fixture).refreshExpiredModelCatalog!();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
       unregister();
     }
   });

@@ -100,6 +100,14 @@ export function isPinnableUiSessionRow(row: {
   return parentSessionKey === buildAgentMainSessionKey({ agentId: parsed.agentId });
 }
 
+export function canToggleSessionPin(row: {
+  pinnable?: boolean;
+  isChild?: boolean;
+  archived?: boolean;
+}): boolean {
+  return row.pinnable !== false && !row.isChild && !row.archived;
+}
+
 export function normalizeSessionKeyForUiComparison(sessionKey: string | undefined | null): string {
   if (sessionKey == null) {
     return "";

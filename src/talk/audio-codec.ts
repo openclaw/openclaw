@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { mulawToLinear } from "../shared/g711.js";
 /**
  * Telephony providers generally expect 8 kHz mu-law frames, while local audio
  * capture and realtime providers can produce higher-rate signed 16-bit PCM.
@@ -177,6 +178,11 @@ function createResamplePlan(inputSampleRate: number, outputSampleRate: number): 
   };
 }
 
+function countResampledSamples(inputSamples: number, plan: ResamplePlan): number {
+  // Dividing by a rounded rate ratio can drop a sample at an exact duration boundary.
+  return Math.floor((inputSamples * plan.outputSampleRate) / plan.inputSampleRate);
+}
+
 function renderResampledPcm(
   input: Buffer,
   inputStartSample: number,
@@ -231,7 +237,7 @@ export function resamplePcm(
   }
 
   const plan = createResamplePlan(inputSampleRate, outputSampleRate);
-  const outputSamples = Math.floor(inputSamples / plan.ratio);
+  const outputSamples = countResampledSamples(inputSamples, plan);
   return renderResampledPcm(input, 0, 0, outputSamples, plan);
 }
 
@@ -259,7 +265,7 @@ export function createStreamingPcmResampler(
   let flushed = false;
 
   const renderAvailable = (includeRightEdge: boolean): Buffer => {
-    const targetOutputCount = Math.floor(totalInputSamples / plan.ratio);
+    const targetOutputCount = countResampledSamples(totalInputSamples, plan);
     let endOutputIndex = nextOutputIndex;
     while (endOutputIndex < targetOutputCount) {
       const center = Math.floor((endOutputIndex * plan.inputSampleRate) / plan.outputSampleRate);
@@ -389,14 +395,4 @@ function linearToMulaw(sampleInput: number): number {
 
   const mantissa = (sample >> (exponent + 3)) & 0x0f;
   return ~(sign | (exponent << 4) | mantissa) & 0xff;
-}
-
-function mulawToLinear(value: number): number {
-  const muLaw = ~value & 0xff;
-  const sign = muLaw & 0x80;
-  const exponent = (muLaw >> 4) & 0x07;
-  const mantissa = muLaw & 0x0f;
-  let sample = ((mantissa << 3) + 132) << exponent;
-  sample -= 132;
-  return sign ? -sample : sample;
 }

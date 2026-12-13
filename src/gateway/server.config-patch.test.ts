@@ -608,7 +608,8 @@ describe("gateway config methods", () => {
   registerAgentConfigMutationTests({
     getCurrentConfigObject,
     getConfigHash,
-    rpc: (method, params) => rpcReq(requireClient(), method, params),
+    rpc: (method, params) =>
+      rpcReq(requireClient(), method, params, method === "agents.delete" ? 30_000 : undefined),
     workspacePath: configRpcWorkspacePath,
     reloadBarrier,
   });
@@ -616,6 +617,64 @@ describe("gateway config methods", () => {
 
 describe("gateway config methods", () => {
   installSharedConfigWriteGatewayHooks();
+
+  it.each([false, true])(
+    "keeps model ID patches source-owned (authored compat: %s)",
+    async (authoredCompat) => {
+      await withEnvAsync(
+        {
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+          OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve(import.meta.dirname, "../../dist/extensions"),
+        },
+        async () => {
+          const configIo = await import("../config/io.js");
+          const original = await getCurrentConfigObject();
+          const textModel = {
+            id: "gpt-5.6-luna",
+            name: "Text model",
+            ...(authoredCompat ? { compat: { supportsStore: false } } : {}),
+          };
+          try {
+            await writeJsonFile(original.path, {
+              gateway: { reload: { mode: "off" } },
+              models: {
+                providers: {
+                  openai: { models: [textModel, { id: "gpt-image-1", name: "Image model" }] },
+                },
+              },
+            });
+            invalidateConfigGetResponseCache();
+            const before = await configIo.readConfigFileSnapshot();
+            expect(before.issues).toEqual([]);
+            const runtimeModel = before.config.models?.providers?.openai?.models[0];
+            expect(runtimeModel?.contextTokens).toBeGreaterThan(0);
+            expect(runtimeModel?.compat).toBeDefined();
+
+            const imageModel = {
+              id: "gpt-image-1",
+              name: "Image model",
+              baseUrl: "http://127.0.0.1:44080/v1",
+            };
+            const res = await rpcReq(requireClient(), "config.patch", {
+              raw: JSON.stringify({ models: { providers: { openai: { models: [imageModel] } } } }),
+              baseHash: await getConfigHash(),
+            });
+            expect(res.error).toBeUndefined();
+            expect(res.ok, res.error?.message).toBe(true);
+            const persisted = JSON.parse(await fs.readFile(original.path, "utf-8"));
+            expect(persisted.models.providers.openai.models).toEqual([textModel, imageModel]);
+
+            const after = await configIo.readConfigFileSnapshot();
+            expect(after.valid).toBe(true);
+            expect(after.config.models?.providers?.openai?.models[0]).toEqual(runtimeModel);
+          } finally {
+            await restoreConfigFileForTest(original);
+            invalidateConfigGetResponseCache();
+          }
+        },
+      );
+    },
+  );
 
   it("round-trips config.set and returns the live config path", async () => {
     const { createConfigIO } = await import("../config/config.js");
@@ -905,64 +964,6 @@ describe("gateway config methods", () => {
       invalidateConfigGetResponseCache();
     }
   });
-
-  it.each([false, true])(
-    "keeps model ID patches source-owned (authored compat: %s)",
-    async (authoredCompat) => {
-      await withEnvAsync(
-        {
-          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-          OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve(import.meta.dirname, "../../dist/extensions"),
-        },
-        async () => {
-          const configIo = await import("../config/io.js");
-          const original = await getCurrentConfigObject();
-          const textModel = {
-            id: "gpt-5.6-luna",
-            name: "Text model",
-            ...(authoredCompat ? { compat: { supportsStore: false } } : {}),
-          };
-          try {
-            await writeJsonFile(original.path, {
-              gateway: { reload: { mode: "off" } },
-              models: {
-                providers: {
-                  openai: { models: [textModel, { id: "gpt-image-1", name: "Image model" }] },
-                },
-              },
-            });
-            invalidateConfigGetResponseCache();
-            const before = await configIo.readConfigFileSnapshot();
-            expect(before.issues).toEqual([]);
-            const runtimeModel = before.config.models?.providers?.openai?.models[0];
-            expect(runtimeModel?.contextTokens).toBeGreaterThan(0);
-            expect(runtimeModel?.compat).toBeDefined();
-
-            const imageModel = {
-              id: "gpt-image-1",
-              name: "Image model",
-              baseUrl: "http://127.0.0.1:44080/v1",
-            };
-            const res = await rpcReq(requireClient(), "config.patch", {
-              raw: JSON.stringify({ models: { providers: { openai: { models: [imageModel] } } } }),
-              baseHash: await getConfigHash(),
-            });
-            expect(res.error).toBeUndefined();
-            expect(res.ok, res.error?.message).toBe(true);
-            const persisted = JSON.parse(await fs.readFile(original.path, "utf-8"));
-            expect(persisted.models.providers.openai.models).toEqual([textModel, imageModel]);
-
-            const after = await configIo.readConfigFileSnapshot();
-            expect(after.valid).toBe(true);
-            expect(after.config.models?.providers?.openai?.models[0]).toEqual(runtimeModel);
-          } finally {
-            await restoreConfigFileForTest(original);
-            invalidateConfigGetResponseCache();
-          }
-        },
-      );
-    },
-  );
 
   it("round-trips prototype-like browser profile names through config.patch", async () => {
     const original = await getCurrentConfigObject();
@@ -1778,4 +1779,3 @@ describe("gateway noncommitting config RPCs", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

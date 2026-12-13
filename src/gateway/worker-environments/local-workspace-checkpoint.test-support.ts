@@ -63,7 +63,7 @@ async function proveCheckpointProjectionCallerStop(owner: LocalWorkspaceOwner) {
   );
   patch.mockImplementationOnce(async (params) => {
     const prepared = await preparePatch(params);
-    caller.abort(createAgentRunDirectAbortError(true));
+    caller.abort(createAgentRunDirectAbortError("user-stop"));
     return prepared;
   });
   await projection.checkpoint();
@@ -324,7 +324,7 @@ async function proveLocalWorkspaceCaptures(
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(
       async (destination, options) => {
         expect(paused).toBe(false);
-        if (deferredCleanup) {
+        if (deferredCleanup && path.basename(destination).startsWith("checkpoint-retired-")) {
           removalStarted = true;
           removing.resolve();
           await releaseRemoval.promise;
@@ -610,7 +610,7 @@ export function registerSandboxCheckpointTests(
   it("records closed reconcile abort reasons without replacing the original failure", async () => {
     const { withLocalWorkspaceReconciliation } = await import("./local-workspace-store.js");
     for (const [failure, reason] of [
-      [createAgentRunDirectAbortError(true), "stop"],
+      [createAgentRunDirectAbortError("user-stop"), "stop"],
       [
         new OpenClawStateLeaseError("private", { code: "OPENCLAW_STATE_LEASE_ABORTED" }),
         "OPENCLAW_STATE_LEASE_ABORTED",

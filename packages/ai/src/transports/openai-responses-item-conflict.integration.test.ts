@@ -3,8 +3,10 @@ import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { transformTransportMessages } from "../../../../src/agents/transport-message-transform.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import { writerState } from "../provider-state.test-support.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { streamOpenAIResponses } from "../providers/openai-responses.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import {
   createResponsesLoopbackServer,
@@ -38,16 +40,14 @@ it.each([
   "sse",
   "sse-progress",
   "sse-error-progress",
-  "sse-compaction",
   "sse-failed-snapshot",
   "http-error",
   "websocket-cached",
   "websocket-progress",
   "websocket-error-progress",
-  "websocket-compaction",
   "websocket-failed-snapshot",
   "provider",
-  "degenerate-abort",
+  "interrupted",
 ] as const)(
   "reanchors conflicting saved tool items once and retains the repair after reload over %s",
   async (mode) => {
@@ -65,7 +65,7 @@ it.each([
           completedResponse("resp_saved", [reasoning, call]),
         ];
       }
-      if (mode === "degenerate-abort" && turn === 2) {
+      if (mode === "interrupted" && turn === 2) {
         expect(server.requests.at(-1)?.previous_response_id).toBe("resp_saved");
         const partial = wireCall("partial", "record_value");
         return [
@@ -79,62 +79,23 @@ it.each([
         return mode === "http-error"
           ? { status: 400, body: { error: conflict.response.error } }
           : [
-              ...(mode.endsWith("-compaction")
-                ? [
-                    outputItem("added", {
-                      type: "compaction",
-                      id: "cmp_pending",
-                      encrypted_content: "",
-                    }),
-                    {
-                      type: "response.compaction.compacting",
-                      item_id: "cmp_pending",
-                      output_index: 0,
-                      sequence_number: 1,
-                    },
-                    outputItem("done", {
-                      type: "compaction",
-                      id: "cmp_pending",
-                      encrypted_content: "synthetic-checkpoint",
-                    }),
-                  ]
-                : []),
               ...(mode.endsWith("-progress")
                 ? [
                     { type: "response.created", response: { id: "resp_rejected", output: [] } },
-                    {
-                      type: "response.compaction.compacting",
-                      item_id: "cmp_pending",
-                      output_index: 0,
-                      sequence_number: 1,
-                    },
+                    { type: "response.in_progress", response: { id: "resp_rejected", output: [] } },
                   ]
                 : []),
               mode.includes("error-progress")
                 ? { type: "error", error: conflict.response.error }
-                : mode.endsWith("-compaction")
+                : mode.endsWith("-failed-snapshot")
                   ? {
                       ...conflict,
                       response: {
                         ...conflict.response,
-                        output: [
-                          {
-                            type: "compaction",
-                            id: "cmp_pending",
-                            encrypted_content: "synthetic-checkpoint",
-                          },
-                        ],
+                        output: [reasoning, wireMessage("msg_rejected", "")],
                       },
                     }
-                  : mode.endsWith("-failed-snapshot")
-                    ? {
-                        ...conflict,
-                        response: {
-                          ...conflict.response,
-                          output: [reasoning, wireMessage("msg_rejected", "")],
-                        },
-                      }
-                    : conflict,
+                  : conflict,
             ];
       }
       return [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, "Recovered.")])];
@@ -143,6 +104,7 @@ it.each([
     const options = {
       apiKey: "synthetic-item-conflict-key",
       sessionId: `item-conflict-${transport}`,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(`item-conflict-${transport}`),
       transport,
       replayResponsesItemIds: true,
       onPayload: (payload: unknown) => ({ ...(payload as object), store: true }),
@@ -164,14 +126,14 @@ it.each([
     delete tool.argumentsSignature;
     expect(tool.arguments).toEqual({ n: 1 });
     messages.push(first, makeTextToolResult(tool.id, tool.name, "tool failed", true, 2));
-    if (mode === "degenerate-abort") {
+    if (mode === "interrupted") {
       const aborted = await respond();
-      expect(aborted).toMatchObject({ stopReason: "error", errorCode: "degenerate_output" });
+      expect(aborted.stopReason).toBe("error");
       messages.push(aborted, userMessage("Continue after the interruption.", 3));
     }
     cleanupSessionResources();
     const recovered = await respond();
-    const repairIndex = mode === "degenerate-abort" ? 3 : 2;
+    const repairIndex = mode === "interrupted" ? 3 : 2;
     expect(recovered.stopReason).toBe("stop");
     expect(server.requests).toHaveLength(repairIndex + 1);
     expect(logInfo).toHaveBeenCalledWith(
@@ -238,6 +200,7 @@ it.each([
     const options = {
       apiKey: "synthetic-replay-key",
       sessionId: "exact-replay",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("exact-replay"),
       transport: "sse",
       replayResponsesItemIds: true,
     } satisfies Parameters<typeof streamOpenAIResponses>[2];
@@ -290,6 +253,88 @@ it.each([
   },
 );
 
+it.each([
+  ["transport", "formatting"],
+  ["transport", "content"],
+  ["provider", "formatting"],
+  ["provider", "content"],
+  ["default-host", "formatting"],
+  ["default-host", "content"],
+] as const)(
+  "continues a cold chat with oversized saved arguments (%s, %s)",
+  async (route, sizeSource) => {
+    const host = getAiTransportHost();
+    configureAiTransportHost(route === "transport" ? { transformTransportMessages } : {});
+    onTestFinished(() => configureAiTransportHost(host));
+    const compact = String.raw`{"n":9007199254740993,"text":"keep  \"this\"  space"}`;
+    const raw =
+      sizeSource === "formatting"
+        ? compact.replace(",", "," + " \r\n\t".repeat(300_000))
+        : JSON.stringify({ text: "x".repeat(1_178_636) });
+    const call = wireCall("oversized", "record_value", raw);
+    const server = await createResponsesLoopbackServer((turn) => {
+      if (turn === 1) {
+        return [completedResponse("resp_saved", [reasoning, call])];
+      }
+      const input = server.requests.at(-1)?.input;
+      assert(Array.isArray(input));
+      const replay = input.find((item) => item.type === "function_call");
+      if (replay.arguments.length > 1_048_576) {
+        return { status: 400, body: { error: { message: "input.arguments: string too long" } } };
+      }
+      // Saved provider items are immutable, even when the call/result ID is retained.
+      if (replay.id) {
+        return { status: 400, body: { error: conflict.response.error } };
+      }
+      return [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, "Continued.")])];
+    });
+    onTestFinished(() => server.close());
+    const respond = async (messages: Context["messages"]) =>
+      (
+        await (
+          route === "provider" ? streamOpenAIResponses : createOpenAIResponsesTransportStreamFn()
+        )(
+          responsesLoopbackModel,
+          { messages },
+          { apiKey: "synthetic-replay-key", transport: "sse", replayResponsesItemIds: true },
+        )
+      ).result();
+    const messages: Context["messages"] = [userMessage("Record a value.")];
+    const first = await respond(messages);
+    const tool = first.content.find((block) => block.type === "toolCall");
+    assert(tool);
+    messages.push(first, makeTextToolResult(tool.id, tool.name, "recorded once", false, 2));
+    const stored = JSON.stringify(messages);
+    let transcript = stored;
+    for (const followup of ["Continue.", "Continue again."]) {
+      cleanupSessionResources();
+      const reopened: Context["messages"] = JSON.parse(transcript);
+      reopened.push(userMessage(followup));
+      const reply = await respond(reopened);
+      expect(reply.errorMessage).toBeUndefined();
+      expect(reply.stopReason).toBe("stop");
+      const input = server.requests.at(-1)?.input;
+      assert(Array.isArray(input));
+      const replay = input.find((item) => item.type === "function_call");
+      expect(replay).toMatchObject({ call_id: call.call_id, name: call.name });
+      expect(replay).not.toHaveProperty("id");
+      if (sizeSource === "formatting") {
+        expect(replay.arguments).toBe(compact);
+      } else {
+        expect(replay.arguments).toContain("[Saved tool arguments omitted");
+        expect(replay.arguments.length).toBeLessThan(1_024);
+      }
+      expect(input.filter((item) => item.type === "function_call_output")).toEqual([
+        { type: "function_call_output", call_id: call.call_id, output: "recorded once" },
+      ]);
+      expect(JSON.stringify(reopened.slice(0, 3)) === stored).toBe(true);
+      reopened.push(reply);
+      transcript = JSON.stringify(reopened);
+    }
+    expect(server.requests).toHaveLength(3);
+  },
+);
+
 it.each(["sse", "websocket-cached"] as const)(
   "stops after one failed self-heal over %s and records the outcome",
   async (transport) => {
@@ -302,7 +347,12 @@ it.each(["sse", "websocket-cached"] as const)(
     const stream = await createOpenAIResponsesTransportStreamFn()(
       responsesLoopbackModel,
       { messages: [userMessage("Continue.")] },
-      { apiKey: "synthetic-conflict-key", sessionId: "recovery-exhausted", transport },
+      {
+        apiKey: "synthetic-conflict-key",
+        sessionId: "recovery-exhausted",
+        ...writerState("recovery-exhausted"),
+        transport,
+      },
     );
     const result = await stream.result();
     expect(result).toMatchObject({ stopReason: "error", errorCode: "item_conflict" });
@@ -316,7 +366,7 @@ it.each(["sse", "websocket-cached"] as const)(
 );
 
 it.each(["library", "gateway"])(
-  "does not replay a degenerate aborted function item through %s",
+  "does not replay an interrupted function item through %s",
   async (owner) => {
     const host = getAiTransportHost();
     configureAiTransportHost(owner === "gateway" ? { transformTransportMessages } : {});
@@ -346,7 +396,7 @@ it.each(["library", "gateway"])(
       return stream.result();
     };
     const failed = await respond();
-    expect(failed).toMatchObject({ stopReason: "error", errorCode: "degenerate_output" });
+    expect(failed.stopReason).toBe("error");
     messages.push(failed, userMessage("Continue.", 2));
     expect((await respond()).stopReason).toBe("stop");
     expect(server.requests).toHaveLength(2);
@@ -422,6 +472,7 @@ it.each(
     const options = {
       apiKey: "synthetic-late-conflict-key",
       sessionId: "late-conflict",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("late-conflict"),
       transport,
       replayResponsesItemIds: true,
     };
@@ -510,6 +561,7 @@ it.each(["sse", "websocket-cached"] as const)(
       const options = {
         apiKey: "synthetic-unstored-key",
         sessionId: `unstored-reasoning-${transport}`,
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState(`unstored-reasoning-${transport}`),
         transport,
         replayResponsesItemIds: true,
         onPayload: (payload: unknown) => ({ ...(payload as object), store }),

@@ -38,29 +38,120 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
+    public let mediaCache: OpenClawChatMediaCache?
+    let historyPageQueue: DatabaseQueue?
     let stateQueue: DatabaseQueue
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
+    private let requestWatchImportIfNeeded: @Sendable () -> Bool
 
     public init(
         directoryURL: URL,
+        mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
-        registeredGatewayIDs: [String]? = nil) throws
+        registeredGatewayIDs: [String]? = nil,
+        isWatchAdmissionPaused: @escaping @Sendable (String) -> Bool = { _ in false },
+        requestWatchImportIfNeeded: @escaping @Sendable () -> Bool = { false }) throws
     {
         self.directoryURL = directoryURL
+        self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
+        self.requestWatchImportIfNeeded = requestWatchImportIfNeeded
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         let stateURL = directoryURL.appendingPathComponent(Self.clientStateFilename, isDirectory: false)
         self.stateQueue = try Self.openStateDatabase(at: stateURL)
-        self.watchMessages = OpenClawWatchMessageJournal(queue: self.stateQueue)
+        self.watchMessages = OpenClawWatchMessageJournal(
+            queue: self.stateQueue,
+            isAdmissionPaused: isWatchAdmissionPaused)
         self.cacheQueue = try Self.openRepairableCacheDatabase(
             at: directoryURL.appendingPathComponent(Self.gatewayCacheFilename, isDirectory: false))
+        do {
+            self.historyPageQueue = try Self.openHistoryPageCache(
+                at: directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false))
+        } catch {
+            self.historyPageQueue = nil
+            databaseLogger.error("history page cache unavailable")
+        }
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         self.resolvePendingGatewayRemovals(registeredGatewayIDs: exactRegisteredGatewayIDs)
         importLegacyDatabases(registeredGatewayIDs: exactRegisteredGatewayIDs)
+    }
+
+    public struct GatewayCacheUsage: Sendable {
+        public let bytes: Int64
+        public let conversations: Int
+        public let hasCachedData: Bool
+    }
+
+    public func gatewayCacheUsage() async throws -> GatewayCacheUsage {
+        let hasHistoryPages = try await self.historyPageQueue?.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM history_pages)") ?? false
+        }
+        return try await self.cacheQueue.read { db in
+            try self.gatewayCacheUsage(in: db, hasHistoryPages: hasHistoryPages ?? false)
+        }
+    }
+
+    public func clearGatewayCache() async throws -> GatewayCacheUsage {
+        if let historyPageQueue = self.historyPageQueue {
+            try await historyPageQueue.writeWithoutTransaction { db in
+                try db.execute(sql: "DELETE FROM history_pages")
+                do {
+                    try db.execute(sql: "VACUUM")
+                } catch {
+                    databaseLogger.warning("could not compact the cleared history page cache")
+                }
+            }
+        } else {
+            try Self.removeDatabaseFilesChecked(
+                at: self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false))
+        }
+        return try await self.cacheQueue.writeWithoutTransaction { db in
+            try db.inTransaction {
+                // The two child tables cascade from these roster/transcript owners.
+                try db.execute(sql: """
+                DELETE FROM cached_sessions;
+                DELETE FROM cached_session_rosters;
+                DELETE FROM cached_transcripts;
+                DELETE FROM cached_agent_identities;
+                DELETE FROM cached_settings_accounts;
+                """)
+                return .commit
+            }
+            // Deletion committed even if a full disk prevents compaction.
+            do {
+                try db.execute(sql: "VACUUM")
+            } catch {
+                databaseLogger.warning("could not compact the cleared gateway cache")
+            }
+            _ = try db.checkpoint(.truncate)
+            return try self.gatewayCacheUsage(in: db, hasHistoryPages: false)
+        }
+    }
+
+    private func gatewayCacheUsage(in db: Database, hasHistoryPages: Bool) throws -> GatewayCacheUsage {
+        let conversations = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts") ?? 0
+        let hasSessionList = try Bool.fetchOne(db, sql: """
+        SELECT EXISTS (SELECT 1 FROM cached_sessions)
+            OR EXISTS (SELECT 1 FROM cached_agent_sessions)
+            OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM cached_settings_accounts)
+        """) ?? false
+        let filename = Self.gatewayCacheFilename
+        let files = [filename, filename + "-wal", filename + "-shm", Self.historyPageCacheFilename]
+        let bytes = try files.reduce(into: Int64(0)) { total, name in
+            let url = self.directoryURL.appendingPathComponent(name, isDirectory: false)
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            let values = try url.resourceValues(forKeys: [.fileAllocatedSizeKey, .fileSizeKey])
+            total += Int64(values.fileAllocatedSize ?? values.fileSize ?? 0)
+        }
+        return GatewayCacheUsage(
+            bytes: bytes,
+            conversations: conversations,
+            hasCachedData: hasSessionList || conversations > 0 || hasHistoryPages)
     }
 
     public func store(gatewayID: String) -> OpenClawChatSQLiteTranscriptCache {
@@ -106,8 +197,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         try self.commitGatewayRemoval(gatewayID: gatewayID)
     }
 
-    /// Stages the cross-owner forget transaction before pairing metadata is
-    /// removed. No gateway payload is deleted until the registry owner commits.
+    /// Stages the cross-owner Forget before pairing metadata is removed.
     public func stageGatewayRemoval(gatewayID: String) throws {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
@@ -118,47 +208,57 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
         try self.rejectPreservedSharedLegacyDatabase()
         try self.stateQueue.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO forgotten_gateways(
-                    gateway_hash, gateway_id, forgotten_at, cleanup_phase, restore_finalized
-                ) VALUES (?, ?, ?, ?, 0)
-                ON CONFLICT(gateway_hash) DO UPDATE SET
-                    gateway_id = excluded.gateway_id,
-                    forgotten_at = CASE
-                        WHEN forgotten_gateways.cleanup_phase = 0
-                            THEN forgotten_gateways.forgotten_at
-                        ELSE excluded.forgotten_at
-                    END,
-                    cleanup_phase = excluded.cleanup_phase,
-                    restore_finalized = CASE
-                        WHEN forgotten_gateways.cleanup_phase = 0 THEN 1
-                        ELSE forgotten_gateways.restore_finalized
-                    END
-                WHERE forgotten_gateways.cleanup_phase NOT IN (2, 3)
-                """,
-                arguments: [
-                    gatewayHash,
-                    gatewayID,
-                    Date().timeIntervalSince1970,
-                    GatewayRemovalPhase.staged.rawValue,
-                ])
+            try Self.stageGatewayRemoval(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
         }
     }
 
-    /// Commits a staged forget after the registry owner has removed pairing
-    /// metadata. A failed commit remains staged for startup reconciliation.
-    public func commitGatewayRemoval(gatewayID: String) throws {
+    private static func stageGatewayRemoval(_ db: Database, gatewayID: String, gatewayHash: String) throws {
+        try db.execute(
+            sql: """
+            INSERT INTO forgotten_gateways(
+                gateway_hash, gateway_id, forgotten_at, cleanup_phase, restore_finalized
+            ) VALUES (?, ?, ?, ?, 0)
+            ON CONFLICT(gateway_hash) DO UPDATE SET
+                gateway_id = excluded.gateway_id,
+                forgotten_at = CASE
+                    WHEN forgotten_gateways.cleanup_phase = 0
+                        THEN forgotten_gateways.forgotten_at
+                    ELSE excluded.forgotten_at
+                END,
+                cleanup_phase = excluded.cleanup_phase,
+                restore_finalized = CASE
+                    WHEN forgotten_gateways.cleanup_phase = 0 THEN 1
+                    ELSE forgotten_gateways.restore_finalized
+                END
+            WHERE forgotten_gateways.cleanup_phase NOT IN (2, 3)
+            """,
+            arguments: [
+                gatewayHash,
+                gatewayID,
+                Date().timeIntervalSince1970,
+                GatewayRemovalPhase.staged.rawValue,
+            ])
+    }
+
+    public func commitGatewayRemoval(
+        gatewayID: String,
+        replacingPairing: Bool = false,
+        onClientStateErased: (String) -> Void = { _ in }) throws
+    {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
+        if replacingPairing { try self.rejectPreservedSharedLegacyDatabase() }
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
         if existingPhase == GatewayRemovalPhase.scrubbing.rawValue {
             try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
-            return
+            if !replacingPairing { return }
         }
         // Mark the irreversible phase in the same transaction that deletes
         // client state. Recovery must finish this phase even if pairing was
         // preserved (for example, a cache-only purge).
         try self.stateQueue.write { db in
+            if replacingPairing {
+                try Self.stageGatewayRemoval(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
+            }
             guard let phase = try Int.fetchOne(
                 db,
                 sql: """
@@ -172,6 +272,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 throw DatabaseError(message: "gateway removal was not staged")
             }
             if phase == GatewayRemovalPhase.staged.rawValue {
+                guard !self.requestWatchImportIfNeeded()
+                else { throw DatabaseError(message: "Older Watch messages need importing.") }
+                let preserved: [String] = if replacingPairing {
+                    try String.fetchAll(
+                        db,
+                        sql: """
+                        UPDATE watch_message_journal SET gateway_id = NULL WHERE gateway_id = ?
+                          AND (kind = 'legacyOriginal' OR kind GLOB 'legacyReservation:*')
+                        RETURNING command_id
+                        """,
+                        arguments: [gatewayID])
+                } else {
+                    []
+                }
                 try db.execute(
                     sql: """
                     UPDATE forgotten_gateways SET cleanup_phase = ?
@@ -183,6 +297,11 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                         gatewayID,
                         GatewayRemovalPhase.staged.rawValue,
                     ])
+                for id in preserved {
+                    try db.execute(
+                        sql: "UPDATE watch_message_journal SET gateway_id = ? WHERE command_id = ?",
+                        arguments: [gatewayID, id])
+                }
             }
             try db.execute(sql: "DELETE FROM outbox_commands WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM composer_drafts WHERE gateway_id = ?", arguments: [gatewayID])
@@ -191,6 +310,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 sql: "DELETE FROM gateway_routing_identity WHERE gateway_id = ?",
                 arguments: [gatewayID])
         }
+        onClientStateErased(gatewayID)
         try self.cacheQueue.write { db in
             try db.execute(
                 sql: "DELETE FROM cached_agent_sessions WHERE gateway_id = ?",
@@ -200,6 +320,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_sessions WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_transcripts WHERE gateway_id = ?", arguments: [gatewayID])
+            try db.execute(
+                sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
+                arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
+        }
+        try self.mediaCache?.remove(gatewayID: gatewayID)
+        if let historyPageQueue = self.historyPageQueue {
+            try historyPageQueue.write { db in
+                try db.execute(sql: "DELETE FROM history_pages WHERE gateway_id = ?", arguments: [gatewayID])
+            }
+        } else if FileManager.default.fileExists(
+            atPath: self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename).path)
+        {
+            throw DatabaseError(message: "history page cache unavailable during gateway removal")
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
@@ -263,12 +397,22 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// registered gateway cancels safely; an absent gateway finishes erasure.
     /// Without an authoritative registry, only irreversible commits advance;
     /// cancelable stages remain untouched.
-    public func resolvePendingGatewayRemovals(registeredGatewayIDs: [String]? = nil) {
+    public func resolvePendingGatewayRemovals(
+        registeredGatewayIDs: [String]? = nil,
+        excludingActiveGatewayIDs: [String] = [],
+        onClientStateErased: (String) -> Void = { _ in })
+    {
         self.resolvePendingGatewayRemovals(
-            registeredGatewayIDs: registeredGatewayIDs.map(RegisteredGatewayIDs.init))
+            registeredGatewayIDs: registeredGatewayIDs.map(RegisteredGatewayIDs.init),
+            active: RegisteredGatewayIDs(excludingActiveGatewayIDs),
+            onClientStateErased: onClientStateErased)
     }
 
-    private func resolvePendingGatewayRemovals(registeredGatewayIDs: RegisteredGatewayIDs?) {
+    private func resolvePendingGatewayRemovals(
+        registeredGatewayIDs: RegisteredGatewayIDs?,
+        active: RegisteredGatewayIDs = RegisteredGatewayIDs([]),
+        onClientStateErased: (String) -> Void = { _ in })
+    {
         let pending: [Row]
         do {
             pending = try self.stateQueue.read { db in
@@ -289,16 +433,17 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             let gatewayHash: String = row["gateway_hash"]
             let gatewayID: String? = row["gateway_id"]
             let phase: Int = row["cleanup_phase"]
+            if let gatewayID, active.contains(gatewayID) { continue }
             do {
                 if phase == GatewayRemovalPhase.scrubbing.rawValue {
                     try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
                 } else if phase == GatewayRemovalPhase.committing.rawValue, let gatewayID {
-                    try self.commitGatewayRemoval(gatewayID: gatewayID)
+                    try self.commitGatewayRemoval(gatewayID: gatewayID, onClientStateErased: onClientStateErased)
                 } else if let gatewayID, let registeredGatewayIDs {
                     if registeredGatewayIDs.contains(gatewayID) {
                         try self.cancelGatewayRemoval(gatewayID: gatewayID)
                     } else {
-                        try self.commitGatewayRemoval(gatewayID: gatewayID)
+                        try self.commitGatewayRemoval(gatewayID: gatewayID, onClientStateErased: onClientStateErased)
                     }
                 }
             } catch {
@@ -349,11 +494,13 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
     }
 
-    /// Closes both installation-wide handles before a full reset removes the
+    /// Closes installation-wide handles before a full reset removes the
     /// files. Gateway-scoped deletion keeps the shared handles open.
     public func close() throws {
         self.outboxChangeHub.finish()
+        try self.mediaCache?.close()
         try self.cacheQueue.close()
+        try self.historyPageQueue?.close()
         try self.stateQueue.close()
     }
 
@@ -361,7 +508,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// released. Sidecars are named explicitly so WAL pages cannot survive a
     /// full onboarding reset.
     public static func removeDatabaseFiles(in directoryURL: URL) throws {
-        for filename in [self.gatewayCacheFilename, self.clientStateFilename] {
+        for filename in [self.gatewayCacheFilename, self.historyPageCacheFilename, self.clientStateFilename] {
             try self.removeDatabaseFilesChecked(
                 at: directoryURL.appendingPathComponent(filename, isDirectory: false))
         }
@@ -444,6 +591,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -488,6 +636,15 @@ extension OpenClawClientDatabases {
                 id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
                 format_version INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
+                gateway_id TEXT PRIMARY KEY NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT,
+                avatar_revision INTEGER,
+                avatar BLOB
+            );
             CREATE TABLE IF NOT EXISTS cached_sessions(
                 gateway_id TEXT NOT NULL,
                 session_key TEXT NOT NULL,
@@ -524,6 +681,20 @@ extension OpenClawClientDatabases {
                 VALUES (1, \(self.gatewayCacheFormatVersion));
             """)
             try self.ensureAgentSessionCacheSchema(db)
+            if try !db.columns(in: "cached_session_rosters").contains(where: { $0.name == "sidebar_json" }) {
+                try db.execute(sql: "ALTER TABLE cached_session_rosters ADD COLUMN sidebar_json TEXT")
+            }
+            // Older clients update last_used_at before replacing the rows. Invalidate their confirmation
+            // in the same transaction, including when they replace the roster with an empty list.
+            try db.execute(sql: """
+            CREATE TRIGGER IF NOT EXISTS invalidate_sidebar_roster_on_replace
+            AFTER UPDATE OF last_used_at ON cached_session_rosters
+            WHEN OLD.sidebar_json IS NOT NULL
+            BEGIN
+                UPDATE cached_session_rosters SET sidebar_json = NULL
+                WHERE gateway_id = NEW.gateway_id AND agent_id = NEW.agent_id;
+            END;
+            """)
         }
     }
 
@@ -549,6 +720,14 @@ extension OpenClawClientDatabases {
         );
         CREATE INDEX IF NOT EXISTS cached_agent_sessions_order
             ON cached_agent_sessions(gateway_id, agent_id, position);
+        CREATE TABLE IF NOT EXISTS cached_agent_identities(
+            gateway_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            avatar BLOB,
+            PRIMARY KEY(gateway_id, agent_id)
+        );
         """)
     }
 }

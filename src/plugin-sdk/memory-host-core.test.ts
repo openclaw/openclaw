@@ -162,16 +162,7 @@ describe("memory-host-core helpers", () => {
       await fs.writeFile(path.join(externalMemoryDir, "public.md"), "# Public memory\n");
       await fs.symlink(externalMemoryDir, path.join(workspaceDir, "memory"));
 
-      await expect(listArtifacts()).resolves.toEqual([
-        {
-          kind: "daily-note",
-          workspaceDir,
-          relativePath: "memory/public.md",
-          absolutePath: path.join(workspaceDir, "memory", "public.md"),
-          agentIds: ["main"],
-          contentType: "markdown",
-        },
-      ]);
+      await expect(listArtifacts()).resolves.toEqual([]);
       await expect(fs.readFile(externalExport, "utf8")).resolves.toBe('{"type":"external"}\n');
       await expect(fs.readFile(externalOwner, "utf8")).resolves.toBe('{"kind":"external"}\n');
     },

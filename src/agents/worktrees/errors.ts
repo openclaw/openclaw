@@ -68,6 +68,16 @@ export class SessionWorktreeSourceChangedError extends Error {}
 /** The id names no managed worktree record that the requested operation can act on. */
 export class WorktreeRecordNotFoundError extends Error {}
 
+export class WorktreeRestoreError extends Error {
+  constructor(
+    readonly reason: "snapshot-invalid" | "base-invalid" | "conflict",
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 export class SessionWorktreeLifecycleError extends Error {
   constructor(
     message: string,
@@ -78,8 +88,13 @@ export class SessionWorktreeLifecycleError extends Error {
 }
 
 export class WorktreePendingContentionError extends Error {
-  constructor(readonly worktreeId: string) {
-    super("Managed worktree creation is pending; waiting for its checkout owner");
+  constructor(
+    readonly worktreeId: string,
+    readonly capacityLimit?: () => number,
+  ) {
+    super(
+      "The previous checkout is still reserved. Wait and try again. If it stays reserved, ask an operator to check whether setup is still running.",
+    );
     this.name = "WorktreePendingContentionError";
   }
 }
@@ -89,7 +104,7 @@ export function registryAuthorityChanged(
 ): Error {
   switch (kind) {
     case "publication":
-      return new SessionWorktreeSourceChangedError("GitHub publication worktree authority changed");
+      return new SessionWorktreeSourceChangedError("The GitHub publication worktree changed");
     case "snapshot-retirement":
       return new Error("Worktree snapshot retirement identity changed");
     case "exact-snapshot":

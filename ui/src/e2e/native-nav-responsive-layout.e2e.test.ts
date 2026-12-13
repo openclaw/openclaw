@@ -82,31 +82,49 @@ suite.define(() => {
     expect(metrics).toEqual({ bodyScrollTop: 0, htmlScrollTop: 0, rootScrollY: 0 });
   });
 
-  it.each([false, true])("keeps compact chat search reachable (phone: %s)", async (phone) => {
-    const page = await openPage(
-      phone ? { hasTouch: true, height: 852, phone, width: 393 } : { width: 900 },
-    );
-    if (phone) {
-      await shellHas(page, "shell--mobile-nav");
-    }
-    await shellHas(page, "shell--merged-chat-chrome");
-    await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
+  it.each([false, true])(
+    "opens global Search from the compact chat drawer and keyboard (phone: %s)",
+    async (phone) => {
+      const page = await openPage(
+        phone ? { hasTouch: true, height: 852, phone, width: 393 } : { width: 900 },
+      );
+      if (phone) {
+        await shellHas(page, "shell--mobile-nav");
+      }
+      await shellHas(page, "shell--merged-chat-chrome");
+      await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
 
-    const header = page.locator(".agent-chat__header--mobile").filter({ visible: true });
-    const drawerButton = header.getByRole("button", { name: "Expand sidebar" });
-    await drawerButton.waitFor({ state: "visible" });
-    await expect.poll(() => header.locator(".chat-pane__palette-open").count()).toBe(0);
-    await (phone ? drawerButton.tap() : drawerButton.click());
-    await shellHas(page, "shell--nav-drawer-open");
-    const drawerSearch = page.locator(".shell-nav .sidebar-brand__search");
-    await expect.poll(() => drawerSearch.isVisible()).toBe(true);
-    await (phone ? drawerSearch.tap() : drawerSearch.click());
-    const paletteInput = page.locator(".cmd-palette__input");
-    await paletteInput.waitFor({ state: "visible" });
-    if (phone) {
-      await expect.poll(() => paletteInput.evaluate((input) => input.matches(":focus"))).toBe(true);
-    }
-  });
+      const header = page.locator(".agent-chat__header--mobile").filter({ visible: true });
+      const drawerButton = header.getByRole("button", { name: "Expand sidebar" });
+      await drawerButton.waitFor({ state: "visible" });
+      await expect.poll(() => header.locator(".chat-pane__palette-open").count()).toBe(0);
+      await (phone ? drawerButton.tap() : drawerButton.click());
+      await shellHas(page, "shell--nav-drawer-open");
+
+      const drawerSearch = page.locator(".shell-nav .sidebar-brand__search");
+      await expect.poll(() => drawerSearch.count()).toBe(1);
+      await expect.poll(() => drawerSearch.isVisible()).toBe(true);
+      await (phone ? drawerSearch.tap() : drawerSearch.click());
+      const paletteInput = page.locator("openclaw-command-palette .cmd-palette__input");
+      await paletteInput.waitFor({ state: "visible" });
+
+      // Backdrop dismissal avoids restoring keyboard focus to the Search tooltip.
+      await (phone ? page.touchscreen.tap(1, 1) : page.mouse.click(1, 1));
+      await paletteInput.waitFor({ state: "hidden" });
+      await page.locator(".cmd-palette-overlay > dialog").waitFor({ state: "hidden" });
+      await page.keyboard.press("Escape");
+      await shellHas(page, "shell--nav-drawer-open", false);
+      await page.keyboard.press(
+        (await page.evaluate(() => navigator.platform)).startsWith("Mac") ? "Meta+k" : "Control+k",
+      );
+      await paletteInput.waitFor({ state: "visible" });
+      if (phone) {
+        await expect
+          .poll(() => paletteInput.evaluate((input) => input.matches(":focus")))
+          .toBe(true);
+      }
+    },
+  );
 
   it.each([
     { width: 852, height: 393, atomicMoves: true },

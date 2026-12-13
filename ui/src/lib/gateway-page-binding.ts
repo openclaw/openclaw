@@ -15,6 +15,7 @@ export type GatewayPageChange = {
   readonly clientChanged: boolean;
   readonly connectionChanged: boolean;
   readonly identityChanged: boolean;
+  readonly presentationChanged: boolean;
   readonly becameConnected: boolean;
   readonly becameAvailable: boolean;
 };
@@ -159,6 +160,7 @@ export class GatewayPageBinding {
           clientChanged,
           connectionChanged,
           identityChanged: false,
+          presentationChanged: false,
           becameConnected: false,
           becameAvailable: false,
         });
@@ -183,12 +185,11 @@ export class GatewayPageBinding {
     const presentationKey = this.currentGateway
       ? gatewayPresentationScope(this.currentGateway).key
       : undefined;
-    const identityChanged =
-      !binding.initial &&
-      (binding.sourceChanged ||
-        clientChanged ||
-        (this.currentPresentationKey !== undefined &&
-          this.currentPresentationKey !== presentationKey));
+    const presentationChanged =
+      binding.sourceChanged ||
+      (this.currentPresentationKey !== undefined &&
+        this.currentPresentationKey !== presentationKey);
+    const identityChanged = !binding.initial && (clientChanged || presentationChanged);
     const lifecycleChanged = this.lifecycle.transition(snapshot);
     if (identityChanged && !lifecycleChanged) {
       // Account and provider ownership can change while reusing the same socket.
@@ -205,6 +206,7 @@ export class GatewayPageBinding {
       clientChanged,
       connectionChanged,
       identityChanged,
+      presentationChanged,
       becameConnected: nextConnected && !previousConnected,
       becameAvailable: isGatewayAvailable(snapshot) && !previousAvailable,
     };

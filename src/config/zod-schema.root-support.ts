@@ -138,6 +138,8 @@ export const PluginEntrySchema = z.strictObject({
   enabled: z.boolean().optional(),
   /** Allow this plugin to publish its own diagnostic metrics. Off unless explicitly true. */
   allowMetrics: z.boolean().optional(),
+  /** Load this memory plugin as a passive backend for the memory slot owner. Off unless true. */
+  memoryBackend: z.boolean().optional(),
   hooks: z
     .strictObject({
       /** Controls plugin prompt modification, including hooks, guidance, and steering. */
@@ -260,6 +262,7 @@ export const TalkSchema = z
     provider: z.string().optional(),
     providers: z.record(z.string(), TalkProviderEntrySchema).optional(),
     realtime: TalkRealtimeSchema.optional(),
+    transcription: z.strictObject({ provider: z.string().trim().min(1).optional() }).optional(),
     consultThinkingLevel: z.enum(ALL_THINKING_LEVELS).optional(),
     consultFastMode: z.boolean().optional(),
     speechLocale: z.string().optional(),

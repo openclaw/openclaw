@@ -165,15 +165,30 @@ suite.define(() => {
       .getByText("The checklist is ready.", { exact: true })
       .waitFor();
     await button("Stop").waitFor({ state: "detached" });
-    const unquotedDraft = "Keep the text without a quote.";
+    const unquotedDraft = "Draft\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n11\n12\n13\n14\nEnd";
     await composer.fill(unquotedDraft);
     await settledDraft(unquotedDraft, null);
     await group.hover();
     await group.getByRole("button", { name: "Reply to message", exact: true }).click();
     await preview.waitFor({ state: "visible" });
     await settledDraft(unquotedDraft, "quoted-checklist");
+    await composer.focus();
+    await composer.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(0, 0));
+    await composer.press("ArrowUp");
+    await expect.poll(() => composer.inputValue()).toBe(draft);
     await preview.getByRole("button", { name: "Cancel reply", exact: true }).click();
     await preview.waitFor({ state: "hidden" });
+    await composer.focus();
+    await composer.press("ArrowDown");
+    await expect.poll(() => composer.inputValue()).toBe(unquotedDraft);
+    await expect
+      .poll(() =>
+        composer.evaluate(
+          ({ scrollTop, scrollHeight, clientHeight }) =>
+            scrollTop > 0 && scrollHeight - clientHeight - scrollTop <= 1,
+        ),
+      )
+      .toBe(true);
     await settledDraft(unquotedDraft, null);
     await page.reload();
     await expect.poll(() => composer.inputValue()).toBe(unquotedDraft);

@@ -1,12 +1,12 @@
 import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
+  compactCatalogForSkillRead,
   embeddedAgentLog,
   prepareWatchedSessionsHarnessContext,
   type AgentMessage,
   type AnyAgentTool,
   type ContextEngineProjection,
   type EmbeddedContextFile,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { classifyAgentToolSource } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "openclaw/plugin-sdk/message-tool-delivery-hints";
@@ -16,6 +16,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   readNonBlankString as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import {
   CODEX_MEMORY_CONTEXT_BASENAME,
@@ -27,6 +28,7 @@ import {
   type CodexWorkspaceBootstrapContext,
 } from "./attempt-workspace-context.js";
 import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-workspace-state.js";
+import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -75,15 +77,14 @@ export async function readMirroredSessionHistoryMessages(
   params: CodexMirroredSessionHistoryTarget & {
     admission?: TranscriptTurnAdmission;
     signal?: AbortSignal;
-    contextTokenBudget?: number;
   },
 ): Promise<AgentMessage[] | undefined> {
-  const { admission, signal, contextTokenBudget, ...target } = params;
+  const { admission, signal, ...target } = params;
   const messages = await readCodexMirroredSessionHistoryMessages(
     target,
     admission,
     signal,
-    contextTokenBudget,
+    "prompt",
   );
   if (!messages) {
     embeddedAgentLog.warn("failed to read mirrored session history for codex harness hooks", {
@@ -148,7 +149,7 @@ export function resolveContextEngineBootstrapProjectionDecision(params: {
 }
 
 export function buildCodexSystemPromptReport(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   sessionKey: string;
   workspaceDir: string;
   developerInstructions: string;
@@ -396,7 +397,7 @@ function indexCodexContextFileContent(files: EmbeddedContextFile[]) {
 }
 
 export function buildCodexOpenClawPromptContext(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   workspacePromptContext?: string;
   watchedSessionsContext?: string;
 }): string | undefined {
@@ -424,10 +425,10 @@ export function buildCodexOpenClawPromptContext(params: {
  * Renders the watched-sessions block for the Codex per-turn runtime context.
  * Codex builds its own instruction layers, so the embedded prompt's Watched
  * Sessions section must be re-surfaced here or Codex-backed main sessions
- * keep refusing cross-session questions (openclaw#114797).
+ * keep refusing cross-session questions.
  */
 export async function prepareCodexWatchedSessionsContext(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   dynamicTools: readonly CodexDynamicToolSpec[];
   sessionKey?: string;
   sandboxed?: boolean;
@@ -447,16 +448,11 @@ export async function prepareCodexWatchedSessionsContext(params: {
   });
 }
 
-/**
- * Skill Library pins live in the Gateway state directory, which a remote app-server's
- * own file tools cannot open; copies already delivered under its workspace root stay.
- * The catalog arrives rendered (with compacted paths), so entries are matched by name.
- */
+/** The catalog arrives rendered (with compacted paths), so entries are matched by name. */
 function withoutGatewayOnlySkillLocations(
   prompt: string,
   skills: readonly { name: string; source: string; filePath: string }[],
   remoteRoot: string,
-  readable: boolean,
 ): string {
   const escape = (value: string) =>
     value
@@ -466,17 +462,11 @@ function withoutGatewayOnlySkillLocations(
       .replaceAll('"', "&quot;")
       .replaceAll("'", "&apos;");
   const names = new Set(
-    skills
-      .filter(
-        (skill) =>
-          skill.source === "openclaw-library" &&
-          !skill.filePath.startsWith(`${remoteRoot.replace(/\/+$/u, "")}/`),
-      )
-      .map((skill) => `    <name>${escape(skill.name)}</name>`),
+    [...resolveGatewayOnlySkillDirs(skills, remoteRoot).keys()].map(
+      (name) => `    <name>${escape(name)}</name>`,
+    ),
   );
-  const note = readable
-    ? "Stored on the Gateway: read it with skills_read by name."
-    : "Stored on the Gateway: its instructions cannot be read on this machine.";
+  const note = "Stored on the Gateway: its instructions cannot be read on this machine.";
   return names.size === 0
     ? prompt
     : prompt.replace(/^ {2}<skill>\n[\s\S]*?\n {2}<\/skill>$/gmu, (block) =>
@@ -490,7 +480,7 @@ function withoutGatewayOnlySkillLocations(
 }
 
 export function renderCodexSkillsInstructions(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   skillsPrompt?: string;
   dynamicTools?: readonly CodexDynamicToolSpec[];
   remoteWorkspaceRoot?: string;
@@ -506,15 +496,19 @@ export function renderCodexSkillsInstructions(params: {
   const search = names.has("skills_search");
   const read = names.has("skills_read");
   const trimmed = params.skillsPrompt?.trim();
-  const prompt =
-    trimmed && params.remoteWorkspaceRoot
-      ? withoutGatewayOnlySkillLocations(
-          trimmed,
-          params.attempt.skillsSnapshot?.resolvedSkills ?? [],
-          params.remoteWorkspaceRoot,
-          read,
-        )
-      : trimmed;
+  // skills_read resolves by name, so locations go and Gateway-only paths need no note;
+  // skills_search matches descriptions on demand, so they go too.
+  const prompt = !trimmed
+    ? trimmed
+    : read
+      ? compactCatalogForSkillRead(trimmed, !search)
+      : params.remoteWorkspaceRoot
+        ? withoutGatewayOnlySkillLocations(
+            trimmed,
+            params.attempt.skillsSnapshot?.resolvedSkills ?? [],
+            params.remoteWorkspaceRoot,
+          )
+        : trimmed;
   if (!prompt && !search) {
     return undefined;
   }

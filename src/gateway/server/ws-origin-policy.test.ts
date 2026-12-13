@@ -1,10 +1,15 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setDisplayName } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { captureGatewayAuthPolicy, isGatewayAuthGrantCurrent } from "../auth-policy.js";
+import {
+  captureGatewayAuthPolicy,
+  captureGatewayCredentialAuthPolicy,
+  isGatewayAuthGrantCurrent,
+} from "../auth-policy.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
@@ -49,6 +54,9 @@ describe("committed browser origin policy", () => {
       browserOrigin: { origin: ingress.publicOrigin, remoteControlUiIngress: ingress },
     });
     expect(isGatewayAuthGrantCurrent(policy, config)).toBe(true);
+    expect(() => captureGatewayCredentialAuthPolicy(policy)).toThrow(
+      "Contextual ingress cannot issue a durable device credential",
+    );
     current = false;
     expect(isGatewayAuthGrantCurrent(policy, config)).toBe(false);
   });
@@ -230,6 +238,35 @@ describe("committed authentication policy", () => {
       expect(revoked).toHaveBeenCalledOnce();
     });
   });
+  it("reconnects a role-capped connection when its role stops capping it", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const person = ensureProfileForEmail("widened@example.test");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const viewer: GatewayOperatorRoleDefinition = {
+        sessions: { others: "view" },
+        agents: "*",
+        scopes: ["operator.sessions.read"],
+      };
+      const enforced: OpenClawConfig = {
+        gateway: { auth: { mode: "none" }, roles: { default: "viewer", definitions: { viewer } } },
+      };
+      // Connected under the default role, which capped an admin device's scopes.
+      const client = {
+        ...policyClient(enforced, { role: "operator", authMethod: "none" }),
+        connect: gatewayConnect(["operator.sessions.read"]),
+        authenticatedUserProfile: dispatchProfile(person.id),
+        internal: { roleCappedScopes: ["operator.admin"] },
+      };
+      disconnectDisallowedGatewayPolicyClients([client], enforced);
+      expect(client.socket.close).not.toHaveBeenCalled();
+      const unenforced = structuredClone(enforced);
+      delete unenforced.gateway!.roles!.default;
+      disconnectDisallowedGatewayPolicyClients([client], unenforced);
+      expect(client.socket.close).toHaveBeenCalledExactlyOnceWith(4001, "gateway policy changed");
+      expect(client.sourceInvalidated).toBe(false);
+    });
+  });
+
   it("keeps a linked owner device's grants under its person's restricted role (OCF-510)", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const person = ensureProfileForEmail("linked-owner@example.test");

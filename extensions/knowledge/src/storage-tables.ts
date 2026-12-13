@@ -2,6 +2,7 @@ import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 
 /** Kysely shapes of the per-store operational database tables queried through the builder. */
 export type StorageTables = {
+  attachment_uploads: { scope: string; request: string };
   identities: { agent_key: string; manifest: string };
   mutations: {
     rowid: Generated<number>;
@@ -57,6 +58,15 @@ export type StorageTables = {
     at: string;
     record_id: string;
     revision: number;
+  };
+  scribe_checkpoints_v1: {
+    scope: string;
+    agent_id: string;
+    scribe: string;
+    key: string;
+    state: string;
+    updated_at: number;
+    expires_at: number | null;
   };
   recent_requests_v1: {
     scope: string;

@@ -629,7 +629,7 @@ describe("dispatchReplyFromConfig", () => {
     // different session. resolveSessionStoreLookup is command-target-aware, so
     // its entry is the *target's* — while the lifecycle reports the *source*
     // key. The UUID must NOT be attached here, to avoid mis-associating a
-    // session id with the wrong session key (agentweave#187).
+    // session id with the wrong session key.
     setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "target-session-uuid-9999",
@@ -1062,7 +1062,7 @@ describe("dispatchReplyFromConfig", () => {
             identities: [sessionKey, sessionId],
             kind: "reset",
             policy: "preempt",
-            preempt: { activeRun: "abort", waitingInputs: "cancel" },
+            preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
             prepare: async () => {
               mutationPrepared = true;
             },
@@ -1250,7 +1250,7 @@ describe("dispatchReplyFromConfig", () => {
           identities: [sessionKey, sessionId],
           kind: "reset",
           policy: "preempt",
-          preempt: { activeRun: "abort", waitingInputs: "cancel" },
+          preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
           prepare: async () => {
             mutationPrepared = true;
           },
@@ -1880,4 +1880,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

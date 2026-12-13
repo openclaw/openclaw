@@ -18,7 +18,7 @@ import { mergeAuthProfileStores } from "./auth-profiles/persisted.js";
 import { removeRuntimeExternalProfileReferences } from "./auth-profiles/runtime-external-profile-references.js";
 import type { AuthProfileCredential, RuntimeAuthProfileStore } from "./auth-profiles/types.js";
 import { resolveProviderConfigSecretInput } from "./model-auth-provider-config.js";
-import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
+import { captureModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import type {
   ModelServiceTierObservation,
@@ -303,7 +303,7 @@ export function createPreparedAccountCatalogAccess(
           promise: Promise.resolve()
             .then(async () => {
               assertCurrent(captured);
-              const outcomes = await params.load();
+              const outcomes = await params.load(() => assertCurrent(captured));
               assertCurrent(captured);
               captured.pending = undefined;
               // Refresh retires old projections and response hints only after discovery succeeds.
@@ -404,6 +404,14 @@ export function replacePreparedModelCatalogAuth(
     }),
     credentials: replace(previous.credentials, next.credentials),
     authModes: replace(previous.authModes, next.authModes),
+    oauthRefreshProviders: next.oauthRefreshProviders
+      ? [
+          ...(previous.oauthRefreshProviders ?? []).filter(
+            (provider) => !includesProvider(provider),
+          ),
+          ...next.oauthRefreshProviders.filter(includesProvider),
+        ]
+      : previous.oauthRefreshProviders,
     providerAuthLabels: next.providerAuthLabels
       ? new Map(
           [...previous.providerAuthLabels]
@@ -435,24 +443,26 @@ export async function prepareInitialModelCatalogAuth(
   const providerAuthLabels =
     providers.length === 0
       ? new Map()
-      : await withPreparedAuthStorePathForDisplay(
-          agentFacts.input.agentDir,
-          agentFacts.env,
-          assertCurrent,
-          (authStorePath) =>
-            withPluginRuntimeGenerationScope(
+      : await withPluginRuntimeGenerationScope(
+          {
+            metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
+            pluginRegistry: pluginGeneration.pluginRegistry,
+          },
+          () =>
+            captureModelCatalogAuthLabels(
               {
-                metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
-                pluginRegistry: pluginGeneration.pluginRegistry,
+                ...agentFacts.input,
+                env: agentFacts.env,
+                store: agentFacts.authStore,
+                providers,
               },
-              () =>
-                prepareModelCatalogAuthLabels({
-                  ...agentFacts.input,
-                  env: agentFacts.env,
-                  authStorePath,
-                  store: agentFacts.authStore,
-                  providers,
-                }),
+              (capture) =>
+                withPreparedAuthStorePathForDisplay(
+                  agentFacts.input.agentDir,
+                  agentFacts.env,
+                  assertCurrent,
+                  capture,
+                ),
             ),
         );
   assertCurrent();

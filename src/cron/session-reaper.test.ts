@@ -283,30 +283,30 @@ describe("sweepCronRunSessions", () => {
     let foregroundRead:
       | ReturnType<typeof sessionEntryReader.readSessionEntriesFromStoreInWorker>
       | undefined;
-    const closeResources = sessionStoreLane.pool.closeResources.bind(sessionStoreLane.pool);
-    const closeObservation = keepsMaintenanceWorker
-      ? vi.spyOn(sessionStoreLane.pool, "closeResources").mockImplementationOnce((key) => {
-          const closing = closeResources(key);
-          foregroundRead = sessionEntryReader.readSessionEntriesFromStoreInWorker({
-            agentId: "main",
-            storePath: exactStorePath,
-            sessionKeys: [mainKey],
-          });
-          void foregroundRead.catch(() => {});
-          return closing;
-        })
-      : undefined;
+    const read = maintenanceReads.readExpiredCronRunEntriesInWorker;
+    const readObservation = vi
+      .spyOn(maintenanceReads, "readExpiredCronRunEntriesInWorker")
+      .mockImplementationOnce(async (input) => {
+        const candidates = await read(input);
+        foregroundRead = sessionEntryReader.readSessionEntriesFromStoreInWorker({
+          agentId: "main",
+          storePath: exactStorePath,
+          sessionKeys: [mainKey],
+        });
+        void foregroundRead.catch(() => {});
+        return candidates;
+      });
     try {
       expect(await sweepShared("ops", now + 5 * 60_000)).toEqual({ swept: true, pruned: 1 });
+      expect(foregroundRead).toBeDefined();
+      expect(await foregroundRead).toMatchObject({
+        entries: [{ sessionKey: mainKey, entry: foregroundEntry }],
+      });
       if (keepsMaintenanceWorker) {
-        expect(foregroundRead).toBeDefined();
-        expect(await foregroundRead).toMatchObject({
-          entries: [{ sessionKey: mainKey, entry: foregroundEntry }],
-        });
         expect(sessionStoreLane.pool.getSnapshot().workersCreated).toBe(workersCreated);
       }
     } finally {
-      closeObservation?.mockRestore();
+      readObservation.mockRestore();
       await Promise.allSettled([foregroundRead]);
     }
     expect(sessionAccessor.loadSessionEntry(mainScope)).toMatchObject({ sessionId: "main-run" });
@@ -434,7 +434,6 @@ describe("sweepCronRunSessions", () => {
   it.each([
     { sessionRetention: "not-a-duration", ageHours: 25, swept: true, pruned: 1 },
     { sessionRetention: "1h", ageHours: 2, swept: true, pruned: 1 },
-    { sessionRetention: "0h", ageHours: 100, swept: false, pruned: 0 },
   ])(
     "applies retention $sessionRetention",
     async ({ sessionRetention, ageHours, swept, pruned }) => {
@@ -442,6 +441,36 @@ describe("sweepCronRunSessions", () => {
       await writeEntry(sessionKey, { sessionId: "run1", updatedAt: now - ageHours * 3_600_000 });
       await expectSweep(now, pruned, swept, { cronConfig: { sessionRetention } });
       expect(Object.hasOwn(readSessionEntries(storePath), sessionKey)).toBe(!pruned);
+    },
+  );
+
+  it.each<string | false>([
+    false,
+    "0h0m0s",
+    ...["0", "0.0"].flatMap((value) => ["", "ms", "s", "m", "h", "d"].map((unit) => value + unit)),
+  ])(
+    "retains every session with disabled retention %s, then resumes pruning",
+    async (sessionRetention) => {
+      const oldKey = "agent:main:cron:job:run:old";
+      const recentKey = "agent:main:cron:job:run:recent";
+      const baseKey = "agent:main:cron:job";
+      const interactiveKey = "agent:main:main";
+      const survivors = {
+        [recentKey]: expiredRun("recent", {
+          updatedAt: now - 3_600_000,
+          delivery: { kind: "none" },
+        }),
+        [baseKey]: expiredRun("base", { delivery: { kind: "none" } }),
+        [interactiveKey]: expiredRun("interactive", { delivery: { kind: "none" } }),
+      };
+      const entries = { [oldKey]: expiredRun("old", { delivery: { kind: "none" } }), ...survivors };
+      await seedSessionEntries(storePath, entries);
+
+      await expectSweep(now, 0, false, { cronConfig: { sessionRetention } });
+      expect(readSessionEntries(storePath)).toEqual(entries);
+
+      await expectSweep(now, 1, true, { cronConfig: { sessionRetention: "24h" } });
+      expect(readSessionEntries(storePath)).toEqual(survivors);
     },
   );
 

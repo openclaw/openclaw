@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  readLatestSessionTranscriptReport,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.js";
@@ -283,8 +286,7 @@ export function registerSessionsSendActiveSteeringTests({
         text: expect.stringContaining("deps are ready"),
         abortOnUnconfirmedTranscript: false,
         options: {
-          requesterToolAuthority: { requesterOrigin: { senderId: "sessions-requester" } },
-          waitForTranscriptCommit: true,
+          waitForTranscriptCommit: false,
         },
       });
       const agentCalls = gatewayCalls("agent");
@@ -301,6 +303,102 @@ export function registerSessionsSendActiveSteeringTests({
       queue.mockRestore();
       prepare.mockRestore();
     }
+  });
+
+  // Supervised children (hidden, ACP or visible) name their parent as completion owner.
+  it.each([false, true])(
+    "a supervised child's send to its parent starts no parent turn (busy=%s)",
+    async (busy) => {
+      const parentKey = `agent:main:dashboard:progress-parent-${busy}`;
+      const childKey = `agent:main:dashboard:progress-child-${busy}`;
+      const parentSessionId = `progress-parent-${busy}`;
+      await seedSession(parentKey, parentSessionId);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: childKey },
+        {
+          sessionId: `progress-child-${busy}`,
+          updatedAt: 1,
+          spawnedBy: parentKey,
+          parentSessionKey: parentKey,
+          completionOwnerSessionKey: parentKey,
+          spawnDepth: 1,
+        },
+      );
+      const queueMessage = busy
+        ? await activeRun(parentKey, {
+            config: cloneTestConfig(),
+            sessionId: parentSessionId,
+            requesterSessionKey: parentKey,
+          })
+        : undefined;
+      mockGatewayResponses({
+        agent: { runId: "parent-turn", status: "accepted" },
+        "agent.wait": {
+          status: "ok",
+          terminalReply: { disposition: "visible", text: "parent reply to child" },
+        },
+      });
+      const result = await getSessionTool("sessions_send", { agentSessionKey: childKey }).execute(
+        "child-progress",
+        { sessionKey: parentKey, message: "synthetic progress: step 2 of 3" },
+      );
+      expect(result.details).toMatchObject({
+        status: "accepted",
+        sessionKey: parentKey,
+        targetDisposition: busy ? "steered" : "queued",
+        delivery: { status: "skipped" },
+      });
+      expect(gatewayCalls("agent")).toEqual([]);
+      const recorded = await readLatestSessionTranscriptReport(
+        { agentId: "main", sessionKey: parentKey, sessionId: parentSessionId },
+        ["sessions-send-child-message"],
+      );
+      if (busy) {
+        expect(queueMessage).toHaveBeenCalledOnce();
+        expect(queueMessage?.mock.calls[0]?.[0]).toContain("synthetic progress: step 2 of 3");
+        expect(recorded).toEqual({ ok: true, value: undefined });
+      } else {
+        expect(recorded).toMatchObject({
+          ok: true,
+          value: { content: expect.stringContaining("synthetic progress: step 2 of 3") },
+        });
+      }
+      await settleContinuations();
+      expect(gatewayCalls("agent")).toEqual([]);
+    },
+  );
+
+  it("an unsupervised session's send to its creator still starts a turn", async () => {
+    const creatorKey = "agent:main:dashboard:independent-creator";
+    const sessionKey = "agent:main:dashboard:independent-session";
+    await seedSession(creatorKey);
+    // sessions_create records lineage without a completion owner.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId: sessionKey,
+        updatedAt: 1,
+        spawnedBy: creatorKey,
+        parentSessionKey: creatorKey,
+        spawnDepth: 1,
+      },
+    );
+    mockGatewayResponses({
+      agent: { runId: "creator-turn", status: "accepted" },
+      "agent.wait": {
+        status: "ok",
+        terminalReply: { disposition: "visible", text: "creator reply" },
+      },
+    });
+    const result = await getSessionTool("sessions_send", { agentSessionKey: sessionKey }).execute(
+      "independent-result",
+      { sessionKey: creatorKey, message: "synthetic result for the creator" },
+    );
+    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    expect(gatewayCalls("agent")).toEqual([
+      [expect.objectContaining({ params: expect.objectContaining({ sessionKey: creatorKey }) })],
+    ]);
+    await settleContinuations();
   });
 
   it.each(["agent:main:dashboard:self-send", "agent:main:dashboard:self-send:run:captured"])(
@@ -356,27 +454,34 @@ export function registerSessionsSendActiveSteeringTests({
         mode,
         timeoutSeconds,
       });
+      // Zero-wait mail (the default) to a busy session joins its running turn instead of starting another.
+      const waits = (timeoutSeconds ?? 0) > 0;
+      const joins = busy && mode === undefined && !waits;
       expect(result.details).toMatchObject(
-        timeoutSeconds === 0
-          ? { status: "accepted", targetDisposition: "queued" }
-          : { status: "ok", reply: "synthetic idle reply" },
+        joins
+          ? { status: "accepted", targetDisposition: "steered" }
+          : !waits
+            ? { status: "accepted", targetDisposition: "queued" }
+            : { status: "ok", reply: "synthetic idle reply" },
       );
       expect(
         gatewayCalls("agent").filter(([request]) => request.params?.sessionKey === key),
-      ).toHaveLength(1);
-      expect(gatewayCalls("agent")[0]?.[0].params?.inputProvenance).toMatchObject({
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:dashboard:mailbox-sender",
-        sourceTool: "sessions_send",
-      });
+      ).toHaveLength(joins ? 0 : 1);
+      if (!joins) {
+        expect(gatewayCalls("agent")[0]?.[0].params?.inputProvenance).toMatchObject({
+          kind: "inter_session",
+          sourceSessionKey: "agent:main:dashboard:mailbox-sender",
+          sourceTool: "sessions_send",
+        });
+      }
       if (busy) {
-        expect(queueMessage).not.toHaveBeenCalled();
-        // A zero-wait admission still has the existing detached reply waiter.
-        expect(gatewayCalls("agent.wait")).toHaveLength(1);
+        expect(queueMessage).toHaveBeenCalledTimes(joins ? 1 : 0);
+        // Only an inline wait observes the reply; a zero-wait send leaves no detached waiter.
+        expect(gatewayCalls("agent.wait")).toHaveLength(waits ? 1 : 0);
       }
       await settleContinuations();
       if (busy) {
-        expect(gatewayCalls("agent")).toHaveLength(1);
+        expect(gatewayCalls("agent")).toHaveLength(joins ? 0 : 1);
       }
     },
   );
@@ -393,7 +498,7 @@ export function registerSessionsSendActiveSteeringTests({
       abort,
     });
     queueMessage.mockImplementationOnce(async (_text, options) => {
-      expect(options?.waitForTranscriptCommit).toBe(true);
+      expect(options?.waitForTranscriptCommit).toBe(false);
       options?.onQueueAccepted?.(true);
       throw new Error("synthetic consumption confirmation unavailable after acceptance");
     });
@@ -424,7 +529,7 @@ export function registerSessionsSendActiveSteeringTests({
     expect(queueMessage).toHaveBeenCalledOnce();
     expect(queueMessage.mock.calls[0]).toMatchObject([
       expect.stringContaining("synthetic sibling update"),
-      { waitForTranscriptCommit: true },
+      { waitForTranscriptCommit: false },
     ]);
     expect([gatewayCalls("agent"), gatewayCalls("agent.wait")]).toEqual([[], []]);
     expect(abort).not.toHaveBeenCalled();

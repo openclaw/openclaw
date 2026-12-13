@@ -219,3 +219,31 @@ describe("exec approvals safe bins", () => {
     expect(result.segments[0]?.resolution?.policyBlocked).toBe(true);
   });
 });
+
+describe("exec approvals safe bins uniq optional-value operand boundary", () => {
+  it.runIf(process.platform !== "win32").each([
+    ["allows bare --group", ["uniq", "--group"], true],
+    ["allows attached --group=append", ["uniq", "--group=append"], true],
+    [
+      "rejects a separate file operand smuggled after --group (read primitive)",
+      ["uniq", "--group", "sub/../../outside/secret.txt"],
+      false,
+    ],
+    [
+      "rejects two smuggled operands after --group (write primitive)",
+      ["uniq", "--group", "payload.json5", "--group", "sub/../../../../etc/target"],
+      false,
+    ],
+    [
+      "rejects an operand after --group even mixed with boolean flags",
+      ["uniq", "--group", "--count", "sub/../../outside/secret.txt"],
+      false,
+    ],
+  ])("%s", async (_name, argv, expected) => {
+    const ok = await evaluateSafeBinApproval({
+      argv,
+      trustedSafeBinDirs: new Set(["/usr/bin"]),
+    });
+    expect(ok).toBe(expected);
+  });
+});

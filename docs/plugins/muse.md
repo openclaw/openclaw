@@ -355,8 +355,8 @@ Muse owns its MCP configuration. Add MCP servers in Muse itself; OpenClaw's
 - Models checks a new Meta API-key sign-in with a short tool-restricted probe
   turn. Muse cannot enforce that restriction, so while `meta/*` models are
   routed to `muse`, activating a new `meta` API key in Models fails with
-  "Muse Code cannot enforce this conversation's tool policy". Use Muse's own
-  sign-in instead (see [Auth](#auth)).
+  "Muse Code cannot block `exec`, which this chat's tool policy denies". Use
+  Muse's own sign-in instead (see [Auth](#auth)).
 
 ## Live tests
 

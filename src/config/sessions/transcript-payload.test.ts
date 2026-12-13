@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { jsonValid } from "../../infra/database-engine/json-values.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
@@ -31,6 +35,7 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
+  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
   transcriptEventResetNavigationSql,
   transcriptEventWithoutCustomDataBytesSql,
@@ -403,6 +408,50 @@ describe("transcript payload storage boundary", () => {
     }
   });
 
+  it("measures raw model bytes once unless the row has replay state to remove", () => {
+    const database = openNodeSqliteDatabase(":memory:");
+    try {
+      createTable(database);
+      const message = { role: "assistant", content: "recorded text" };
+      const serialize = (value: typeof message & { providerReplay?: unknown }) =>
+        JSON.stringify({ type: "message", message: value });
+      const plain = serialize(message);
+      const inputs = [
+        plain,
+        serialize({ ...message, providerReplay: null }),
+        serialize({ ...message, providerReplay: { type: "openai-responses-compaction" } }),
+      ];
+      for (const [seq, input] of inputs.entries()) {
+        insert(database, seq, prepareTranscriptPayload(database, input));
+      }
+      let measured = 0;
+      database.function("octet_length", (value) => {
+        if (typeof value !== "string") {
+          throw new TypeError("Expected a model projection");
+        }
+        measured++;
+        return Buffer.byteLength(value);
+      });
+      const db = getNodeSqliteKysely<PayloadDatabase>(database);
+      const costs = executeSqliteQuerySync(
+        database,
+        db
+          .selectFrom("transcript_events")
+          .select([
+            transcriptEventModelBytesSql(database).as("full"),
+            transcriptEventRetainedModelBytesSql(database).as("retained"),
+          ])
+          .orderBy("seq"),
+      );
+      expect(costs.rows.map(({ full, retained }) => [full, retained ?? full])).toEqual(
+        inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
+      );
+      expect(measured).toBe(5);
+    } finally {
+      database.close();
+    }
+  });
+
   it("preserves owner projections with text fallback JSON", () => {
     const jsonb = vi.spyOn(nodeSqlite, "supportsNodeSqliteJsonb").mockReturnValue(false);
     const database = openNodeSqliteDatabase(":memory:");
@@ -427,8 +476,8 @@ describe("transcript payload storage boundary", () => {
             transcriptEventNavigationSql(database).as("navigation"),
             transcriptEventResetNavigationSql(database).as("reset"),
             transcriptEventModelNavigationSql(database).as("model"),
-            transcriptEventModelBytesSql(database, sql.lit(0)).as("modelBytes"),
-            transcriptEventModelBytesSql(database, sql.lit(1)).as("modelWithoutCheckpointBytes"),
+            transcriptEventModelBytesSql(database).as("modelBytes"),
+            transcriptEventRetainedModelBytesSql(database).as("modelWithoutCheckpointBytes"),
             transcriptEventWithoutCustomDataBytesSql(database).as("withoutCustomDataBytes"),
             eb
               .fn<string>("json_extract", [

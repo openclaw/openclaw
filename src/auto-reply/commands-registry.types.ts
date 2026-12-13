@@ -71,8 +71,11 @@ export type ChatCommandDefinition = {
   category?: CommandCategory;
   /** Progressive disclosure tier. Defaults to "standard" when omitted. */
   tier?: CommandTier;
-  /** Handler is safe to resolve while another run owns the session execution slot. */
-  activeRunSafe?: true;
+  /**
+   * Handler is safe to resolve while another run owns the session execution slot. A function
+   * decides from the typed argument tail (for example only `/acp cancel`).
+   */
+  activeRunSafe?: true | ((args: string) => boolean);
   /** Browser command forms that do not need the selected chat model; authorization still applies. */
   modelIndependent?: "always" | "no-args" | "directive" | ((args: string) => boolean);
 };

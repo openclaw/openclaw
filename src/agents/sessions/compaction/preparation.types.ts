@@ -1,6 +1,4 @@
-import type { CompactionPreparationEntryFact } from "../../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
 import type { CompactionSettings } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
-import type { FixedRequestTokenPressure } from "../context-token-pressure.js";
 
 /** Ephemeral foreground facts; a separately routed summarizer cannot reconstruct these. */
 export type CompactionRequestBudget = Readonly<{
@@ -21,31 +19,17 @@ export type CompactionRequestConstraints = Readonly<{
   /** Source of the active run, including after its input has been processed. */
   requestFromEntryId?: string;
   pendingUserEntryId?: string;
-  /** The pending request cannot run until this compaction commits, such as a required preflight. */
-  requestRequiresCompaction?: true;
+  /**
+   * Summarize down to the minimum recent tail (`keepRecentTokens: 0`). Recovery uses it when
+   * the provider rejected an earlier message, which usually sits in the configured tail.
+   */
+  minimumTail?: true;
 }>;
-
-// "deterministic" makes no model call: the host commits compactWithoutSummary after a failed summary.
-export type CompactionSummaryOutputPolicy = "none" | "retry-invalid-once" | "deterministic";
 
 export type AgentCompactionPreparationOptions = CompactionRequestConstraints & {
   itemId: string;
   settings: CompactionSettings;
   /** SDK work mode, not the foreground runtime's trigger: budgeted work can be manual. */
   mode: "manual" | "auto";
-  summaryOutputPolicy: CompactionSummaryOutputPolicy;
   requestState?: "unresolved";
-  contextWindow?: number;
-  systemPrompt?: string;
-  tools?: readonly { name: string; description: string; parameters: unknown }[];
 };
-
-/** Row-owned projections, collected while the payload is decoded and then released. */
-export type AgentCompactionPreparationEntryFact = CompactionPreparationEntryFact & {
-  idempotencyKey?: string;
-};
-
-export type AgentCompactionFactPreparationOptions = Omit<
-  AgentCompactionPreparationOptions,
-  "systemPrompt" | "tools"
-> & { fixedTokenPressure?: FixedRequestTokenPressure };

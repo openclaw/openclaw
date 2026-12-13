@@ -342,6 +342,7 @@ it.each(["idle", "active", "native failure"])(
       expect(await pending).toEqual({
         handled: true,
         aborted: true,
+        queuedCancelled: 0,
         stoppedSubagents: 2,
         failedSubagents: 0,
       });

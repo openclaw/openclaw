@@ -103,10 +103,12 @@ export {
   collectSessionControllerTargets,
   captureGatewaySessionControllerWork,
   getSessionControllerWorkCount,
+  listSessionControllerWorkHolders,
   getSessionMutationCount,
   isSessionMutationActive,
   hasOnlySessionMutationKindActive,
   collectSessionMutationIdentities,
+  collectDeliveryFencingMutationKinds,
   observeSessionControllerProtectionReleases,
 } from "./session-controller.lifecycle-projections.js";
 export { SessionMutationPreemptTimeoutError } from "./session-controller.mutation-preemption.js";
@@ -418,6 +420,8 @@ export async function beginSessionEffect(
     /** Serialize preparation by the existing producer identity, not by a second turn queue. */
     serializeOwner?: boolean;
     isSettling?: () => boolean;
+    producer?: Effect["producer"];
+    inspectAwaitedOperation?: Effect["inspectAwaitedOperation"];
     getAbortReason?: () => unknown;
     storeWriterIdentities?: Iterable<string | undefined>;
     resolveGatewayContext?: GatewayContextResolver;
@@ -549,6 +553,9 @@ export async function beginSessionEffect(
       : undefined);
   const effect: Effect = {
     diagnostic,
+    producer: params.producer,
+    inspectCallbacks: () => ({ activeCallbacks: running, releaseRequested }),
+    inspectAwaitedOperation: params.inspectAwaitedOperation,
     sourceInput: params.sourceInput ?? current?.claim?.inputs[0],
     ref,
     entry,

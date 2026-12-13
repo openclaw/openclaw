@@ -704,6 +704,7 @@ const workerProtocolModules = new Map<string, ReadonlySet<string>>([
   [
     "createNativeWorkerResource",
     new Set([
+      "src/infra/container-env-file.resource.ts",
       "src/infra/sqlite-readonly-native-resource.ts",
       "src/plugins/plugin-capture-native-resource.ts",
     ]),
@@ -734,6 +735,15 @@ const workerProtocolModules = new Map<string, ReadonlySet<string>>([
       "src/config/sessions/session-transcript-projection-publication.worker.ts",
       "src/gateway/worker-environments/transcript-commit.worker.ts",
       "src/session-cards/progress-card-store.worker.ts",
+    ]),
+  ],
+  [
+    "startHostedWorker",
+    new Set([
+      "src/agents/plugin-model-catalog-read.worker.ts",
+      "src/config/sessions/session-transcript.worker.ts",
+      "src/infra/sqlite-store.worker.ts",
+      "src/state/openclaw-state-read.worker.ts",
     ]),
   ],
 ]);
