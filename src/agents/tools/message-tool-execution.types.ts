@@ -11,7 +11,6 @@ import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 
 export type MessageToolOptions = {
-  sessionsSend?: import("./common.js").AnyAgentTool["execute"];
   onAvailability?: (available: boolean) => void;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "telegramPostingRestrictions">;

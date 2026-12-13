@@ -27,7 +27,10 @@ import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
 } from "../../infra/outbound/message-account-selection.js";
-import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
+import {
+  resolveMessageActionOutcome,
+  type MessageActionResult,
+} from "../../infra/outbound/message-action-contracts.js";
 import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
@@ -41,7 +44,9 @@ import { withChannelReadAuthority } from "../../shared/channel-read-authority.js
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
+import { isToolWrappedWithBeforeToolCallHook } from "../before-tool-call-metadata.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
@@ -105,6 +110,7 @@ import {
   resolvePollVoteEchoRoute,
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
+import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 
 export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
   const steps = createMessageToolSteps(options, readMessageToolSessionEntry(options));
@@ -236,7 +242,8 @@ function* createMessageToolSteps(
         }
       : undefined;
 
-  return {
+  let boundSend: AnyAgentTool["execute"] | undefined;
+  const tool: AnyAgentTool = {
     label: "Message",
     name: "message",
     displaySummary: "Send and manage messages across configured channels.",
@@ -257,25 +264,13 @@ function* createMessageToolSteps(
       if (run !== undefined && (typeof run !== "boolean" || action !== "send")) {
         throw new Error('run must be a boolean on action="send".');
       }
-      const sessionsSend = options?.sessionsSend;
-      const runText = run ? readToolStringParam(params, "message", { required: true }) : undefined;
-      if (run) {
-        const caller = getGatewayToolCallerIdentity();
-        if (
-          !sessionsSend ||
-          !caller?.assertToolAllowed ||
-          !resolvedAgentId ||
-          options?.scheduledToolPolicy ||
-          options?.sourceReplyOnly ||
-          !params.target ||
-          params.threadId != null
-        ) {
-          throw new Error(
-            "Run requires an explicit unthreaded destination and an available sessions_send tool.",
-          );
-        }
-        caller.assertToolAllowed("sessions_send");
-      }
+      const sessionsSend = boundSend;
+      const runText = run
+        ? readSessionsSendContent({ message: params.message }).message
+        : undefined;
+      let runTarget:
+        | { sessionKey: string; channel: string; accountId: string; target: string }
+        | undefined;
       const fileOutput = params.output === "file";
       if (
         params.output !== undefined &&
@@ -536,6 +531,44 @@ function* createMessageToolSteps(
       assertActionCurrent();
 
       const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      if (run) {
+        const caller = getGatewayToolCallerIdentity();
+        const channel = readToolStringParam(params, "channel", { required: true });
+        const target = readToolStringParam(params, "target", { required: true });
+        if (
+          !sessionsSend ||
+          !caller?.assertToolAllowed ||
+          !resolvedAgentId ||
+          options?.scheduledToolPolicy ||
+          options?.sourceReplyOnly ||
+          Object.keys(params).some(
+            (key) =>
+              params[key] !== undefined &&
+              !["action", "message", "channel", "target", "accountId", "silent"].includes(key),
+          )
+        ) {
+          throw new Error(
+            "Run needs sessions_send and one explicit text destination. Nothing was posted.",
+          );
+        }
+        caller.assertToolAllowed("sessions_send");
+        const address = { channel, target, accountId: accountId ?? "default" };
+        const binding = await resolveCurrentConversationByDelivery(
+          await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
+          address,
+        );
+        const room = binding.ambiguous ? undefined : binding.conversation;
+        if (
+          !room?.sessionKey ||
+          room.role !== "primary" ||
+          room.threadId ||
+          room.sessionKey === caller.sessionKey ||
+          room.sessionKey === options?.agentSessionKey
+        ) {
+          throw new Error("Run needs a different, already bound conversation. Nothing was posted.");
+        }
+        runTarget = { ...address, sessionKey: room.sessionKey };
+      }
       const pollVoteEchoRoute = resolvePollVoteEchoRoute({
         action,
         args: params,
@@ -851,44 +884,38 @@ function* createMessageToolSteps(
               }
             }
           }
-          if (
-            runText &&
-            sessionsSend &&
-            resolvedAgentId &&
-            result.kind === "send" &&
-            !result.dryRun &&
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery
-          ) {
+          if (runTarget && runText && sessionsSend && result.kind === "send") {
+            const fact =
+              messageDelivery ??
+              embeddedMessageDelivery.projectPluginMessageDeliveryFact(result.payload);
             let session = "not_started";
-            try {
-              const binding = await resolveCurrentConversationByDelivery(
-                await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
-                {
-                  channel: result.channel,
-                  accountId: result.accountId ?? accountId ?? "default",
-                  target: result.to,
-                },
-              );
-              const room = binding.ambiguous ? undefined : binding.conversation;
-              if (
-                room?.role === "primary" &&
-                room.sessionKey &&
-                room.sessionKey !== options?.agentSessionKey &&
-                !room.threadId
-              ) {
-                session = "unknown";
+            if (
+              !result.dryRun &&
+              fact?.status === "settled" &&
+              !fact.partialDelivery &&
+              resolveMessageActionOutcome(result).ok &&
+              result.channel === runTarget.channel &&
+              result.to === runTarget.target &&
+              (result.accountId ?? accountId ?? "default") === runTarget.accountId
+            ) {
+              try {
                 const sent = await sessionsSend(
-                  toolCallId,
-                  { sessionKey: room.sessionKey, message: runText, timeoutSeconds: 0 },
+                  toolCallId + ":run",
+                  { sessionKey: runTarget.sessionKey, message: runText, timeoutSeconds: 0 },
                   signal,
                 );
                 session = readToolResultStatus(sent) ?? "unknown";
+              } catch {
+                session = "unknown";
               }
-            } catch {
-              session = "unknown";
             }
-            response = jsonResult({ sent: true, delivery: response.details, session });
+            response = jsonResult({
+              delivery: response.details,
+              session,
+              ...(session === "accepted"
+                ? {}
+                : { notice: "Check the destination. Do not repeat a successful post." }),
+            });
           }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
@@ -903,4 +930,19 @@ function* createMessageToolSteps(
       );
     },
   };
+  return bindAgentToolAvailability(tool, {
+    prepare(_tool, callable) {
+      const candidate = callable.get("sessions_send");
+      boundSend =
+        candidate && isExecutable(candidate) && isToolWrappedWithBeforeToolCallHook(candidate)
+          ? candidate.execute
+          : undefined;
+    },
+  });
+}
+
+function isExecutable(
+  tool: Pick<AnyAgentTool, "name" | "parameters" | "description">,
+): tool is AnyAgentTool {
+  return "execute" in tool && typeof tool.execute === "function";
 }

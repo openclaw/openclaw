@@ -42,6 +42,8 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
+import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { isDeliveredMessageToolOnlySourceReplyResult } from "../embedded-agent-message-tool-source-reply.js";
 import { resolveSettledTurnFinalizationRequest } from "../embedded-agent-runner/run/incomplete-turn-recovery.js";
@@ -443,26 +445,37 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         result: { messageId: "1" },
       },
     });
-    const sessionsSend = vi.fn(async () => jsonResult({ status: "accepted" }));
+    const sessionsSend = vi.fn(async (_id: string, _args: unknown) =>
+      jsonResult({ status: "accepted" }),
+    );
     const tool = createMessageTool({
       config,
       agentId: "main",
       agentSessionKey: "agent:main:main",
-      sessionsSend,
     });
+    const sender = { ...tool, name: "sessions_send", label: "Sessions", execute: sessionsSend };
     const args = { action: "send", channel, target: to, message: "Review the agenda." };
     await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: "agent:main:main", assertToolAllowed: vi.fn() },
       async () => {
         await tool.execute("plain", args);
         expect(sessionsSend).not.toHaveBeenCalled();
+        finalizeAgentToolAvailability([tool, sender]);
+        await expect(tool.execute("raw", { ...args, run: true })).rejects.toThrow("sessions_send");
+        finalizeAgentToolAvailability([tool, wrapToolWithBeforeToolCallHook(sender, { config })]);
+        await expect(
+          tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
+        ).rejects.toThrow("description");
+        await expect(
+          tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
+        ).rejects.toThrow("bound conversation");
+        expect(post).toHaveBeenCalledOnce();
         const result = await tool.execute("opt-in", { ...args, run: true });
-        expect(result.details).toMatchObject({ sent: true, session: "accepted" });
-        expect(sessionsSend).toHaveBeenCalledWith(
-          "opt-in",
+        expect(result.details).toMatchObject({ delivery: { ok: true }, session: "accepted" });
+        expect(sessionsSend.mock.calls[0]?.slice(0, 2)).toEqual([
+          "opt-in:run",
           { sessionKey, message: args.message, timeoutSeconds: 0 },
-          undefined,
-        );
+        ]);
         expect(post).toHaveBeenCalledBefore(sessionsSend);
         post.mockRejectedValueOnce(new Error("delivery failed"));
         await expect(tool.execute("failed", { ...args, run: true })).rejects.toThrow(
