@@ -671,6 +671,12 @@ extension ChatMessageBubble {
                                 .modifier(ChatClockAnchor(clock: hasBubble ? nil : self.clock, isMediaOnly: true))
                                 .padding(.bottom, hasBubble ? self.userAttachmentsToTextSpacing : 0)
                         }
+                        if let items = self.message.sourceMetadata?.appContext {
+                            let gap = ChatUIConstants.userMediaToTextSpacing - ChatUIConstants.userFooterSpacing
+                            ChatSubmittedAppContext(items: items, alignment: self.userColumn)
+                                .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: self.userEdge)
+                                .padding(.bottom, hasBubble ? gap : 0)
+                        }
                         if hasBubble {
                             self.userBubble(text: bubbleText, textColor: textColor)
                                 .background(ChatReadingBubbleMarker(textInset: self.bubblePadding))
