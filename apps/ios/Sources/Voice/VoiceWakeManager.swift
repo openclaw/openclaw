@@ -400,14 +400,21 @@ final class VoiceWakeManager {
             }
             guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
             else { return }
+            self.statusText = String(localized: "Listening")
             self.restartListening()
         }
     }
 
     private func restartListening() {
-        self.isListening = false
-        self.tearDownRecognitionPipeline()
-        self.scheduleStart()
+        guard self.isListening, let audioEngine = self.audioEngine else { return }
+        audioEngine.stop()
+        do {
+            try self.startRecognition(using: audioEngine)
+        } catch {
+            self.isListening = false
+            self.tearDownRecognitionPipeline()
+            self.scheduleStart(after: self.recognitionErrorRestartDelayNs)
+        }
     }
 
     private func isCurrentCommand(recognitionGeneration: UInt64) -> Bool {
