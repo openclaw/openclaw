@@ -60,7 +60,16 @@ export function resolveFollowupImplicitReply(
 }
 
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
-  const currentMessageId = resolveFollowupReplyOrigin(turn.queued).currentMessageId;
+  const origin = resolveFollowupReplyOrigin(turn.queued);
+  const channel = resolveOriginMessageProvider({
+    originatingChannel: turn.queued.originatingChannel,
+    provider: turn.queued.run.messageProvider,
+  });
+  const currentMessageId =
+    origin.currentMessageId ??
+    (channel && getChannelPlugin(channel)?.threading?.resolveReplyTransport
+      ? origin.transportCurrentMessageId
+      : undefined);
   return {
     cfg: turn.config,
     currentMessageId,

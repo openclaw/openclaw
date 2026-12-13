@@ -25,6 +25,7 @@ export function registerQueuedReplyRoutingCases(
     });
 
     expect(queued).toMatchObject({
+      messageIdChannel: "slack",
       originatingReplyToId: "101.001",
       originatingReplyToMode: "off",
       originatingReplyThreading: { implicitCurrentMessage: "deny" },

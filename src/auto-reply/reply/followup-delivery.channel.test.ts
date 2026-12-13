@@ -533,27 +533,35 @@ describe("follow-up delivery channel boundary", () => {
       provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
       expected: null,
     },
-    { name: "channel-owned reply policy", origin: "slack", expected: "thread-11" },
+    { name: "channel-owned reply policy", origin: "imessage", expected: "thread-11" },
+    {
+      name: "old Slack queue entry retains its prepared anchor",
+      origin: "slack",
+      legacyUnknownIdChannel: true,
+      expected: "11",
+    },
     {
       name: "channel-owned policy with a foreign ID",
-      origin: "slack",
+      origin: "imessage",
       source: "discord",
       expected: null,
     },
     {
       name: "channel-owned policy with a synthetic ID",
-      origin: "slack",
+      origin: "imessage",
       provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
       expected: null,
     },
   ])("routes the queued final without a live dispatcher: $name", async (testCase) => {
-    const slack = createChannelPlugin("slack");
-    slack.threading = {
+    const owned = createChannelPlugin("imessage");
+    owned.threading = {
       resolveReplyTransport: ({ currentMessageId, replyToId }) => ({
         replyToId: replyToId ?? (currentMessageId ? `thread-${currentMessageId}` : null),
       }),
     };
-    register(slack, createChannelPlugin("telegram"), createChannelPlugin("tlon"));
+    const slack = createChannelPlugin("slack");
+    slack.threading = owned.threading;
+    register(owned, slack, createChannelPlugin("telegram"), createChannelPlugin("tlon"));
     const channel = testCase.origin ?? "telegram";
     const turn = createTurn(testCase.source ?? channel, channel);
     turn.queued.originatingTo = "123";
