@@ -2,8 +2,9 @@
 import { render } from "@solidjs/web";
 import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createSignal, Match, Show, Switch } from "solid-js";
+import { createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { workboardReadAccess, type WorkboardReadAccess } from "../../api/gateway.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { AgentPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
@@ -137,7 +138,7 @@ export function createWorkboardPage(
     const arrivalsError = notice("background", "error");
     const actionResult = notice("action", "info");
     const boardSaveError = notice("action", "error");
-    let roster: typeof host.sessions.rows | undefined;
+    let roster: readonly GatewaySessionRow[] | undefined;
     let sessions = indexWorkboardSessions([]);
     const publishPresentation = () => {
       if (disposed || queued) {
@@ -455,10 +456,6 @@ export function createWorkboardPage(
       );
       publishPresentation();
     };
-    const scopeSessionChoices = () => {
-      void presentation()?.revision;
-      return workboardScopeSessionChoices(sessionsBoard.snapshot?.sessions, host.sessions.rows);
-    };
     const liveClient = () => {
       void presentation()?.revision;
       return host.connection.connected ? host : null;
@@ -615,65 +612,90 @@ export function createWorkboardPage(
               </Switch>
               {}
               <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
-                {(draft) => (
-                  <BoardModal
-                    draft={draft}
-                    automation={
-                      current().selectedBoard?.id === draft.id
-                        ? current().boardAutomation
-                        : undefined
+                {(draft) => {
+                  const [rows, setRows] = createSignal(() => host.sessions.rows);
+                  onSettled(() => {
+                    if (draft.kind !== "sessions") {
+                      return undefined;
                     }
-                    revision={current().revision}
-                    pageError={
-                      current().selectedBoard?.kind === "sessions" ? current().pageError : undefined
-                    }
-                    onSaveError={boardSaveError}
-                    client={liveClient()}
-                    sessions={scopeSessionChoices()}
-                    canWrite={canWrite()}
-                    onChange={publishPresentation}
-                    onCancel={() => {
-                      boardSaveError();
-                      boardDraft = null;
-                      publishPresentation();
-                    }}
-                    onSaved={(board) => {
-                      if (disposed) {
-                        return;
+                    const directory = host.sessions.observe(
+                      { includeDerivedTitles: true },
+                      ({ result, error }) => {
+                        if (result) {
+                          setRows(result.sessions);
+                        }
+                        if (error) {
+                          boardSaveError(error);
+                        }
+                      },
+                    );
+                    return () => directory.dispose();
+                  });
+                  return (
+                    <BoardModal
+                      draft={draft}
+                      automation={
+                        current().selectedBoard?.id === draft.id
+                          ? current().boardAutomation
+                          : undefined
                       }
-                      const creating = boardDraft?.create;
-                      const savedNavigation = navigationGeneration;
-                      boardDraft = null;
-                      if (creating) {
-                        invalidateWorkboardLoads(workboard);
-                        registerBoardNavigation(board);
-                        host.ui.pinNavigation(`board-${board.id}`);
+                      revision={current().revision}
+                      pageError={
+                        current().selectedBoard?.kind === "sessions"
+                          ? current().pageError
+                          : undefined
                       }
-                      void refreshWorkboard({
-                        host: workboard,
-                        client: host,
-                        source: "manual",
-                      }).then(() => {
-                        if (
-                          disposed ||
-                          !context.presented ||
-                          savedNavigation !== navigationGeneration
-                        ) {
+                      onSaveError={boardSaveError}
+                      client={liveClient()}
+                      sessions={
+                        (current().revision,
+                        workboardScopeSessionChoices(sessionsBoard.snapshot?.sessions, rows()))
+                      }
+                      canWrite={canWrite()}
+                      onChange={publishPresentation}
+                      onCancel={() => {
+                        boardSaveError();
+                        boardDraft = null;
+                        publishPresentation();
+                      }}
+                      onSaved={(board) => {
+                        if (disposed) {
                           return;
                         }
+                        const creating = boardDraft?.create;
+                        const savedNavigation = navigationGeneration;
+                        boardDraft = null;
                         if (creating) {
-                          navigateBoard(board.id);
-                        } else if (
-                          state.boards.find((candidate) => candidate.id === state.boardFilter)
-                            ?.kind === "sessions"
-                        ) {
-                          void sessionsBoard.read();
+                          invalidateWorkboardLoads(workboard);
+                          registerBoardNavigation(board);
+                          host.ui.pinNavigation(`board-${board.id}`);
                         }
-                      });
-                      publishPresentation();
-                    }}
-                  />
-                )}
+                        void refreshWorkboard({
+                          host: workboard,
+                          client: host,
+                          source: "manual",
+                        }).then(() => {
+                          if (
+                            disposed ||
+                            !context.presented ||
+                            savedNavigation !== navigationGeneration
+                          ) {
+                            return;
+                          }
+                          if (creating) {
+                            navigateBoard(board.id);
+                          } else if (
+                            state.boards.find((candidate) => candidate.id === state.boardFilter)
+                              ?.kind === "sessions"
+                          ) {
+                            void sessionsBoard.read();
+                          }
+                        });
+                        publishPresentation();
+                      }}
+                    />
+                  );
+                }}
               </Show>
             </>
           )}
