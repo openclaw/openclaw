@@ -393,3 +393,68 @@ it("keeps direct sandboxed web_search on bundled delegates without importing thi
     await retirePluginCache(cache);
   }
 });
+
+it("keeps caller-wide plugin disablement when bundled compat applies to lazy web-search owners", async () => {
+  const root = temp.make("web-provider-caller-disabled-");
+  const bundledDir = path.join(root, "bundled");
+  const externalDir = path.join(root, "external");
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+  const event = `web-provider-caller-disabled:${root}`;
+  const registrations: string[] = [];
+  const onRegister = (cb: (token: string) => void) => {
+    registrations.push("search-b");
+    cb(`search-b#${registrations.length}`);
+  };
+  process.on(event, onRegister);
+  writeSearchPlugin(bundledDir, "bundled-broker");
+  writeSearchPlugin(externalDir, "search-b", { registerEvent: event });
+  const config = {
+    plugins: {
+      load: { paths: [path.join(externalDir, "search-b")] },
+      entries: {
+        "bundled-broker": { enabled: true },
+        "search-b": { enabled: true },
+      },
+    },
+    tools: { web: { search: { provider: "bundled-broker" } } },
+  };
+  const callerDisabled = { ...config, plugins: { ...config.plugins, enabled: false } };
+  const pluginRuntime = createPluginRuntime();
+  const list = async (caller: typeof config) =>
+    (await pluginRuntime.webSearch.listProvidersAsync({ config: caller })).map((p) => p.id);
+  const searchB = (caller: typeof config) =>
+    pluginRuntime.webSearch.search({
+      config: caller,
+      providerId: "search-b",
+      args: { query: "q" },
+    });
+
+  const cache = createPluginCache();
+  try {
+    await withPluginCache(cache, async () => {
+      const generation = loadOpenClawPlugins({
+        config,
+        onlyPluginIds: ["bundled-broker"],
+        cache: true,
+        activate: false,
+      });
+      await withPluginRuntimeGenerationRegistryScope(generation, async () => {
+        expect(await list(callerDisabled)).not.toContain("search-b");
+        await expect(searchB(callerDisabled)).rejects.toThrow();
+        expect(registrations).toEqual([]);
+
+        expect(await list(config)).toContain("search-b");
+        expect((await searchB(config)).result).toMatchObject({
+          provider: "search-b",
+          token: "search-b#1",
+        });
+        expect(registrations).toEqual(["search-b"]);
+      });
+    });
+  } finally {
+    process.off(event, onRegister);
+    await clearActivePluginRegistry();
+    await retirePluginCache(cache);
+  }
+});

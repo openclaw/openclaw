@@ -367,6 +367,9 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   selectEach: (loaded: TLoaded[], select: (registries: PluginRegistry[]) => TEntry[]) => TResult;
 }): { result: TEntry[] | TResult } | undefined {
   const { params, deps, generationRegistry, committed } = input;
+  if (params.config?.plugins?.enabled === false) {
+    return undefined;
+  }
   const manifests = committed.manifestRegistry?.plugins ?? [];
   const manifestById = new Map(manifests.map((manifest) => [manifest.id, manifest]));
   const recorded = new Set(
