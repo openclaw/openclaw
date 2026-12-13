@@ -931,7 +931,9 @@ final class GatewayProcessManager {
         if let recovery = self.externalRecovery, recovery.origin != nil, recovery.port != port,
            self.gatewayHosting == .app
         {
-            // A passive activation cannot retarget this attachment or release the wait on the old route.
+            // The old route still prevents launch, but is no longer the displayed attachment.
+            self.existingGatewayDetails = nil
+            if self.status == .starting || self.reportsActiveGateway { self.status = .stopped }
             return true
         }
         if self.externalRecovery?.port != port || self.gatewayHosting != .app {
@@ -1029,7 +1031,10 @@ final class GatewayProcessManager {
         self.beginGatewayStartTask(generation: startGeneration) { [weak self] in
             guard let self else { return }
             await self.attemptManagedNodeMigration(generation: startGeneration)
-            let attached = await self.attachExistingGatewayAfterPendingDisable(startGeneration: startGeneration)
+            if self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: startPort) { return }
+            let attached = await self.attachExistingGatewayAfterPendingDisable(
+                port: self.gatewayHosting == .app ? startPort : nil,
+                startGeneration: startGeneration)
             // Attachment also returns handled when its original port changes while suspended.
             if self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: startPort) || attached {
                 return
@@ -1269,6 +1274,10 @@ final class GatewayProcessManager {
         // before attachment so the new lifecycle cannot latch onto a process launchd then removes.
         await self.waitForPendingLaunchAgentDisable()
         guard self.isCurrentGatewayStart(startGeneration) else { return true }
+        if let requestedPort, self.gatewayHosting == .app, requestedPort != GatewayEnvironment.gatewayPort() {
+            self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: requestedPort)
+            return true
+        }
         return await self.attachExistingGatewayIfAvailable(
             port: requestedPort,
             startGeneration: startGeneration)

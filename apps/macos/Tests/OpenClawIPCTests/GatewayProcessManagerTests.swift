@@ -331,8 +331,16 @@ struct GatewayProcessManagerTests {
                 inspecting.open()
                 await release.wait()
             }
+            if scenario == "initial-port-change" {
+                manager.stop(mutationCheck: { await release.wait() })
+                manager._testSetLaunchAgentDisableWaitHook {
+                    inspected = true
+                    inspecting.open()
+                }
+            }
+            defer { manager._testSetLaunchAgentDisableWaitHook(nil) }
             manager.readinessListenerDescriptor = { _ in
-                if scenario == "initial-port-change" { await suspendInspection() }
+                #expect(scenario != "initial-port-change")
                 return scenario == "present" ? self.gatewayDescriptor(pid: 4343) : nil
             }
             manager.recoveryListenerPresence = { requestedPort in
@@ -357,7 +365,7 @@ struct GatewayProcessManagerTests {
                 }
             }
             defer { release.open(); start.cancel() }
-            try await inspecting.wait("app-hosted startup reached the selected port inspection")
+            try await inspecting.wait("app-hosted startup reached its disable or inspection barrier")
             try #require(inspected && manager.status == .starting)
             let generation = manager.gatewayStartGeneration
             let newPort = port == 65535 ? port - 1 : port + 1
@@ -1099,6 +1107,42 @@ struct GatewayProcessManagerTests {
             #expect(manager.gatewayStartGeneration > stoppedGeneration)
             manager.setActive(false)
             await manager.waitForStartupAttempt()
+        }
+    }
+
+    @Test(.testWaitLimit)
+    func `passive recovery clears the displayed PID but retains external custody after a port change`() async throws {
+        let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
+        var childStarts = 0
+        let supervisor = GatewayChildSupervisor(launcher: { _ in
+            childStarts += 1
+            throw CocoaError(.userCancelled)
+        })
+        let (session, connection, manager) = self.makeGatewayReadinessFixture(url: url, childSupervisor: supervisor) {
+            self.gatewayTask(healthSucceedsAfter: 0)
+        }
+        try await self.withAttachedExternalGateway(port: port, connection: connection, manager: manager) {
+            try #require(manager.existingGatewayDetails != nil)
+            let generation = manager.gatewayStartGeneration
+            let socket = try #require(session.latestTask())
+            let sends = socket.snapshotSendCount()
+            var probedPorts: [Int] = []
+            manager.readinessListenerDescriptor = { probedPorts.append($0); return nil }
+            manager.recoveryListenerPresence = { probedPorts.append($0); return .absent }
+            let newPort = port == 65535 ? port - 1 : port + 1
+            setenv("OPENCLAW_GATEWAY_PORT", String(newPort), 1)
+            try #require(GatewayEnvironment.gatewayPort() == newPort)
+
+            manager.setActive(true, source: .recovery)
+            await manager.waitForStartupAttempt()
+
+            #expect(manager.status == .stopped && manager.existingGatewayDetails == nil)
+            #expect(manager.gatewayOwnership?.port == port && manager.gatewayOwnership?.installation == .external)
+            #expect(manager.desiredActive && manager.gatewayStartGeneration == generation)
+            #expect(!manager.permitsAppHostedChildStart(generation: generation, port: newPort))
+            #expect(probedPorts.isEmpty && session.snapshotMakeCount() == 1 && socket.snapshotSendCount() == sends)
+            #expect(childStarts == 0 && !manager.hasAppHostedGateway)
         }
     }
 
