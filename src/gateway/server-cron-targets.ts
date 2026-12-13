@@ -285,7 +285,7 @@ export function createGatewayCronTargetResolver(
     const key = jobKey(job.id);
     const store = inbox(key);
     const restore = async () => {
-      const saved = (await store.entries()).sort((a, b) => a.key.localeCompare(b.key));
+      const saved = (await store.entries()).toSorted((a, b) => a.key.localeCompare(b.key));
       if (
         !incoming &&
         !saved.some(({ value }) => value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1))
