@@ -47,18 +47,18 @@ export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): 
     : resolved;
 }
 
-/** A home-relative reference, kept for the device to expand; never the Gateway's home. */
-export function deviceFolderHomeReference(source: string): string | undefined {
-  if (source !== "~" && !/^~[\\/]/.test(source)) {
-    return undefined;
-  }
-  const normalized = path.posix.normalize(source.replaceAll("\\", "/"));
-  return normalized === "~" || normalized.startsWith("~/") ? normalized : undefined;
+/** A home-relative reference kept verbatim for the device to expand; never the Gateway's home. */
+export function deviceFolderHomeReference(
+  source: string,
+  folder: DeviceFolder,
+): string | undefined {
+  const separator = folderPath(folder) === path.win32 ? /^~(?:$|[\\/])/ : /^~(?:$|\/)/;
+  return separator.test(source) ? source : undefined;
 }
 
 /** The device path of a reference inside the session's device folder, else undefined. */
 export function deviceFolderRelativePath(source: string, folder: DeviceFolder): string | undefined {
-  const home = deviceFolderHomeReference(source);
+  const home = deviceFolderHomeReference(source, folder);
   if (home) {
     // The device expands its own home and keeps the read inside the folder.
     return home;

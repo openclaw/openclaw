@@ -68,6 +68,10 @@ export async function handleArtifactDownloadHttpRequest(
     }
     assertGrantCurrent();
   };
+  // pipeline aborts its source signal only once the source settles; a closed browser must also
+  // stop preparation and a source still waiting on its next read.
+  const requestAbort = createHttpRequestAbortSignal(req, res);
+  using _ = { [Symbol.dispose]: requestAbort.cleanup };
   let prepared: ArtifactDownloadResponse | undefined;
   const thumbnail = grantSource.image && url.searchParams.get("variant") === "thumbnail";
   try {
@@ -75,6 +79,7 @@ export async function handleArtifactDownloadHttpRequest(
     prepared = await grantSource.read({
       expectedDigest: grantSource.digest,
       method: thumbnail ? "GET" : req.method,
+      signal: requestAbort.signal,
       headers: thumbnail
         ? {}
         : {
@@ -152,9 +157,6 @@ export async function handleArtifactDownloadHttpRequest(
   if (prepared.stream) {
     const stream = prepared.stream;
     let retained: ReturnType<typeof retainArtifactDownloadStream> | undefined;
-    // pipeline aborts its source signal only once the source settles; a closed browser must also
-    // stop a source still waiting on its next read.
-    const requestAbort = createHttpRequestAbortSignal(req, res);
     try {
       retained = retainArtifactDownloadStream(opts.clients, client, ticket, grant);
       assertGrantCurrent = retained.assertCurrent;
@@ -175,7 +177,6 @@ export async function handleArtifactDownloadHttpRequest(
       // acquire a successful end marker or a second HTTP response.
       res.destroy();
     } finally {
-      requestAbort.cleanup();
       retained?.release();
     }
   } else {

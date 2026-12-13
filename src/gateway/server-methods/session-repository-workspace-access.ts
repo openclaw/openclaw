@@ -185,9 +185,9 @@ export async function resolveDeviceFolderWorkspaceAccess(
           return undefined;
         }
       }
-      if (text === "~" || /^~[\\/]/.test(text)) {
+      if (devicePaths === path.win32 ? /^~(?:$|[\\/])/.test(text) : /^~(?:$|\/)/.test(text)) {
         // The device's home is unknown here; the opened path must end the requested one.
-        const home = path.posix.normalize(text.replaceAll("\\", "/"));
+        const home = devicePaths === path.win32 ? text.replaceAll("\\", "/") : text;
         return home.split("/").some((segment) => segment.startsWith("@")) ? { home } : undefined;
       }
       const relative = devicePaths

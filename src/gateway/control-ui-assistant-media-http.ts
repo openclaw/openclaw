@@ -131,8 +131,9 @@ function messageMediaSources(message: unknown): string[] {
 
 function mediaIdentity(source: string, policy: MediaPolicy) {
   const normalized =
-    (policy.deviceFolder ? deviceFolderHomeReference(source.trim()) : undefined) ??
-    normalizeAssistantMediaSource(source);
+    (policy.deviceFolder
+      ? deviceFolderHomeReference(source.trim(), policy.deviceFolder)
+      : undefined) ?? normalizeAssistantMediaSource(source);
   if (!normalized) {
     return undefined;
   }
@@ -144,7 +145,8 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
   if (resolved && policy.deviceFolder) {
     // Device-folder references compare by the device's path rules, not the Gateway's.
     return (
-      deviceFolderAbsolutePath(resolved, policy.deviceFolder) ?? deviceFolderHomeReference(resolved)
+      deviceFolderAbsolutePath(resolved, policy.deviceFolder) ??
+      deviceFolderHomeReference(resolved, policy.deviceFolder)
     );
   }
   return resolved && path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
@@ -273,10 +275,9 @@ export async function handleControlUiAssistantMediaRequest(
   }
   applyControlUiSecurityHeaders(res, getRemoteControlUiIngressContext(req));
   // Home-relative references wait for the policy: a device folder expands them on its device.
-  const requestedSource = url.searchParams.get("source") ?? "";
-  let source =
-    deviceFolderHomeReference(requestedSource.trim()) ??
-    normalizeAssistantMediaSource(requestedSource);
+  const requestedSource = (url.searchParams.get("source") ?? "").trim();
+  const homeRelative = /^~(?:$|[\\/])/.test(requestedSource);
+  let source = homeRelative ? requestedSource : normalizeAssistantMediaSource(requestedSource);
   if (!source) {
     respondControlUiNotFound(res);
     return true;
@@ -355,7 +356,7 @@ export async function handleControlUiAssistantMediaRequest(
     return true;
   }
   using mediaPolicy = { ...policy, [Symbol.dispose]: () => policy.release() };
-  if (!policy.deviceFolder && deviceFolderHomeReference(source)) {
+  if (homeRelative && !policy.deviceFolder) {
     source = normalizeAssistantMediaSource(source);
   }
   const resolvedSource = source ? resolveAssistantMediaSource(source, policy) : null;

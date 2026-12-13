@@ -914,3 +914,42 @@ it("cancels a pending device-folder download window when the browser cancels", a
   // The device command waiting on the next window stops with the browser.
   await vi.waitFor(() => expect(signal?.aborted).toBe(true));
 });
+
+it("cancels device-folder download preparation when the browser leaves", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-prepare-cancel";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  writeFile("notes.txt", "device notes\n");
+  const download = await files.ok("download", "notes.txt", undefined, connection);
+  const pending = createDeferredCore<AbortSignal | undefined>();
+  const readWindow = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    pending.resolve(command.signal);
+    await new Promise<void>((resolve) => {
+      if (!command.signal) {
+        setTimeout(resolve, 2_000);
+        return;
+      }
+      command.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    command.signal?.throwIfAborted();
+    return readWindow(command);
+  });
+  const browser = new AbortController();
+  const response = openSessionFileDownload(connection.client, download.url, {
+    signal: browser.signal,
+  }).catch(() => undefined);
+  const signal = await pending.promise;
+  browser.abort();
+  await response;
+  // The device command preparing the redeemed download stops with the browser.
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+});

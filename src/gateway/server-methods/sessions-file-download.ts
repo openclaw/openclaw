@@ -101,8 +101,10 @@ export async function respondSessionFileDownload(params: {
           authorizeHostRead: hostRead.authorizeHostRead,
           assertCurrent,
         });
-  const prepare = () =>
-    repository?.kind === "stored" ? downloadRepositoryArtifact(repository, params.path) : read();
+  const prepare = (signal?: AbortSignal) =>
+    repository?.kind === "stored"
+      ? downloadRepositoryArtifact(repository, params.path)
+      : read(undefined, undefined, signal);
   const initial = await prepare();
   assertCurrent();
   if (initial.status === "missing") {
@@ -133,7 +135,7 @@ export async function respondSessionFileDownload(params: {
       assertCurrent,
       release: params.release,
       read: async (request) => {
-        const current = await prepare();
+        const current = await prepare(request.signal);
         assertCurrent();
         if (
           current.status === "missing" &&

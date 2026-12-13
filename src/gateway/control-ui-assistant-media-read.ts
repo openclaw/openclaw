@@ -88,7 +88,9 @@ export function resolveAssistantMediaSource(
   source: string,
   policy: AssistantMediaPolicy,
 ): string | null {
-  const home = policy.deviceFolder ? deviceFolderHomeReference(source) : undefined;
+  const home = policy.deviceFolder
+    ? deviceFolderHomeReference(source, policy.deviceFolder)
+    : undefined;
   if (home) {
     return home;
   }

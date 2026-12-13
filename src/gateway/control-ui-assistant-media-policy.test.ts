@@ -648,6 +648,13 @@ it("expands home-relative device-folder media on the device, not the Gateway", a
   const ticket = await mediaTicket(source, { context });
   await expectBytes(source, { ticket, context }, PNG, "image/png");
   expect(context.commands.some((input) => input.includes('"~/device/docs/mobile.png"'))).toBe(true);
+  // Parent steps stay for the device's own home expansion and containment check.
+  await expectBytes(
+    "~/../" + path.basename(temp) + "/device/docs/mobile.png",
+    { context },
+    PNG,
+    "image/png",
+  );
   await image("elsewhere.png", temp);
   await expectMetadata("~/elsewhere.png", { available: false }, { context });
   await expectWithheld("~/elsewhere.png", { bytes: true, context });
@@ -655,7 +662,7 @@ it("expands home-relative device-folder media on the device, not the Gateway", a
   state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.sessions.read"] });
   state.message = {
     role: "assistant",
-    content: [{ type: "text", text: "Here it is.\nMEDIA:~/device/./docs/mobile.png" }],
+    content: [{ type: "text", text: "Here it is.\nMEDIA:~/device/docs/mobile.png" }],
   };
   onTestFinished(() => {
     state.message = undefined;
@@ -667,6 +674,17 @@ it("expands home-relative device-folder media on the device, not the Gateway", a
     PNG,
     "image/png",
   );
+});
+
+it("keeps a POSIX backslash literal in home-relative media outside device folders", async () => {
+  entry.permissionMode = "full";
+  vi.stubEnv("HOME", temp);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  await image("pics/a\\b.png", temp);
+  await image("pics/a/b.png", temp, Buffer.concat([PNG, Buffer.from("other")]));
+  await expectBytes("~/pics/a\\b.png", {}, PNG, "image/png");
 });
 
 it("reads home-relative media from a device folder below an @ directory", async () => {
