@@ -78,9 +78,6 @@ struct OpenClawChatComposer: View {
     }
 
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    #if os(iOS)
-    @Environment(\.openClawChatNewSessionOptionsPresented) private var newSessionOptionsPresented
-    #endif
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -189,11 +186,6 @@ struct OpenClawChatComposer: View {
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
             self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
-            #if os(iOS)
-            if let optionsPresented = self.newSessionCommandOptions {
-                ChatNewSessionSlashOption(optionsPresented: optionsPresented) { self.isFocused = false }
-            }
-            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -656,15 +648,6 @@ struct OpenClawChatComposer: View {
             onRemove: { self.viewModel.removeAttachment($0) })
     }
 
-    private var newSessionCommandOptions: Binding<Bool>? {
-        #if os(iOS)
-        if self.isFocused, self.slashQuery?.lowercased() == "new" {
-            return self.newSessionOptionsPresented
-        }
-        #endif
-        return nil
-    }
-
     private var showsAttachmentsStrip: Bool {
         self.style == .standard
             && (!self.viewModel.composerAttachments.isEmpty || !self.viewModel.composerPreparingAttachments.isEmpty)
@@ -673,7 +656,7 @@ struct OpenClawChatComposer: View {
     private var editor: some View {
         ChatComposerSection { self.editorContent }
             .overlay(alignment: .top) {
-                if self.isSlashPopoverPresented, self.newSessionCommandOptions == nil {
+                if self.isSlashPopoverPresented {
                     self.slashCommandPanel
                         .background(
                             GeometryReader { geo in
