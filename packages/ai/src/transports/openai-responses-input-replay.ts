@@ -43,27 +43,28 @@ function readResponsesInputReplay(
   return undefined;
 }
 
-type ResponsesTimingItem = {
-  type: "reasoning_deadline" | "current_time_reminder" | "clock_call" | "clock_call_output";
-  id: string;
-};
+const timingFields = {
+  reasoning_deadline: ["deadline", "reason"],
+  current_time_reminder: ["current_time"],
+  clock_call: ["call_id"],
+  clock_call_output: ["call_id", "output"],
+} as const;
+
+type ResponsesTimingItem = { type: keyof typeof timingFields; id: string };
+
+function hasTimingType(
+  item: Record<string, unknown>,
+): item is Record<string, unknown> & { type: ResponsesTimingItem["type"] } {
+  return typeof item.type === "string" && Object.hasOwn(timingFields, item.type);
+}
 
 export function isTimingItem(item: unknown): item is ResponsesTimingItem {
-  if (!isRecord(item) || typeof item.id !== "string") {
-    return false;
-  }
-  switch (item.type) {
-    case "reasoning_deadline":
-      return typeof item.deadline === "string" && typeof item.reason === "string";
-    case "current_time_reminder":
-      return typeof item.current_time === "string";
-    case "clock_call":
-      return typeof item.call_id === "string";
-    case "clock_call_output":
-      return typeof item.call_id === "string" && typeof item.output === "string";
-    default:
-      return false;
-  }
+  return (
+    isRecord(item) &&
+    typeof item.id === "string" &&
+    hasTimingType(item) &&
+    timingFields[item.type].every((key) => typeof item[key] === "string")
+  );
 }
 
 export function recordResponsesTiming(
@@ -268,34 +269,45 @@ function preservesDialogue(
   });
 }
 
-export function preserveCompactedWireTransition(request: unknown): (payload: unknown) => unknown {
+export function preserveCompactedTransition(
+  request: unknown,
+  stage: "hook" | "wire",
+): (payload: unknown) => unknown {
   const controls = (payload: unknown) => {
     if (!isRecord(payload) || !Array.isArray(payload.input)) {
       return undefined;
     }
     const input: unknown[] = [];
     const dialogue: DialogueIdentity[] = [];
+    let position = 0;
     for (const item of payload.input) {
       if (!isRecord(item)) {
         return undefined;
       }
-      if (item.type === "configuration_update" || isTimingItem(item)) {
-        input.push(projectJsonObject(item));
+      if (item.type === "configuration_update" || hasTimingType(item)) {
+        const control = projectJsonObject(item);
+        input.push(stage === "hook" ? [position, control] : control);
       } else if (item.role === "system" || item.role === "developer") {
         continue;
-      } else if (item.role === "assistant" || item.role === "user") {
-        dialogue.push(messageIdentity(item));
-        input.push(item.role);
-      } else {
-        input.push([item.role ?? item.type, item.call_id ?? null]);
+      } else if (stage === "wire") {
+        if (item.role === "assistant" || item.role === "user") {
+          dialogue.push(messageIdentity(item));
+          input.push(item.role);
+        } else {
+          input.push([item.role ?? item.type, item.call_id ?? null]);
+        }
       }
+      position++;
     }
     return {
-      transition: [
-        payload.previous_response_id ?? null,
-        projectJsonObject({ reasoning: payload.reasoning }),
-        input,
-      ],
+      transition:
+        stage === "hook"
+          ? input
+          : [
+              payload.previous_response_id ?? null,
+              projectJsonObject({ reasoning: payload.reasoning }),
+              input,
+            ],
       dialogue,
     };
   };
@@ -306,7 +318,7 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
       !admitted ||
       !candidate ||
       !projectedJsonEqual(admitted.transition, candidate.transition) ||
-      !preservesDialogue(admitted.dialogue, candidate.dialogue)
+      (stage === "wire" && !preservesDialogue(admitted.dialogue, candidate.dialogue))
     ) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",

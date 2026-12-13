@@ -36,7 +36,7 @@ import {
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import {
   isTimingItem,
-  preserveCompactedWireTransition,
+  preserveCompactedTransition,
   recordResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
@@ -204,7 +204,7 @@ function createResponsesTransportExecutor(config: {
           let params = request;
           const validatePayload =
             persistent && responsesOptions?.missingCompactedDeadline && options?.onPayload
-              ? preserveCompactedWireTransition(params)
+              ? preserveCompactedTransition(params, "hook")
               : undefined;
           const nextParams = await awaitProviderLifecycleCallback(
             options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
@@ -401,7 +401,7 @@ function createResponsesTransportExecutor(config: {
             missingDeadline &&
             options &&
             modelRequestBodyState(options).hasFinalPolicy
-              ? prepareModelRequestBody(options, preserveCompactedWireTransition(request))
+              ? prepareModelRequestBody(options, preserveCompactedTransition(request, "wire"))
               : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,

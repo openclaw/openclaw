@@ -85,7 +85,10 @@ import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
-import { responsesInputFingerprint } from "./openai-responses-input-replay.js";
+import {
+  preserveCompactedTransition,
+  responsesInputFingerprint,
+} from "./openai-responses-input-replay.js";
 
 const initialHost = getAiTransportHost();
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-responses-transcript-");
@@ -345,6 +348,23 @@ describe("native OpenAI Responses SSE continuation", () => {
     },
   );
 
+  it("does not read dialogue content to guard timing across a payload hook", () => {
+    const content = vi.fn(() => "question");
+    const message = {
+      role: "user",
+      get content() {
+        return content();
+      },
+    };
+    const reminder = { type: "current_time_reminder", id: "ctr", current_time: "12:00" };
+    const payload = { input: [message, reminder] };
+    const validate = preserveCompactedTransition(payload, "hook");
+    expect(validate(payload)).toBe(payload);
+    reminder.current_time = "13:00";
+    expect(() => validate(payload)).toThrow("Persistent lost the response chain");
+    expect(content).not.toHaveBeenCalled();
+  });
+
   it.each([
     "archived",
     "two checkpoints",
@@ -379,6 +399,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply with copied payload",
     "fixed reply with second reminder moved",
     "fixed reply with unrelated reminder",
+    "fixed reply with overridden reasoning",
     "fixed reply replaced in place",
     "fixed reply removed by adapter",
     "fixed reply rebuilt unchanged",
@@ -866,6 +887,14 @@ describe("native OpenAI Responses SSE continuation", () => {
             return JSON.parse(serialized);
           };
         }
+        if (scenario === "fixed reply with overridden reasoning") {
+          return (payload: unknown) => {
+            if (!isRecord(payload)) {
+              throw new Error("Expected Responses request");
+            }
+            return { ...payload, reasoning: { effort: "low", summary: "auto" } };
+          };
+        }
         if (scenario === "fixed reply with unrelated reminder") {
           return (payload: unknown) => {
             if (!isRecord(payload) || !Array.isArray(payload.input)) {
@@ -983,6 +1012,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "fixed reply with final policy preface",
       "fixed reply with developer preface",
       "fixed reply with copied payload",
+      "fixed reply with overridden reasoning",
       "fixed reply followed by truncation",
     ].includes(scenario);
     if (!succeeds) {
@@ -1019,9 +1049,16 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
     expect(sseState.requests).toHaveLength(1);
     expect(sseState.requestBodies).toHaveLength(1);
-    const input = (await requestBody({ body: sseState.requestBodies[0] })).input;
+    const body = await requestBody({ body: sseState.requestBodies[0] });
+    const input = body.input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
+    }
+    if (scenario === "fixed reply with overridden reasoning") {
+      expect(body).not.toHaveProperty("reasoning");
+      expect(input.filter((item) => item.type === "configuration_update")).toMatchObject([
+        { reasoning: { experimental: { persistent: { deadline: "24h" } } } },
+      ]);
     }
     expect(convert).toHaveBeenCalledTimes(scenario === "fixed reply rebuilt unchanged" ? 2 : 1);
     if (scenario === "fixed reply with earlier assistant text redacted") {
