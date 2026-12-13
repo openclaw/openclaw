@@ -99,6 +99,17 @@ async function stage(
 const metadataSql = "SELECT * FROM schema_meta WHERE meta_key = 'primary'";
 
 describe("pending input additive schema", () => {
+  it("installs the pending input index without creating the completion table", () => {
+    using database = openNodeSqliteDatabase(":memory:");
+    ensureSessionPendingInputsSchema(database);
+    expectRow(
+      database,
+      "SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND name = 'idx_agent_session_pending_inputs_session'",
+      { tbl_name: "session_pending_inputs" },
+    );
+    expect(tableExists(database, "session_input_completions")).toBe(false);
+  });
+
   it("installs the completion cascade index once through first-use schema facts", () => {
     using database = openNodeSqliteDatabase(":memory:");
     database.exec(OPENCLAW_AGENT_SCHEMA_SQL);
