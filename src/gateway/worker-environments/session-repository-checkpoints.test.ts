@@ -271,7 +271,6 @@ it.for([
       async (params) => {
         const result = await prepare(params);
         if ("publication" in params === publication) {
-          // A real admitted worker completes its private input; closure does not cancel it instantly.
           if (boundary === "preparation") {
             await pause();
           }
@@ -303,7 +302,6 @@ it.for([
         refInputHeld = true;
         await pause();
       }
-      // Keep the real runner and its beforeInput authority check.
       return run(...args);
     });
     const pending = stage("publication-authority", {
@@ -377,9 +375,9 @@ it("reuses accepted blobs while preserving cumulative provenance, deletions and 
       command === "git" &&
       args.includes("fast-import") &&
       typeof options === "object" &&
-      options.stdinFileDescriptor !== undefined
+      options.stdinFile !== undefined
     ) {
-      importBytes.push(fstatSync(options.stdinFileDescriptor).size);
+      importBytes.push(fstatSync(options.stdinFile.fd).size);
     }
     return execute(command, args, options);
   });
@@ -787,7 +785,6 @@ it("keeps new Git lineage and publication bytes when checkpoint files are unchan
   const unchanged = await f.stage("same-history", incremental);
   expect(unchanged.checkpointRef).toBe(second.checkpointRef);
   await unchanged.publish();
-  // A different publication digest must not be hidden behind identical recovery bytes.
   const publication = await publicationFixture(f.root);
   const metadataPath = path.join(publication.input.publicationStagingRoot, "snapshot.json");
   const metadata = (await fs.readFile(metadataPath, "utf8")).replace(

@@ -37,7 +37,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       name: "does not make a completed parent wait merely because children are active",
       selectedKey: "agent:main:main",
       parentActive: false,
-      // Until its own child query answers, preserve the generic recovery status.
       expectWorking: false,
     },
     {
@@ -65,6 +64,7 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       hasActiveSubagentRun: true,
       startedAt: 1_000,
       endedAt: parentActive ? undefined : 2_000,
+      yieldWaitReasons: parentActive ? undefined : ["children"],
       childSessions: [childKey],
     } satisfies GatewaySessionRow;
     const child = {
@@ -90,7 +90,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
     pane.render();
 
     const container = createApplicationContextProvider(context);
-    // Exercise the cold transcript's task yield without depending on machine load.
     let renderTime = performance.now();
     const renderClock = vi.spyOn(performance, "now").mockImplementation(() => (renderTime += 20));
     renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
@@ -126,6 +125,7 @@ describe("composer run status", () => {
         hasActiveSubagentRun: true,
         startedAt: 1_000,
         endedAt: 2_500,
+        yieldWaitReasons: ["children"],
       };
       const child: GatewaySessionRow = {
         key: "agent:main:subagent:backend",
@@ -179,7 +179,7 @@ describe("composer run status", () => {
       await draw([], false);
       await waitForSolid(() =>
         expect(container.querySelector(".chat-working-indicator")?.textContent).toContain(
-          "Wait for subagents",
+          "Waiting for subagents",
         ),
       );
       await draw([child]);
@@ -195,13 +195,13 @@ describe("composer run status", () => {
       expect(container.querySelector(".chat-subagent-activity")).toBeNull();
       expect(container.querySelector("openclaw-working-phrase")).toBeNull();
       const wait = () => container.querySelector(".chat-working-indicator__status")?.textContent;
-      expect(wait()).toBe("Wait for subagents");
+      expect(wait()).toBe("Waiting for subagents");
       expect(container.querySelector(".chat-working-indicator openclaw-elapsed-time")).toBeNull();
       await draw([
         child,
         { ...child, key: "agent:main:subagent:frontend", label: "Frontend implementation" },
       ]);
-      expect(wait()).toBe("Wait for subagents");
+      expect(wait()).toBe("Waiting for subagents");
       expect(container.textContent).not.toContain("Frontend implementation");
       await draw([{ ...child, hasActiveRun: false }]);
       expect(container.querySelector(".chat-subagent-activity")).toBeNull();
@@ -275,7 +275,6 @@ describe("resumed handoff list", () => {
     state.sessionsResult = sessionsResult([parent]);
     pane.render();
     const container = createApplicationContextProvider(context);
-    // Each draw passes the same transcript, so only the roster can refresh the row.
     const draw = async (row: GatewaySessionRow, session = parent) => {
       const props = { selectedSession: session, messages, subagentSessions: [row] };
       const chatProps = expectDefined(pane.chatProps, "chat props");

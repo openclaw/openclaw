@@ -275,24 +275,64 @@ matching rules. It is not a certificate that no related information remains.
 
 ## Freeform edits and quarantine
 
-Root `MEMORY.md` and `USER.md` keep one trust record per file with the file
-hash, origin class, time, and session of the latest tracked write (`write`,
-`edit`, `apply_patch`). A tracked write records `untrusted` when the turn is
-not an owner turn, when the turn is tainted by network-sourced tool results, or
-when the file no longer matches the recorded hash. A shell or external edit does
-not update the record, so the next tracked write after it compares against a
-stale hash and records `untrusted`. Once a file is `untrusted`, later tracked
-writes keep it `untrusted` and only refresh the time, session, and hash.
+Root `MEMORY.md`, `USER.md`, and personal `users/<profile-id>/USER.md` keep
+one trust record per file with the file hash, origin class, time, and session
+of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
+`apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
 
-Automatic context excludes an `untrusted` root `MEMORY.md` or `USER.md`. To
-detect this:
+| Source                                                         | When a tracked agent write records `untrusted`                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After a tool result, except from a local stdio tool that declares `openWorldHint: false`.                          |
+| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
+| [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
+| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
+
+Tool Search and Code Mode can discover a local stdio tool that declares
+`openWorldHint: false` without marking the turn. A lookup that also returns
+an external entry or shared server instructions still marks the result. In
+Code Mode this applies when a cell reads or returns metadata, or reads or
+lists a declaration covering those sources. An unused search handle adds no marker.
+
+Network-marked execution errors count too. OpenClaw's own preflight refusals
+and the caller's cancellation reason add no marker. A local file read adds none
+either. Explicit `memory_get` and `memory_search` still return quarantined notes;
+their contents keep subsequent tracked writes `untrusted` for that turn. On
+restart, an unsettled recall, dispatcher, or Code Mode result stays untrusted
+when its saved details cannot establish a clean source. A completed OpenAI
+Responses hosted web search marks later writes in the same turn as `untrusted`.
+Merely making search available does not. Other provider-native searches depend
+on what their integration reports.
+
+A user message that starts a new run clears the previous run's marker.
+Retrying or steering an active run keeps its marker for later writes.
+Existing file trust records still apply.
+
+A record applies only to the exact content it hashed. A Control UI save, a
+shell command, an editor, git, or a sync client changes the file without a
+tracked write, so the record no longer matches and counts as no record: the
+file is owner-controlled again. A tracked write on top of unchanged
+`untrusted` content keeps the file `untrusted`, including dreaming promotion
+and `memory forget` rewrites.
+
+Automatic context excludes one of these files while its content is exactly
+what an `untrusted` write produced. To restore it, review the file and save
+any edit in the Control UI or an editor. Saving identical content does not
+restore it; a one-character change does.
+
+Daily `memory/*.md` files stay quarantined: once a memory flush records a
+daily file as `untrusted`, its lines stay out of promotion even after an edit.
+
+To detect an excluded file:
 
 - The Gateway log contains `excluding MEMORY.md from automatic memory context:
   memory provenance is untrusted` (or `USER.md`), once per file and process.
 - `openclaw doctor` reports the check `core/doctor/memory-provenance` with the
-  file (including personal `users/<profile-id>/USER.md` files), the origin class, and the time and session of the last recorded
-  tracked write. The record names only the latest tracked write, not
-  necessarily the write that quarantined the file.
+  file (including personal `users/<profile-id>/USER.md` files), the origin
+  class, and the time and session of the last recorded tracked write. The
+  record names only the latest tracked write, not necessarily the write that
+  quarantined the file.
 
 ## Purging a person or a source end to end
 

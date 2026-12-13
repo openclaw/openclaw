@@ -88,7 +88,6 @@ describe("agents_list tool", () => {
   ])(
     "reports canonical model and runtime for $selection",
     async ({ primary, model, agentRuntime }) => {
-      // Alias expansion must not redirect an explicitly named registered provider.
       configureAgents({
         model: { primary },
         models: {
@@ -104,6 +103,22 @@ describe("agents_list tool", () => {
     },
   );
 
+  it("returns all configured agents and advertises a wildcard allowlist", async () => {
+    configureAgents(
+      { subagents: { allowAgents: ["*"] } },
+      { main: {}, research: { name: "Research" }, coder: { name: "Coder" } },
+    );
+    const result = await createAgentsListTool({ agentSessionKey: "agent:main:main" }).execute(
+      "call",
+      {},
+    );
+    expect(result.details).toMatchObject({
+      requester: "main",
+      allowAny: true,
+      agents: [{ id: "main" }, { id: "coder" }, { id: "research" }],
+    });
+  });
+
   it("does not advertise stale allowlist-only targets as spawnable agents", async () => {
     loadConfigMock.mockReturnValue({
       agents: {
@@ -112,6 +127,24 @@ describe("agents_list tool", () => {
     } satisfies OpenClawConfig);
 
     await expectAgents([]);
+  });
+
+  it("names agents by configured name, then identity name", async () => {
+    configureAgents(
+      { model: "openai/gpt-5.6-sol", subagents: { allowAgents: ["*"] } },
+      {
+        main: { identity: { name: "Nova" } },
+        codex: { name: "Codex", identity: { name: "Ignored" } },
+      },
+    );
+
+    const tool = createAgentsListTool({ agentSessionKey: "agent:main:main" });
+    expect((await tool.execute("call", {})).details).toMatchObject({
+      agents: [
+        { id: "main", name: "Nova" },
+        { id: "codex", name: "Codex" },
+      ],
+    });
   });
 
   it("returns requester as the only target when no subagent allowlist is configured", async () => {

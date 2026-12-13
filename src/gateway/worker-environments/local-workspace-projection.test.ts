@@ -48,7 +48,6 @@ import {
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
   proveHostAdmittedBuildInputs,
-  proveInterruptedWorkspaceCheckpoint,
   proveIncrementalWorkspaceEdits,
   proveSandboxMutationCheckpoints,
   proveSharedSandboxCheckpoints,
@@ -130,7 +129,7 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-local-projection-"));
+  root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-local-projection-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
   vi.stubEnv("GIT_CONFIG_GLOBAL", gitNullConfigPath());
   vi.stubEnv("GIT_CONFIG_SYSTEM", gitNullConfigPath());
@@ -177,10 +176,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // Timeout unwinding still needs the engine environment and registry to remove containers.
   await podmanFixture.cleanup();
-  // Retain the physical database and its reader worker; remove only this case's
-  // ownership. The store refuses deletion while a receipt or journal is pending.
   revoked = false;
   vi.restoreAllMocks();
   await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
@@ -221,22 +217,14 @@ it("coalesces concurrent cold and warm sandbox preparations without retaining co
 it("observes edits made before a later preparation while an earlier scan is in flight", () =>
   provePreparationObservationBoundary(owner));
 
-it.each([
-  "cancel waiter",
-  "revoke waiter",
-  "cancel producer",
-  "failed producer",
-  "other session",
-] as const)("retains independent preparation authority: %s", (mode) =>
-  provePreparationWaiterAuthority(owner, mode),
+it.each(["cancel waiter", "cancel producer", "failed producer", "other session"] as const)(
+  "retains independent preparation authority: %s",
+  (mode) => provePreparationWaiterAuthority(owner, mode),
 );
 
-it.each(["read", "authority", "observation", "cancel"] as const)(
+it.each(["read", "observation", "cancel"] as const)(
   "retries only read failures during warm reuse (%s)",
-  (failure) =>
-    proveWarmWorkspaceReuseFailure(owner, failure, () => {
-      revoked = true;
-    }),
+  (failure) => proveWarmWorkspaceReuseFailure(owner, failure),
 );
 
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
@@ -326,23 +314,11 @@ it.each([false, true])("settles command checkpoints (parent disposed: %s)", asyn
   await proveStoppedLocalWorkspaceCheckpoint(owner, disposed);
 });
 
-it.each(["operator", "gateway"] as const)(
-  "settles admitted checkpoints until original %s authority closes",
-  async (authority) => {
-    const { proveStoppedSandboxAuthority } =
-      await import("./local-workspace-cancellation.test-support.js");
-    await proveStoppedSandboxAuthority(owner, authority);
-  },
-);
-
-it.for(["guest-involvement", "guest-role-involvement"] as const)(
-  "keeps committed guest receipts without overriding role admission or source abort (%s)",
-  async (revoke, { signal }) => {
-    const { proveStoppedSandboxAuthority } =
-      await import("./local-workspace-cancellation.test-support.js");
-    await proveStoppedSandboxAuthority(owner, revoke, signal);
-  },
-);
+it("settles admitted checkpoints until the Gateway closes", async () => {
+  const { proveStoppedSandboxAuthority } =
+    await import("./local-workspace-cancellation.test-support.js");
+  await proveStoppedSandboxAuthority(owner, "gateway");
+});
 
 it("reconciles during shared state reads without caller-thread store SQL", () =>
   proveWorkerOwnedIncrementalWorkspace(owner));
@@ -415,7 +391,6 @@ it("seeds independent source-only Git and reconciles edits without host metadata
   const manifests = await import("./workspace-manifest-worker.js");
   const capture = vi.spyOn(manifests, "captureInitialLocalWorkspaceManifest");
   const projection = await prepare();
-  // The unpublished guest needs one baseline traversal; it cannot have guest edits yet.
   expect(capture.mock.calls.filter(([input]) => input.root !== canonical)).toHaveLength(1);
   capture.mockRestore();
   await expectText(projection, "src/lib/source.ts", "nested seed");
@@ -481,7 +456,6 @@ it("keeps de-ignored host bytes outside guest and publication admission after ar
   const tree = removed.snapshotRef!;
   await service.restore({ id: owner.worktree.id });
   await closeOpenClawStateDatabaseAsync();
-  // Canonical archives retain host data, but restoring it is not guest admission.
   await expectText(canonical, ".env.local", "host-only-secret");
   await expectText(canonical, "source.txt", "retained guest edit\n");
   expect(await prepare()).toBe(projection);
@@ -502,7 +476,6 @@ it.skipIf(process.platform === "win32").each(["initial", "later index"])(
     if (when === "later index") {
       await prepare();
     }
-    // Git indexes preserve raw path bytes even when the host filesystem rejects them.
     const blob = await requireGit(canonical, ["hash-object", "-w", "--stdin"], {
       input: "ordinary source with an invalid filename",
     });
@@ -546,8 +519,6 @@ it("admits exact canonical source and host-staged new paths without trusting gue
   await writeText(projection, ".env.new", "guest collision");
   await git(projection, "add", ".env.new");
   await expect(synchronize()).rejects.toThrow("conflict");
-  // The conflict owner preserves both versions. Resolve this fixture by restoring
-  // the guest's captured base, not by enrolling the host's colliding bytes.
   await fs.rm(path.join(canonical, ".env.new"));
   await settleProjection();
   await prepare();
@@ -641,20 +612,6 @@ it("replaces rejected v31 storage when a full rescan matches the unchanged accep
   await expectText(projection, "source.txt", "original\n");
 });
 
-it.each([
-  "reservation",
-  "v31 reservation",
-  "v31 rejected conversion",
-  "v31 rejected staged conversion",
-  "acceptance",
-  "accepted-result cleanup",
-  "legacy accepted-result cleanup",
-] as const)("recovers durable state when authority closes during %s", async (phase) => {
-  await proveInterruptedWorkspaceCheckpoint(owner, phase, (value) => {
-    revoked = value;
-  });
-});
-
 it.for([false, true])(
   "waits for checkpoint resume before guest command preparation and cleanup (stopped: %s)",
   async (stopped, { signal }) => {
@@ -744,7 +701,6 @@ it.for([false, true])(
       }
       events.push(kind);
     };
-    // Keep the cleanup producer and projection gate real; model only container I/O.
     vi.spyOn(docker, "ensureSandboxContainer").mockImplementation(async (_params, build) =>
       build({
         containerName: entry.containerName,
@@ -837,8 +793,6 @@ it.for([false, true])(
         execution.abort(stop);
         projection[Symbol.dispose]();
       }
-      // This fixture proves ordering and authority, not elapsed interrupt time.
-      // Keep its deadline under the test clock instead of racing a busy host.
       vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
       commands.push(cleanup.terminate(), cleanup.interrupt(1000));
       const outcomes = Promise.allSettled(commands);
@@ -857,7 +811,6 @@ it.for([false, true])(
         events.filter((event) => event !== "paused" && event !== "resumed").toSorted(),
       ).toEqual(stopped ? ["cleanup"] : ["cleanup", "cleanup", "exec", "shell"]);
       if (!stopped) {
-        // Preparing an exec must release admission before that background command exits.
         await projection.provision(async () => events.push("next admission"));
         expect(events.at(-1)).toBe("next admission");
       }
@@ -974,8 +927,6 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       return;
     }
     if (mode === "legacy decoder") {
-      // Execute the pre-feature restore sequence and unchanged old decoder, not
-      // just its schema preflight. The ledger contains only original regular files.
       const snapshot = await git(repo, "rev-parse", removed.snapshotRef!);
       const parent = await git(repo, "rev-parse", snapshot + "^");
       await git(

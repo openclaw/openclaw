@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Binds Full Release Validation run metadata to its supported evidence manifest.
 import { readFileSync } from "node:fs";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -11,7 +10,11 @@ import {
 } from "./full-release-publication-contract.mjs";
 import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
 import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
-import { verifyReceiptRecoveryAuthority } from "./lib/release-evidence-identity.mjs";
+import {
+  releaseEvidenceProducerTuple,
+  retainedPublicationArtifactSource,
+  verifyReceiptRecoveryAuthority,
+} from "./lib/release-evidence-identity.mjs";
 import { resolveReleasePublishInputs } from "./lib/release-publish-inputs.mjs";
 import { createReleaseEvidenceClient, validateReleaseRunEvidence } from "./release-ci-summary.mjs";
 
@@ -113,8 +116,6 @@ function validatePublicationOperation(source, operation) {
   if (publicationSourceJson(original) === publicationSourceJson(operation)) {
     return;
   }
-  // Detached plugin publication drops only core npm. The original route,
-  // channel, plugin roster and optional Windows operands remain binding.
   if (
     !operation.publishOpenclawNpm &&
     original.publishOpenclawNpm &&
@@ -152,7 +153,6 @@ function validatePublicationOperation(source, operation) {
   }
 }
 
-/** Publication eligibility over facts obtained by this module's strict traversal. */
 function validatePublicationEvidence(options, evidence) {
   const {
     expectedRepository,
@@ -180,8 +180,6 @@ function validatePublicationEvidence(options, evidence) {
   const run = normalizeFullReleaseValidationRun(options.run);
   const current = evidence.current;
   const manifest = current.manifest;
-  // Bind the transport observation to the exact run authenticated by the owner.
-  // Qualification, workflow provenance, coverage and waivers are not reinterpreted here.
   if (
     evidence.repository !== expectedRepository ||
     current.runId !== String(expectedRunId) ||
@@ -199,7 +197,7 @@ function validatePublicationEvidence(options, evidence) {
   ) {
     throw new Error("Publication consumer differs from the authenticated release run.");
   }
-  if (current.conclusion !== "success") {
+  if (current.conclusion !== "success" && !evidence.fastTrack) {
     throw new Error("Required release validation evidence did not pass.");
   }
   if (manifest.version !== 4) {
@@ -304,6 +302,8 @@ function validatePublicationEvidence(options, evidence) {
  * @param {Omit<FullReleaseValidationEvidenceOptions, "manifest"> & {
  *   manifest?: FullReleaseValidationManifest,
  *   manifestPath?: string,
+ *   fastTrackRequest?: unknown,
+ *   fastTrackPublication?: import("./lib/release-fast-track-publication.mts").FastTrackPublication,
  *   verifierSourceSha?: string,
  *   verifierSourceContent?: string | Uint8Array,
  *   npmPreflightLineage?: { qualificationSha: string, producerRunId: string, producerRunAttempt: string },
@@ -316,6 +316,8 @@ export async function authenticateFullReleaseValidationEvidence(options, client)
   const evidence = await validateReleaseRunEvidence(
     {
       repository: options.expectedRepository,
+      fastTrackRequest: options.fastTrackRequest ?? process.env.FAST_TRACK_REQUEST_JSON,
+      fastTrackPublication: options.fastTrackPublication,
       runId: String(options.expectedRunId),
       manifestPath: options.manifestPath,
       trustedWorkflowFullRef: options.expectedTrustedWorkflowFullRef,
@@ -327,7 +329,7 @@ export async function authenticateFullReleaseValidationEvidence(options, client)
     },
     evidenceClient,
   );
-  if (evidence.current.conclusion !== "success") {
+  if (evidence.current.conclusion !== "success" && !evidence.fastTrack) {
     throw new Error("Required release validation evidence did not pass.");
   }
   if (evidence.current.runAttempt !== run.runAttempt) {
@@ -360,8 +362,6 @@ export async function authenticateFullReleaseValidationEvidence(options, client)
   const result = validatePublicationEvidence(options, evidence);
   const revalidateAuthority = candidateArtifactAuthority(manifest, evidence, evidenceClient);
   if (options.npmPreflightLineage) {
-    // Retain this owner's authenticated evidence across the consumer handoff.
-    // Serialized or caller-supplied evidence never replaces this traversal.
     const { validateNpmPreflightQualification } =
       await import("./npm-preflight-tooling-identity.mjs");
     const lineage = {
@@ -381,8 +381,6 @@ export async function authenticateFullReleaseValidationEvidence(options, client)
       evidence,
     );
     validateNpmPreflightQualification(lineage);
-    // Imports and lineage checks can wait. Refresh live admission at the final
-    // handoff, not just before the original full artifact authentication.
     revalidateAuthority?.();
   }
   return {
@@ -410,7 +408,10 @@ function candidateArtifactAuthorityRecord(manifest, evidence) {
   if (!descriptor || !evidence.qualification.admission) {
     throw new Error("Authenticated candidate admission authority is missing");
   }
-  // Retain authenticated identities, not live permission or ref verdicts.
+  const policyDescriptor = manifest?.receiptRecovery?.policyQualification?.admission;
+  if (policyDescriptor && !evidence.policyAdmission) {
+    throw new Error("Authenticated waiver policy admission authority is missing");
+  }
   return structuredClone({
     descriptor,
     admission: evidence.qualification.admission,
@@ -422,14 +423,18 @@ function candidateArtifactAuthorityRecord(manifest, evidence) {
           sha: manifest.workflowSha,
         }
       : null,
+    policy: policyDescriptor
+      ? { descriptor: policyDescriptor, admission: evidence.policyAdmission }
+      : null,
   });
 }
 
-// Only an authenticated preview carrier may restore this owner-generated record.
-// It carries the operator identities, never their current permission verdict.
 export function revalidateCandidateArtifactAuthority(authority, evidenceClient) {
   if (authority) {
     evidenceClient.revalidateQualificationAdmissionAuthority(authority);
+    if (authority.policy) {
+      evidenceClient.revalidateQualificationAdmissionAuthority(authority.policy);
+    }
     if (authority.recoveryProducer) {
       if (evidenceClient.verifyReceiptRecoveryAuthority) {
         evidenceClient.verifyReceiptRecoveryAuthority(authority.recoveryProducer);
@@ -442,11 +447,16 @@ export function revalidateCandidateArtifactAuthority(authority, evidenceClient) 
 
 function validateCandidateOwnedArtifactBinding(manifest, candidateSha, qualificationSha, evidence) {
   const qualification = evidence.qualification;
+  const producer = releaseEvidenceProducerTuple(manifest);
   if (
     qualification.candidateSha !== candidateSha ||
-    qualification.qualificationSha !== qualificationSha ||
-    evidence.current.runAttempt !== Number(manifest.runAttempt) ||
-    evidence.current.conclusion !== "success" ||
+    qualification.qualificationSha !==
+      (manifest.publicationArtifactSource ? manifest.workflowSha : qualificationSha) ||
+    (manifest.publicationArtifactSource &&
+      retainedPublicationArtifactSource(manifest)?.workflow.sha !== qualificationSha) ||
+    String(evidence.current.runId) !== String(producer.runId) ||
+    evidence.current.runAttempt !== Number(producer.runAttempt) ||
+    (evidence.current.conclusion !== "success" && !evidence.fastTrack) ||
     !isDeepStrictEqual(evidence.current.manifest, sortJsonValueKeys(manifest))
   ) {
     throw new Error("Publication artifact is not bound to authenticated candidate qualification");
@@ -459,8 +469,6 @@ function validateCandidateOwnedArtifactBinding(manifest, candidateSha, qualifica
   }
 }
 
-// Publication consumers replace ancestry only after the full FRV owner has
-// authenticated its P admission, frozen coverage, exact attempts and artifacts.
 export async function authenticateCandidateOwnedArtifact({
   manifest,
   repository,
@@ -469,6 +477,7 @@ export async function authenticateCandidateOwnedArtifact({
   publisherSha,
   publisherFullRef = "refs/heads/main",
   client,
+  fastTrackRequest = process.env.FAST_TRACK_REQUEST_JSON,
 }) {
   const recovery = manifest?.receiptRecovery;
   if (!manifest?.sourceAdmission?.qualificationAdmission && !recovery) {
@@ -477,10 +486,12 @@ export async function authenticateCandidateOwnedArtifact({
     );
   }
   const evidenceClient = client ?? createReleaseEvidenceClient(repository);
+  const producer = releaseEvidenceProducerTuple(manifest);
   const evidence = await validateReleaseRunEvidence(
     {
       repository,
-      runId: String(manifest.runId),
+      fastTrackRequest,
+      runId: String(producer.runId),
       trustedWorkflowFullRef: publisherFullRef,
       trustedWorkflowRef: publisherFullRef.replace(/^refs\/(?:heads|tags)\//u, ""),
       trustedWorkflowSha: publisherSha,
@@ -499,8 +510,6 @@ function publisherOperationFromEnvironment() {
   const plugins = (process.env.RELEASE_PLUGINS ?? "").split(/[\s,]+/u).filter(Boolean);
   const subset = process.env.PLUGIN_PUBLISH_SCOPE === "selected";
   const publishOpenclawNpm = process.env.PUBLISH_OPENCLAW_NPM === "true";
-  // Normalize the unchanged route/channel/Windows operands as a full intent.
-  // Only authenticated operation validation below may narrow that intent.
   const { publicationSelection } = normalizePublicationIntent(
     "publish",
     JSON.stringify({

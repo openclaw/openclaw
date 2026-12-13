@@ -21,6 +21,7 @@ import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isSessionFileReadMetadata } from "../../../lib/protocol-validators.generated/session-input.js";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { TEXT_ATTACHMENT_PREVIEW_MAX_BYTES } from "./chat-attachment-text-reader.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
@@ -91,18 +92,18 @@ export async function loadSessionWorkspaceFileContent(
       "The document’s workspace changed. Reopen the document before following its links.",
     );
   }
-  return (
-    reference && {
-      result: reference.result,
-      content: createSessionWorkspaceFileContent(
-        state,
-        workspace,
-        reference,
-        options,
-        refreshFiles,
-      ),
-    }
-  );
+  if (!reference) {
+    return null;
+  }
+  const { result } = reference;
+  const canonicalPath = result.file?.workspacePath || result.file?.path;
+  return {
+    canonicalKey: canonicalPath
+      ? sessionWorkspaceFileKey(result.sessionKey, result.root, canonicalPath)
+      : undefined,
+    label: result.file?.name,
+    content: createSessionWorkspaceFileContent(state, workspace, reference, options, refreshFiles),
+  };
 }
 
 function createSessionWorkspaceFileContent(
@@ -228,7 +229,6 @@ function createSessionWorkspaceFileContent(
               viewingSession &&
               isCurrentSessionWorkspace(state, workspace)
             ) {
-              // Reopened browser rows must use the current root, without replacing this draft.
               loadSessionWorkspace(state, workspace, true);
             }
             if (details?.type === "session_file_conflict") {
@@ -249,7 +249,6 @@ function createSessionWorkspaceFileContent(
             agentId,
             ...messageFile,
           });
-          // A hash-conflict recovery still belongs to the file source that was opened.
           if (
             latest?.source?.workspaceId !== result.source?.workspaceId ||
             latest?.source?.root !== result.source?.root ||
@@ -268,8 +267,6 @@ function createSessionWorkspaceFileContent(
           return {
             content: latestFile.content,
             hash: latestFile.hash,
-            // Reloaded content re-passes the uniform-endings gate so a
-            // conflict reload cannot smuggle mixed endings into edit mode.
             editable: hasUniformLineEndings(latestFile.content),
           };
         },
@@ -335,8 +332,6 @@ export async function loadSessionWorkspaceArtifactContent(
     ) {
       return null;
     }
-    // Cached preview actions bind a fresh connection on click; an in-flight
-    // transfer must never follow a reconnect to a replacement Gateway.
     const client = state.client;
     const connectionEpoch = state.connectionEpoch;
     const current = () =>
@@ -362,7 +357,6 @@ export async function loadSessionWorkspaceArtifactContent(
         isManagedOutgoingMediaSource(url) &&
         BROWSER_IMAGE_MIME_TYPES.has(mimeType)
       ) {
-        // Reuse the image owner's scoped bytes and cancellation, not an expiring URL in a tab.
         const onMediaChange = () => {};
         const release = () => releaseChatMediaResourceOwner(onMediaChange);
         const stopAbort = listen(signal, "abort", release, { once: true });
@@ -397,7 +391,6 @@ export async function loadSessionWorkspaceArtifactContent(
             result.artifact.sizeBytes !== undefined &&
             result.artifact.sizeBytes <= TEXT_ATTACHMENT_PREVIEW_MAX_BYTES))
       ) {
-        // Consume the freshly authorized grant; retained media readers renew through their owner.
         const blob = await readAttachmentSource(
           artifactAttachment(result, url, false),
           { resourceBasePath: state.resourceBasePath },
@@ -438,7 +431,8 @@ export async function loadSessionWorkspaceArtifactContent(
   const result = await read(previewSignal);
   return result?.artifact
     ? {
-        artifact: result.artifact,
+        canonicalKey: `artifact:${result.artifact.id}`,
+        label: result.artifact.title,
         content: await loadArtifactSidebarContent(result, readDownload, state.resourceBasePath),
       }
     : null;
@@ -455,7 +449,6 @@ async function readSessionFileReference(
   const read = async (actionPath: string) => {
     try {
       const result = await state.sessions.getFile(sessionKey, actionPath, options);
-      // A preview can resolve an execution-path alias; actions keep its returned file and source.
       return result
         ? {
             result,
@@ -518,14 +511,11 @@ async function readSessionFileReference(
     if (matches.length !== 1 || !match) {
       throw error;
     }
-    // Search paths are root-relative, unlike a session's potentially nested cwd.
     return await read(workspaceBrowserFilePath(listing.root, match.path));
   }
 }
 
 function formatMarkdownCodeSpan(value: string): string {
-  // Markdown finds block boundaries before inline spans, so filenames must
-  // stay on one logical line even when the Gateway returns hostile metadata.
   const singleLineValue = value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
   return formatInlineCodeSpan(singleLineValue);
 }
@@ -600,7 +590,6 @@ async function loadArtifactSidebarContent(
     if (svg || isTextAttachment(mimeType, title)) {
       text = await blob.text();
     } else if (mimeType.startsWith("image/")) {
-      // Workspace previews outlive the ticket, so retain the image in the existing data URL form.
       imageSource = await readBlobAsDataUrl(blob, "Artifact image could not be decoded");
     }
   } else if (encoding === "base64" && data !== undefined) {

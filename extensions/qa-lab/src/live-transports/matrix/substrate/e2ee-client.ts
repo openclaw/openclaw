@@ -88,8 +88,6 @@ async function createMatrixQaE2eeMatrixClient(params: MatrixQaE2eeClientParams) 
     },
     logging: {
       shouldLogVerbose: () => false,
-      // Rust crypto debug payloads can contain QR secrets. Keep normal
-      // diagnostics without falling back to the SDK's debug console logger.
       getChildLogger: () => ({
         info: (message: string) => console.info(message),
         warn: (message: string) => console.warn(message),
@@ -186,9 +184,7 @@ export async function createMatrixQaE2eeScenarioClient(
   const failShutdown = async (phase: string, cause: unknown): Promise<never> => {
     try {
       await client.stopWithoutPersist().finally(closeState);
-    } catch {
-      // Preserve the lifecycle failure that explains why persistence was skipped.
-    }
+    } catch {}
     throw new Error(
       `Matrix E2EE client shutdown failed while ${phase}; crypto state was discarded. Retry the QA scenario with a fresh client.`,
       { cause },
@@ -211,9 +207,6 @@ export async function createMatrixQaE2eeScenarioClient(
           "active Matrix SDK operations did not settle before shutdown",
         ).catch(async (error: unknown) => {
           client.abortPendingRequests();
-          // The grace deadline decides whether persistence is safe, not whether
-          // non-abortable work has settled. Requests are already canceled; join
-          // the admitted work before discard can destroy its client resources.
           await Promise.allSettled(activeOperations);
           return await failShutdown("waiting for active Matrix SDK operations", error);
         });

@@ -1,4 +1,3 @@
-/** Sends committed cron notifications through the live host and records delivery. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -51,10 +50,6 @@ export async function dispatchCronNotification(
   }
 }
 
-/**
- * Sends the failure notice to the agent in the conversation that owns the job. If that turn
- * cannot start, the plain alert goes to the job's route instead.
- */
 async function requestFailureRepair(
   state: CronServiceState,
   notification: Extract<CronNotificationIntent, { kind: "failure-repair" }>,
@@ -71,6 +66,10 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+      return;
+    }
     await dispatchCronNotification(state, {
       ...notification.fallback,
       routing: notification.routing,
@@ -107,7 +106,6 @@ type FailureAlertCycle = {
 const FAILURE_ALERT_ERROR_MAX_LENGTH = 1_000;
 type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 
-/** Writes one settled transport fact while the exact alert cycle still owns the row. */
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
@@ -144,7 +142,6 @@ async function recordFailureAlertOutcome(
             throw new Error("Cron failure-alert owner retired");
           }
         },
-        // A replacement alert may race dispatch; the worker checks its persisted cycle.
         snapshot: {},
         publish(committed) {
           ownsCycle = committed.job !== undefined;
@@ -177,15 +174,16 @@ async function transportFailureAlert(
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
   if (!state.deps.sendCronFailureAlert) {
-    // No transport means no send whose outcome could be recorded: the alert
-    // goes straight to the in-app fallback queue and the intent stays
-    // "unknown", matching the pre-existing contract for transport-less setups.
+    if (params.plainOnly) {
+      return;
+    }
     await enqueueCronNotification(
       state,
       params.job,
       params.payload.text ?? "",
       "failure-alert",
       routing,
+      { failureAlertRoute: params.route },
     );
     return;
   }
@@ -209,7 +207,7 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (recordResult !== "stale" && outcome.status === "not-delivered") {
+        if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
           await enqueueCronNotification(
             state,
             params.job,
@@ -217,8 +215,8 @@ async function transportFailureAlert(
             "failure-alert",
             routing,
             {
-              privateFallback:
-                params.route.target === "owner" || params.route.directPolicy === "block",
+              failureAlertRoute: params.route,
+              failedTransport: true,
             },
           );
         }

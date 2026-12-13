@@ -17,8 +17,6 @@ const APPROVAL_DECISIONS = [
   ["deny", "d"],
 ] as const;
 
-// `(?![\s\S])` is an absolute end-of-input anchor; `$` also matches before a
-// final line terminator, which would make the fixed-length alias slice corrupt it.
 const TELEGRAM_APPROVE_ALLOW_ALWAYS_PATTERN =
   /^\/approve(?:@[^\s]+)?\s+[A-Za-z0-9][A-Za-z0-9._:-]*\s+allow-always(?![\s\S])/i;
 
@@ -26,12 +24,10 @@ export function fitsTelegramCallbackData(value: string): boolean {
   return Buffer.byteLength(value, "utf8") <= TELEGRAM_CALLBACK_DATA_MAX_BYTES;
 }
 
-/** Reserve the Telegram approval namespace even when a callback is malformed. */
 export function hasTelegramApprovalCallbackPrefix(data?: string | null): boolean {
   return data?.startsWith(TELEGRAM_APPROVAL_CALLBACK_PREFIX) === true;
 }
 
-/** Encode a typed approval action into Telegram-private, versioned callback data. */
 export function buildTelegramApprovalCallbackData(
   action: TelegramApprovalCallback,
 ): string | undefined {
@@ -47,12 +43,9 @@ export function buildTelegramApprovalCallbackData(
   if (fitsTelegramCallbackData(exact)) {
     return exact;
   }
-  // Telegram caps callback_data at 64 UTF-8 bytes. The full digest is only a
-  // durable locator; Gateway authorization still guards the canonical record.
   return encode(buildApprovalResolutionRef({ approvalId: action.approvalId, approvalKind }));
 }
 
-/** Decode only callbacks emitted by buildTelegramApprovalCallbackData. */
 export function parseTelegramApprovalCallbackData(
   data?: string | null,
 ): TelegramApprovalCallback | null {

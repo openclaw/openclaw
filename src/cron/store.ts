@@ -1,4 +1,3 @@
-/** Public cron store load/save API backed entirely by shared SQLite state. */
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
@@ -59,24 +58,18 @@ export type { CronQuarantinedJob, QuarantinedCronConfigJob } from "./types-share
 export { loadCronQuarantinedJobs, saveCronQuarantinedJobs } from "./store/quarantine.js";
 
 const MAX_TRACKED_CRON_STORE_REVISIONS = 64;
-// Stale receipts must never equal a nonnegative publication fact, even after eviction.
 const STALE_CRON_STORE_REVISION = -1;
 const cronStoreRevisions = new Map<string, number>();
 const cronMutationListeners = new Map<string, Set<() => void>>();
 let nextCronStoreRevision = 0;
 
-/** Reads the process-local committed revision for one canonical SQLite partition. */
 export function getCronJobsStoreRevision(storePath: string): number {
-  // Eviction must not resurrect a snapshot's earlier revision.
   return cronStoreRevisions.get(storePath) ?? nextCronStoreRevision;
 }
 
 export function noteCronJobsStoreCommit(storeKey?: string): void {
   invalidateCronJobNames(storeKey);
-  // A bounded monotonic fact invalidates sibling service snapshots without
-  // polling SQLite or discarding the current scheduler's transient run state.
   if (storeKey === undefined) {
-    // A lost default-load reply can hide both the selected partition and a committed repair.
     cronStoreRevisions.clear();
     nextCronStoreRevision += 1;
     return;
@@ -86,7 +79,6 @@ export function noteCronJobsStoreCommit(storeKey?: string): void {
   pruneMapToMaxSize(cronStoreRevisions, MAX_TRACKED_CRON_STORE_REVISIONS);
 }
 
-/** Empty schedulers have no next tick, so explicit provisioning publishes to their lifecycle. */
 export function subscribeCronJobsStoreMutations(
   storePath: string,
   listener: () => void,
@@ -103,7 +95,6 @@ export function subscribeCronJobsStoreMutations(
   };
 }
 
-/** Provisioning publishes after the outer commit; runtime saves only invalidate revisions. */
 export function publishCronJobsStoreMutation(storePath: string, db?: EngineConnection): void {
   const storeKey = storePath;
   const publish = () => {
@@ -117,7 +108,6 @@ export function publishCronJobsStoreMutation(storePath: string, db?: EngineConne
   }
 }
 
-/** Loads cron jobs plus config/runtime sidecars from the SQLite-backed store. */
 export async function loadCronJobsStoreWithConfigJobs(
   storePath?: string,
 ): Promise<LoadedCronStore> {
@@ -150,7 +140,6 @@ export async function loadCronJobsStoreWithConfigJobsByKey(
         noteCronJobsStoreCommit(result.storeKey);
       }
       if (!result.ok) {
-        // Coordinator cleanup can fail after COMMIT but before a repair is reported.
         if (result.repairCommits === 0) {
           noteCronJobsStoreCommit(result.storeKey);
         }
@@ -159,7 +148,6 @@ export async function loadCronJobsStoreWithConfigJobsByKey(
       return result.loaded;
     });
   } catch (error) {
-    // An unavailable result cannot certify that no repair committed.
     if (!received) {
       noteCronJobsStoreCommit(storeKey);
     }
@@ -206,7 +194,6 @@ export async function removeStaleCronJobFamilyRowsByKey(
   return removed;
 }
 
-/** Loads only the persisted cron job store payload. */
 export async function loadCronJobsStore(storePath?: string): Promise<CronStoreFile> {
   return (await loadCronJobsStoreWithConfigJobs(storePath)).store;
 }
@@ -229,7 +216,6 @@ type CronStoreCommit<Value> = {
 function publishCronStoreSaveRevision(storeKey: string, observedRevision: number): number {
   const unchanged = getCronJobsStoreRevision(storeKey) === observedRevision;
   noteCronJobsStoreCommit(storeKey);
-  // A host write across worker admission leaves the returned snapshot conservatively stale.
   return unchanged ? nextCronStoreRevision : STALE_CRON_STORE_REVISION;
 }
 
@@ -265,7 +251,6 @@ function commitCronStoreNative<Value>(
       operationLabel ? { operationLabel } : undefined,
     );
     const revision = publishCronStoreSaveRevision(storeKey, observedRevision);
-    // Nested Doctor transactions have no acknowledged commit until their outer scope settles.
     if (committed && revision !== STALE_CRON_STORE_REVISION) {
       publishCronJobNames(storeKey, context, result.names);
     }
@@ -311,14 +296,12 @@ async function saveCronStoreWithWorker<Value>(
     });
   } catch (error) {
     if (!received) {
-      // A missing result cannot certify that no write committed. Never replay the mutation.
       noteCronJobsStoreCommit(storeKey);
     }
     throw error;
   }
 }
 
-/** Maintenance hooks retain their owning synchronous database transaction. */
 function saveCronJobsStoreChangesNative(
   storePath: string,
   previous: CronStoreFile,
@@ -349,7 +332,6 @@ function saveCronJobsStoreChangesNative(
   ).value;
 }
 
-/** Commits maintenance changes against authoritative SQLite state. */
 export async function saveCronJobsStoreChanges(
   storePath: string,
   previous: CronStoreFile,
@@ -380,7 +362,6 @@ export async function saveCronJobsStoreChanges(
   return committed.value;
 }
 
-/** Doctor fingerprint hooks retain their owning synchronous database transaction. */
 function saveCronJobsStoreWithRevisionNative(
   storePath: string,
   store: CronStoreFile,
@@ -402,7 +383,6 @@ function saveCronJobsStoreWithRevisionNative(
   );
 }
 
-/** Persist cron data and return only this operation's publication revision. */
 async function saveCronJobsStoreWithRevision(
   storePath: string,
   store: CronStoreFile,
@@ -413,7 +393,6 @@ async function saveCronJobsStoreWithRevision(
   }
   const context = captureOpenClawStateWorkerContext();
   const { transactionHooks, ...options } = opts ?? {};
-  // Native hooks can edit the caller's jobs; only worker-bound saves need a snapshot.
   const input = transactionHooks ? { store, options } : structuredClone({ store, options });
   const storeKey = await prepareMutableCronStoreKey(storePath, context);
   if (transactionHooks) {
@@ -445,7 +424,6 @@ export async function saveCronJobsStoreWithRevisionByKey(
   );
 }
 
-/** Persists cron jobs, or only mutable runtime state when stateOnly is set. */
 export async function saveCronJobsStore(
   storePath: string,
   store: CronStoreFile,
@@ -454,7 +432,6 @@ export async function saveCronJobsStore(
   await saveCronJobsStoreWithRevision(storePath, store, opts);
 }
 
-// Public plugin SDK seam; core callers use the SQLite-backed cron-jobs names above.
 /** @deprecated Await resolveCronStorePathAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveCronStorePath(storePath?: string) {
   warnPluginSdkDeprecation({
@@ -465,17 +442,14 @@ export function resolveCronStorePath(storePath?: string) {
   return resolveCronJobsStorePath(storePath);
 }
 
-/** Resolves the public plugin-SDK cron partition through the shared-state worker. */
 export async function resolveCronStorePathAsync(storePath?: string): Promise<string> {
   return resolveCronJobsStorePathAsync(storePath);
 }
 
-/** Plugin-SDK alias for loading the cron store. */
 export async function loadCronStore(storePath: string): Promise<CronStoreFile> {
   return await loadCronJobsStore(storePath);
 }
 
-/** Plugin-SDK alias for saving the cron store. */
 export async function saveCronStore(
   storePath: string,
   store: CronStoreFile,

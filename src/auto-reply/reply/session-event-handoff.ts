@@ -14,10 +14,10 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
-import { cronRunAcceptance } from "../../infra/agent-run-registry.automation.js";
-import { execRequestAbortSignal } from "../../infra/exec-request-context.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -36,14 +36,13 @@ import {
   prepareScheduledAutomationStart,
   resolveSessionEventReplyOptions,
   settleSessionEventTurn,
+  withScheduledSessionProviderAdmission,
   type ScheduledAutomationAdmission,
 } from "./session-event-automation.js";
 import {
-  claimSessionEventOccurrenceInput,
   buildSessionEventContext,
-  prepareSessionEventInput,
+  prepareSessionEventOccurrence,
   stageSessionEventInput,
-  resolveSessionEventExecRequestOwners,
 } from "./session-event-context.js";
 import type {
   SessionEventOptions,
@@ -51,24 +50,23 @@ import type {
   SessionEventReceipt,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
-import {
-  captureSessionEventConfigPolicy,
-  narrowSessionEventSettings,
-} from "./session-event-policy.js";
+import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 import {
   assertSessionEventTargetCurrent,
   assertSessionEventSettingsCurrent,
   captureSessionEventTargetForHost,
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
+  readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetProducingRunModel,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
-  prepareSessionEventReadmission,
-  readmitSessionEventOccurrence,
   resolveSessionEventTerminalOutcome,
+  settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
 
@@ -78,83 +76,52 @@ export type { SessionEventReceipt, SessionEventTarget } from "./session-event-co
 
 const log = createSubsystemLogger("session-events");
 
-// The loader exposes this synchronous facade; enter auth/plugin preparation only in admitted async work.
 const loadTurnReadmission = createLazyRuntimeNamedExport(
   () => import("./queue/drain-admission-scope.js"),
   "runOutsideAdmittedTurnScopes",
 );
 
-/**
- * Producer-owned occurrence; passive notices continue to use enqueueSystemEvent.
- * Producers omit `retry`; only re-admission of the same occurrence passes it.
- */
 export function enqueueSessionEventForHost(
   text: string,
-  { assertAcceptanceCurrent, ...options }: SessionEventOptions,
+  options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
-  options.assertCurrent?.();
-  options.expectedTarget?.assertCurrent?.();
-  const { cfg, agentId, sessionKey, env, storePath, operatorAuthority } = prepareSessionEventInput(
-    text,
-    options,
-  );
-  let acceptanceAssertion = cronRunAcceptance(sessionKey, assertAcceptanceCurrent);
+  const input = prepareSessionEventOccurrence(text, options);
+  const {
+    cfg,
+    agentId,
+    sessionKey,
+    env,
+    storePath,
+    operatorAuthority: capturedOperatorAuthority,
+  } = input.context;
+  let operatorAuthority = capturedOperatorAuthority;
+  const { signal } = input;
+  const occurrenceId = input.claim.occurrenceId;
+  let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
   let generationLease: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
   let preparedBinding: { sessionId: string; lifecycleRevision?: string } | undefined;
-  let route = structuredClone(options.deliveryContext ?? options.expectedTarget?.deliveryContext);
-  const controller = new AbortController();
-  const execRequestOwners = resolveSessionEventExecRequestOwners(options);
-  const requestSignal = execRequestAbortSignal(execRequestOwners, options.abortSignal);
-  const signal = AbortSignal.any(
-    [requestSignal, controller.signal, operatorAuthority?.signal].filter(
-      (value): value is AbortSignal => Boolean(value),
-    ),
-  );
-  signal.throwIfAborted();
-  const { occurrence, occurrences, occurrenceId, eventText, ownership } =
-    claimSessionEventOccurrenceInput({
-      text,
-      options,
-      sessionKey,
-      agentId,
-      route,
-      execRequestOwners,
-      cancel: () => controller.abort(),
-    });
-  let releaseOperatorAuthority: (() => void) | undefined;
-  try {
-    // Transfer custody before the completed process releases its original source.
-    releaseOperatorAuthority = operatorAuthority?.retain?.();
-  } catch (error) {
-    ownership.cancel();
-    throw error;
-  }
+  let route = input.route;
+  let releaseOperatorAuthority = input.releaseOperatorAuthority;
   const { promise: settled, resolve } = createDeferredCore<SessionEventOutcome>();
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
   let started = false;
   let admissionStarted = false;
   let deferred = false;
+  let waitingProvider: string | undefined;
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
-  const configPolicy = captureSessionEventConfigPolicy(
-    cfg,
-    agentId,
-    options.scheduledAutomation?.job,
-  );
-  // Queue-owner abandonment (lifecycle cleanup) stays terminal.
   let abandoned = false;
-  // The live re-admission attempt; receipt.cancel forwards to it once it exists.
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
-  // Placeholder text; the operation's recorded cause is more actionable when present.
   let genericFailure: string | undefined;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
   let errorReason: SessionEventOutcome["errorReason"];
@@ -175,7 +142,6 @@ export function enqueueSessionEventForHost(
       throw new Error("Session event occurrence is settled");
     }
     signal.throwIfAborted();
-    operatorAuthority?.assertCurrent();
     if (!accepted) {
       acceptanceAssertion?.();
     }
@@ -209,7 +175,6 @@ export function enqueueSessionEventForHost(
   const captureSources = () =>
     composeSessionSourceAssertion(
       [
-        operatorAuthority?.assertCurrent,
         accepted ? undefined : acceptanceAssertion,
         options.assertCurrent,
         options.expectedTarget?.assertCurrent,
@@ -217,7 +182,7 @@ export function enqueueSessionEventForHost(
         createDynamicSessionSourceAssertion(
           () => generationLease?.assertCurrent,
           () => {
-            throw new Error("Session event destination authority changed");
+            throw new Error("The session event destination changed. Start a new turn to retry.");
           },
         ),
       ],
@@ -232,7 +197,7 @@ export function enqueueSessionEventForHost(
   });
   const assertEffectCurrent = composeSessionSourceAssertion([assertCurrent], (assertSource) => {
     assertSource();
-    configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
+    input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
       route?.channel,
       target?.deliveryContext?.channel,
     ]);
@@ -279,8 +244,8 @@ export function enqueueSessionEventForHost(
       return;
     }
     options.scheduledAutomation?.onStarted?.();
-    ownership.start();
-    configPolicy.start();
+    input.claim.ownership.start();
+    input.configPolicy.start();
     started = true;
     accept();
   };
@@ -296,8 +261,6 @@ export function enqueueSessionEventForHost(
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      // Registered bootstrap hooks can perform arbitrary work before native preparation
-      // reports activity. Conservatively consume custody even if bootstrap is later skipped.
       onReady: runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined,
     });
   };
@@ -321,69 +284,57 @@ export function enqueueSessionEventForHost(
         inputSettled = false;
         failure ??= error instanceof Error ? error : String(error);
       }
-      // Submitting custody ends at the first acceptance; a pre-acceptance re-admission
-      // carries the still-live assertion so revoked ingress rejects the retry.
       const pendingAcceptanceAssertion = accepted ? undefined : acceptanceAssertion;
       acceptanceAssertion = undefined;
-      // Producers never retry; re-admit the same unstarted occurrence when policy or the
-      // workspace node changed under it. Stop, abort and abandonment settle terminally.
-      const nextReadmission = await prepareSessionEventReadmission(retry, signal, () => ({
-        source: options.source,
-        failure,
-        configPolicy,
-        inputSettled,
-        accepted,
-        adopted,
-        started,
-        conversationResultCommitted,
-        delivery,
-        abandoned,
-      }));
-      settlement = "finished";
-      const terminal = resolveSessionEventTerminalOutcome({
-        operation,
-        signal,
-        failure,
-        genericFailure,
-        terminalOutcome,
-      });
-      ({ failure, terminalOutcome } = terminal);
-      const { status } = terminal;
-      if (status === "failed" && !nextReadmission) {
-        log.error("session event execution failed", {
-          source: options.source,
+      const readmission = await settleSessionEventAttempt({
+        text: input.claim.eventText,
+        options: {
+          ...options,
           agentId,
           sessionKey,
-          eventId: occurrenceId,
-          error: String(failure),
-        });
-      }
-      signal.removeEventListener("abort", onAbort);
-      generationLease?.release();
-      if (nextReadmission) {
-        ownership.release();
-        const readmission = readmitSessionEventOccurrence({
-          text: eventText,
-          options: {
-            ...options,
-            agentId,
-            sessionKey,
-            assertAcceptanceCurrent: pendingAcceptanceAssertion,
-            occurrences,
-          },
-          readmission: nextReadmission,
+          occurrences: input.claim.occurrences,
+          assertAcceptanceCurrent: pendingAcceptanceAssertion,
+        },
+        signal,
+        occurrenceId,
+        ownership: input.claim.ownership,
+        retry,
+        privateExec: options.source === "exec" && !delivery.channelRoute,
+        waitingProvider,
+        facts: () => ({
+          source: options.source,
+          failure,
+          configPolicy: input.configPolicy,
+          inputSettled,
+          accepted,
           adopted,
-          occurrenceId,
-          enqueue: enqueueSessionEventForHost,
-          log,
-        });
-        readmittedReceipt = readmission.receipt;
-        failure = readmission.failure ?? failure;
-      } else if (options.preserveOccurrenceOnRejection && !adopted && !started) {
-        ownership.release();
-      } else {
-        ownership.cancel();
-      }
+          started,
+          conversationResultCommitted,
+          previouslyCommitted,
+          delivery,
+          abandoned,
+        }),
+        onSettling(error) {
+          settlement = "finished";
+          signal.removeEventListener("abort", onAbort);
+          generationLease?.release();
+          generationLease = undefined;
+          return resolveSessionEventTerminalOutcome({
+            operation,
+            signal,
+            failure: error ?? failure,
+            genericFailure,
+            terminalOutcome,
+            previouslyCommitted,
+          });
+        },
+        enqueue: enqueueSessionEventForHost,
+        log,
+      });
+      const { terminal, receipt } = readmission;
+      readmittedReceipt = receipt;
+      ({ terminalOutcome } = terminal);
+      failure = readmission.failure ?? terminal.failure;
       releaseOperatorAuthority?.();
       if (!accepted) {
         acceptance.resolve(
@@ -398,9 +349,11 @@ export function enqueueSessionEventForHost(
         resolve(readmittedReceipt.settled);
         return;
       }
+      const { status } = terminal;
       resolve({
         status,
         executionStarted: started,
+        previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
@@ -422,6 +375,9 @@ export function enqueueSessionEventForHost(
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
         ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
+        ...(!started && !signal.aborted && isOperatorAuthorityUnavailable(failure)
+          ? { retryable: true }
+          : {}),
       });
       cleanupContinuation?.();
     };
@@ -432,7 +388,6 @@ export function enqueueSessionEventForHost(
     }
   };
   const onAbort = () => {
-    // Started admission owns native preparation and reply settlement, even before model start.
     if (!operation && !admissionStarted) {
       finish();
     }
@@ -451,9 +406,6 @@ export function enqueueSessionEventForHost(
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
-  // Completion outlives the producer's request scope and transcript writer.
-  // Keep detached work through settlement; explicit request/Stop signals above
-  // still cancel the occurrence and join its native execution owner.
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
     isDeletionBlocked = prepareAgentDeletionBlocked(agentId, { env });
@@ -474,16 +426,64 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
     });
+    const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
+    if (admittedOperatorAuthority && admittedOperatorAuthority !== operatorAuthority) {
+      const release = admittedOperatorAuthority.retain?.();
+      releaseOperatorAuthority?.();
+      releaseOperatorAuthority = release;
+      operatorAuthority = admittedOperatorAuthority;
+    }
     settings ??= target.settings;
     route ??= structuredClone(target.deliveryContext);
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    if (
+      options.source === "plugin" &&
+      options.sourceTurnId &&
+      !options.occurrences &&
+      target.sessionId
+    ) {
+      const { findTranscriptEvent } =
+        await import("../../config/sessions/session-transcript-match.js");
+      const prior = await findTranscriptEvent(
+        { agentId, sessionKey, storePath, sessionId: target.sessionId, env },
+        { kind: "idempotency", key: occurrenceId },
+        signal,
+      );
+      assertEffectCurrent();
+      if (prior) {
+        const event = prior.event;
+        const message = isRecord(event) && event.type === "message" ? event.message : undefined;
+        if (
+          !isRecord(message) ||
+          message.role !== "user" ||
+          !isRecord(message.provenance) ||
+          message.provenance.kind !== "internal_system" ||
+          message.provenance.sourceTool !== "plugin"
+        ) {
+          throw new Error("Plugin event identity belongs to a different transcript input");
+        }
+        accept();
+        previouslyCommitted = true;
+        finish();
+        return;
+      }
+    }
     const promptText = options.scheduledAutomation?.preparePrompt
       ? await options.scheduledAutomation.preparePrompt(cfg)
-      : eventText;
+      : input.claim.eventText;
+    const automationJob = options.scheduledAutomation?.job;
+    const creator = automationJob && {
+      automationCreator: await resolveCronCreatorActor(
+        cfg,
+        automationJob,
+        automationJob.createdActor,
+      ),
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
+      ...creator,
       cfg,
       agentId,
       sessionKey,
@@ -512,15 +512,21 @@ export function enqueueSessionEventForHost(
       replyOptions: {
         onModelSelected: options.scheduledAutomation
           ? (selection) => {
-              configPolicy.selectModel(selection);
+              input.configPolicy.selectModel(selection);
               assertEffectCurrent();
             }
           : undefined,
         sessionPrincipalTurn:
           !options.scheduledAutomation &&
           !isCronSessionKey(sessionKey) &&
+          options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
-        scheduledAutomation: options.scheduledAutomation,
+        scheduledAutomation: withScheduledSessionProviderAdmission(
+          options.scheduledAutomation,
+          (provider) => {
+            waitingProvider = provider;
+          },
+        ),
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
@@ -543,15 +549,48 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
-          // The admitted source authorizes board writes, not a disconnected inline renderer.
+          execSourceRunId:
+            options.source === "exec" && options.execResultStored !== undefined
+              ? options.sourceRunId
+              : undefined,
+          requiredQueuedStartScope: target.requiredQueuedStartScope,
+          scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
-          prepareInput: async (recorder) => {
-            inputRecorder = recorder;
-            await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
+          prepareInput: async (recorder, sourceSignal) => {
+            let stagingSignal = sourceSignal;
+            const assertInputCurrent = () => {
+              stagingSignal?.throwIfAborted();
+              assertCurrent();
+            };
+            try {
+              await stageSessionEventInput(
+                recorder,
+                occurrenceId,
+                assertInputCurrent,
+                retry.attempt,
+              );
+              assertInputCurrent();
+              inputRecorder = recorder;
+            } catch (error) {
+              await settleUserTurnPendingInput(
+                recorder,
+                sourceSignal?.aborted ? sourceSignal : signal,
+                error,
+                isDeletionBlocked?.(),
+              );
+              throw error;
+            } finally {
+              stagingSignal = undefined;
+            }
           },
-          execRequestOwners,
+          execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          restartRequester:
+            options.source === "restart" && options.deliveryContext
+              ? { replyToId: options.restartReplyToId }
+              : undefined,
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {
@@ -591,8 +630,6 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
-            // Settlement rechecks authority and can reject after Stop. Capture the
-            // runtime's timeout/cancellation facts before that asynchronous boundary.
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({
@@ -607,7 +644,7 @@ export function enqueueSessionEventForHost(
               agentId,
               sessionKey,
               binding: preparedBinding ?? target,
-              runStartedAt: occurrence.ts,
+              runStartedAt: input.claim.occurrence.ts,
               signal,
               assertCurrent: assertEffectCurrent,
               onFailure: (error, generic) => {
@@ -627,6 +664,21 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            if (
+              conversationResultCommitted &&
+              delivery.channelRoute &&
+              !sourceDeliveryOutcome?.satisfiesSourceDelivery
+            ) {
+              options.scheduledAutomation?.onReplyCommitted?.({
+                ...automationResult,
+                status: "ok",
+                executionStarted: started,
+                sessionId: preparedBinding?.sessionId ?? target?.sessionId,
+                sessionKey,
+                summary: delivery.summary,
+                ...(nextCheckMs !== undefined ? { nextCheck: { delayMs: nextCheckMs } } : {}),
+              });
+            }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
           },
         },
@@ -660,9 +712,6 @@ export function enqueueSessionEventForHost(
             if (!operation) {
               throw new Error("Session event has no admitted reply owner");
             }
-            // The normal owner may create a previously absent session or
-            // rotate through compaction during admission. Adopt only its
-            // published binding while that exact reply operation is live.
             if (
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
@@ -680,9 +729,7 @@ export function enqueueSessionEventForHost(
             accept();
           },
           onAbandoned: () => {
-            // A stale-policy rejection before adoption also ends as abandonment;
-            // only abandonment without that rejection (Stop, cleanup) is terminal.
-            abandoned ||= !configPolicy.changed;
+            abandoned ||= !input.configPolicy.changed;
             genericFailure ??= "Session event was abandoned before execution";
           },
           onSettled: () => {
@@ -694,19 +741,22 @@ export function enqueueSessionEventForHost(
       },
     });
     if (result.deferredToActiveRun) {
-      // onDeferred precedes queue insertion; only the dispatch result proves acceptance.
       accept();
     } else {
-      if (!started) {
-        genericFailure ??= "Session event was not admitted; retry against the current session";
+      if (!started && waitingProvider === undefined) {
+        genericFailure ??= result.sessionEventFinalDispatchRefusal
+          ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
+          : "Session event was not admitted; retry against the current session";
       }
       finish();
     }
     await settled;
   };
   const settleExecutionFailure = (error: unknown) => {
-    // Preserve the execution failure if terminal cleanup also rejects admission.
     failure ??= error instanceof Error ? error : String(error);
+    if (isOperatorAuthorityUnavailable(error)) {
+      errorReason = "server_error";
+    }
     finish();
     return settled.then(() => undefined);
   };
@@ -724,7 +774,6 @@ export function enqueueSessionEventForHost(
   return {
     id: occurrenceId,
     cancel: () => {
-      // Producers keep this original handle; cancellation reaches the live attempt.
       if (readmittedReceipt) {
         return readmittedReceipt.cancel();
       }
@@ -732,11 +781,10 @@ export function enqueueSessionEventForHost(
         if (settlement === "finished" || signal.aborted) {
           return false;
         }
-        // Native preparation and a queued reply retain custody until finish releases the claim.
-        controller.abort();
+        input.controller.abort();
         return true;
       }
-      return ownership.cancel();
+      return input.claim.ownership.cancel();
     },
     settled,
     accepted: acceptance.promise,

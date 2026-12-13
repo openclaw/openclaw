@@ -4,7 +4,6 @@ import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import type { TypingPolicy } from "../types.js";
 import type { TypingController } from "./typing.js";
 
-/** Resolves the effective typing mode for the current auto-reply turn. */
 export function resolveTypingMode({
   configured,
   isGroupChat,
@@ -29,11 +28,9 @@ export function resolveTypingMode({
   if (sourceReplyDeliveryMode === "message_tool_only" || !isGroupChat || wasMentioned) {
     return "instant";
   }
-  // Group chats wait for visible text to avoid noisy indicators.
   return "message";
 }
 
-/** Event-driven typing signaler used by streaming reply dispatch. */
 export type TypingSignaler = {
   mode: TypingMode;
   shouldStartImmediately: boolean;
@@ -48,7 +45,6 @@ export type TypingSignaler = {
   signalExecutionActivity?: () => Promise<void>;
 };
 
-/** Creates a typing signaler that starts or refreshes typing from stream events. */
 export function createTypingSignaler(params: {
   typing: TypingController;
   mode: TypingMode;
@@ -103,13 +99,11 @@ export function createTypingSignaler(params: {
       if (disabled || !shouldStartOnReasoning) {
         return;
       }
-      // Thinking mode starts before visible assistant text arrives.
       await typing.startTypingLoop();
       typing.refreshTypingTtl();
     },
     async signalToolStart() {
       if (!disabled) {
-        // Message mode cannot start typing before visible text.
         await refreshTyping(!shouldStartOnMessageStart || hasRenderableText);
       }
     },

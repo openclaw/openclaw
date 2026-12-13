@@ -1,4 +1,3 @@
-// Subagent registry SQLite store tests cover canonical snapshot and exact-row persistence.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -56,6 +55,11 @@ function writePayload(runId: string, payload: string) {
     .run(payload, runId);
 }
 
+type ReleasedRetireShape = {
+  requesterSettleWake?: Record<string, unknown>;
+  retireAfterRequesterTurn?: boolean;
+};
+
 function reopen() {
   closeOpenClawStateDatabaseForTest();
   return openOpenClawStateDatabase();
@@ -84,7 +88,7 @@ describe("subagent registry sqlite store", () => {
         { status: "delivered", deliveredAt: 300 },
         { status: "suspended", suspendedAt: 300, suspendedReason: "permanent_failure" },
         { status: "discarded", discardedAt: 300, discardReason: "expired" },
-        { status: "failed", disposition: "permanent_failure", lastError: "requester deleted" },
+        { status: "failed", lastError: "requester deleted" },
       ] as const
     ).map((delivery) =>
       createRun({ runId: `removal-${delivery.status}`, requesterAgentId: "main", delivery }),
@@ -148,7 +152,6 @@ describe("subagent registry sqlite store", () => {
     } finally {
       old.close();
     }
-    // Legacy bytes represent a previous process, not this process's admitted file generation.
     const legacyPath = `${original.path}.legacy`;
     await fs.copyFile(original.path, legacyPath);
     await fs.rename(legacyPath, original.path);
@@ -317,7 +320,6 @@ describe("subagent registry sqlite store", () => {
       stateDb.selectFrom("subagent_runs").selectAll().where(releasedSubagentPayloadFilter()),
     ).rows;
     expect(releasedRows.map((row) => row.run_id)).toEqual([publicRun.runId]);
-    // The released full reader feeds both mixed settle and nested summaries.
     const releasedRuns = new Map(
       releasedRows.flatMap((row) => {
         const payload: unknown = JSON.parse(row.payload_json);
@@ -325,8 +327,6 @@ describe("subagent registry sqlite store", () => {
       }),
     );
     expect(JSON.stringify([...releasedRuns.values()])).not.toContain("private marker");
-    // An old full-snapshot write can discard the unavailable private feature;
-    // it must never promote its nested payload into public completion state.
     saveSubagentRegistryToSqlite(releasedRuns);
     expect(loadSubagentRegistryFromSqlite().has(run.runId)).toBe(false);
     expect(loadSubagentRegistryFromSqlite().get(publicRun.runId)?.completion).toEqual(
@@ -448,6 +448,51 @@ describe("subagent registry sqlite store", () => {
     expectCanonical(JSON.parse(stored.payload_json));
     closeOpenClawStateDatabaseForTest();
     expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
+  });
+
+  it("upgrades v2026.11.10 retire intent from either location to the row fact", () => {
+    const fromWake = createRun({
+      runId: "run-wake-retire",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const fromTurn = createRun({
+      runId: "run-turn-retire",
+      childSessionKey: "agent:main:subagent:two",
+      requesterTurnRunId: "requester-turn",
+    });
+    saveRuns(fromWake, fromTurn);
+    const writeReleasedShape = (runId: string, edit: (payload: ReleasedRetireShape) => void) => {
+      const stored = readPayload(runId) as { payload_json: string };
+      const payload = JSON.parse(stored.payload_json);
+      edit(payload);
+      writePayload(runId, JSON.stringify(payload));
+    };
+    writeReleasedShape(fromWake.runId, (payload) => {
+      payload.requesterSettleWake!.retireAfterSettle = true;
+    });
+    writeReleasedShape(fromTurn.runId, (payload) => {
+      payload.retireAfterRequesterTurn = true;
+    });
+    reopen();
+
+    const restored = loadSubagentRegistryFromSqlite();
+    const wakeRow = restored.get(fromWake.runId)!;
+    const turnRow = restored.get(fromTurn.runId)!;
+    expect(wakeRow.retireAfterSettle).toBe(true);
+    expect(wakeRow.requesterSettleWake).toEqual({ status: "pending", attemptCount: 0 });
+    expect(wakeRow.delivery).toEqual(fromWake.delivery);
+    expect(turnRow.retireAfterSettle).toBe(true);
+    expect(turnRow).not.toHaveProperty("retireAfterRequesterTurn");
+    expect(turnRow.delivery).toEqual(fromTurn.delivery);
+
+    saveSubagentRegistryToSqlite(restored);
+    reopen();
+    for (const runId of [fromWake.runId, fromTurn.runId]) {
+      const stored = JSON.parse((readPayload(runId) as { payload_json: string }).payload_json);
+      expect(stored.retireAfterSettle).toBe(true);
+      expect(stored).not.toHaveProperty("retireAfterRequesterTurn");
+      expect(stored.requesterSettleWake ?? {}).not.toHaveProperty("retireAfterSettle");
+    }
   });
 
   it("uses the last duplicate JSON key: terminal then invalid", () => {

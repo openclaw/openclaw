@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Runs the tsdown build with output cleanup, stale chunk pruning, and bounded
-// child-process diagnostics.
 import {
   spawn,
   spawnSync,
@@ -31,11 +29,7 @@ import {
 } from "./lib/managed-child-process.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { assertRealOutputRoot, controlUiBuildSiblingPid } from "./lib/output-root-guard.mjs";
-import {
-  readProcessCgroupV2Snapshot,
-  readProcessMemoryCapacity,
-  type MemoryLimitParams,
-} from "./lib/process-memory.mts";
+import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { sanitizeBundlerHelperDtsExportTree } from "./lib/sanitize-bundler-helper-dts-exports.mts";
 import {
   TSDOWN_DECLARATION_CONFIG_GROUPS,
@@ -45,10 +39,14 @@ import {
   TSDOWN_UNIFIED_DTS_CONFIG_GROUPS,
 } from "./lib/tsdown-config-groups.mts";
 import {
-  DEFAULT_TSDOWN_MAX_OLD_SPACE_MB,
   TSDOWN_MAX_OLD_SPACE_MB_ENV,
   tsdownBudgetAdmitsParallelNativeWork,
 } from "./lib/tsdown-heap-budget.mts";
+import {
+  describeInsufficientTsdownHeap,
+  resolveTsdownMemoryBudget,
+  type ResolvedMemoryLimitParams,
+} from "./lib/tsdown-memory-admission.mts";
 import {
   TSDOWN_PACKAGE_OUTPUT_ROOTS,
   TSDOWN_PACKAGES_CACHE_INPUT,
@@ -67,9 +65,6 @@ const DEPENDENCY_PATH_MARKERS = ["node_modules/", "openclaw-pnpm-node-modules/"]
 const HASHED_ROOT_JS_RE = /^(?<base>.+)-[A-Za-z0-9_-]+\.js$/u;
 const DEFAULT_CAPTURE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_HEARTBEAT_MS = 30_000;
-const DEFAULT_WINDOWS_TSDOWN_MAX_OLD_SPACE_MB = 8192;
-const DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB";
-const TSDOWN_CGROUP_MEMORY_HEADROOM_MB = 768;
 const SERIALIZED_MAIN_CONFIG_GROUPS = [
   TSDOWN_PACKAGE_CONFIG_GROUP,
   TSDOWN_UNIFIED_CONFIG_GROUP,
@@ -81,7 +76,6 @@ const SELECTABLE_MAIN_CONFIG_GROUPS = [
   ...TSDOWN_DECLARATION_CONFIG_GROUPS,
 ];
 const tsdownStdio = () => ["ignore", "pipe", "pipe"] satisfies ["ignore", "pipe", "pipe"];
-// Build descendants get a short cleanup window; a timed-out build must not hold CI for seconds.
 const TERMINATION_GRACE_MS = 250;
 const POST_FORCE_KILL_WAIT_MS = 250;
 const ROOT_TSDOWN_OUTPUT_ROOTS = ["dist", "dist-runtime"];
@@ -104,15 +98,6 @@ type OutputRootParams = {
   fs?: typeof fs;
   pathImpl?: Pick<typeof path, "dirname" | "parse" | "resolve">;
   roots?: string[];
-};
-
-type TsdownMemoryBudget = {
-  maxOldSpaceMb: number;
-  unresolvedCgroupMemory: boolean;
-  capacityBytes: number | null;
-};
-type ResolvedMemoryLimitParams = MemoryLimitParams & {
-  resolvedMemoryBudget?: TsdownMemoryBudget;
 };
 
 type TsdownBuildParams = ResolvedMemoryLimitParams & {
@@ -153,9 +138,7 @@ function removeDistPluginNodeModulesSymlinks(rootDir: string) {
       if (fs.lstatSync(nodeModulesPath).isSymbolicLink()) {
         fs.rmSync(nodeModulesPath, { force: true, recursive: true });
       }
-    } catch {
-      // Skip missing or unreadable paths so the build can proceed.
-    }
+    } catch {}
   }
 }
 
@@ -166,16 +149,10 @@ export function pruneStaleRuntimeSymlinks(params: Pick<OutputRootParams, "cwd" |
   const distRuntimeRoot = path.join(cwd, "dist-runtime");
   assertRealOutputRoot(distRoot, { fs: fsImpl });
   assertRealOutputRoot(distRuntimeRoot, { fs: fsImpl });
-  // runtime-postbuild stages plugin-owned node_modules into dist/ and links the
-  // dist-runtime overlay back to that tree. Remove only those symlinks up front
-  // so tsdown's clean step cannot traverse stale runtime overlays on rebuilds.
   removeDistPluginNodeModulesSymlinks(distRoot);
   removeDistPluginNodeModulesSymlinks(distRuntimeRoot);
 }
 
-/**
- * Removes build output roots while preserving explicitly protected artifacts.
- */
 function assertTsdownCleanOutputRoots(params: OutputRootParams = {}) {
   const pathImpl = params.pathImpl ?? path;
   const cwd = pathImpl.resolve(params.cwd ?? process.cwd());
@@ -196,8 +173,6 @@ function assertTsdownCleanOutputRoots(params: OutputRootParams = {}) {
     if (isPathInside(rootPath, resolveDistArtifactLockPath(cwd))) {
       throw new Error("Cannot clean the checkout's dist artifact ownership location.");
     }
-    // A safe final component is insufficient: recursive removal follows symlinked parents.
-    // Validate every component below the nearest common ancestor before any mutation begins.
     let candidatePath = rootPath;
     while (!isPathInside(candidatePath, cwd)) {
       assertRealOutputRoot(candidatePath, { fs: fsImpl });
@@ -217,8 +192,6 @@ export function cleanTsdownOutputRoots(params: OutputRootParams = {}) {
   const fsImpl = params.fs ?? fs;
   const env = params.env ?? process.env;
   const roots = params.roots ?? listTsdownOutputRoots();
-  // Validate the complete mutation set before traversing protected children or
-  // cleaning any earlier root; otherwise a later symlink can leave a partial build.
   const rootPaths = assertTsdownCleanOutputRoots({ cwd, fs: fsImpl, pathImpl, roots });
   const protectedDeclarationPaths =
     env[RUN_NODE_SKIP_DTS_BUILD_ENV] === "1"
@@ -235,9 +208,7 @@ export function cleanTsdownOutputRoots(params: OutputRootParams = {}) {
       } else {
         fsImpl.rmSync(rootPath, { force: true, recursive: true });
       }
-    } catch {
-      // Best-effort cleanup. tsdown will recreate the output tree it needs.
-    }
+    } catch {}
   }
 }
 
@@ -262,7 +233,6 @@ function cleanOutputRootExcept(rootPath: string, protectedPaths: Set<string>, fs
   for (const entry of entries) {
     const entryPath = path.join(rootPath, entry.name);
     const resolvedEntryPath = path.resolve(entryPath);
-    // scripts/ui.mts owns in-flight Control UI staging trees.
     if (protectedPaths.has(resolvedEntryPath) || controlUiBuildSiblingPid(entry.name) !== null) {
       continue;
     }
@@ -273,9 +243,7 @@ function cleanOutputRootExcept(rootPath: string, protectedPaths: Set<string>, fs
       } else {
         fsImpl.rmSync(entryPath, { force: true });
       }
-    } catch {
-      // Keep best-effort semantics; protected children can keep a directory non-empty.
-    }
+    } catch {}
   }
 }
 
@@ -285,7 +253,6 @@ function listExistingGeneratedDeclarationOutputPaths(
   roots: string[],
 ) {
   const protectedPaths = new Set<string>();
-  // Postbuild recreates the staging-only overlay from canonical dist declarations.
   const runtimeOverlay = path.resolve(cwd, "dist-runtime");
   for (const root of roots) {
     const outputRoot = path.resolve(cwd, root);
@@ -297,10 +264,7 @@ function listExistingGeneratedDeclarationOutputPaths(
 }
 
 function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, fsImpl: typeof fs) {
-  // Vite owns and cleans this subtree; tsdown cannot recreate its assets.
   const protectedPaths = new Set([path.resolve(cwd, "dist/control-ui")]);
-  // Mac packaging owns replacement of signed bundles. Rebuilding its JS must
-  // leave the previous app (including its private runtime) usable on failure.
   const pendingDirectories = [path.join(cwd, "dist")];
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop()!;
@@ -328,14 +292,11 @@ function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, f
       if (fsImpl.statSync(absolutePath).isFile()) {
         protectedPaths.add(absolutePath);
       }
-    } catch {
-      // Missing preserved outputs are normal on first build.
-    }
+    } catch {}
   }
   return protectedPaths;
 }
 
-/** Publish generated declarations without claiming runtime assets or protected subtrees. */
 export function listReplaceableTsdownDeclarationOutputs(params: OutputRootParams = {}) {
   const cwd = path.resolve(params.cwd ?? process.cwd());
   const fsImpl = params.fs ?? fs;
@@ -401,9 +362,7 @@ export function pruneStaleRootChunkFiles(params: Pick<OutputRootParams, "cwd" | 
       }
       try {
         fsImpl.rmSync(path.join(root, entry.name), { force: true });
-      } catch {
-        // Best-effort cleanup. The subsequent build will overwrite any stragglers.
-      }
+      } catch {}
     }
   }
 }
@@ -456,7 +415,6 @@ const isWatchArg = (arg: string) =>
 const isUnifiedDtsGroup = (value: string | undefined) =>
   TSDOWN_DECLARATION_CONFIG_GROUPS.some((group) => group === value);
 
-/** Limits cleanup to the output roots owned by an explicitly filtered build. */
 export function resolveTsdownCleanOutputRoots(args: string[] = []) {
   const config = readForwardedOption(args, ["--config", "-c"]);
   const outDir = readForwardedScalarOption(args, ["--out-dir", "-d"], "--out-dir/-d");
@@ -565,9 +523,7 @@ export function pruneUntrackedGeneratedSourceDeclarations(
     try {
       fsImpl.rmSync(declarationPath, { force: true });
       removed += 1;
-    } catch {
-      // Best-effort cleanup; tsdown will still report any remaining stale files.
-    }
+    } catch {}
   }
   return removed;
 }
@@ -603,98 +559,6 @@ function parseNonNegativeIntegerEnv(value: string | undefined, name: string) {
     throw new Error(`${name} must be a non-negative safe integer`);
   }
   return parsed;
-}
-
-function resolveTsdownMemoryBudget(params: ResolvedMemoryLimitParams = {}): TsdownMemoryBudget {
-  if (params.resolvedMemoryBudget) {
-    return params.resolvedMemoryBudget;
-  }
-  const defaultMaxOldSpaceMb =
-    (params.platform ?? process.platform) === "win32"
-      ? DEFAULT_WINDOWS_TSDOWN_MAX_OLD_SPACE_MB
-      : DEFAULT_TSDOWN_MAX_OLD_SPACE_MB;
-  const envOverride = parsePositiveIntegerEnv(
-    (params.env ?? process.env)[TSDOWN_MAX_OLD_SPACE_MB_ENV],
-    TSDOWN_MAX_OLD_SPACE_MB_ENV,
-  );
-  const { limitBytes, unresolved, capacityBytes } = readProcessMemoryCapacity(params);
-  if (envOverride !== null) {
-    return { maxOldSpaceMb: envOverride, unresolvedCgroupMemory: false, capacityBytes };
-  }
-  if (unresolved) {
-    return { maxOldSpaceMb: 1, unresolvedCgroupMemory: true, capacityBytes };
-  }
-  if (limitBytes === null) {
-    return { maxOldSpaceMb: defaultMaxOldSpaceMb, unresolvedCgroupMemory: false, capacityBytes };
-  }
-
-  const limitMb = Math.floor(limitBytes / 1024 / 1024);
-  // Never exceed the budget just discovered: a floor applied on top of a real limit produces
-  // a heap the cgroup cannot honour, which is an OOM kill rather than a smaller build.
-  const cgroupCap = Math.max(1, limitMb - TSDOWN_CGROUP_MEMORY_HEADROOM_MB);
-  return {
-    maxOldSpaceMb: Math.min(defaultMaxOldSpaceMb, cgroupCap),
-    unresolvedCgroupMemory: false,
-    capacityBytes,
-  };
-}
-
-/**
- * Measured against this repo's former eleven-invocation build inside real cgroups.
- * The current four-invocation build retains the runtime graph that sets this floor:
- * a 5GiB slice resolves this heap, completes, and peaks at 4730MiB. A 4GiB slice (3328MB heap)
- * and a 2816MiB slice (2048MB heap) are both killed in the third, unified-runtime invocation,
- * which also runs when declarations are disabled. Roughly 380MiB of the peak is rolldown, a
- * native addon which --max-old-space-size does not govern at all.
- */
-const MEASURED_MIN_TSDOWN_HEAP_MB = 4352;
-
-/**
- * Describes a host that cannot fit the build, or null when it can. Reported before any
- * output is cleaned: a host that cannot rebuild must not also lose the build it already
- * has. Fatal by default because continuing either aborts partway through the invocation
- * list or, when the heap outruns a container limit, thrashes at the ceiling instead of
- * failing, which starves every other process on the machine.
- */
-export function describeInsufficientTsdownHeap(
-  params: ResolvedMemoryLimitParams = {},
-  budget = resolveTsdownMemoryBudget(params),
-) {
-  const { maxOldSpaceMb } = budget;
-  if (maxOldSpaceMb >= MEASURED_MIN_TSDOWN_HEAP_MB) {
-    return null;
-  }
-  const env = params.env ?? process.env;
-  const explicitHeapMb = parsePositiveIntegerEnv(
-    env[TSDOWN_MAX_OLD_SPACE_MB_ENV],
-    TSDOWN_MAX_OLD_SPACE_MB_ENV,
-  );
-  const heapOverrideEnv = Object.hasOwn(env, "OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS")
-    ? DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV
-    : TSDOWN_MAX_OLD_SPACE_MB_ENV;
-  const fatal = explicitHeapMb === null;
-  const outcome = fatal
-    ? [
-        "Stopping before any build output is removed. Pick one:",
-        budget.unresolvedCgroupMemory
-          ? "  - run the build where the process cgroup limit is visible"
-          : "  - give this machine or container more memory",
-        `  - set ${heapOverrideEnv}=<MB> to explicitly attempt the build anyway`,
-      ]
-    : [
-        `Continuing because ${heapOverrideEnv} explicitly requests ${explicitHeapMb}MB. Existing build output will now be cleaned; the build may stall or fail.`,
-      ];
-  return {
-    fatal,
-    message: [
-      budget.unresolvedCgroupMemory
-        ? "[tsdown-build] The process memory limit is not visible through this cgroup mount namespace, so OpenClaw cannot choose a safe default heap."
-        : `[tsdown-build] The resolved OpenClaw build heap is ${maxOldSpaceMb}MB, ` +
-          `and a full build needs ${MEASURED_MIN_TSDOWN_HEAP_MB}MB, peaking near 4.7GB once rolldown's ` +
-          `native allocations are counted; those are not covered by --max-old-space-size.`,
-      ...outcome,
-    ].join("\n"),
-  };
 }
 
 function normalizeTsdownNodeOptions(nodeOptions: string, maxOldSpaceMb: number) {
@@ -740,7 +604,6 @@ function resolveTsdownEnv(
 ): NodeJS.ProcessEnv {
   const nodeOptions = env.NODE_OPTIONS?.trim() ?? "";
   const budget = resolveTsdownMemoryBudget(params);
-  // The native declaration compiler is Go-based; Node's heap limit does not govern it.
   const { env: compilerEnv } = applyLocalTsgoPolicy([], env, {
     logicalCpuCount: os.availableParallelism(),
     totalMemoryBytes: params.physicalMemoryBytes ?? os.totalmem(),
@@ -749,7 +612,6 @@ function resolveTsdownEnv(
   return {
     ...compilerEnv,
     NODE_OPTIONS: normalizeTsdownNodeOptions(nodeOptions, budget.maxOldSpaceMb),
-    // Descendants keep the frozen budget, including the native declaration emitter.
     [TSDOWN_MAX_OLD_SPACE_MB_ENV]: String(budget.maxOldSpaceMb),
   };
 }
@@ -842,8 +704,6 @@ export function resolveTsdownBuildInvocation(
     mainConfig &&
     filters.length > 0 &&
     filters.every((filter) => filter === TSDOWN_UNIFIED_CONFIG_GROUP);
-  // Native allocations are outside the JS heap. Keep small runtime builds serial
-  // and declaration graphs serialized, regardless of which build entry point is used.
   const defaultConcurrency =
     !runtimeOnly && tsdownDeclarationsEnabled(args, env)
       ? 1
@@ -863,8 +723,6 @@ export function resolveTsdownBuildInvocation(
       : []),
     ...forwardedArgs,
   ];
-  // A package-manager bin shim can select a different runtime from PATH.
-  // Keep the compiler on the runtime chosen by its build owner.
   return {
     command: params.nodeExecPath ?? process.execPath,
     args: ["node_modules/tsdown/dist/run.mjs", ...tsdownArgs],
@@ -916,7 +774,6 @@ function resolveSerializedMainConfigGroups(filters: string[]) {
   return SELECTABLE_MAIN_CONFIG_GROUPS.filter((group) => selectedFilters.has(group));
 }
 
-/** Builds declarations in dependency order without overlapping the largest graphs. */
 export function resolveTsdownBuildInvocations(params: TsdownBuildParams = {}) {
   const forwardedArgs = params.args ?? [];
   readForwardedScalarOption(forwardedArgs, ["--out-dir", "-d"], "--out-dir/-d");
@@ -943,8 +800,6 @@ export function resolveTsdownBuildInvocations(params: TsdownBuildParams = {}) {
     );
   }
 
-  // Config construction must see the same declaration choice as the CLI,
-  // including a single selected group and long-lived watchers.
   const mainEnv = {
     ...env,
     [RUN_NODE_SKIP_DTS_BUILD_ENV]: declarationsEnabled ? "0" : "1",
@@ -956,8 +811,6 @@ export function resolveTsdownBuildInvocations(params: TsdownBuildParams = {}) {
         "tsdown build watch mode requires an explicit --config/-c or --no-config selector. Run separate watchers for tsdown.config.ts and tsdown.ai.config.ts to watch both graphs.",
       );
     }
-    // Watchers are long-lived, so sequential group orchestration would block forever on the
-    // first child. Keep watch mode inside tsdown's single owning process.
     const groups =
       declarationsEnabled && mainConfig
         ? resolveSerializedMainConfigGroups(forwardedFilters)
@@ -1070,8 +923,6 @@ export function prepareTsdownBuildExecution(
     hooks.cleanup ??
     ((forwardedArgs: string[]) => {
       const roots = resolveTsdownCleanOutputRoots(forwardedArgs);
-      // Reject unsafe custom output roots before any preparatory mutation. The second
-      // validation in cleanTsdownOutputRoots closes a symlink race before deletion.
       assertTsdownCleanOutputRoots({ roots });
       pruneUntrackedGeneratedSourceDeclarations();
       pruneStaleRuntimeSymlinks();
@@ -1256,8 +1107,6 @@ export async function runTsdownBuildInvocation(
       let exitStatus = status;
       let cleanup = parentSignal ? "parent-signal" : timedOut ? "timeout" : "none";
       const reportFailure = (finalStatus: number | null) => {
-        // Cleanup can reject a successful compiler. Preserve both outcomes so a
-        // failed build does not look like a compiler error with missing output.
         stderr.write(
           `[tsdown-build] child result${pidText}: ${JSON.stringify({
             status,
@@ -1296,7 +1145,6 @@ export async function runTsdownBuildInvocation(
           exitStatus = 1;
         }
         if (processTreeAlive()) {
-          // Keep ownership when the group could still mutate output after close.
           throw Object.assign(new Error("tsdown process group did not exit"), {
             code: "EPROCESSGROUP_CLEANUP_FAILED",
             processTreeState: "live",
@@ -1340,8 +1188,6 @@ function createTsdownCachePendingRoot(invocation: TsdownBuildInvocation) {
   if (env.OPENCLAW_BUILD_CACHE === "0" || env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== "1") {
     return undefined;
   }
-  // Unknown CLI overrides may affect output bytes or selection. Let tsdown own
-  // those builds unchanged; only the wrapper's normal release plan is cached.
   const valued = new Set([
     "--config-loader",
     "--logLevel",
@@ -1432,7 +1278,6 @@ async function executeValidatedTsdownInvocation(
   return result.status ?? 1;
 }
 
-/** Execute CLI and staged declaration plans with the same diagnostics and deadlines. */
 export async function executeTsdownBuildPlan(
   plan: NonNullable<ReturnType<typeof prepareTsdownBuildExecution>>,
   concurrency: 1 | 2 = 1,
@@ -1459,8 +1304,6 @@ export async function executeTsdownBuildPlan(
       }
     }
   };
-  // A failed sibling stops admission, not the lifetime of an already admitted compiler.
-  // Join every result before the writer may seal, publish, or release its private stages.
   const results = await Promise.allSettled(
     Array.from({ length: Math.min(concurrency, plan.invocations.length) }, run),
   );
@@ -1489,8 +1332,6 @@ type LiveGatewayDistFenceFn = (
 
 async function loadDefaultLiveGatewayDistFence(): Promise<LiveGatewayDistFenceFn> {
   try {
-    // Non-literal import: a static specifier would pull daemon service-layout into
-    // the plugin-sdk declaration generator through write-plugin-sdk-entry-dts.
     const liveGatewayDistFenceHref = pathToFileURL(
       path.join(path.dirname(fileURLToPath(import.meta.url)), "lib", "live-gateway-dist-fence.mts"),
     ).href;
@@ -1499,7 +1340,6 @@ async function loadDefaultLiveGatewayDistFence(): Promise<LiveGatewayDistFenceFn
     };
     return loaded.resolveLiveManagedGatewayDistFence;
   } catch {
-    // Declaration fixtures and hosts without daemon sources still have to build.
     return async () => ({ refuse: false });
   }
 }
@@ -1530,8 +1370,6 @@ export async function runTsdownBuild(
     console.log(tsdownBuildUsage());
     return 0;
   }
-  // Shared destructive owner with build-all: refuse before cleanTsdownOutputRoots
-  // so a direct tsdown entry cannot wipe live managed Gateway modules either.
   const resolveFence = await loadDefaultLiveGatewayDistFence();
   const fence = await resolveFence(options.cwd ?? process.cwd(), { env: process.env });
   if (fence.refuse) {
@@ -1582,9 +1420,7 @@ export async function runTsdownBuild(
                     }),
                 }),
               );
-            } catch {
-              // Diagnostics must preserve the original admission refusal.
-            }
+            } catch {}
             console.error(shortfall.message);
           } else {
             console.warn(shortfall.message);

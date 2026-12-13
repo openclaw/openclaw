@@ -69,7 +69,6 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
       );
     }
     authorize?.();
-    // Placement consumption requires a concrete mode on the durable record.
     const executionMode = provider.supportedExecutionModes?.includes("worker-turn")
       ? "worker-turn"
       : "remote-exec";

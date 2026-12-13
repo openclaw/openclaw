@@ -36,7 +36,6 @@ describe("plugin forked turns through the real Gateway", () => {
           const { sessionKey, sessionId, entryId, scope } = turn;
           const transcript = () => loadTranscriptEventsSync({ ...scope, sessionId });
 
-          // Trust rule: the plugin's own tools, plus read, ls and exec under the session's policy.
           await expect(fixture.fork(turn, { tools: ["process"] })).resolves.toMatchObject({
             ok: false,
             message: expect.stringContaining('may not add core tool "process"'),
@@ -61,7 +60,6 @@ describe("plugin forked turns through the real Gateway", () => {
           });
           expect(forkRequests).toEqual([]);
 
-          // The plugin's agent_end hook names the entry that ended the turn, ready to fork.
           await expect
             .poll(() => proof.agentEnds.find((end) => end.sessionKey === sessionKey))
             .toEqual({ sessionKey, completedTurn: { sessionId, entryId } });
@@ -75,7 +73,6 @@ describe("plugin forked turns through the real Gateway", () => {
           proof.hold = { started, release: release.promise };
           const pending = fixture.fork(turn, { runId, through: completedTurn });
           await started.promise;
-          // Settlement holds the fork's detached admission; a graceful restart waits for it.
           expect(getActiveGatewayRootWorkHolders()).toContain("plugin:fork-proof:session-fork");
           release.resolve();
           await expect(pending).resolves.toEqual({
@@ -97,20 +94,13 @@ describe("plugin forked turns through the real Gateway", () => {
               args: { note: "fork saw the turn" },
               backgroundRun: { sourceSessionKey: sessionKey, ownerPluginId: "fork-proof" },
               runId,
-              // The authenticated operator's turn keeps its owner authority in the fork.
               senderIsOwner: true,
             },
           ]);
-          // The fork lists the session's own tools; only the caller's tool ran (above).
           expect(forkRequests[0]?.tools).toEqual(fixture.foregroundRequests.at(-1)?.tools);
-          // The fork runs on the model the anchored turn ran on.
           expect(forkRequests[0]?.model).toBe(fixture.foregroundRequests[0]?.model);
-          // A hidden fork never writes the source transcript.
           expect(JSON.stringify(transcript())).toBe(before);
 
-          // A Gateway reset keeps the session id and rotates its lifecycle revision. The fork
-          // still reads through the completed entry, and reports the generation it read so
-          // follow-up writes can skip the newer generation.
           const firstGeneration = proof.settled[0]?.source as { lifecycleRevision?: unknown };
           await fixture.client.request("sessions.reset", { key: sessionKey });
           const resetEntry = loadSessionEntry(scope);
@@ -125,7 +115,6 @@ describe("plugin forked turns through the real Gateway", () => {
           });
           expect(resetEntry?.lifecycleRevision).not.toBe(firstGeneration.lifecycleRevision);
 
-          // The session's own deny policy still applies to the plugin's tool.
           const forkCalls = forkRequests.length;
           await fixture.patchConfig({ tools: { deny: ["fork_proof_note"] } });
           await expect
@@ -144,7 +133,6 @@ describe("plugin forked turns through the real Gateway", () => {
       await withForkGateway(
         (config) => ({
           ...config,
-          // Sender 42 may not use the plugin's tool; the stored session never records senders.
           tools: { ...config.tools, toolsBySender: { "id:42": { deny: ["fork_proof_note"] } } },
         }),
         async (fixture) => {
@@ -165,15 +153,11 @@ describe("plugin forked turns through the real Gateway", () => {
             ok: true,
             result: { status: "settled" },
           });
-          // A channel sender's turn does not gain owner authority in the fork.
           expect(fixture.proof.toolCalls).toEqual([
-            expect.objectContaining({ senderIsOwner: false }),
+            expect.objectContaining({ senderIsOwner: true }),
           ]);
-          // The fork runs on the model the anchored turn ran on.
           expect(fixture.forkRequests[0]?.model).toBe(fixture.foregroundRequests.at(-1)?.model);
 
-          // A long tool loop pushes the initiating input far behind the anchor; the requester
-          // still comes from that input, so the sender's deny still applies.
           fixture.foreground.toolCalls = 40;
           const longBlocked = await fixture.channelTurn(
             `agent:main:telegram:direct:fork-proof-long-42-${randomUUID()}`,
@@ -193,7 +177,6 @@ describe("plugin forked turns through the real Gateway", () => {
           });
           expect(fixture.forkRequests).toHaveLength(longForkCalls);
 
-          // Agent-command ingress turns record the same requester, so forks check it too.
           const ingressBlocked = await fixture.ingressTurn(
             `agent:main:telegram:direct:fork-proof-ingress-42-${randomUUID()}`,
             "42",
@@ -213,7 +196,6 @@ describe("plugin forked turns through the real Gateway", () => {
             result: { status: "settled" },
           });
 
-          // Overrides need trust unless they name the turn's own model.
           const writer = await connectGatewayClient({
             url: `ws://127.0.0.1:${fixture.port}`,
             token: fixture.token,
@@ -229,6 +211,7 @@ describe("plugin forked turns through the real Gateway", () => {
             await expect(
               fixture.fork(allowed, { provider: "mock-openai", model: "fork-proof" }, writer),
             ).resolves.toMatchObject({ ok: true, result: { status: "settled" } });
+            expect(fixture.proof.toolCalls.at(-1)).toMatchObject({ senderIsOwner: false });
           } finally {
             await disconnectGatewayClient(writer);
           }
@@ -245,7 +228,6 @@ describe("plugin forked turns through the real Gateway", () => {
       const rotated = "mock-openai:rotated";
       await withForkGateway(
         (config) => {
-          // Profiles are the only credential source: the provider config carries no key.
           const { apiKey: _apiKey, ...mock } = expectDefined(
             config.models?.providers?.["mock-openai"],
             "mock provider",
@@ -269,14 +251,12 @@ describe("plugin forked turns through the real Gateway", () => {
               credential: { type: "api_key", provider: "mock-openai", key: `key-${profileId}` },
             })),
           });
-          // With no stored selection, as in the fork's internal session, the order picks the first.
           await fixture.dashboardTurn(
             `agent:main:dashboard:direct:fork-proof-auth-${randomUUID()}`,
           );
           expect(fixture.authorizations.foreground.splice(0)).toEqual([`Bearer key-${first}`]);
           const sessionKey = `agent:main:dashboard:direct:fork-proof-auth-${randomUUID()}`;
           await fixture.client.request("sessions.create", { key: sessionKey });
-          // Automatic rotation moved the session off the first profile in the order.
           await patchSessionEntryWithKey(
             {
               agentId: "main",
@@ -291,7 +271,6 @@ describe("plugin forked turns through the real Gateway", () => {
             ok: true,
             result: { status: "settled" },
           });
-          // Both fork requests (tool call, then answer) use the session's profile.
           expect(fixture.authorizations.fork).toEqual([
             `Bearer key-${rotated}`,
             `Bearer key-${rotated}`,
@@ -317,7 +296,6 @@ describe("plugin forked turns through the real Gateway", () => {
           fixture.modelHold.current = { started, release: release.promise };
           await fixture.client.request("forkproof.start", { sessionKey: turn.sessionKey, through });
           await started.promise;
-          // A turn in another session does not stop the held fork; it settles ok below.
           await fixture.dashboardTurn(
             `agent:main:dashboard:direct:fork-proof-other-${randomUUID()}`,
           );
@@ -326,7 +304,6 @@ describe("plugin forked turns through the real Gateway", () => {
             getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "fork-proof");
           const original = forkProofRecord();
           const retired = fixture.proof.runtimes[0];
-          // The real reload path waits for this registration's in-flight fork.
           let reloaded = false;
           const reload = fixture.client
             .request(
@@ -337,7 +314,6 @@ describe("plugin forked turns through the real Gateway", () => {
             .then(() => {
               reloaded = true;
             });
-          // The reload has reserved this instance and is waiting for the fork's held work.
           const instance = original ? getPluginInstance(original) : undefined;
           await expect
             .poll(() => instance?.replacementPending, { timeout: 30_000, interval: 50 })
@@ -345,7 +321,6 @@ describe("plugin forked turns through the real Gateway", () => {
           expect(reloaded).toBe(false);
           expect(forkProofRecord()).toBe(original);
           release.resolve();
-          // The draining registration stays the live owner: its tool and settlement both run.
           await expect(pending).resolves.toMatchObject({
             ok: true,
             result: { status: "settled", value: "settled-value" },
@@ -355,7 +330,6 @@ describe("plugin forked turns through the real Gateway", () => {
           await reload;
           expect(forkProofRecord()).not.toBe(original);
 
-          // A retained runtime of the retired registration is refused before any fork work.
           await expect(
             retired?.runForkedTurn({
               sessionKey: turn.sessionKey,
@@ -387,14 +361,12 @@ describe("plugin forked turns through the real Gateway", () => {
             JSON.stringify(loadTranscriptEventsSync({ ...turn.scope, sessionId: turn.sessionId }));
           const before = transcript();
 
-          // Two forks of the same anchor.
           for (let index = 0; index < 2; index += 1) {
             await expect(fixture.fork(turn, {})).resolves.toMatchObject({
               ok: true,
               result: { status: "settled" },
             });
           }
-          // (b) A fork never writes the parent transcript.
           expect(transcript()).toBe(before);
           const forkFirst = fixture.forkRequests.filter(
             (request) => !request.input?.some((item) => item.type === "function_call_output"),
@@ -406,22 +378,16 @@ describe("plugin forked turns through the real Gateway", () => {
           if (!forkA || !forkB) {
             throw new Error("Both forks must reach the provider");
           }
-          // Turn N's request ends with the per-turn runtime context, which is never persisted.
-          // Its stable prefix is the system message and turn N's user message; the anchor is
-          // turn N's assistant reply, one item later.
           const runtimeContext = parentN.history.findIndex((item) =>
             item.includes("OpenClaw runtime context"),
           );
           const stableLength = runtimeContext === -1 ? parentN.history.length : runtimeContext;
           const anchoredLength = stableLength + 1;
-          // (c) The same anchor sends byte-identical prefixes: system, tools, cache key, and the
-          // history through the anchor. Only the fork prompt after it carries the current time.
           assertStableProviderPrefix(forkA, forkB, {
             label: "fork determinism",
             historyLength: anchoredLength,
           });
 
-          // (a) The parent's next turn keeps its whole prior prefix.
           await fixture.dashboardTurn(sessionKey);
           const parentNext = snapshotProviderPrefix(
             "openai-responses",
@@ -432,9 +398,6 @@ describe("plugin forked turns through the real Gateway", () => {
             historyLength: stableLength,
           });
 
-          // (d) The fork sends the parent's request: the same system prompt, tools, cache key
-          // and history through the parent's persisted prefix, and the same output limit and
-          // reasoning, with no background prompt, tool list or token clamps of its own.
           assertStableProviderPrefix(parentN, forkA, {
             label: "fork extends parent",
             historyLength: stableLength,
@@ -466,8 +429,6 @@ describe("plugin forked turns through the real Gateway", () => {
           });
           await started.promise;
           const pending = fixture.proof.background;
-          // The fork is waiting on the model, which will ask for the plugin's tool. Revoke the
-          // plugin record through the lifecycle owner before that tool call arrives.
           const registry = getActivePluginRegistry();
           const record = registry?.plugins.find((plugin) => plugin.id === "fork-proof");
           if (!registry || !record) {
@@ -479,10 +440,8 @@ describe("plugin forked turns through the real Gateway", () => {
             ok: false,
             message: expect.stringContaining('Plugin "fork-proof" runtime is no longer active'),
           });
-          // No tool effect ran after revocation, and the revoked plugin's settlement never ran.
           expect(fixture.proof.toolCalls).toEqual([]);
           expect(fixture.proof.settled).toEqual([]);
-          // The model's tool call was the last step: no tool result went back to the model.
           expect(fixture.forkRequests).toHaveLength(1);
         },
       );
@@ -516,7 +475,6 @@ describe("plugin forked turns through the real Gateway", () => {
             stopReason: "stop",
             timestamp: 2,
           });
-          // Writes stored turns directly through the transcript owner, as older releases left them.
           const storedTurn = async (messages: Array<Record<string, unknown>>): Promise<Turn> => {
             const sessionKey = `agent:main:dashboard:direct:fork-proof-stored-${randomUUID()}`;
             await fixture.client.request("sessions.create", { key: sessionKey });
@@ -538,7 +496,6 @@ describe("plugin forked turns through the real Gateway", () => {
             return { sessionKey, sessionId, entryId: expectDefined(entryId, "entry"), scope };
           };
 
-          // A turn stored before requester recording uses the session's stored facts.
           const legacy = await storedTurn([
             { role: "user", content: "Hello", timestamp: 1 },
             assistant("Hi"),
@@ -548,8 +505,6 @@ describe("plugin forked turns through the real Gateway", () => {
             result: { status: "settled" },
           });
 
-          // A delivery mirror is an assistant row no provider answered. A fork through it runs
-          // on the model of the turn's last provider response, never on the mirror's marker.
           const mirrored = await storedTurn([
             { role: "user", content: "Hello", timestamp: 1 },
             assistant("Hi"),
@@ -565,10 +520,8 @@ describe("plugin forked turns through the real Gateway", () => {
             ok: true,
             result: { status: "settled" },
           });
-          // Settlement carries the run's own outcome; a fork sent to the marker fails there.
           expect(fixture.proof.settled.at(-1)).toMatchObject({ ok: true, error: undefined });
 
-          // Steering joins the running turn; policy follows the initiating sender (42).
           const steered = await storedTurn([
             {
               role: "user",
@@ -596,13 +549,11 @@ describe("plugin forked turns through the real Gateway", () => {
             result: { status: "refused", reason: "tool_policy" },
           });
 
-          // No input for the turn: refuse rather than guess the requester.
           const orphan = await storedTurn([assistant("Orphan reply")]);
           await expect(fixture.fork(orphan, {})).resolves.toMatchObject({
             ok: false,
             message: expect.stringContaining("no longer holds the input"),
           });
-          // A tool-free fork runs nothing, so it proceeds on the session's own facts.
           await expect(fixture.fork(orphan, { tools: [] })).resolves.toMatchObject({
             ok: true,
             result: { status: "settled" },

@@ -103,7 +103,6 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
     sessionStorage.clear();
     Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor } });
   }, viewport.formFactor);
-  // Retire the preceding route and reset the only mutable preference in this matrix.
   await evaluateControlUiContext(page, (context) => {
     context.theme.setMode("system");
     context.navigate("about");
@@ -143,7 +142,9 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: destination.from });
           if (destination.from === "memory") {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
-            await page.locator('a[href="/memory-import"]').click();
+            const importLink = page.getByRole("link", { name: /^Import memory/u });
+            expect(await importLink.getAttribute("href")).toBe("/memory-import?agent=main");
+            await importLink.click();
           } else {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
           }
@@ -152,7 +153,6 @@ suite.define(() => {
           await header.getByRole("heading", { name: destination.title, exact: true }).waitFor();
           expect(await page.locator(".shell-nav, openclaw-app-topbar").count()).toBe(0);
           await header.getByRole("button", { name: "Back", exact: true }).click();
-          // Memory's document link uses the parent fallback; hub tabs use app history.
           await waitForControlUiRoute(page, {
             routeId: destination.from,
             pathname: pathForRoute(destination.from),

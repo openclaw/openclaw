@@ -223,9 +223,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: isNanoBanana ? "fal Nano Banana 2" : "fal GPT Image edit",
     };
   }
-  // Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) uses /edit and the same
-  // aspect_ratio/image_urls contracts as Nano Banana 2. Its published schema
-  // has no resolution field, so explicit resolution overrides fail locally.
   if (model.startsWith(FAL_NANO_BANANA_2_LITE_MODEL)) {
     return {
       ...editDefaults,
@@ -236,9 +233,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: "fal Nano Banana 2 Lite",
     };
   }
-  // Grok Imagine (xAI) — text-to-image at /xai/grok-imagine-image, standard
-  // edits at /xai/grok-imagine-image/edit. Explicit quality/edit model paths
-  // remain unchanged. Accepts up to 3 reference images via image_urls.
   if (model.startsWith(FAL_GROK_IMAGINE_MODEL)) {
     return {
       ...editDefaults,
@@ -402,6 +396,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       edit: {
         enabled: true,
@@ -422,6 +419,10 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [DEFAULT_FAL_IMAGE_MODEL]: false,
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       geometry: {
         sizes: [...FAL_SUPPORTED_SIZES],
@@ -480,6 +481,17 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       const inputImageCount = req.inputImages?.length ?? 0;
       const hasInputImages = inputImageCount > 0;
       const requestedModel = req.model?.trim() || DEFAULT_FAL_IMAGE_MODEL;
+      const isFluxEdit =
+        requestedModel === `${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}` ||
+        (requestedModel === DEFAULT_FAL_IMAGE_MODEL && hasInputImages);
+      if (
+        isFluxEdit &&
+        (req.size !== undefined || req.aspectRatio !== undefined || req.resolution !== undefined)
+      ) {
+        throw new Error(
+          "fal FLUX dev edit does not support size, aspectRatio, or resolution overrides",
+        );
+      }
       const schema = resolveFalImageModelSchema(requestedModel);
       const isGptImage25 = isFalGptImage25Model(requestedModel);
       if (isGptImage25 && req.resolution) {
@@ -494,7 +506,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (isGptImage25 && req.size === "auto") {
         imageSize = "auto";
       } else if (isGptImage25 && req.aspectRatio && !req.size) {
-        // Keep ratios through 3:1 above the pixel minimum and on the API's 16px grid.
         const { width, height } = aspectRatioToDimensions(req.aspectRatio, 1536);
         imageSize = { width: Math.round(width / 16) * 16, height: Math.round(height / 16) * 16 };
       } else {
@@ -514,7 +525,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         );
       }
 
-      // Flux/custom edit endpoints use the singular image_url contract.
       if (hasInputImages && schema.referenceImages === "image_url" && req.aspectRatio) {
         throw new Error("fal flux image edit endpoint does not support aspectRatio overrides");
       }
@@ -577,7 +587,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           requestBody.aspect_ratio = nativeAspectRatio;
         }
         if (req.resolution && schema.referenceImages === "image_urls") {
-          // An absent allowlist forwards resolutions; an empty one rejects all overrides.
           const allowedResolutions = schema.resolutions;
           if (allowedResolutions === undefined) {
             requestBody.resolution = req.resolution;
@@ -592,7 +601,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
               schema.resolutionCase === "lower" ? req.resolution.toLowerCase() : req.resolution;
           }
         }
-      } else if (imageSize !== undefined) {
+      } else if (!isFluxEdit && imageSize !== undefined) {
         requestBody.image_size = imageSize;
       }
 
@@ -610,6 +619,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        signal: req.signal,
         init: {
           method: "POST",
           headers,
@@ -639,6 +649,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           }
           const { response: download, release: releaseDownload } = await fetchWithSsrFGuard({
             url,
+            signal: req.signal,
             timeoutMs: resolveProviderOperationTimeoutMs({
               deadline,
               defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
@@ -654,7 +665,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
               "image",
               {
                 maxBytes: maxImageBytes,
-                // Guarded fetch already bounds the download; preserve its deadline-only timing.
                 chunkTimeoutMs: 0,
                 onOverflow: ({ maxBytes }) =>
                   new Error(`fal generated image download exceeds ${maxBytes} bytes`),

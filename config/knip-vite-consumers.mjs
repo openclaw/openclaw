@@ -12,16 +12,22 @@ export function compileViteConfigConsumers(source, filePath) {
   const imports = [];
   const controlUiVitePath = path.resolve("ui/vite.config.ts");
   const controlUiViteSource = fs.readFileSync(controlUiVitePath, "utf8");
+  const controlUiChunkingPath = path.resolve("ui/config/control-ui-chunking.ts");
   // The script-export pass deliberately excludes the UI workspace. Preserve
-  // ordinary UI-to-script imports without pulling the UI source tree into it.
-  for (const [, names, specifier] of controlUiViteSource.matchAll(
-    /^\s*import\s*\{([^}]+)\}\s*from\s*["'](\.\.\/scripts\/[^"'\r\n]+)["'];?/gmu,
-  )) {
-    const target = path.resolve(path.dirname(controlUiVitePath), specifier);
-    const relative = path
-      .relative(path.dirname(path.resolve(filePath)), target)
-      .replaceAll("\\", "/");
-    imports.push(`import {${names}} from ${JSON.stringify(relative)};`);
+  // imports from the build configs without pulling the UI source tree into it.
+  for (const [configPath, configSource] of [
+    [controlUiVitePath, controlUiViteSource],
+    [controlUiChunkingPath, fs.readFileSync(controlUiChunkingPath, "utf8")],
+  ]) {
+    for (const [, names, specifier] of configSource.matchAll(
+      /^\s*import\s*\{([^}]+)\}\s*from\s*["']((?:\.\.\/)+scripts\/[^"'\r\n]+)["'];?/gmu,
+    )) {
+      const target = path.resolve(path.dirname(configPath), specifier);
+      const relative = path
+        .relative(path.dirname(path.resolve(filePath)), target)
+        .replaceAll("\\", "/");
+      imports.push(`import {${names}} from ${JSON.stringify(relative)};`);
+    }
   }
   for (const [sourcePath, moduleSpecifier] of [
     ["ui/vite.config.ts", "./src/app-route-paths.ts"],
@@ -56,21 +62,30 @@ export function compileViteConfigConsumers(source, filePath) {
     }
   }
   // Solid's named lazy export is selected by a string rather than a property
-  // read. Derive the edge from the live loader so deleting it stays detectable.
-  const lazyPath = path.resolve("ui/src/components/settings-sidebar-lazy.tsx");
-  const lazySource = fs.readFileSync(lazyPath, "utf8");
-  for (const [, specifier, name] of lazySource.matchAll(
-    /\blazy\(\(\) => import\("([^"\r\n]+)"\),\s*\{\s*export:\s*"(\w+)"/gu,
-  )) {
-    const relative = path
-      .relative(
-        path.dirname(path.resolve(filePath)),
-        path.resolve(path.dirname(lazyPath), specifier),
-      )
-      .replaceAll("\\", "/");
-    imports.push(
-      `import { ${name} as __solidLazy${imports.length} } from ${JSON.stringify(relative)};`,
-    );
+  // read. Derive the edges from every live production loader in the UI so
+  // deleting a loader stays detectable and a new loader needs no registration.
+  const lazyLoaderPattern =
+    /\blazy\(\s*\(\) => import\("([^"\r\n]+)"\),\s*\{\s*export:\s*"(\w+)"/gu;
+  for (const entry of fs.readdirSync("ui/src", { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.tsx?$/u.test(entry.name) || /\.test\.tsx?$/u.test(entry.name)) {
+      continue;
+    }
+    const lazyPath = path.resolve(entry.parentPath, entry.name);
+    const lazySource = fs.readFileSync(lazyPath, "utf8");
+    if (!lazySource.includes("export:")) {
+      continue;
+    }
+    for (const [, specifier, name] of lazySource.matchAll(lazyLoaderPattern)) {
+      const relative = path
+        .relative(
+          path.dirname(path.resolve(filePath)),
+          path.resolve(path.dirname(lazyPath), specifier),
+        )
+        .replaceAll("\\", "/");
+      imports.push(
+        `import { ${name} as __solidLazy${imports.length} } from ${JSON.stringify(relative)};`,
+      );
+    }
   }
   return `${source}\n${imports.join("\n")}`;
 }

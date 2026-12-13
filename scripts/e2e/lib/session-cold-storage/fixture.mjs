@@ -10,7 +10,6 @@ import {
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
 
-// Use the supported legacy import boundary; never backdate the live database.
 export async function seedColdStorageFixture({ stateDir, workspaceDir }) {
   const directory = path.join(stateDir, "agents", "main", "sessions");
   await fs.mkdir(directory, { recursive: true });
@@ -61,7 +60,6 @@ export async function seedColdStorageFixture({ stateDir, workspaceDir }) {
       `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
       { flag: "wx" },
     );
-    // Doctor imports file mutation time, not timestamps inside messages.
     await fs.utimes(sessionFile, new Date(updatedAt), new Date(updatedAt));
     store[sessionKey] = { sessionId, sessionFile, updatedAt, label };
     sessions.push({ sessionId, sessionKey, label, nonce, ageDays });
@@ -83,7 +81,6 @@ export function runCli(context, args, { timeoutMs = 120_000 } = {}) {
       },
       (error, stdout, stderr) => {
         if (error) {
-          // execFile's message and command contain the Gateway token; retain only diagnostics.
           const diagnostics = [stderr, stdout].filter(Boolean).join("\n");
           reject(
             new Error(
@@ -185,7 +182,6 @@ export function assertColdTranscriptRows(stateDir, session) {
       assert.equal(navigation.parentId, event.parentId);
       assert.equal(navigation.message.role, event.message.role);
     } else {
-      // Headers remain resident so opening a cold transcript can retain its session metadata.
       assert.equal(readSqliteTranscriptPayload(row), original.event_json);
     }
   }
@@ -202,9 +198,9 @@ export function readColdArchives(stateDir) {
   );
 }
 
-export async function waitForArchives(context, expectedIds, { timeoutMs = 95_000 } = {}) {
+export async function waitForArchives(context, expectedIds) {
   const expected = JSON.stringify(expectedIds.toSorted((a, b) => a.localeCompare(b)));
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + 95_000;
   while (Date.now() < deadline) {
     const archives = readColdArchives(context.env.OPENCLAW_STATE_DIR);
     if (JSON.stringify(archives.map((row) => row.session_id)) === expected) {

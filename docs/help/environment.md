@@ -79,20 +79,26 @@ Explicit path variables such as `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, an
 
 ### Temporary compile cache
 
-Packaged OpenClaw uses `NODE_COMPILE_CACHE/openclaw/<version>/<build>` when
-`NODE_COMPILE_CACHE` is set, or `node-compile-cache/openclaw` under the OS temporary
-directory otherwise. Gateway workers and child processes reuse the same build
-namespace, including when running a built source checkout. The Gateway main
-thread stays uncached: Node's synchronous cache flush can stall its event loop
-at startup or shutdown. Workers retain their existing flush boundaries on their
-own threads. An inherited active cache requires a startup respawn; on platforms
-with `execve`, the serving process keeps its PID. Node permission mode retains
-an already-active caller cache because it can forbid process replacement.
+Packaged OpenClaw worker caches use `node-compile-cache/openclaw` under the OS
+temporary directory by default. If `NODE_COMPILE_CACHE` is inherited, OpenClaw's
+worker cache namespace is `NODE_COMPILE_CACHE/openclaw/<version>/<build>`.
+Gateway workers and child processes reuse that namespace, including in built
+source checkouts. Workers retain their existing flush boundaries on their own
+threads. Keep `NODE_COMPILE_CACHE` unset for a launcher-managed Gateway
+service; use the [update recovery steps](/install/updating#startup-tuning-blocks-updates)
+if earlier tuning added it.
 
-Short-lived CLI commands keep their existing policy: caching is opt-in through
-`NODE_COMPILE_CACHE`, and source CLI entrypoints remain uncached. Explicit release
-prewarming still populates the cache. `NODE_DISABLE_COMPILE_CACHE` disables caching
-for both the Gateway and its workers.
+The Gateway main thread normally stays uncached to avoid synchronous cache
+flushes delaying its event loop. Outside the launcher, leaving an inherited
+active cache can require a startup respawn; `execve` preserves the serving PID.
+A launcher-connected process keeps its inherited cache rather than losing its
+readiness channel. Node permission mode also retains an already-active caller
+cache when it can forbid replacement.
+
+Packaged short-lived CLI commands can opt in through a command-scoped
+`NODE_COMPILE_CACHE`; source CLI entrypoints remain uncached. Explicit release
+prewarming still populates worker caches. `NODE_DISABLE_COMPILE_CACHE` disables
+caching for both the Gateway and its workers.
 
 Release builds use a stable 16-character hash of the build ID. On Windows,
 OpenClaw skips cache paths longer than 200 characters with a warning and disables
@@ -156,11 +162,14 @@ Installed third-party plugins may declare additional credential variables in the
 | `OPENCLAW_OFFLINE`                      | Prevent downloads of pinned agent helper binaries.                                              |
 | `OPENCLAW_BROWSER_HEADLESS`             | Force managed browser launches headed (`0`) or headless (`1`).                                  |
 | `OPENCLAW_DISABLE_BONJOUR`              | Force Bonjour advertising on (`0`) or off (`1`).                                                |
-| `OPENCLAW_NO_AUTO_UPDATE`               | Disable automatic update applies.                                                               |
+| `OPENCLAW_NO_AUTO_UPDATE`               | Disable automatic update checks, applies, and Gateway update telemetry with `1`.                |
 | `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS`    | Allow trusted private-DNS `ws://` connections as a break-glass override.                        |
 | `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Allow multiple Gateway processes while preserving per-state ownership locks.                    |
 | `OPENCLAW_SKIP_CHANNELS`                | Start the Gateway without channel transports for troubleshooting.                               |
 | `OPENCLAW_THEME`                        | Force the TUI palette to `light` or `dark`.                                                     |
+
+See [Telemetry controls](/gateway/telemetry#telemetry-controls) for the scope of
+`OPENCLAW_NO_AUTO_UPDATE` and the separate feature statistics and ClawHub controls.
 
 For bundled plugin development, `OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS=1` lets
 `openclaw plugins reload` load edited bundled plugin code without restarting the
@@ -218,6 +227,9 @@ what is never included.
 | Variable                    | Purpose                                                             |
 | --------------------------- | ------------------------------------------------------------------- |
 | `CLAWHUB_DISABLE_TELEMETRY` | Disable ClawHub install reporting with `1`, `true`, `yes`, or `on`. |
+
+This setting also removes analytics attribution from Control UI plugin searches.
+See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
 `CLAWDHUB_DISABLE_TELEMETRY` is accepted when `CLAWHUB_DISABLE_TELEMETRY` is unset or blank.
 

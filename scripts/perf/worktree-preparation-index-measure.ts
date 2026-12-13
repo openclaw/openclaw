@@ -1,12 +1,3 @@
-// Run: node --expose-gc scripts/perf/worktree-preparation-index-measure.ts
-// --owner <gc-dependencies.ts> --mode base|candidate [--allocation] [--churn]
-// Compare pinned base/candidate owner files in alternating, separate processes.
-// 3,000 managed worktrees, four owned paths each, 2,000 preparations after 20 warmups.
-// Structured-cloned inventories model fresh worker reply objects and strings; worker I/O,
-// transfer, Git census and source leases are excluded from this owner measurement.
-// --churn alternates allocation/release of one worktree on every preparation.
-// Timing/CPU runs are untraced; sampled allocation uses its own pass. Acceptance:
-// identical ancestry answers, lower CPU/allocation, no material wall regression.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -14,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type * as PathIndex from "../../src/agents/worktrees/gc-dependencies.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -39,7 +31,6 @@ const paths = (id: number) => [
 const first = Array.from({ length: 3000 }, (_, id) => paths(id)).flat();
 const second = [...(values.churn ? paths(3000) : []), ...structuredClone(first)];
 const inventories = [first, second];
-// Keep the unchanged snapshot distinct from both measured replies, as across a worker boundary.
 prepare(structuredClone(first));
 function operation(index: number) {
   const ancestors = prepare(inventories[index % 2]!);
@@ -59,12 +50,7 @@ for (let index = 0; index < 20; index++) {
 globalThis.gc?.();
 const inspector = new Session();
 if (values.allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const loadBefore = loadavg();
 const cpu = process.cpuUsage();

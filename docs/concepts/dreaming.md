@@ -34,7 +34,7 @@ its stable declaration key in the active cron store.
 
 - **Machine state** in SQLite-backed plugin state (recall store, phase signals, ingestion checkpoints, locks).
 - **Rewrite preimages** in SQLite-backed plugin state before an accepted `MEMORY.md` rewrite.
-- **Human-readable output** in `DREAMS.md` (or an existing `dreams.md`) and optional phase report files under `memory/dreaming/<phase>/YYYY-MM-DD.md`.
+- **Human-readable output** in `DREAMS.md` (or an existing `dreams.md`) and optional phase report files under `memory/dreaming/<phase>/YYYY-MM-DD.md`. Memory search does not index anything under `memory/dreaming/`: the reports are generated from indexed memory and would otherwise outrank their sources. Report rows indexed by earlier versions are removed on the next memory sync.
 
 Dreaming preserves existing workspace directory permissions without attempting
 to change their modes. Missing output directories are created with mode `0700`;
@@ -53,6 +53,10 @@ to remove. The repair result reports cleanup failures without hiding a completed
 archive.
 
 Long-term promotion still writes only to `MEMORY.md`.
+For a local workspace, `MEMORY.md` must be a regular file. If it is a symbolic
+link, promotion stops and leaves the link and its target unchanged. Preserve the
+target's contents, then replace the link with a regular `MEMORY.md` to resume
+promotion.
 Deep reports summarize why ranked candidates were not promoted, using counts by
 rejection category without copying rejected snippets or source identifiers.
 These counts cover candidates that reached promotion; they do not describe

@@ -65,7 +65,6 @@ async function createFixture() {
     ...owner,
     connect: { ...owner.connect, scopes: ["operator.admin"] },
   };
-  // Keep the configured role ceiling consistent with the admin test connection.
   expectDefined(cfg.gateway?.roles?.definitions.write, "writer role").scopes.push("operator.admin");
   await upsertSessionEntryCore(scope, {
     sessionId: scope.sessionId,
@@ -188,7 +187,6 @@ async function withWorkerTransport(
     registerWorkerInferenceSessionControl(context.workerEnvironmentService, manager);
     await run({
       frames,
-      // An ordered wire barrier observes all frames sent before this call, not a timed absence.
       flush: async () => {
         const pong = once(socket, "pong");
         socket.ping();
@@ -227,7 +225,7 @@ async function withWorkerTransport(
   }
 }
 
-it("fences worker Stop across stale authority and unreadable session facts, retaining unfenced best effort", () =>
+it("fences worker Stop across revoked admission and unreadable session facts, retaining unfenced best effort", () =>
   withAbortFixture(async (f) => {
     await withWorkerTransport(f.context, async (worker) => {
       const original = await worker.start("old-worker", "previous-session");
@@ -248,21 +246,12 @@ it("fences worker Stop across stale authority and unreadable session facts, reta
       expect(await f.abort({ sessionId: scope.sessionId, runId: "worker" }, f.other)).toMatchObject(
         [false, undefined, { code: "INVALID_REQUEST", message: "unauthorized" }],
       );
-      {
-        const readSession = sessionUtils.loadGatewaySessionEntryReadOnlyInWorker;
-        using _ = vi
-          .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
-          .mockImplementationOnce(async (...args) => {
-            const result = await readSession(...args);
-            f.admin.connect.scopes = ["operator.read"];
-            return result;
-          });
-        expect(await f.abort({ sessionId: scope.sessionId, runId: "worker" })).toMatchObject([
-          false,
-          undefined,
-          { code: "FORBIDDEN" },
-        ]);
-      }
+      f.admin.connect.scopes = ["operator.read"];
+      expect(await f.abort({ sessionId: scope.sessionId, runId: "worker" })).toMatchObject([
+        false,
+        undefined,
+        { code: "FORBIDDEN" },
+      ]);
       await worker.flush();
       expect(worker.frames).toEqual([]);
       expect(current.aborted).toBe(false);
@@ -282,7 +271,6 @@ it("fences worker Stop across stale authority and unreadable session facts, reta
       const stopped = ["worker", scope.sessionId, { type: "error", reason: "cancelled" }];
       expect(terminals()).toMatchObject([stopped]);
 
-      // The old owners survive the exact stop and must also survive unreadable fenced requests.
       using _ = vi.spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker").mockRejectedValue(
         Object.assign(new Error("Synthetic session read failed"), {
           code: "ERR_SQLITE_ERROR",
@@ -300,7 +288,6 @@ it("fences worker Stop across stale authority and unreadable session facts, reta
       expect(local.input.abortSignal.aborted).toBe(false);
       expect(original.aborted).toBe(false);
       expect(terminals()).toMatchObject([stopped]);
-      // Without the opt-in fence, the captured owner still stops before the read error returns.
       for (const runId of ["old-local", "old-worker"]) {
         expect((await f.abort({ runId }))[0]).toBe(false);
       }

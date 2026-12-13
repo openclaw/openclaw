@@ -5,12 +5,12 @@ import type {
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
+import { createSessionAutomationSchedule } from "../../lib/cron/session-automation-schedule-loader.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { TemplateArtwork } from "../agents-home/template-artwork.tsx";
-import { agentDocuments, fileRole } from "../agents-home/template-workspace-file-roles.ts";
 import "../../styles/templates-catalog.css";
-import { createSessionAutomationSchedule } from "../chat/components/session-automation-schedule-loader.ts";
+import { agentDocuments, fileRole } from "../agents-home/template-workspace-file-roles.ts";
 import { TemplateItemDetails } from "./creator-item-details.tsx";
 import type { TemplatePackagePreview } from "./creator-publication.ts";
 import "../../components/tooltip.ts";
@@ -32,7 +32,6 @@ const sections: Array<{ kind: Kind; key: string; icon: IconName }> = [
   { kind: "automation", key: "automations", icon: "clock" },
 ];
 
-/** Navigation is local presentation over the exact reviewed archive. It never edits the package. */
 export function TemplateReviewCard(props: {
   review: TemplateReviewData;
   byline?: string;
@@ -184,7 +183,7 @@ export function TemplateReviewCard(props: {
             <div class="template-creator__contents">
               <For each={sections}>
                 {(section) => (
-                  <Show when={section.kind === "file" || entries(section.kind).length > 0}>
+                  <Show when={entries(section.kind).length > 0}>
                     <button
                       type="button"
                       class="row template-package-row template-creator__row"
@@ -198,7 +197,7 @@ export function TemplateReviewCard(props: {
                         <small>
                           {entries(section.kind)
                             .map((item) => item.label)
-                            .join(", ") || t("templatesDraft.emptyContents")}
+                            .join(", ")}
                         </small>
                       </span>
                       <span class="template-package-count template-creator__count">

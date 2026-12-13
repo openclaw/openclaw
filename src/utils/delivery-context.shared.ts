@@ -16,14 +16,6 @@ import {
 import { isNormalizedMessageChannel, normalizeMessageChannel } from "./message-channel-core.js";
 export type { DeliveryContext } from "./delivery-context.types.js";
 
-/**
- * Delivery-context normalization and projection helpers.
- *
- * Persisted sessions expose one closed delivery state. Compatibility
- * projections are derived from that state at public boundaries.
- */
-
-/** Normalizes a delivery context into canonical channel route fields, dropping invalid routes. */
 export function normalizeDeliveryContext(context?: DeliveryContext): DeliveryContext | undefined {
   if (!context) {
     return undefined;
@@ -52,14 +44,12 @@ export function normalizeDeliveryContext(context?: DeliveryContext): DeliveryCon
   return normalized;
 }
 
-/** Checks raw channel/to presence only; does not normalize or validate deliverability. */
 export function hasDeliveryTargetFields(
   context?: DeliveryContext,
 ): context is DeliveryContext & { channel: string; to: string } {
   return Boolean(context?.channel && context?.to);
 }
 
-/** Normalizes an unknown channel route payload from persisted session/plugin metadata. */
 export function normalizeDeliveryChannelRoute(route?: unknown): ChannelRouteRef | undefined {
   if (!route || typeof route !== "object" || Array.isArray(route)) {
     return undefined;
@@ -77,7 +67,6 @@ export function normalizeDeliveryChannelRoute(route?: unknown): ChannelRouteRef 
   });
 }
 
-/** Converts a normalized channel route reference into a delivery context. */
 export function deliveryContextFromChannelRoute(
   route?: ChannelRouteRef,
 ): DeliveryContext | undefined {
@@ -97,7 +86,7 @@ export function isInternalRouteContext(context?: DeliveryContext): boolean {
   );
 }
 
-function hasExternalDeliveryTarget(context?: DeliveryContext): boolean {
+export function hasExternalDeliveryTarget(context?: DeliveryContext): boolean {
   const channel = context?.channel;
   return Boolean(
     channel &&
@@ -111,9 +100,6 @@ export function mergeExternalDeliveryContextOverInternalRoute(
   deliveryContext?: DeliveryContext,
   internalContext?: DeliveryContext,
 ): DeliveryContext | undefined {
-  // Internal webchat/heartbeat routes are session plumbing. When a real channel
-  // target is also present, preserve internal account/thread hints but let the
-  // external channel/to pair own delivery.
   return normalizeDeliveryContext({
     channel: deliveryContext?.channel,
     to: deliveryContext?.to,
@@ -133,7 +119,6 @@ export type SessionDeliveryProjection = {
   lastThreadId?: string | number;
 };
 
-/** Builds one canonical delivery state from current turn routing facts. */
 export function normalizeSessionDeliveryState(params?: {
   route?: ChannelRouteRef;
   context?: DeliveryContext;
@@ -193,7 +178,6 @@ export function normalizeSessionDeliveryState(params?: {
   return { kind: "external", route, context: merged, origin };
 }
 
-/** Projects compatibility fields without persisting duplicate delivery state. */
 export function projectSessionDeliveryFields(
   delivery?: SessionDeliveryState,
 ): SessionDeliveryProjection {
@@ -212,7 +196,6 @@ export function projectSessionDeliveryFields(
   };
 }
 
-/** Merges delivery contexts without mixing target/account/thread fields across route owners. */
 export function mergeDeliveryContext(
   primary?: DeliveryContext,
   fallback?: DeliveryContext,
@@ -235,8 +218,6 @@ export function mergeDeliveryContext(
     channel: accountsConflict
       ? normalizedPrimary?.channel
       : (normalizedPrimary?.channel ?? normalizedFallback?.channel),
-    // Keep route fields paired to their channel account; crossing either owner
-    // can address one account's target through another account's credentials.
     to: routesConflict ? normalizedPrimary?.to : (normalizedPrimary?.to ?? normalizedFallback?.to),
     accountId: routesConflict
       ? normalizedPrimary?.accountId
@@ -247,7 +228,6 @@ export function mergeDeliveryContext(
   });
 }
 
-/** Builds a compact stable key for a routable delivery context. */
 export function deliveryContextKey(context?: DeliveryContext): string | undefined {
   return channelRouteCompactKey(normalizeDeliveryContext(context));
 }

@@ -1,6 +1,7 @@
 import { Portal, render } from "@solidjs/web";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../i18n/index.ts";
+import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
@@ -11,6 +12,7 @@ import {
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveChatCommentAnchor } from "./chat-comment-anchor.ts";
 import {
   mountChatSelectionPopup,
   positionChatSelectionPopup,
@@ -21,7 +23,7 @@ export function showChatAnnotationEditor(options: {
   paneId: string;
   anchorRect: DOMRect;
   anchorElement?: HTMLElement;
-  sourceRange?: Range;
+  selectionAnchor?: { selection: ChatSelectionSource; bubbles?: Iterable<HTMLElement> };
   comment: string;
   expanded?: boolean;
   readSignal?: AbortSignal;
@@ -172,10 +174,6 @@ export function showChatAnnotationEditor(options: {
     ),
     document.createElement("div"),
   );
-  // A width or height change repositions the editor and makes the transcript
-  // follow its end by scrolling. That layout compensation must not discard a
-  // comment the user is still writing, so an edited comment survives the
-  // scroll; an untouched editor still closes, keeping its existing behavior.
   const originalComment = options.comment;
   const signal = mountChatSelectionPopup(
     popup,
@@ -185,9 +183,12 @@ export function showChatAnnotationEditor(options: {
     options.onCancel,
     () => input.value === originalComment,
   );
-  if (options.sourceRange && typeof Highlight !== "undefined") {
-    // Keep the passage visible as a selection after focus moves into the textarea.
-    CSS.highlights.set("openclaw-comment", new Highlight(options.sourceRange));
+  const anchor = options.selectionAnchor;
+  const sourceRange = anchor?.bubbles
+    ? resolveChatCommentAnchor(anchor.bubbles, anchor.selection)?.range
+    : undefined;
+  if (sourceRange && typeof Highlight !== "undefined") {
+    CSS.highlights.set("openclaw-comment", new Highlight(sourceRange));
     listen(signal, "abort", () => CSS.highlights.delete("openclaw-comment"), {
       once: true,
     });

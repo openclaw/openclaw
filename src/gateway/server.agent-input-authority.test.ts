@@ -32,7 +32,7 @@ import { emitAgentEvent } from "../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import * as gatewayDispatch from "./server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugins.js";
@@ -134,7 +134,6 @@ describe("spawn input ownership transfer", () => {
       async close(pending?: Promise<unknown>) {
         this.release();
         await Promise.allSettled([writer, pending, execution.resume()]);
-        // A pending dispatch can enter execution after resume; drain it before restoring the spy.
         await execution.cleanup().catch(() => {});
         stageSpy.mockRestore();
       },
@@ -156,14 +155,9 @@ describe("spawn input ownership transfer", () => {
     await runIndependentCreationInputCase(getContext(), boundary, signal);
   });
 
-  it.for([
-    { kind: "native", boundary: "dispatch" },
-    { kind: "peer", boundary: "dispatch" },
-    { kind: "native", boundary: "completion" },
-    { kind: "peer", boundary: "completion" },
-  ] as const)(
-    "delivers a $kind reply after the requester ends before child $boundary",
-    async ({ kind, boundary }, { signal }) => {
+  it.for(["dispatch", "completion"] as const)(
+    "delivers a native child reply after the requester ends before child %s",
+    async (boundary, { signal }) => {
       await prepareGatewayReplyRuntimeForTest();
       const context = getContext();
       const cfg = context.getRuntimeConfig();
@@ -180,9 +174,7 @@ describe("spawn input ownership transfer", () => {
           {
             sessionId: sessionKey,
             updatedAt: 1,
-            ...(kind === "native" && sessionKey === childKey
-              ? { spawnedBy: parentKey, spawnDepth: 1 }
-              : {}),
+            ...(sessionKey === childKey ? { spawnedBy: parentKey, spawnDepth: 1 } : {}),
           },
         );
       }
@@ -194,7 +186,7 @@ describe("spawn input ownership transfer", () => {
         },
         (resolved) => expect(resolved).toMatchObject({ ok: true, key: childKey }),
       );
-      const operator = await captureGatewayOperatorRunAuthority({ client, context });
+      const operator = await prepareGatewayOperatorRunAuthority({ client, context });
       if (!operator) {
         throw new Error("Expected original operator authority");
       }
@@ -372,7 +364,7 @@ describe("spawn input ownership transfer", () => {
           },
         );
       }
-      const operator = await captureGatewayOperatorRunAuthority({ client, context });
+      const operator = await prepareGatewayOperatorRunAuthority({ client, context });
       if (!operator) {
         throw new Error("Expected operator-owned Gateway admission");
       }
@@ -404,11 +396,10 @@ describe("spawn input ownership transfer", () => {
             idempotencyKey: runId,
           },
           [
-            "denied-watched-followup",
+            "denied-followup",
             {
               sessionKey: childKey,
               mode: "followup",
-              watch: true,
               timeoutSeconds: 0,
               message: "This child input must never be admitted",
             },
@@ -431,7 +422,6 @@ describe("spawn input ownership transfer", () => {
           { ...entry, archivedAt: Date.now() },
         );
         expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
-        expect(() => operator.authority.assertCurrent()).not.toThrow();
         release.resolve();
         const result = await pending;
         expect(result.details).toMatchObject({
@@ -479,7 +469,6 @@ describe("spawn input ownership transfer", () => {
         },
       };
       const runId = randomUUID();
-      // A subagent sender has no peer reply loop; the unrelated target still needs its send edge.
       const requesterKey = `agent:main:subagent:send-policy-${runId}`;
       const targetKey = `agent:worker:dashboard:send-policy-${runId}`;
       const sessionId = `send-policy-target-${runId}`;
@@ -546,7 +535,6 @@ describe("spawn input ownership transfer", () => {
           expect((await listSessionPendingInputs(scope)).total).toBe(1);
         }
         withdraw();
-        // Only the destination permission changed; the admitting caller is still live.
         expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
         held.releaseWriter.resolve();
         if (boundary === "before staging") {

@@ -241,7 +241,6 @@ describe("installPackageDir rollback", () => {
       const result = await installPackageDir({
         ...updateOptions(sourceDir, targetDir),
         logger: { warn },
-        // Rejected hardlinks always publish fs-safe's fresh copy instead of renaming.
         sourceHardlinks: scenario === "rejected hardlinks" ? undefined : "package-manager",
       });
       const backups = await fs.readdir(
@@ -466,7 +465,6 @@ describe("installPackageDir rollback", () => {
         rollback,
         "rollback completed before recursive removal paused",
       );
-      // A retained operation can outlive its lease; B must never inherit A's cleanup.
       return { assertOwned };
     });
     try {
@@ -720,7 +718,6 @@ describe("installPackageDir rollback", () => {
             }
           },
         },
-        // Caller cancellation must not revoke the transaction owner's rollback authority.
         () => {},
       );
 
@@ -752,7 +749,6 @@ describe("installPackageDir rollback", () => {
           armed = true;
           return { ok: true as const };
         },
-        // Deliberately return an invalid async result to exercise the runtime contract guard.
         beforePersistentApply(): unknown {
           return armed ? Promise.resolve() : undefined;
         },
@@ -792,7 +788,6 @@ describe("installPackageDir rollback", () => {
       for (const detail of [cleanupError.message, "published", targetDir, backupDir]) {
         expect(String(rollbackError)).toContain(detail);
       }
-      // The dependency's initial cleanup need not visit backup files in lexical order.
       for (const directory of [targetDir, backupDir]) {
         await expectText(directory, "old");
         await expectText(directory, '{"original":true}\n', "settings.json");

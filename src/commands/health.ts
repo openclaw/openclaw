@@ -41,6 +41,7 @@ import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.js";
@@ -89,7 +90,6 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
       }
       rateLimited = gatewayProbeResultWasRateLimited(probe);
     } catch (error) {
-      // Interrupted: the caller has nothing left to report.
       if (params.signal?.aborted) {
         return true;
       }
@@ -155,7 +155,6 @@ export async function healthCommand(
   runtime: RuntimeEnv,
 ) {
   const cfg = opts.config ?? (await readNonObservingHealthConfig());
-  // Always query the running gateway; do not open a direct Baileys socket here.
   let summary: HealthSummary;
   try {
     const remainingMs = await waitForGatewayDiagnostic({ ...opts, config: cfg }, runtime);
@@ -171,7 +170,10 @@ export async function healthCommand(
       async () =>
         await callGateway<HealthSummary>({
           method: "health",
-          params: opts.verbose ? { probe: true } : undefined,
+          params: {
+            includeSessionMaintenanceWarnings: true,
+            ...(opts.verbose ? { probe: true } : {}),
+          },
           timeoutMs: remainingMs,
           config: cfg,
           token: opts.token,
@@ -206,6 +208,13 @@ export async function healthCommand(
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
+    return;
+  }
+  for (const warning of summary.sessionMaintenanceWarnings ?? []) {
+    runtime.log(`Session maintenance: ${warning}`);
+  }
+  if (summary.ts === 0) {
+    runtime.log(info("Gateway health diagnostics are still pending."));
   } else {
     const debugEnabled = isDiagnosticFlagEnabled("health", cfg);
     const rich = isRich();
@@ -316,7 +325,6 @@ export async function healthCommand(
         logSelfId: plugin.status.logSelfId.bind(plugin.status),
       });
     }
-    // Local session publication follows every asynchronous account inspection.
     const resolvedAgents = collectLocalAgents
       ? await buildHealthAgentSummaries(cfg, localAgents)
       : agents;
@@ -356,6 +364,7 @@ export async function healthCommand(
       formatEventLoopHealthLine,
       formatContextEngineHealthLine,
       formatDeliveryQueueHealthLine,
+      formatDeliveryQueueHistoryLine,
       formatConfigReloadHealthLine,
     ]) {
       const line = formatLine(summary);
@@ -409,7 +418,6 @@ export async function healthCommand(
       const label = agentId ? `Session store (${agentId})` : "Session store";
       runtime.log(info(`${label}: ${sessions.path} (${sessions.count} entries)`));
       for (const { key, age } of sessions.recent) {
-        // A remote Gateway owns these ages; the CLI clock may differ.
         runtime.log(
           `- ${key} (${age === null ? "no activity" : `${Math.round(age / 60000)}m ago`})`,
         );
@@ -418,11 +426,6 @@ export async function healthCommand(
   }
 }
 
-/**
- * Runs `healthCommand` inside a host flow (wizard/onboard/doctor). The command's
- * CLI-style `runtime.exit(1)` diagnostic paths surface as a thrown `ExitError`,
- * so the host reports the failure and keeps running instead of dying mid-flow.
- */
 export async function healthCommandNonExiting(
   opts: Parameters<typeof healthCommand>[0],
   runtime: RuntimeEnv,

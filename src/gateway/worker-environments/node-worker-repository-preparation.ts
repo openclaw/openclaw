@@ -6,6 +6,7 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { SpawnResult } from "../../process/exec.js";
 import type { NodeWorkerWorkspaceExecResult } from "../../worker/node-workspace-protocol.js";
+import { BIND_PREPARED_REPOSITORY_JS } from "../../worker/prepared-repository-binding.js";
 import {
   prepareRepositoryPublicationRestore,
   RESTORE_PUBLICATION_INDEX_JS,
@@ -44,7 +45,7 @@ type RepositoryIdentity = {
   gitToken?: string;
 };
 
-export const AUTHENTICATED_GIT_JS = String.raw`const fs = require("node:fs");
+const AUTHENTICATED_GIT_JS = String.raw`const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const { origin, token, disableLazyFetch } = JSON.parse(fs.readFileSync(0, "utf8"));
 const env = { ...process.env };
@@ -63,36 +64,6 @@ if (process.platform === "win32") args.unshift("-c", "core.longpaths=true");
 const result = spawnSync("git", args, { env, stdio: ["ignore", "inherit", "inherit"] });
 if (result.error) console.error((result.error.code ? result.error.code + ": " : "") + result.error.message);
 process.exitCode = result.status ?? 1;`;
-
-const BIND_PREPARED_REPOSITORY_JS = String.raw`const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
-const { origin, commit, branch, workspaceDir, author } = JSON.parse(fs.readFileSync(0, "utf8"));
-if (fs.realpathSync(process.cwd()) !== fs.realpathSync(workspaceDir)) throw Error("Prepared repository workspace changed");
-const env = { ...process.env };
-for (const key of Object.keys(env)) if (/^(GIT_|GH_TOKEN$|GITHUB_TOKEN$)/i.test(key)) delete env[key];
-const nil = process.platform === "win32" ? "NUL" : "/dev/null";
-Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nil, GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" });
-Object.assign(env, ${JSON.stringify(gitMaintenanceEnvironment())});
-const git = (args, allowDetached = false) => {
-  const result = spawnSync("git", ["-c", "core.hooksPath=" + nil, "-c", "core.fsmonitor=false", ...args], {
-    env, encoding: "utf8", timeout: 30000, maxBuffer: 262144,
-  });
-  if (allowDetached && result.status === 1) return undefined;
-  if (result.error || result.status !== 0) throw Error("Prepared repository Git verification failed");
-  return result.stdout.trim();
-};
-if (git(["rev-parse", "--verify", "HEAD^{commit}"]) !== commit ||
-    git(["remote", "get-url", "origin"]) !== origin) throw Error("Prepared repository differs from its admitted source");
-git(["check-ref-format", "--branch", branch]);
-const current = git(["symbolic-ref", "--quiet", "--short", "HEAD"], true);
-if (current !== branch) {
-  if (current !== undefined) throw Error("Prepared repository already belongs to another session branch");
-  git(["checkout", "-b", branch, commit]);
-}
-for (const [key, value] of Object.entries(author ?? {})) {
-  if (value) git(["config", "--local", "user." + key, value]);
-}
-`;
 
 export type NodeWorkerRepositoryOutcome =
   | {
@@ -121,15 +92,10 @@ function gitFailure(
   };
 }
 
-/**
- * Admission owns the validated repository source; the command owner fences
- * every operation to its remote session workspace. This owner never reads a Gateway checkout.
- */
 export function createNodeWorkerRepositoryPreparation(
   run: NodeWorkerRepositoryExec,
   authorize?: () => void,
 ) {
-  // Invocation-owned preparation must not lend its authority to retained workspace custody.
   const exec: NodeWorkerRepositoryExec = async (command) => {
     authorize?.();
     const assertCurrent = () => {
@@ -176,7 +142,6 @@ export function createNodeWorkerRepositoryPreparation(
     expectedManifestRef: string | undefined,
     seeded: boolean,
   ): Promise<NodeWorkerRepositoryOutcome> => {
-    // Restore asks for the immutable SHA even when a force push removed its branch ref.
     const fetched = await git(identity, [
       "fetch",
       "--no-tags",
@@ -238,8 +203,6 @@ export function createNodeWorkerRepositoryPreparation(
       if (identity.commit !== prepared.baseCommit) {
         throw new Error("Prepared repository does not match the pinned session commit");
       }
-      // Bind the branch and author in one remote command without fetching,
-      // resetting, or reseeding the workspace that owns reusable build outputs.
       const bound = await exec({
         argv: ["node", "-e", BIND_PREPARED_REPOSITORY_JS],
         input: JSON.stringify({
@@ -273,7 +236,6 @@ export function createNodeWorkerRepositoryPreparation(
         "user.email": author.email,
       };
       if (origin) {
-        // Retained checkouts own their origin after the initial materialization.
         const remotes = await git(undefined, ["-C", workspaceDir, "remote"]);
         if (!succeeded(remotes)) {
           throw workspaceSyncError(remotes);
@@ -344,8 +306,6 @@ export function createNodeWorkerRepositoryPreparation(
         if (error instanceof Error && error.message.includes("INVALID_REQUEST")) {
           throw error;
         }
-        // Seeded failure self-heals through the clone path; without this line the
-        // degradation would be invisible behind an ordinary "published-origin" sync.
         workspaceSyncLog.info("node worker workspace seeded sync failed; cloning", {
           error: boundedWorkerError(error),
         });

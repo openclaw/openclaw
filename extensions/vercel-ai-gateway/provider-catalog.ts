@@ -1,4 +1,5 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 import {
   discoverVercelAiGatewayModels,
   getStaticVercelAiGatewayModelCatalog,
@@ -9,12 +10,6 @@ import {
 import { resolveVercelAiGatewayThinkingProfile } from "./thinking.js";
 
 const VERCEL_AI_GATEWAY_IMAGE_MODEL_IDS = new Set([
-  "openai/gpt-5.5",
-  "openai/gpt-5.5-pro",
-  "openai/gpt-5.4",
-  "openai/gpt-5.4-pro",
-  "openai/gpt-5.4-mini",
-  "openai/gpt-5.4-nano",
   "openai/gpt-5.3-codex",
   "openai/gpt-5.3-codex-spark",
   "openai/gpt-5.2",
@@ -24,15 +19,20 @@ const VERCEL_AI_GATEWAY_IMAGE_MODEL_IDS = new Set([
 
 export function resolveVercelAiGatewayModel(modelId: string) {
   const model = resolveVercelAiGatewayDynamicModel(modelId);
+  const vendorRow = resolveVendorModelRow({ provider: VERCEL_AI_GATEWAY_PROVIDER_ID, modelId });
   const input: Array<"text" | "image"> =
     model.input.includes("image") ||
+    vendorRow?.input.includes("image") ||
     VERCEL_AI_GATEWAY_IMAGE_MODEL_IDS.has(modelId) ||
     /^anthropic\/claude-(?:opus|sonnet|haiku)-/.test(modelId)
       ? ["text", "image"]
       : ["text"];
   return {
     ...model,
-    reasoning: model.reasoning || Boolean(resolveVercelAiGatewayThinkingProfile(modelId)),
+    reasoning:
+      model.reasoning ||
+      vendorRow?.reasoning === true ||
+      Boolean(resolveVercelAiGatewayThinkingProfile(modelId)),
     input,
     api: "anthropic-messages" as const,
     provider: VERCEL_AI_GATEWAY_PROVIDER_ID,

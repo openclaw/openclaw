@@ -18,6 +18,7 @@ it("accepts the sibling sandbox and waits for its authenticated bootstrap and pr
   const cleanups: Array<() => void> = [];
   onTestFinished(() => cleanups.forEach((cleanup) => cleanup()));
   const ready = vi.fn();
+  const reload = vi.fn();
   const shell = "<p>Trusted shell</p>";
   const pending = loadMcpAppSandbox(
     frame,
@@ -26,6 +27,7 @@ it("accepts the sibling sandbox and waits for its authenticated bootstrap and pr
       cleanups.push(cleanup);
       return cleanup;
     },
+    reload,
     shell,
   ).then(ready);
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
@@ -54,4 +56,9 @@ it("accepts the sibling sandbox and waits for its authenticated bootstrap and pr
   notify("proxy-ready");
   await pending;
   expect(ready).toHaveBeenCalledOnce();
+  notify("proxy-ready", window);
+  notify("proxy-ready", frame.contentWindow, "https://other.example");
+  expect(reload).not.toHaveBeenCalled();
+  notify("proxy-ready");
+  expect(reload).toHaveBeenCalledOnce();
 });

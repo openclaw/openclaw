@@ -1566,6 +1566,7 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
                 times: action.times,
                 retryAfter: action.retryAfter,
                 reset: action.reset,
+                description: action.description,
               });
               telegramApi = { method: action.method, skip: action.skip };
             } else if (action.type === "telegramApiWaitHeld") {

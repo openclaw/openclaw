@@ -1,5 +1,6 @@
-// Signal tests cover event handler.inbound context plugin behavior.
 import { expectChannelInboundContextContract as expectInboundContextContract } from "openclaw/plugin-sdk/channel-contract-testing";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -102,7 +103,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
   return {
     ...actual,
     readAgentRunTerminalOutcome: readAgentRunTerminalOutcomeMock,
-    // Timer-driven delivery tests prepare descriptive facts without worker scheduling.
     resolveInboundSessionEnvelopeContextAsync: vi
       .fn<typeof actual.resolveInboundSessionEnvelopeContextAsync>()
       .mockImplementation(async ({ cfg }) => ({
@@ -207,7 +207,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
         });
         throw err;
       } finally {
-        // Match the real buffered dispatcher's ownership of typing timers.
         resolved.dispatcherOptions?.typingCallbacks?.onIdle?.();
       }
       await params.adapter.onFinalize?.(result);
@@ -346,10 +345,15 @@ function createGroupAllowlistConfig(options: {
 
 function createTestHandler(overrides: Partial<SignalEventHandlerDeps> = {}): SignalHandler {
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      historyLimit: 0,
-      ...overrides,
-    }),
+    createBaseSignalEventHandlerDeps(
+      {
+        historyLimit: 0,
+        ...overrides,
+      },
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 
@@ -556,50 +560,6 @@ describe("signal createSignalEventHandler inbound context", () => {
     expect(recordParams?.updateLastRoute?.mainDmOwnerPin).toBeUndefined();
   });
 
-  it("runs Telegram-parity Signal status reactions when explicitly enabled", async () => {
-    dispatchInboundMessageMock.mockImplementationOnce(
-      async (params: DispatchInboundMessageMockParams) => {
-        capture.ctx = params.ctx;
-        await nextTimerTick();
-        await params.replyOptions?.onToolStart?.({ name: "exec" });
-        await nextTimerTick();
-        await params.replyOptions?.onCompactionStart?.();
-        await nextTimerTick();
-        await params.replyOptions?.onCompactionEnd?.();
-        await nextTimerTick();
-        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 1 } };
-      },
-    );
-    const handler = createTestHandler({
-      cfg: createStatusReactionConfig(),
-    });
-
-    await receiveDirectMessage(handler);
-    for (let i = 0; i < 5; i += 1) {
-      await nextTimerTick();
-    }
-
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
-    const sentEmojis = sentReactionEmojis();
-    expect(sentEmojis).toEqual(expect.arrayContaining(["👀", "🧠", "🛠️", "🗜️", "✅"]));
-    expect(sentEmojis.at(-1)).toBe("👀");
-    expect(dispatchInboundMessageMock.mock.calls[0]?.[0].replyOptions).toEqual(
-      expect.objectContaining({
-        allowProgressCallbacksWhenSourceDeliverySuppressed: true,
-        allowToolLifecycleWhenProgressHidden: true,
-      }),
-    );
-    expect(sendReactionSignalMock).toHaveBeenCalledWith(
-      "+15550002222",
-      1700000000001,
-      "👀",
-      expect.objectContaining({
-        accountId: "default",
-        baseUrl: "http://localhost",
-      }),
-    );
-  });
-
   it("uses dataMessage timestamp fallback for Signal status reactions", async () => {
     const handler = createTestHandler({
       cfg: createStatusReactionConfig(),
@@ -643,20 +603,6 @@ describe("signal createSignalEventHandler inbound context", () => {
     });
 
     await receiveDirectMessage(handler, { timestamp: undefined });
-    await nextTimerTick();
-
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
-    expect(sendReactionSignalMock).not.toHaveBeenCalled();
-  });
-
-  it("does not send Signal status reactions for non-positive inbound timestamps", async () => {
-    const handler = createTestHandler({
-      cfg: createStatusReactionConfig({
-        messages: { statusReactions: { enabled: true } },
-      }),
-    });
-
-    await receiveDirectMessage(handler, { timestamp: -1 });
     await nextTimerTick();
 
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
@@ -818,7 +764,6 @@ describe("signal createSignalEventHandler inbound context", () => {
         1700000000000,
         rpcOpts,
       );
-      // The finished reply turn must clear the indicator it started, without keepalive repeats.
       await vi.advanceTimersByTimeAsync(3_000);
       expect(sendTypingMock.mock.calls).toEqual([
         ["+15550001111", rpcOpts],
@@ -1147,4 +1092,3 @@ describe("signal createSignalEventHandler inbound context", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

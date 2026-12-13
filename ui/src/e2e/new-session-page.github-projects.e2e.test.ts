@@ -413,8 +413,6 @@ suite.define(() => {
       expect(await gateway.getRequests("projects.add")).toHaveLength(0);
 
       await expect.poll(() => chatModuleRequested).toBe(true);
-      // The blocked preview module has not rendered; only confirmed navigation
-      // may publish the accepted URL once that preview load settles.
       expect(new URL(page.url()).pathname).toBe("/new");
       expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
       await gateway.emitGatewayEvent("chat", {
@@ -475,7 +473,7 @@ suite.define(() => {
         state: "error",
         errorMessage: failure,
       });
-      const alert = page.locator('.chat-error[role="alert"]');
+      const alert = page.locator('.chat-error--reply .app-toast__message[role="alert"]');
       await pollLocatorText(alert).toContain(failure);
       expect(await gateway.getSessionRow(sessionKey)).toMatchObject({
         activeRunIds: [],

@@ -37,6 +37,24 @@ function successfulMessage(contextUsage?: ContextUsage): AssistantMessage {
 }
 
 describe("provider overflow messages", () => {
+  it.each(
+    [400, 413].flatMap((status) =>
+      ["", "status code"].flatMap((label) =>
+        [" ", "  ", "\t"].flatMap((separator) =>
+          [false, true].map((uppercase) => {
+            const text = [status, label, "(no body)"].filter(Boolean).join(separator);
+            return { text: uppercase ? text.toUpperCase() : text, overflow: status === 413 };
+          }),
+        ),
+      ),
+    ),
+  )(
+    "classifies bodyless HTTP status without inventing context evidence: $text",
+    ({ text, overflow }) => {
+      expect(isContextOverflow(errorMessage(text), 262_144)).toBe(overflow);
+    },
+  );
+
   it.each([
     { type: "provider_refusal", overflow: false },
     { type: "provider_fallback", overflow: true },
@@ -80,7 +98,6 @@ describe("provider overflow messages", () => {
   it.each<[ContextUsage, number, boolean]>([
     [{ state: "available", promptTokens: 148_874, totalTokens: 163_978 }, 1_000_000, false],
     [{ state: "unavailable" }, 1_000_000, false],
-    // input + cacheRead is below this window; cacheWrite must also count.
     [undefined, 1_150_000, true],
   ])("uses context %j before billing usage", (context, window, overflow) => {
     expect(isContextOverflow(successfulMessage(context), window)).toBe(overflow);

@@ -1,14 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/worktree-prompt-overlap-measure.ts
-// --base-file <saved-checkout.ts> selects the previous owner; --allocation runs
-// a separate sampled-heap pass. Default: 2,000 operations after 20 warmups.
-// Calls the actual addManagedWorktree orchestration with synthetic Git, template,
-// filesystem and index-copy adapters. A 3,000-entry index matches the dev fixture.
-// The same 8 KiB prompt consumer runs once per operation, at the early callback
-// or after complete checkout. Reports JS orchestration CPU/allocation and counts;
-// excludes native Git, clone/index I/O, waits, worker queues and Gateway latency.
-// Adapters resolve immediately: elapsed time is NOT an estimate of the overlap
-// benefit. Use turn-start-phases.ts for latency. Acceptance: same Git/clone/index
-// work and consumer count; earlier readiness with no material orchestration cost.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,6 +7,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -174,12 +164,7 @@ try {
   }
   state.counts = counts();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   const loadBefore = loadavg();
   const cpuStart = process.cpuUsage();

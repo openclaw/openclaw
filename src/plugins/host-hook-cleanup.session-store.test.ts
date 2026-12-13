@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
@@ -103,6 +105,38 @@ describe("plugin host cleanup session stores", () => {
       await expect(fs.stat(refusedStore)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       recordAgentDatabaseAdmissions([]);
+    }
+  });
+
+  it.each([1, 2])("settles cleanup after %i discovery failures", async (failures) => {
+    const { storePath, read, write } = store(undefined, "main");
+    const key = "agent:main:main";
+    await write(key, "retry-cleanup", { pluginExtensions: cleanupState });
+    const exit = new WorkerTaskError("Synthetic transcript worker exit", "unavailable");
+    using readSummaries = vi
+      .spyOn(sessionReads, "readSessionEntrySummariesInWorker")
+      .mockRejectedValueOnce(exit);
+    if (failures === 2) {
+      readSummaries.mockRejectedValueOnce(exit);
+    }
+    const result = await cleanup({
+      pluginId: "cleanup",
+      sessionStoreTargets: [{ agentId: "main", storePath }],
+    });
+    expect(readSummaries).toHaveBeenCalledTimes(2);
+    if (failures === 1) {
+      expect(result).toEqual({ cleanupCount: 1, failures: [] });
+      expect(read(key)?.pluginExtensions).toBeUndefined();
+    } else {
+      expect(result.cleanupCount).toBe(0);
+      expect(result.failures).toEqual([
+        expect.objectContaining({
+          pluginId: "cleanup",
+          hookId: "session-store",
+          error: expect.objectContaining({ message: expect.stringContaining("agent main") }),
+        }),
+      ]);
+      expect(read(key)?.pluginExtensions).toEqual(cleanupState);
     }
   });
 

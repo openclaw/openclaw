@@ -169,8 +169,8 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
   let env: NodeJS.ProcessEnv;
   const repair = (cfg = anthropicOrderConfig(), environment = env) =>
     maybeRepairStaleConfiguredAuthOrders({ cfg, env: environment });
-  const expectNoRepair = (cfg = anthropicOrderConfig(), environment = env) =>
-    expect(repair(cfg, environment)).toEqual({ config: cfg, changes: [] });
+  const expectNoRepair = async (cfg = anthropicOrderConfig(), environment = env) =>
+    expect(await repair(cfg, environment)).toEqual({ config: cfg, changes: [] });
   function warnings(cfg: OpenClawConfig, environment?: NodeJS.ProcessEnv) {
     return collectStaleConfiguredAuthOrderWarnings({
       cfg,
@@ -178,18 +178,18 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       env: environment,
     });
   }
-  function expectBlocked(
+  async function expectBlocked(
     cfg = anthropicOrderConfig(),
     warning = "Skipped auth.order repair",
     environment = env,
   ) {
-    const result = repair(cfg, environment);
+    const result = await repair(cfg, environment);
     expect(result.config).toBe(cfg);
     expect(result.changes).toEqual([]);
     expect(result.warnings?.join("\n")).toContain(warning);
   }
-  function expectRepaired(cfg: OpenClawConfig, environment = env) {
-    const result = repair(cfg, environment);
+  async function expectRepaired(cfg: OpenClawConfig, environment = env) {
+    const result = await repair(cfg, environment);
     expect(result.config.auth?.order?.anthropic).toBeUndefined();
     expect(result.changes).toHaveLength(1);
     expect(result.warnings).toBeUndefined();
@@ -212,7 +212,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
   });
 
   it("repairs an undeclared order id to the only declared profile for that provider", async () => {
-    const result = repair(declaredOrderConfig());
+    const result = await repair(declaredOrderConfig());
     expect(result.config.auth?.order?.openai).toEqual(["openai:chatgpt-manual"]);
     expect(result.changes).toHaveLength(1);
   });
@@ -220,8 +220,8 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
   it("reports an undeclared order id without changing ambiguous provider profiles", async () => {
     const cfg = declaredOrderConfig(true);
 
-    const preview = warnings(cfg, env);
-    const result = repair(cfg);
+    const preview = await warnings(cfg, env);
+    const result = await repair(cfg);
     expect(result.config).toBe(cfg);
     expect(result.changes).toEqual([]);
     expect(preview.join("\n")).toContain(
@@ -230,8 +230,8 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
     expect(result.warnings?.join("\n")).toContain("Set auth.order.openai explicitly");
   });
 
-  it("preserves an explicit empty order", () => {
-    expectNoRepair({ auth: { order: { anthropic: [] } } });
+  it("preserves an explicit empty order", async () => {
+    await expectNoRepair({ auth: { order: { anthropic: [] } } });
   });
 
   it.each([
@@ -240,16 +240,16 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       "profile metadata",
       { profiles: { broken: null }, order: { anthropic: ["anthropic:missing"] } },
     ],
-  ])("leaves malformed %s to config validation", (_name, auth) => {
+  ])("leaves malformed %s to config validation", async (_name, auth) => {
     const cfg = { auth } as unknown as OpenClawConfig;
-    expectNoRepair(cfg);
-    expect(warnings(cfg)).toEqual([]);
+    await expectNoRepair(cfg);
+    expect(await warnings(cfg)).toEqual([]);
   });
 
   it("does not use a registered inactive store as the automatic fallback proof", async () => {
     const customAgentDir = path.join(stateDir, "custom-agents", "retained");
     registerAuthStore(customAgentDir, "retained", env, tokenStore("claude-cli:inactive-token"));
-    expectNoRepair(anthropicOrderConfig("anthropic:missing", { main: {} }));
+    await expectNoRepair(anthropicOrderConfig("anthropic:missing", { main: {} }));
   });
 
   it("does not repair while a registered custom agent has an unmigrated auth store", async () => {
@@ -258,7 +258,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       resolveAuthStorePath(customAgentDir),
       JSON.stringify(tokenStore("anthropic:legacy", "anthropic")),
     );
-    expectNoRepair(anthropicOrderConfig("anthropic:missing", { main: {} }));
+    await expectNoRepair(anthropicOrderConfig("anthropic:missing", { main: {} }));
   });
 
   it
@@ -286,7 +286,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
           : resolveAuthStorePath(agentDir),
       retained ? "dir" : "file",
     );
-    expectBlocked(
+    await expectBlocked(
       anthropicOrderConfig("anthropic:missing", retained ? undefined : { work: {} }),
       "unavailable",
     );
@@ -296,7 +296,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
     const selectedAgentDir = path.join(stateDir, "selected-agent");
     writeTokenStore(selectedAgentDir, "claude-cli:selected-token");
     writeMainToken(stateDir);
-    expectNoRepair(anthropicOrderConfig("claude-cli:selected-token"), {
+    await expectNoRepair(anthropicOrderConfig("claude-cli:selected-token"), {
       ...env,
       PI_CODING_AGENT_DIR: selectedAgentDir,
     });
@@ -305,7 +305,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
   it("uses OPENCLAW_AGENT_DIR as the inherited shared-main auth store", async () => {
     const sharedMainAgentDir = path.join(stateDir, "relocated-main-agent");
     writeTokenStore(sharedMainAgentDir, "anthropic:relocated-main", "anthropic");
-    expectRepaired(anthropicOrderConfig("anthropic:missing"), {
+    await expectRepaired(anthropicOrderConfig("anthropic:missing"), {
       ...env,
       OPENCLAW_AGENT_DIR: sharedMainAgentDir,
     });
@@ -334,7 +334,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
         : [],
     );
 
-    expectNoRepair(cfg);
+    await expectNoRepair(cfg);
   });
 
   it("warns and does not repair when an active auth database is unreadable", async () => {
@@ -342,14 +342,14 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
     await fs.mkdir(workAgentDir, { recursive: true });
     await fs.writeFile(resolveAuthProfileDatabasePath(workAgentDir), "not-a-sqlite-database");
     const cfg = anthropicOrderConfig("anthropic:missing", { work: {} });
-    expectBlocked(cfg);
-    expect(warnings(cfg, env).join("\n")).toContain("SQLite auth profile store is unreadable");
+    await expectBlocked(cfg);
+    expect((await warnings(cfg, env)).join("\n")).toContain("auth profile store is unreadable");
   });
 
   it("fails closed when a registered custom auth database is unreadable", async () => {
     const { databasePath } = registeredStore(stateDir);
     await fs.writeFile(databasePath, "not-sqlite");
-    expectBlocked();
+    await expectBlocked();
   });
 
   it.each([
@@ -361,12 +361,12 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       "{",
     ],
     ["owner mismatch", "schema_meta", "agent_id", "meta_key", "replacement"],
-  ])("fails closed on registered auth %s", (_name, table, column, key, value) => {
+  ])("fails closed on registered auth %s", async (_name, table, column, key, value) => {
     const { databasePath } = registeredStore(stateDir, { version: 1 });
     mutateDatabase(databasePath, (db) =>
       db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`).run(value, "primary"),
     );
-    expectBlocked(undefined, "unreadable");
+    await expectBlocked(undefined, "unreadable");
   });
 
   it("uses the live owner after a registered database pathname is recreated", async () => {
@@ -380,14 +380,14 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
     }
     openOpenClawAgentDatabase({ agentId: "replacement", env, path: databasePath });
     closeAuthDatabases();
-    expectRepaired(anthropicOrderConfig("anthropic:missing", { main: {} }));
+    await expectRepaired(anthropicOrderConfig("anthropic:missing", { main: {} }));
   });
 
   it("fails closed when an active agent points at another agent's database", async () => {
     writeMainToken(stateDir);
     const customAgentDir = path.join(stateDir, "custom-agents", "shared");
     registerAuthStore(customAgentDir, "other", env, tokenStore("anthropic:other", "anthropic"));
-    expectBlocked(
+    await expectBlocked(
       anthropicOrderConfig("anthropic:missing", { work: { agentDir: customAgentDir } }),
     );
   });
@@ -407,7 +407,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
         Date.now(),
       );
     });
-    expectBlocked();
+    await expectBlocked();
   });
 
   it("fails closed when an environment-selected directory belongs to another agent", async () => {
@@ -422,7 +422,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
     );
     const cfg = anthropicOrderConfig("anthropic:missing");
 
-    expectBlocked(cfg, "Skipped auth.order repair", selectedEnv);
+    await expectBlocked(cfg, "Skipped auth.order repair", selectedEnv);
   });
 
   it("restores alias-group selection only while every active auth database is complete", async () => {
@@ -442,7 +442,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       },
     } satisfies OpenClawConfig;
     const before = buildAuthHealthSummary({ cfg, store: childStore });
-    const repaired = repair(cfg);
+    const repaired = await repair(cfg);
     const after = buildAuthHealthSummary({ cfg: repaired.config, store: childStore });
 
     expect(before.providers).toEqual([
@@ -466,7 +466,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       db.exec("DROP TABLE auth_profile_state;"),
     );
 
-    expectBlocked(cfg);
+    await expectBlocked(cfg);
   });
 
   it("fails closed when a stale registered database leaves a SQLite sidecar", async () => {
@@ -477,13 +477,13 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       throw new Error("expected SQLite WAL path");
     }
     await fs.writeFile(walPath, "orphaned-wal");
-    expectBlocked(undefined, "unavailable");
+    await expectBlocked(undefined, "unavailable");
   });
 
   it("ignores a stale registered auth database after its pathname is removed", async () => {
     const { databasePath } = registeredStore(stateDir);
     await fs.rm(databasePath);
-    expectRepaired(anthropicOrderConfig("anthropic:missing", { main: {} }));
+    await expectRepaired(anthropicOrderConfig("anthropic:missing", { main: {} }));
   });
 
   it.skipIf(process.platform === "win32")(
@@ -498,7 +498,7 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       registerAuthStore(customAgentDir, "retained", env);
       await fs.rm(customAgentDir);
       await fs.symlink(path.join(stateDir, "missing-agent-target"), customAgentDir, "dir");
-      expectBlocked(undefined, "unavailable");
+      await expectBlocked(undefined, "unavailable");
     },
   );
 
@@ -513,13 +513,13 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       },
       path.join(stateDir, "agents", "main", "agent"),
     );
-    expectBlocked(anthropicOrderConfig("anthropic:old"), "contains invalid credentials");
+    await expectBlocked(anthropicOrderConfig("anthropic:old"), "contains invalid credentials");
   });
 
   it("repairs when an active agent database has no auth-profile row", async () => {
     writePersistedAuthProfileStateRaw({ version: 1 }, workAgentDir);
     writeMainToken(stateDir);
-    expectRepaired(anthropicOrderConfig("anthropic:missing", { work: {} }));
+    await expectRepaired(anthropicOrderConfig("anthropic:missing", { work: {} }));
   });
 
   it("repairs when an active legacy agent database predates auth tables", async () => {
@@ -529,13 +529,23 @@ describe("maybeRepairStaleConfiguredAuthOrders", () => {
       db.exec("CREATE TABLE legacy_state (id INTEGER PRIMARY KEY);"),
     );
     writeMainToken(stateDir);
-    expectRepaired(anthropicOrderConfig("anthropic:missing", { work: {} }));
+    await expectRepaired(anthropicOrderConfig("anthropic:missing", { work: {} }));
+  });
+
+  it("does not mistake a retained PostgreSQL anchor for an empty legacy SQLite store", async () => {
+    writeMainToken(stateDir);
+    await fs.mkdir(workAgentDir, { recursive: true });
+    mutateDatabase(resolveAuthProfileDatabasePath(workAgentDir), (db) => {
+      db.exec(`CREATE TABLE openclaw_engine_anchor (store_id TEXT, engine TEXT, schema TEXT);
+        INSERT INTO openclaw_engine_anchor VALUES ('retained', 'postgres', 'retained_agent');`);
+    });
+    await expectBlocked(anthropicOrderConfig("anthropic:missing", { work: {} }));
   });
 
   it("does not repair while an invalid legacy auth source remains", async () => {
     await fs.mkdir(workAgentDir, { recursive: true });
     await fs.writeFile(resolveLegacyAuthStorePath(workAgentDir), "not-json", "utf8");
     writeMainToken(stateDir);
-    expectNoRepair(anthropicOrderConfig("anthropic:missing", { work: {} }));
+    await expectNoRepair(anthropicOrderConfig("anthropic:missing", { work: {} }));
   });
 });

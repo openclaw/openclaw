@@ -1,0 +1,96 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import {
+  FAILURE_CAUSES,
+  type ProviderFailureReason,
+  type ProviderFailureRecovery,
+} from "./failure-causes.js";
+export type { ProviderFailureRecovery } from "./failure-causes.js";
+
+export type ProviderFailure = {
+  provider: string;
+  model?: string;
+  failoverReason: ProviderFailureReason;
+  rateLimitResetAt?: number;
+};
+
+export type ProviderFailureSetting = {
+  label: string;
+  place: string;
+  url?: string;
+};
+
+export type ProviderFailureNotice = {
+  sentence: string;
+  recovery?: ProviderFailureRecovery;
+  setting?: ProviderFailureSetting;
+};
+
+export function resolveProviderFailureNotice(
+  failure: ProviderFailure,
+  options: {
+    names?: { provider?: string; model?: string };
+    allowedRecovery?: readonly ProviderFailureRecovery[];
+    setting?: ProviderFailureSetting;
+    nowMs?: number;
+    locale?: string;
+    timeZone?: string;
+  } = {},
+): ProviderFailureNotice {
+  const cause = FAILURE_CAUSES[failure.failoverReason];
+  const names = {
+    provider: options.names?.provider || "the model provider",
+    model: options.names?.model || "the selected model",
+  };
+  let sentence = cause.sentence.replace(
+    /\{(provider|model)\}/gu,
+    (_, key: keyof typeof names) => names[key],
+  );
+  const resetAt = asDateTimestampMs(failure.rateLimitResetAt);
+  if (
+    failure.failoverReason === "rate_limit" &&
+    resetAt !== undefined &&
+    resetAt > (options.nowMs ?? Date.now()) + 60_000
+  ) {
+    try {
+      const reset = new Intl.DateTimeFormat(options.locale ?? "en", {
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+        timeZone: options.timeZone ?? "UTC",
+      }).format(resetAt);
+      sentence = sentence.slice(0, -1) + " until " + reset + ".";
+    } catch {}
+  }
+  return {
+    sentence: sentence.replace(/^the (model provider|selected model)\b/u, "The $1"),
+    ...(options.allowedRecovery?.includes(cause.recovery) ? { recovery: cause.recovery } : {}),
+    ...(options.setting ? { setting: options.setting } : {}),
+  };
+}
+
+const CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
+  switch_model: "send /model to choose another model",
+  sign_in: "send /login to sign in again",
+};
+
+export function renderProviderFailureChannelText(
+  notice: ProviderFailureNotice,
+  linkStyle: "anchor" | "address" = "address",
+): string {
+  const step = notice.recovery && CHANNEL_RECOVERY[notice.recovery];
+  const setting = notice.setting;
+  const label =
+    setting &&
+    (step ? setting.label : setting.label.charAt(0).toUpperCase() + setting.label.slice(1));
+  const link =
+    setting &&
+    (setting.url
+      ? linkStyle === "anchor"
+        ? "[" + label + "](<" + setting.url + ">)"
+        : label + ": " + setting.url
+      : label + " in " + setting.place);
+  const recovery = [step, link].filter(Boolean).join(", or ");
+  const text =
+    notice.sentence + (recovery ? " " + recovery[0]!.toUpperCase() + recovery.slice(1) + "." : "");
+  return linkStyle === "anchor" ? "> " + text : text;
+}

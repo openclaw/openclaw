@@ -17,7 +17,6 @@ const suite = createSessionManagementE2eSuite();
 const defaultKey = "agent:main:telegram:direct:42";
 const cardsKey = "agent:main:telegram:cards:direct:42";
 
-// Mirror Gateway direct rows: origin displayName + route accountId, no stored label.
 function gatewayDirectRow(key: string, updatedAt: number, accountId?: string) {
   return { ...sessionRow(key, "Alice", updatedAt), accountId, label: undefined };
 }
@@ -99,9 +98,7 @@ suite.define(() => {
         );
         const row =
           surface === "sessions"
-            ? page.locator(".sessions-table tbody tr", {
-                has: page.getByRole("checkbox", { name: `Select session: ${key}`, exact: true }),
-              })
+            ? page.locator(".session-list .session-row")
             : page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
         await row.waitFor({ state: "visible" });
         const openRename = async () => {

@@ -3,6 +3,8 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { readSqliteIntegrityFileIdentityAsync } from "../infra/sqlite-file-generation.js";
 import { assertSqliteIntegrityInWorker } from "../infra/sqlite-integrity-worker.js";
 import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
+import { sqliteReaderDatabasePathKey } from "../infra/sqlite-reader-lifecycle.js";
+import { onSqliteWalCheckpoint } from "../infra/sqlite-wal-checkpoint.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -23,10 +25,6 @@ import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.j
 
 const log = createSubsystemLogger("state/agent-admission");
 
-/** Full verification observes a WAL snapshot without holding the runtime writer queue.
- * Ordinary writes may proceed until proven corruption revokes the physical owner's
- * admission. Only a completed full check supplies verification age and restart seals.
- */
 export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier = async ({
   agentId,
   paths,
@@ -53,6 +51,19 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
     try {
       assertVerificationCurrent();
       try {
+        const checkpointPath = sqliteReaderDatabasePathKey(identity.canonicalPath);
+        const unobserveCheckpoint = onSqliteWalCheckpoint(({ databasePath, health }) => {
+          if (databasePath !== checkpointPath || !health.bytePressure) {
+            return;
+          }
+          execution.assertCurrent();
+          assertVerificationCurrent();
+          controller.abort(
+            new Error(
+              "Agent database background integrity verification interrupted by WAL byte pressure",
+            ),
+          );
+        });
         await assertSqliteIntegrityInWorker(
           pathname,
           OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
@@ -65,7 +76,7 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
             expectedIdentity: identity,
             preparedIdentity: integrityWitness,
           },
-        );
+        ).finally(unobserveCheckpoint);
       } catch (error) {
         assertVerificationCurrent();
         if (!(error instanceof Error) || !isTerminalSqliteIntegrityError(error)) {
@@ -73,8 +84,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
         }
         await readSqliteIntegrityFileIdentityAsync(pathname, undefined, identity);
         assertVerificationCurrent();
-        // Publish refusal before yielding to persistence. Worker grants consume the
-        // same revocation, so already-open handles cannot continue accepting writes.
         recordAgentDatabaseAdmissions(
           [
             ...listAgentDatabaseAdmissionRefusals({ env }).filter(
@@ -98,8 +107,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
           });
         }
         sessionChanges.emit({ all: true, scope: { agentId, topology: true } });
-        // The shared-state owner remains available after the agent writer is fenced.
-        // Do not use the now-retired agent execution's signal to record its refusal.
         await recordOpenClawDatabaseQuarantineAsync(pathname, error.message, {
           env,
           signal,
@@ -141,7 +148,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
   }
 };
 
-/** Persist known damage through shared-state custody after the agent writer is fenced. */
 async function recordOpenClawDatabaseQuarantineAsync(
   pathname: string,
   reason: string,

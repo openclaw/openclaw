@@ -36,12 +36,9 @@ import { hasExplicitAcceptableMediaRange } from "./http-media-range.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import {
   authorizeScopedGatewayHttpRequestOrReply,
-  checkGatewayHttpRequestAuth,
   getHeader,
-  resolveSharedSecretHttpOperatorScopes,
   type AuthorizedGatewayHttpRequest,
 } from "./http-utils.js";
-import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { operatorSessionCap } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
@@ -78,12 +75,9 @@ function projectHistory(snapshot: PaginatedSessionHistory, presentation: History
     return snapshot;
   }
   const messages = snapshot.messages.map(presentation.message);
-  // Both wire aliases share one projection; retained SSE state stays caller-neutral.
   return { ...snapshot, items: messages, messages };
 }
 
-// Route misses must remain distinct from matched-invalid keys so fallback
-// stages cannot claim malformed session-history requests.
 type SessionHistoryPathResolution =
   | { matched: false }
   | { error: "invalid-session-key"; matched: true }
@@ -153,7 +147,6 @@ function resolveSessionHistoryHttpClient(
   };
 }
 
-/** Handle `/sessions/:sessionKey/history` JSON/SSE requests. */
 export async function handleSessionHistoryHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -175,9 +168,6 @@ export async function handleSessionHistoryHttpRequest(
   }
 
   const canonicalKey = normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
-  // Session history intentionally uses the shared-secret HTTP trust model:
-  // token/password bearer auth grants default operator scopes so simple API key
-  // callers can read their own history without a scope header.
   const authResult = await authorizeScopedGatewayHttpRequestOrReply({
     ...opts,
     req,
@@ -355,35 +345,6 @@ async function serveAuthorizedSessionHistory(
     } catch {
       return false;
     }
-    const cfgLocal = getRuntimeConfig();
-    const currentRequestAuth = await checkGatewayHttpRequestAuth({
-      ...opts,
-      req,
-      auth: opts.getResolvedAuth?.() ?? opts.auth,
-      trustedProxies: cfgLocal.gateway?.trustedProxies,
-      allowRealIpFallback: cfgLocal.gateway?.allowRealIpFallback,
-      cfg: cfgLocal,
-    });
-    if (!currentRequestAuth.ok || !requestAuth.hasCurrentClientAuthority()) {
-      return false;
-    }
-    if (
-      currentRequestAuth.requestAuth.authenticatedUserProfile?.profileId !==
-      requestAuth.authenticatedUserProfile?.profileId
-    ) {
-      return false;
-    }
-    const requestedScopes = resolveSharedSecretHttpOperatorScopes(
-      req,
-      currentRequestAuth.requestAuth,
-    );
-    if (!authorizeOperatorScopesForMethod("chat.history", requestedScopes).allowed) {
-      return false;
-    }
-    const currentClient = resolveSessionHistoryHttpClient(
-      currentRequestAuth.requestAuth,
-      requestedScopes,
-    );
     const currentConfig = getRuntimeConfig();
     try {
       assertSourceCurrent();
@@ -416,17 +377,15 @@ async function serveAuthorizedSessionHistory(
       currentTarget.entry.sessionId !== historyTarget.sessionId ||
       currentTarget.entry.lifecycleRevision !== entry.lifecycleRevision ||
       (entry.sessionStartedAt !== undefined &&
-        currentTarget.entry.sessionStartedAt !== entry.sessionStartedAt) ||
-      !canReadHistory(currentClient, currentConfig, currentTarget)
+        currentTarget.entry.sessionStartedAt !== entry.sessionStartedAt)
     ) {
       return false;
     }
-    // Keep the final owner check and publication in the same synchronous continuation.
     publish(
       prepareOperatorModelPresentation({
         cfg: currentConfig,
         policyConfig: opts.getCommittedRuntimeConfig?.() ?? currentConfig,
-        client: currentClient,
+        client: historyClient,
       }),
     );
     return true;
@@ -475,7 +434,6 @@ async function serveAuthorizedSessionHistory(
     return true;
   }
 
-  // Legacy selectors map lexically to SQLite; following a JSON symlink could merge owners.
   const historyStorePath = path.resolve(target.storePath);
   const historyLifecycleRevision = normalizeOptionalString(entry.lifecycleRevision);
   const historyDatabasePath = resolveTranscriptPathForComparison(target.readSource?.path);
@@ -513,8 +471,6 @@ async function serveAuthorizedSessionHistory(
       sessionKey: target.canonicalKey,
       ...projectHistory(snapshot, presentation),
     });
-    // Send the entire requested page before bounding private live state.
-    // Cursor refreshes reread the owner, so their next page remains complete.
     sseState.retainRecentMessages(MAX_SESSION_HISTORY_LIMIT);
   }
 
@@ -554,31 +510,23 @@ async function serveAuthorizedSessionHistory(
   }
 
   function handleRequestStreamError(error: Error) {
-    // Node HTTP streams emit process-fatal `error` events without listeners.
-    // Request-side failures mean the SSE owner should release and end locally.
     log.warn("session history SSE request stream errored; closing stream", { error });
     closeStream();
   }
 
   function handleResponseStreamFinish() {
     releaseStreamResources();
-    // `finish` only means Node handed the response bytes to the OS. Keep the
-    // error listener until `close` so a late flush failure stays stream-local.
     res.off("finish", handleResponseStreamFinish);
   }
 
   function handleResponseStreamClose() {
     releaseStreamResources();
-    // The request can emit its abort error after the response closes. Its own
-    // close handler releases those listeners once request errors have settled.
     res.off("close", handleResponseStreamClose);
     res.off("finish", handleResponseStreamFinish);
     res.off("error", handleResponseStreamError);
   }
 
   function handleResponseStreamError(error: Error) {
-    // The response stream is already failing, so only release local resources;
-    // writing an end frame here can re-enter the errored ServerResponse.
     log.warn("session history SSE response stream errored; cleaning up stream", { error });
     releaseStreamResources();
   }
@@ -605,9 +553,6 @@ async function serveAuthorizedSessionHistory(
     streamQueue = streamQueue
       .then(() => (isStreamClosed() ? undefined : work()))
       .catch((error: unknown) => {
-        // Surface the underlying error so operators can distinguish transient
-        // infrastructure failures (for example a `getRuntimeConfig()` read error
-        // inside the reauth path) from deliberate revocation, then fail closed.
         log.warn("session history SSE stream work failed; closing stream", { error });
         closeStream();
       });
@@ -619,7 +564,6 @@ async function serveAuthorizedSessionHistory(
     }
     const refresh = async () => {
       await publishStream(() => {
-        // Updates after this read starts need one trailing refresh.
         if (pendingRefresh === refresh) {
           pendingRefresh = undefined;
         }
@@ -633,8 +577,6 @@ async function serveAuthorizedSessionHistory(
     queueStreamWork(refresh);
   };
 
-  // The listener is installed before this queued delivery runs. Refresh once if a
-  // commit crossed the initial read; subsequent updates queue behind this snapshot.
   queueStreamWork(async () => {
     if (snapshotVersion !== readSessionTranscriptUpdateVersion()) {
       await sseState.refreshAsync();
@@ -647,7 +589,6 @@ async function serveAuthorizedSessionHistory(
   }, 15_000);
 
   streamResources.unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-    // Filter the global fan-out before retaining messages or scheduling async work.
     const updateTarget = update.target;
     const updateMatchesIdentity =
       updateTarget?.sessionId === historyTarget.sessionId &&
@@ -683,13 +624,9 @@ async function serveAuthorizedSessionHistory(
         resolveTranscriptUpdatePathForComparison(update, "storePath") === historyDatabasePath
       : updateStorePath === historyStorePath;
     if (updateTarget?.sessionKey !== historyTarget.sessionKey || !updateMatchesStore) {
-      // Legacy notifications and unfamiliar aliases can invalidate canonical history,
-      // but their carried payload does not establish physical or lifecycle ownership.
       queueStreamRefresh();
       return;
     }
-    // Inline delivery is an ordering barrier: a later invalidation must still
-    // repair this append even if an earlier refresh already contains its row.
     pendingRefresh = undefined;
     queueStreamWork(async () => {
       let refresh = false;

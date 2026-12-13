@@ -40,6 +40,23 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function setupPage(visibilityState: DocumentVisibilityState = "visible") {
+  controller.dispose();
+  const documentEvents = Object.assign(new EventTarget(), { visibilityState });
+  const pageEvents = new EventTarget();
+  vi.stubGlobal("document", documentEvents);
+  vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
+  vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
+  controller = createSessionActivity(() => {});
+  return {
+    pageEvents,
+    setVisibility: (next: DocumentVisibilityState) => {
+      documentEvents.visibilityState = next;
+      documentEvents.dispatchEvent(new Event("visibilitychange"));
+    },
+  };
+}
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "all" as const, query: "" };
   const initial = sessionActivityListing([active], {
@@ -137,7 +154,8 @@ it.each([
 ] as const)(
   "refreshes $time at the bucket end or next midnight and leaves current work unaggregated",
   async ({ time, month, day, hour }) => {
-    vi.setSystemTime(new Date(2026, month, day, hour, 59));
+    const start = dayAt(month, day, hour, 59);
+    vi.setSystemTime(start);
     const filters = { personId: null, time, query: "" };
     await controller.load(client, filters);
     const { activityPulseBoundaries: initial } = pulse(0);
@@ -149,9 +167,22 @@ it.each([
     const { activityPulseBoundaries: refreshed } = pulse(1);
     if (time === "all") {
       expect(refreshed).toEqual(initial);
-    } else {
+    } else if (time === "24h") {
       expect(refreshed.slice(0, -1)).toEqual(initial.slice(1));
       expect(refreshed.at(-1)).toBeGreaterThan(initial.at(-1)!);
+    } else {
+      const windowMs = (time === "7d" ? 7 : 30) * 86_400_000;
+      for (const [boundaries, now] of [
+        [initial, start],
+        [refreshed, new Date()],
+      ] as const) {
+        const cutoff = now.getTime() - windowMs;
+        const expected = [dayAt(now.getMonth(), now.getDate() + 1).getTime()];
+        for (let date = now.getDate(); expected[0]! > cutoff; date--) {
+          expected.unshift(dayAt(now.getMonth(), date).getTime());
+        }
+        expect(boundaries).toEqual(expected);
+      }
     }
 
     await controller.load(client, "current");
@@ -173,7 +204,6 @@ it.each([
   { action: "filter", phase: "pending" },
   { action: "filter", phase: "cooldown" },
 ])("bypasses automatic Activity $phase for an explicit $action", async ({ action, phase }) => {
-  // Keep the independent midnight rollover out of this refresh-admission scenario.
   vi.setSystemTime(dayAt(8, 27, 12));
   const replacement = { ...result, ts: 2 };
   request
@@ -207,12 +237,8 @@ it.each([
 });
 
 it("holds a trailing Activity refresh through page hiding and retires it on disconnect", async () => {
-  const documentEvents = Object.assign(new EventTarget(), { visibilityState: "visible" });
-  const pageEvents = new EventTarget();
-  vi.stubGlobal("document", documentEvents);
-  vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
-  vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
-  controller = createSessionActivity(() => {});
+  vi.setSystemTime(dayAt(8, 27, 12));
+  const { setVisibility, pageEvents } = setupPage();
   const filters = { personId: null, time: "7d" as const, query: "" };
   void controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(0);
@@ -220,12 +246,10 @@ it("holds a trailing Activity refresh through page hiding and retires it on disc
   void controller.load(client, filters, "refresh");
   controller.invalidate();
   await vi.advanceTimersByTimeAsync(5_000);
-  documentEvents.visibilityState = "hidden";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
+  setVisibility("hidden");
   held.resolve(result);
   await advance(5_000, 2);
-  documentEvents.visibilityState = "visible";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
+  setVisibility("visible");
   pageEvents.dispatchEvent(new Event("pageshow"));
   await advance(0, 3);
   controller.invalidate();
@@ -360,13 +384,7 @@ describe("Activity recap generation", () => {
   it.each(["sessions.list", ACTIVITY_SUMMARY_ENSURE_METHOD])(
     "resumes recap generation after %s finishes in a hidden tab",
     async (heldMethod) => {
-      const documentEvents = new EventTarget();
-      const pageEvents = new EventTarget();
-      let visibilityState = heldMethod === "sessions.list" ? "hidden" : "visible";
-      Object.defineProperty(documentEvents, "visibilityState", { get: () => visibilityState });
-      vi.stubGlobal("document", documentEvents);
-      vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
-      vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
+      const startsHidden = heldMethod === "sessions.list";
       const source = row();
       const response = (method: string) =>
         method === "sessions.list" ? listing([source]) : updating(source);
@@ -378,21 +396,18 @@ describe("Activity recap generation", () => {
         }
         return response(method);
       });
-      controller.dispose();
-      controller = createSessionActivity(() => {});
+      const { setVisibility } = setupPage(startsHidden ? "hidden" : "visible");
       void controller.load(client, filters, "query", true);
       await vi.waitFor(() => expect(intercepted).toBe(true));
-      if (visibilityState !== "hidden") {
-        visibilityState = "hidden";
-        documentEvents.dispatchEvent(new Event("visibilitychange"));
+      if (!startsHidden) {
+        setVisibility("hidden");
       }
       held.resolve(response(heldMethod));
       await vi.waitFor(() => expect(controller.loading).toBe(false));
       const requestsWhileHidden = heldMethod === "sessions.list" ? 1 : 2;
       expect(request).toHaveBeenCalledTimes(requestsWhileHidden);
       expect(controller.result?.sessions[0]?.activitySummary?.state).toBe("stale");
-      visibilityState = "visible";
-      documentEvents.dispatchEvent(new Event("visibilitychange"));
+      setVisibility("visible");
       await waitForSummary(0, "updating");
     },
   );
@@ -464,22 +479,13 @@ it("keeps denial across pulse rollovers but admits explicit retry, reconnect and
 });
 
 it("defers hidden authority changes, absorbs the catch-up and rejects pre-change responses", async () => {
-  const documentEvents = new EventTarget();
-  const pageEvents = new EventTarget();
-  let visibilityState = "visible";
-  Object.defineProperty(documentEvents, "visibilityState", { get: () => visibilityState });
-  vi.stubGlobal("document", documentEvents);
-  vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
-  vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
-  controller.dispose();
-  controller = createSessionActivity(() => {});
+  const { setVisibility } = setupPage();
   const filters = { personId: "other", time: "7d" as const, query: "" };
   request.mockResolvedValueOnce(sessionActivityListing([active]));
   await controller.load(client, filters);
   request.mockReturnValueOnce(held.promise);
   const old = controller.load(client, filters, "refresh");
-  visibilityState = "hidden";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
+  setVisibility("hidden");
   controller.invalidate({ reason: "sharing" });
   controller.invalidate({ reason: "profile-identity" });
   await controller.load(client, filters, "query", false, false);
@@ -492,9 +498,7 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   await old;
   expect(controller.result?.sessions[0]?.label).not.toBe("obsolete");
   request.mockRejectedValueOnce(new GatewayRequestError({ code: "FORBIDDEN", message: "Revoked" }));
-  visibilityState = "visible";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
-  // A normal snapshot may arrive before the coordinator's resume timer.
+  setVisibility("visible");
   await controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(request).toHaveBeenCalledTimes(3);

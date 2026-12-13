@@ -67,7 +67,14 @@ export function buildMinimaxMusicGenerationProvider(
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_MUSIC_MODEL,
-    models: [DEFAULT_MINIMAX_MUSIC_MODEL, "music-2.6-free", "music-cover", "music-cover-free"],
+    models: [
+      DEFAULT_MINIMAX_MUSIC_MODEL,
+      "music-2.6-free",
+      "music-3.0",
+      "music-3.0-free",
+      "music-cover",
+      "music-cover-free",
+    ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
     capabilities: {
       generate: {

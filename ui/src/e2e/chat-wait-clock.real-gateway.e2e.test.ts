@@ -28,8 +28,6 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-// Product E2E: one actual native visible child and three parent turns, not an external-provider live test.
-// The exact same assertions run against baseline and candidate asset roots.
 const uiRoot = path.resolve(process.env.OPENCLAW_UI_E2E_WAIT_CLOCK_UI_ROOT || "dist/control-ui");
 let instance: OpenClawTestInstance;
 let client: Awaited<ReturnType<typeof connectChatGateway>>;
@@ -59,7 +57,6 @@ const suite = createControlUiE2eSuite({
   },
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("wait-clock-" + path.basename(uiRoot));
-    // No implicit runtime build, Vite server or Gateway substitution.
     await Promise.all(
       [
         "dist/index.js",
@@ -134,14 +131,15 @@ async function clocks(parent: Locator) {
   );
 }
 async function resumedContinuation(parent: Locator) {
-  const rule = parent.locator(".chat-handoff-resume__rule").filter({ hasText: "Agent finished" });
-  await expect.poll(() => rule.count()).toBe(1);
-  await rule.waitFor();
-  const label = ((await rule.textContent()) ?? "").replace(/\s+/gu, " ").trim();
-  expect(label).toMatch(/^Resumed · \d+[ms](?: \d+s)? later · Agent finished$/u);
-  // An interrupted yield is not a new confirmed handoff with a child list.
+  const activity = parent
+    .locator(".chat-tool-row--subagent, .chat-continuation-activity[data-source=subagent]")
+    .filter({ hasText: /finished.*later/u });
+  await expect.poll(() => activity.count()).toBe(1);
+  await activity.waitFor();
+  const delay = (await activity.locator(".chat-tool-row__detail").textContent())?.trim() ?? "";
+  expect(delay).toMatch(/^· \d+[ms](?: \d+s)? later$/u);
   expect(await parent.locator(".chat-handoff-sessions").count()).toBe(0);
-  return label;
+  return delay;
 }
 async function capture(page: Page, parent: Locator, name: string, content: Locator[]) {
   const text = (await page.locator("body").textContent()) ?? "";
@@ -223,7 +221,6 @@ suite.define(() => {
           const send = async (message: string) => {
             const before = wire.completed.length;
             await composer.fill(message);
-            // A yielded parent still owns an active child; its primary action may say Steer.
             await parent.locator(".chat-send-btn--send").click();
             const rpc = await wire.waitFor((entry) => entry.request.method === "chat.send", before);
             expect(rpc.response.ok, JSON.stringify(rpc.response.error)).toBe(true);
@@ -234,7 +231,7 @@ suite.define(() => {
           await expect.poll(() => provider.requests.length).toBeGreaterThan(0);
           await provider.waitForChild(signal);
           await expect.poll(async () => (await rows()).parent.endedAt ?? 0).toBeGreaterThan(0);
-          await waiting.getByText("Wait for subagents", { exact: true }).waitFor();
+          await waiting.getByText("Waiting for subagents", { exact: true }).waitFor();
           expect(await waiting.count()).toBe(1);
           expect(await clocks(parent)).toEqual([]);
           expect(
@@ -276,7 +273,6 @@ suite.define(() => {
           expect(updated.child.startedAt).toBe(initial.child.startedAt);
           const updatedClocks = await clocks(parent);
           expect(updatedClocks).toEqual([]);
-          // The user update starts its own request, not a resume of the original handoff.
           expect(await parent.locator(".chat-handoff-resume").count()).toBe(0);
           proof.updated = {
             parent: lifecycle(updated.parent),
@@ -292,8 +288,6 @@ suite.define(() => {
           await expect.poll(() => updateReply.count()).toBe(1);
           await updateReply.waitFor();
           await waiting.waitFor({ state: "hidden" });
-          // Reload can hydrate with chat.history.delta; use a fresh public history RPC
-          // to independently bind the settled parent to its persisted lifecycle.
           const history = await call<ChatHistoryResult>("chat.history", {
             sessionKey: fixture.key,
             limit: 50,
@@ -337,7 +331,7 @@ suite.define(() => {
           expect(completed.child.endedAt).toBeGreaterThanOrEqual(initial.child.startedAt!);
           expect(await clocks(parent)).toEqual([]);
           const completedResume = await resumedContinuation(parent);
-          const duration = /Resumed · (.*?) later/u.exec(completedResume)![1]!;
+          const duration = completedResume;
           const displayedMs = [...duration.matchAll(/(\d+)([ms])/gu)].reduce(
             (sum, match) => sum + Number(match[1]) * (match[2] === "m" ? 60_000 : 1_000),
             0,

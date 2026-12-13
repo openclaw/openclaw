@@ -30,7 +30,6 @@ const { handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
   buildStatusReplyMock: vi.fn(),
 }));
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -93,7 +92,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
         throw new Error("native command attempted synchronous CLI setup discovery");
       },
     });
-    // Keep scoped thinking reads on the same catalog fixture as model selection.
     const catalogSnapshot: ModelCatalogSnapshot = {
       entries: createNativeModelCatalog(),
       routeVariants: [],
@@ -210,7 +208,7 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       `/model openai/gpt-5.5 --runtime codex -s`,
       {
         session: { store: storePath },
-        agents: { defaults: { models: { "openai/gpt-5.5": {} } } },
+        agents: { defaults: { model: "openai/gpt-5.5", models: { "openai/gpt-5.5": {} } } },
       },
       { shouldContinue: true },
     );
@@ -431,7 +429,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     const call = handleCommandsMock.mock.calls[0]?.[0] as
       | { provider?: string; model?: string; contextTokens?: number }
       | undefined;
-    // The selected model owns the context budget forwarded into command handling.
     expect(call?.provider).toBe("anthropic");
     expect(call?.model).toMatch(/claude-fable-5/);
     expect(call?.contextTokens).toBe(1_000_000);
@@ -753,7 +750,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       };
       expect(params.sessionEntry).toMatchObject(initialized);
       expect(persisted).toMatchObject(initialized);
-      // The retired channel field stays out of new session state (#190213).
       expect(persisted).not.toHaveProperty("channel");
       return { shouldContinue: false, reply: { text: "ok" } };
     });

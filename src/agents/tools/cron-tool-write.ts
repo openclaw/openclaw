@@ -1,4 +1,3 @@
-// Agent cron-tool write safety and optimistic update orchestration.
 import { isDeepStrictEqual } from "node:util";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
@@ -10,6 +9,7 @@ import {
   cronUpdateRequiresStreamExecAuthority,
   type CronStreamExecPolicy,
 } from "../../cron/stream-exec-authority.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { createExecApprovalPolicySnapshot } from "../../infra/exec-approvals-allow-always.js";
 import { requiresExecApproval } from "../../infra/exec-approvals-policy.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
@@ -47,7 +47,6 @@ import type {
 } from "./cron-tool.types.js";
 import type { GatewayCallOptions } from "./gateway.js";
 
-/** Retain the config owner when tools are assembled, before a later config publication. */
 export function captureCronStreamPolicyConfigCurrentness(opts: CronToolOptions | undefined) {
   const readConfig = opts?.config ? createRuntimeConfigReader(opts.config) : () => undefined;
   const project = (cfg: OpenClawConfig | undefined) => {
@@ -122,7 +121,6 @@ function assertCronStreamExecAuthority(params: {
       : requiresExecApproval({
           security: params.execDefaults.security,
           ask: effectiveAsk ?? params.execDefaults.ask,
-          // A persistent watcher is not an analyzed one-shot allowlist command.
           analysisOk: false,
           allowlistSatisfied: false,
         })) &&
@@ -136,7 +134,6 @@ function assertCronStreamExecAuthority(params: {
   }
 }
 
-/** Prepares the caller's policy for revalidation by the cron write owner. */
 export async function prepareCronStreamExecPolicy(input: {
   opts: CronToolOptions | undefined;
   creatorTools: readonly CronCreatorToolAllowlistEntry[] | undefined;
@@ -192,8 +189,6 @@ export async function prepareCronStreamExecPolicy(input: {
         sandboxContext,
         sandboxExplicitlyDenied,
       });
-      // Keep policy inputs private; the write owner supplies the approval row
-      // from the same transaction that commits the stream mutation.
       const assertDefaults = (
         execDefaults: typeof defaults,
         policyKey: string,
@@ -240,7 +235,6 @@ export async function prepareCronStreamExecPolicy(input: {
   );
 }
 
-/** Context-free operator calls cannot silently bypass an agent tool's required question. */
 export async function assertCronStreamExecPolicyWithoutApproval(
   policy: CronStreamExecPolicy,
 ): Promise<void> {
@@ -256,24 +250,27 @@ export async function assertCronStreamExecPolicyWithoutApproval(
   }
 }
 
-export function assertNoCronShellExecution(value: unknown): void {
+export function assertNoCronShellExecution(value: unknown, chatAdminCanEdit = false): void {
   if (!isRecord(value)) {
     return;
   }
   const payload = isRecord(value.payload) ? value.payload : undefined;
-  if (normalizeLowercaseStringOrEmpty(payload?.kind) === "command") {
-    throw new Error(
-      "automation command payloads cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
-    );
-  }
   const schedule = isRecord(value.schedule) ? value.schedule : undefined;
-  if (schedule?.kind === "on-exit") {
-    throw new Error(
-      "automation on-exit schedules cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
-    );
+  const kind =
+    normalizeLowercaseStringOrEmpty(payload?.kind) === "command"
+      ? "command payloads"
+      : schedule?.kind === "on-exit"
+        ? "on-exit schedules"
+        : undefined;
+  if (!kind) {
+    return;
   }
-  // Stream argv has a separate Gateway exec and persistent approval check below;
-  // keep it out of this blanket operator-only payload/schedule prohibition.
+  if (chatAdminCanEdit) {
+    throw new Error(operatorRefusalText("automation-command-admin-only", "change this automation"));
+  }
+  throw new Error(
+    `automation ${kind} cannot be created or edited through the agent automations tool; use the CLI or Gateway API.`,
+  );
 }
 
 export function assertCronCreatorAuthorityResolutionAvailable(params: {
@@ -425,7 +422,7 @@ export async function updateCronJobFromAgentTool(params: {
   id: string;
   expectedConfigRevision?: string;
   patch: Record<string, unknown>;
-  adminManagement?: boolean;
+  assertCommandEdit?: (patch: Record<string, unknown>) => void;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: (options?: {
@@ -459,10 +456,8 @@ export async function updateCronJobFromAgentTool(params: {
         params.creatorAuthorityUnavailableReason === undefined,
       resolveCreatorToolAuthority,
     });
-    if (!params.adminManagement && callerIncludedPayloadPatch) {
-      // Kind-less caller payloads inherit the stored kind above. Recheck those
-      // edits, but not a toolsAllow cap synthesized internally.
-      assertNoCronShellExecution(prepared.patch);
+    if (callerIncludedPayloadPatch) {
+      (params.assertCommandEdit ?? assertNoCronShellExecution)(prepared.patch);
     }
     if (prepared.streamExecAuthorityRequired) {
       await params.prepareStreamExecAuthority(

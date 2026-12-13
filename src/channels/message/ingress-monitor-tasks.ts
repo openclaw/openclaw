@@ -20,7 +20,6 @@ export async function appendIngressWithRetry<T>(
       lastError = error;
     }
   }
-  // Accepted transport input must fail closed if every durable append attempt fails.
   if (lastError instanceof Error) {
     throw lastError;
   }
@@ -32,7 +31,6 @@ export async function appendIngressWithRetry<T>(
   );
 }
 
-/** Join the monitor-owned task collection, including work added while awaiting it. */
 export async function waitForPending(
   read: () => Iterable<Promise<unknown>>,
   reject = false,
@@ -46,7 +44,6 @@ export async function waitForPending(
   }
 }
 
-/** Serialize admission and claim work without deferring the first task. */
 export function createAdmissionClaimLock() {
   let admissionClaimLocked = false;
   const admissionClaimWaiters: Array<() => void> = [];

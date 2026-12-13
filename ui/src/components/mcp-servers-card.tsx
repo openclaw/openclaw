@@ -16,6 +16,7 @@ import { shellEscapeBackslash } from "../../../src/shared/shell-quote.js";
 import type { ToolsEffectiveResult } from "../api/types.ts";
 import { hasOperatorAdminAccess } from "../app/operator-access.ts";
 import { registerMcpManagementEnglish } from "../i18n/locales/en-mcp-management.ts";
+import { configSettingId } from "../lib/config-setting-id.ts";
 import { resolveEditableSnapshotConfig } from "../lib/config/config-state-model.ts";
 import {
   resolveReadMcpServerRuntime,
@@ -30,15 +31,14 @@ import {
   parseMcpTarget,
   patchMcpServers,
   summarizeMcpServers,
+  linkedMcpServerName,
   type McpServerSummary,
-  type McpServersPatchBuildResult,
 } from "../lib/config/mcp-servers.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
-import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { projectOwner } from "../lib/reactive/projection.ts";
+import { createMcpSettingsAuth } from "../pages/config/mcp-settings-auth.tsx";
 import { showConfirmDialog } from "./confirm-dialog.ts";
 import type { McpServerForm } from "./mcp-server-form.ts";
 import { McpServersForm } from "./mcp-servers-form.tsx";
@@ -51,20 +51,29 @@ import {
   SettingsLoadingSkeleton,
   SettingsSection,
   SettingsStatus,
-  SettingsToggle,
 } from "./solid/settings-ui.tsx";
+import { Switch } from "./solid/switch.tsx";
 import { createWizardLogin, WizardLogin } from "./wizard-login-controller.tsx";
 import "../styles/exec-approval-card.css";
 
 registerMcpManagementEnglish();
 
 export type McpServerEditorRenderer = (
-  server: McpServerSummary,
+  server: () => McpServerSummary,
   onRenamed: (name: string) => void,
 ) => JSX.Element;
 
-type McpServersCardProps = { docsUrl: string; renderEditor?: McpServerEditorRenderer };
+type McpServersCardProps = {
+  docsUrl: string;
+  linkedSetting?: string | null;
+  renderEditor?: McpServerEditorRenderer;
+};
 type McpServerMessage = { kind: "error" | "success"; text: string };
+type McpServerMutation = Parameters<typeof patchMcpServers>[1] & {
+  successText: string;
+  present?: () => void;
+  onError?: (message: string) => void;
+};
 
 function quoteShellArg(value: string): string {
   return /^[A-Za-z0-9._:/-]+$/.test(value) ? value : shellEscapeBackslash(value);
@@ -126,10 +135,6 @@ function McpServersHelp() {
   );
 }
 
-/**
- * What the current session already knows, in words that claim no more than that.
- * There is no per-server health check, so only a Gateway diagnostic reads as failing.
- */
 function RowStatus(props: { server: McpServerSummary; runtime: McpServerRuntime }) {
   return (
     <Show when={props.server.enabled}>
@@ -245,16 +250,20 @@ function McpServerRow(props: {
   server: McpServerSummary;
   runtime: McpServerRuntime;
   open: boolean;
+  signedIn: boolean;
   disabled: boolean;
   saving: boolean;
   blockedReason: string | null;
   canSignIn: boolean;
   editor?: JSX.Element;
   onToggleOpen: () => void;
-  onToggleEnabled: (enabled: boolean) => void;
+  onToggleEnabled: (enabled: boolean, present: () => void) => void;
   onSignIn: () => void;
   onRemove: () => void;
 }) {
+  const enabledId = () => configSettingId(["mcp", "servers", props.server.name, "enabled"]);
+  const [requested, setRequested] = createOptimistic<boolean | null>(null);
+  const checked = () => requested() ?? props.server.enabled;
   const detailId = () => `mcp-server-detail-${props.server.name.replace(/[^a-z0-9-]/giu, "-")}`;
   const facts = () =>
     [
@@ -268,11 +277,11 @@ function McpServerRow(props: {
     <div
       class={[
         "mcp-server-row",
-        { "mcp-server-row--open": props.open, "mcp-server-row--off": !props.server.enabled },
+        { "mcp-server-row--open": props.open, "mcp-server-row--off": !checked() },
       ]}
       data-mcp-name={props.server.name}
     >
-      <div class="mcp-server-row__head">
+      <div class="mcp-server-row__head" id={enabledId()}>
         <button
           type="button"
           class="mcp-server-row__summary"
@@ -280,24 +289,28 @@ function McpServerRow(props: {
           aria-controls={detailId()}
           onClick={() => props.onToggleOpen()}
         >
-          <span class="mcp-server-row__name">{props.server.name}</span>
+          <span class="mcp-server-row__name" id={`${enabledId()}-title`}>
+            {props.server.name}
+          </span>
           <span class="mcp-server-row__status">
             <RowStatus server={props.server} runtime={props.runtime} />
           </span>
           <span class="mcp-server-row__target" title={props.server.target}>
+            <Show when={props.signedIn}>
+              <SettingsStatus kind="ok" label={t("mcpServers.authenticationSaved")} />{" "}
+            </Show>
             {props.server.target || t("mcpServers.missingTransport")}
           </span>
           <Icon name="chevronDown" class="mcp-server-row__chevron" />
         </button>
         <span title={props.blockedReason ?? undefined}>
-          <SettingsToggle
+          <Switch
             ariaLabel={props.server.name}
-            checked={props.server.enabled}
+            checked={checked()}
             disabled={props.blockedReason !== null}
             saving={props.saving}
-            // The config snapshot decides the position, so a refused write never lies.
             onChange={(enabled) => {
-              props.onToggleEnabled(enabled);
+              props.onToggleEnabled(enabled, () => setRequested(enabled));
               return false;
             }}
           />
@@ -336,17 +349,19 @@ function McpServerRow(props: {
 
 export function McpServersCard(props: McpServersCardProps) {
   const context = useApplication();
-  const gateway = projectGateway(context.gateway);
-  const config = projectOwner(context.runtimeConfig, (source) => source.state);
+  const auth = createMcpSettingsAuth(context);
+  const gateway = auth.gatewayProjection;
+  const config = () => auth.configProjection.read().state;
   const [view, setView] = createStore<{
     message: McpServerMessage | null;
     formOpen: boolean;
     formError: string | null;
-    expanded: string | null;
-  }>({ message: null, formOpen: false, formError: null, expanded: null });
+  }>({ message: null, formOpen: false, formError: null });
+  const [expandedSetting, setExpandedSetting] = createSignal(() => props.linkedSetting);
+  const selectServer = (name: string) =>
+    setExpandedSetting(configSettingId(["mcp", "servers", name]));
   const [busy, setBusy] = createOptimistic(false);
   const [toolsRead, setToolsRead] = createSignal<McpToolsRead | null>(null);
-  // Admission must be synchronous even before Solid publishes the busy state.
   let mutationPending = false;
   let active = true;
   let toolsReadId = 0;
@@ -355,17 +370,17 @@ export function McpServersCard(props: McpServersCardProps) {
   const login = createWizardLogin({
     getClient: () => context.gateway.snapshot.client ?? null,
     getAgentId: () => null,
-    onClose: () => login.reset(),
+    onClose: () => {
+      login.reset();
+      auth.refresh();
+    },
     requestFailedMessage: () => t("mcpServers.signInFailed"),
     sessionExpiredMessage: () => t("mcpServers.signInExpired"),
   });
   const initialLoad = context.runtimeConfig.ensureLoaded();
   const [completion, setCompletion] = createSignal<Promise<void> | undefined>(initialLoad);
   const completed = createMemo(() => completion()?.then(() => null) ?? null);
-  // The selected outcome owns feedback; a retired read cannot replace a later command.
   void initialLoad.catch(() => {});
-  // A quiet read of what the current session already knows. A failure here only
-  // means there is nothing to report, so it clears the status instead of alerting.
   const readEffectiveTools = async () => {
     const snapshot = context.gateway.snapshot;
     const client = snapshot.client;
@@ -382,8 +397,6 @@ export function McpServersCard(props: McpServersCardProps) {
       setToolsRead(null);
       return;
     }
-    // A read can hold the Gateway's main thread for seconds, most of all just after a save
-    // reloads MCP, so it happens once per connection and session rather than after each edit.
     const key = JSON.stringify([snapshot.hello?.server?.connId, sessionKey]);
     if (key === toolsReadKey) {
       return;
@@ -405,7 +418,6 @@ export function McpServersCard(props: McpServersCardProps) {
   };
   onSettled(() => {
     let hello = context.gateway.snapshot.hello;
-    // Retire sign-in with its transport or agent selection before the next interaction can reuse it.
     const stopGateway = context.gateway.subscribe((snapshot) => {
       if (snapshot.hello !== hello) {
         hello = snapshot.hello;
@@ -438,15 +450,11 @@ export function McpServersCard(props: McpServersCardProps) {
   const canSignIn = (server: McpServerSummary) =>
     server.enabled &&
     server.signIn === "operator" &&
+    !auth.pending() &&
+    auth.signedIn(server.name) === false &&
     canCallGatewayMethod(gateway.read().snapshot, "mcp.authLogin", "operator.admin");
   const signIn = (server: McpServerSummary) => {
-    if (
-      mutationPending ||
-      !canMutate() ||
-      !server.enabled ||
-      server.signIn !== "operator" ||
-      !canCallGatewayMethod(context.gateway.snapshot, "mcp.authLogin", "operator.admin")
-    ) {
+    if (mutationPending || !canMutate() || !canSignIn(server)) {
       return;
     }
     setCompletion(undefined);
@@ -456,17 +464,12 @@ export function McpServersCard(props: McpServersCardProps) {
     login.runner.prepareSignIn("oauth", server.name);
     void login.runner.startMcpLogin(server.name);
   };
-  const performMutation = action(function* (mutate: () => Promise<void>) {
+  const performMutation = action(function* (options: McpServerMutation) {
     setBusy(true);
-    yield mutate();
+    options.present?.();
+    yield patchMcpServers(context.runtimeConfig, options);
   });
-  const mutate = async (options: {
-    buildPatch: (servers: Readonly<Record<string, unknown>>) => McpServersPatchBuildResult;
-    note: string;
-    successText: string;
-    /** Report the failure beside the control that asked, instead of above the list. */
-    onError?: (message: string) => void;
-  }): Promise<boolean> => {
+  const mutate = async (options: McpServerMutation): Promise<boolean> => {
     if (!active || !canMutate() || mutationPending) {
       return false;
     }
@@ -474,7 +477,7 @@ export function McpServersCard(props: McpServersCardProps) {
     setView((draft) => {
       draft.message = null;
     });
-    const result = performMutation(() => patchMcpServers(context.runtimeConfig, options));
+    const result = performMutation(options);
     if (!options.onError) {
       void setCompletion(result);
     }
@@ -519,8 +522,9 @@ export function McpServersCard(props: McpServersCardProps) {
       });
     }
   };
-  const toggleServer = (name: string, enabled: boolean) =>
+  const toggleServer = (name: string, enabled: boolean, present: () => void) =>
     mutate({
+      present,
       buildPatch: (servers) => buildToggleMcpServerPatch(servers, name, enabled),
       note: `mcp settings: ${enabled ? "enable" : "disable"} server ${name}`,
       successText: t(enabled ? "mcpServers.enabledSuccess" : "mcpServers.disabledSuccess", {
@@ -553,8 +557,9 @@ export function McpServersCard(props: McpServersCardProps) {
     void result.catch(() => {});
   };
   const rows = createMemo(() =>
-    summarizeMcpServers(resolveEditableSnapshotConfig(config.read().configSnapshot)),
+    summarizeMcpServers(resolveEditableSnapshotConfig(config().configSnapshot)),
   );
+  const expanded = createMemo(() => linkedMcpServerName(expandedSetting(), rows()));
   const disabled = () => busy() || !canMutate();
   const closeForm = () =>
     setView((draft) => {
@@ -603,7 +608,8 @@ export function McpServersCard(props: McpServersCardProps) {
                   </Errored>
                 </Loading>
               </Show>
-              {/* The row itself shows the outcome; this only announces it. */}
+              <auth.ReadError />
+              {}
               <span class="sr-only" role="status">
                 {!busy() && view.message ? view.message.text : ""}
               </span>
@@ -632,28 +638,27 @@ export function McpServersCard(props: McpServersCardProps) {
                       runtime={resolveReadMcpServerRuntime(
                         toolsRead(),
                         server().name,
-                        savedServers(config.read().configSnapshot)[server().name],
+                        savedServers(config().configSnapshot)[server().name],
                       )}
-                      open={view.expanded === server().name}
+                      open={expanded() === server().name}
+                      signedIn={
+                        server().enabled &&
+                        server().signIn === "operator" &&
+                        auth.signedIn(server().name) === true
+                      }
                       disabled={disabled()}
                       saving={busy()}
                       blockedReason={mutationBlockedReason()}
                       canSignIn={canSignIn(server())}
-                      editor={
-                        view.expanded === server().name
-                          ? props.renderEditor?.(server(), (name) =>
-                              setView((draft) => {
-                                draft.expanded = name;
-                              }),
-                            )
-                          : undefined
-                      }
+                      editor={props.renderEditor?.(server, selectServer)}
                       onToggleOpen={() =>
-                        setView((draft) => {
-                          draft.expanded = draft.expanded === server().name ? null : server().name;
-                        })
+                        expanded() === server().name
+                          ? setExpandedSetting(null)
+                          : selectServer(server().name)
                       }
-                      onToggleEnabled={(enabled) => void toggleServer(server().name, enabled)}
+                      onToggleEnabled={(enabled, present) =>
+                        void toggleServer(server().name, enabled, present)
+                      }
                       onSignIn={() => signIn(server())}
                       onRemove={() => removeServer(server().name)}
                     />
