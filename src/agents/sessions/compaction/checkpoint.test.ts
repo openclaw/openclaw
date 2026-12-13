@@ -8,6 +8,7 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { createFileOps } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
+import type { CompactionEntryUsage } from "../session-compaction-persistence.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
   CheckpointSummaryError,
@@ -46,6 +47,8 @@ function run(options: {
   messages?: CheckpointMessage[];
   tools?: string[];
   summaryTokenBudget?: number;
+  signal?: AbortSignal;
+  onFailedUsage?: (usage: CompactionEntryUsage) => Promise<void>;
 }) {
   return runCheckpointCompaction({
     preparation:
@@ -56,7 +59,8 @@ function run(options: {
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
     cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
+    ...(options.onFailedUsage ? { onFailedUsage: options.onFailedUsage } : {}),
   });
 }
 
@@ -142,11 +146,112 @@ describe("checkpoint summary usage", () => {
 
   it("reports no usage for a failure whose replies reported none", async () => {
     const cold = vi.fn<CheckpointRequest>(async () => reply("## Goal\nShip it."));
+    const onFailedUsage = vi.fn(async () => {});
 
-    await expect(run({ cold })).rejects.toSatisfy(
+    await expect(run({ cold, onFailedUsage })).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof CheckpointSummaryError && error.summaryUsage === undefined,
     );
+    expect(onFailedUsage).not.toHaveBeenCalled();
+  });
+
+  it("excludes an explicitly unavailable report before falling back to its tokens or cost", async () => {
+    const provisional = { ...callUsage(100, 0.01), usageReport: { state: "unavailable" as const } };
+    const measured = { ...callUsage(50, 0.02), usageReport: { state: "available" as const } };
+    const warm = vi.fn<CheckpointRequest>(async () => billed("", provisional, "error"));
+    const cold = vi.fn<CheckpointRequest>(async () => billed(checkpointText({}), measured));
+
+    const { summaryUsage } = await run({ warm, cold });
+
+    expect(summaryUsage?.usage).toMatchObject({ input: 50, totalTokens: 50 });
+    expect(summaryUsage?.usage.cost.total).toBeCloseTo(0.02);
+  });
+
+  it("settles a failure's usage once and reports the same usage on the error", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => billed("", callUsage(5, 0.05), "error"));
+    const cold = vi.fn<CheckpointRequest>(async () => billed("", callUsage(10, 0.1), "error"));
+    const onFailedUsage = vi.fn(async (_usage: CompactionEntryUsage) => {});
+
+    const failure = await run({ warm, cold, onFailedUsage }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    assert(failure instanceof CheckpointSummaryError);
+    expect(onFailedUsage).toHaveBeenCalledExactlyOnceWith(failure.summaryUsage);
+    expect(failure.summaryUsage?.usage).toMatchObject({ input: 15, totalTokens: 15 });
+  });
+
+  it("never settles failed usage for a produced checkpoint", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => billed("", callUsage(5, 0.05), "error"));
+    const cold = vi.fn<CheckpointRequest>(async () => billed(checkpointText({}), callUsage(10, 0.1)));
+    const onFailedUsage = vi.fn(async () => {});
+
+    const { summaryUsage } = await run({ warm, cold, onFailedUsage });
+
+    expect(summaryUsage?.usage).toMatchObject({ input: 15 });
+    expect(onFailedUsage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["while the retry is in flight", "retry"],
+    ["right after a rejected reply", "reply"],
+  ] as const)("keeps measured failed replies when cancelled %s", async (_label, when) => {
+    const controller = new AbortController();
+    const onFailedUsage = vi.fn(async (_usage: CompactionEntryUsage) => {});
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(billed("## Goal\nShip it.", callUsage(10, 0.1)))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        if (when === "retry") {
+          throw controller.signal.reason;
+        }
+        return billed("", callUsage(5, 0.05), "error");
+      });
+    const cold = vi.fn<CheckpointRequest>();
+
+    const failure = await run({ warm, cold, signal: controller.signal, onFailedUsage }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBe(controller.signal.reason);
+    expect(cold).not.toHaveBeenCalled();
+    expect(onFailedUsage).toHaveBeenCalledOnce();
+    const [settled] = onFailedUsage.mock.calls[0]!;
+    expect(settled.usage).toMatchObject({ input: when === "retry" ? 10 : 15 });
+    expect(settled.usage.cost.total).toBeCloseTo(when === "retry" ? 0.1 : 0.15);
+  });
+
+  it("propagates cancellation when recording its usage fails", async () => {
+    const controller = new AbortController();
+    const warm = vi.fn<CheckpointRequest>(async () => {
+      controller.abort();
+      return billed("", callUsage(5, 0.05), "error");
+    });
+    const onFailedUsage = vi.fn(async () => {
+      throw new Error("receipt write refused");
+    });
+
+    await expect(run({ warm, signal: controller.signal, onFailedUsage })).rejects.toBe(
+      controller.signal.reason,
+    );
+    expect(onFailedUsage).toHaveBeenCalledOnce();
+  });
+
+  it("settles nothing when a cancelled summary measured no usage", async () => {
+    const controller = new AbortController();
+    const warm = vi.fn<CheckpointRequest>(async () => {
+      controller.abort();
+      throw controller.signal.reason;
+    });
+    const onFailedUsage = vi.fn(async () => {});
+
+    await expect(run({ warm, signal: controller.signal, onFailedUsage })).rejects.toBe(
+      controller.signal.reason,
+    );
+    expect(onFailedUsage).not.toHaveBeenCalled();
   });
 });
 

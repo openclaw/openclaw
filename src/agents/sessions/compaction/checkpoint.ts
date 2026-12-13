@@ -604,6 +604,9 @@ type Attempt = { text: string; historyDropped: boolean } | { failure: string };
 
 function sumCheckpointUsage(replies: readonly CheckpointReply[]): CompactionEntryUsage | undefined {
   const measured = replies.flatMap((reply) => {
+    if (reply.usage?.usageReport?.state === "unavailable") {
+      return [];
+    }
     const usage = normalizeUsage(reply.usage);
     return usage?.usageReport?.state === "available" ||
       hasNonzeroUsage(usage) ||
@@ -697,7 +700,9 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
  * (an idle summary where a cold request would cost what it saves). A structural failure
  * regenerates once with the problem stated; an empty, refused or truncated reply, or a second
  * incomplete one, moves to the next attempt. A complete second reply that still fails
- * validation commits with `qualityDegraded`.
+ * validation commits with `qualityDegraded`. When no checkpoint is produced, because every
+ * attempt failed or the signal aborted, `onFailedUsage` receives the measured summary usage
+ * once before the original error propagates.
  */
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
@@ -707,6 +712,7 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
+  onFailedUsage?: (usage: CompactionEntryUsage) => Promise<void>;
 }): Promise<CheckpointCompactionResult> {
   const { preparation, source, signal } = params;
   const previous =
@@ -784,46 +790,68 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
-  const attempts = params.warm
-    ? ([
-        ["warm", params.warm],
-        ["cold", params.cold],
-      ] as const)
-    : ([
-        ["cold", params.cold],
-        ["second cold", params.cold],
-      ] as const);
-  for (const [variant, request] of attempts) {
-    if (!request) {
-      continue;
+  const attemptVariants = async (): Promise<CheckpointCompactionResult | undefined> => {
+    const attempts = params.warm
+      ? ([
+          ["warm", params.warm],
+          ["cold", params.cold],
+        ] as const)
+      : ([
+          ["cold", params.cold],
+          ["second cold", params.cold],
+        ] as const);
+    for (const [variant, request] of attempts) {
+      if (!request) {
+        continue;
+      }
+      let attempt = await ask(request, instruction, signal, replies);
+      if ("failure" in attempt) {
+        failures.push(`${variant} summary: ${attempt.failure}`);
+        continue;
+      }
+      const first = validateCheckpoint(attempt.text, refs, budgetTokens);
+      if (first.problems.length === 0) {
+        return finish(attempt.text, attempt.historyDropped);
+      }
+      attempt = await ask(
+        request,
+        `${instruction}\n\nYour previous reply was not accepted: ${first.problems.join("; ")}. Write the complete checkpoint again.`,
+        signal,
+        replies,
+      );
+      if ("failure" in attempt) {
+        failures.push(`${variant} summary retry: ${attempt.failure}`);
+        continue;
+      }
+      const second = validateCheckpoint(attempt.text, refs, budgetTokens);
+      if (second.complete) {
+        return finish(attempt.text, attempt.historyDropped || second.problems.length > 0);
+      }
+      failures.push(`${variant} summary: ${second.problems.join("; ")}`);
     }
-    let attempt = await ask(request, instruction, signal, replies);
-    if ("failure" in attempt) {
-      failures.push(`${variant} summary: ${attempt.failure}`);
-      continue;
+    return undefined;
+  };
+  const settleFailedUsage = async () => {
+    const usage = sumCheckpointUsage(replies);
+    if (usage) {
+      await params.onFailedUsage?.(usage).catch(() => undefined);
     }
-    const first = validateCheckpoint(attempt.text, refs, budgetTokens);
-    if (first.problems.length === 0) {
-      return finish(attempt.text, attempt.historyDropped);
+    return usage;
+  };
+  let result: CheckpointCompactionResult | undefined;
+  try {
+    result = await attemptVariants();
+  } catch (error) {
+    if (signal.aborted) {
+      await settleFailedUsage();
     }
-    attempt = await ask(
-      request,
-      `${instruction}\n\nYour previous reply was not accepted: ${first.problems.join("; ")}. Write the complete checkpoint again.`,
-      signal,
-      replies,
-    );
-    if ("failure" in attempt) {
-      failures.push(`${variant} summary retry: ${attempt.failure}`);
-      continue;
-    }
-    const second = validateCheckpoint(attempt.text, refs, budgetTokens);
-    if (second.complete) {
-      return finish(attempt.text, attempt.historyDropped || second.problems.length > 0);
-    }
-    failures.push(`${variant} summary: ${second.problems.join("; ")}`);
+    throw error;
+  }
+  if (result) {
+    return result;
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
-    sumCheckpointUsage(replies),
+    await settleFailedUsage(),
   );
 }

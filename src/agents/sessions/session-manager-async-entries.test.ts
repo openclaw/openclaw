@@ -225,6 +225,46 @@ it("persists the summary calls' provider accounting on a compaction entry", asyn
   });
 });
 
+it("bills only the first compaction appended under one summary's usage", async () => {
+  await withFixture("compaction-usage-once", async ({ manager, seed, reopen }) => {
+    const usage = {
+      input: 100,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+      cost: { input: 0.004, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+    };
+    let deferred: Promise<string> | undefined;
+    const [billed, nested] = await withSessionCompactionEntryUsage(
+      manager,
+      { usage, provider: "anthropic", model: "claude-fixture" },
+      async () => {
+        const first = await manager.appendCompactionAsync("Summary", seed, 120);
+        const second = await manager.appendCompactionAsync("Nested", first, 100);
+        deferred = Promise.resolve().then(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          return await manager.appendCompactionAsync("Deferred", second, 90);
+        });
+        return [first, second] as const;
+      },
+    );
+    const late = await expectDefined(deferred);
+    expect(manager.getEntry(billed)).toMatchObject({ usage, provider: "anthropic" });
+    for (const id of [nested, late]) {
+      expect(manager.getEntry(id)).not.toHaveProperty("usage");
+      expect(manager.getEntry(id)).not.toHaveProperty("provider");
+    }
+    const reopened = await reopen();
+    expect(
+      reopened
+        .getEntries()
+        .filter((entry) => entry.type === "compaction" && "usage" in entry)
+        .map((entry) => entry.id),
+    ).toEqual([billed]);
+  });
+});
+
 it("awaits leaf, branch, raw persistence, and static transcript operations without host writes", async () => {
   await withFixture("navigation", async ({ target, manager, seed, reopen }) => {
     const tail = await manager.appendCustomEntryAsync("tail", { retained: true });

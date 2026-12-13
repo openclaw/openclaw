@@ -37,7 +37,6 @@ import {
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
-  CheckpointSummaryError,
   collectCheckpointMessages,
   createColdCheckpointRequest,
   readCheckpointReplyText,
@@ -559,15 +558,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           }),
         ),
         signal: options.signal,
-      }).catch(async (error: unknown) => {
-        if (error instanceof CheckpointSummaryError && error.summaryUsage) {
-          await this.appendCompactionAttemptReceipt({
+        onFailedUsage: (summaryUsage) =>
+          this.appendCompactionAttemptReceipt({
             provider: model.provider,
             model: model.id,
-            ...error.summaryUsage,
-          });
-        }
-        throw error;
+            ...summaryUsage,
+          }),
       });
     }
     options.onSummaryReady?.();

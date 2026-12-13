@@ -523,6 +523,60 @@ describe("AgentSession loop correctness", () => {
       ]);
     },
   );
+
+  it.each(["manual", "automatic"] as const)(
+    "records a %s summary cancelled during its second request once, as an attempt",
+    async (mode) => {
+      const sessionManager = SessionManager.inMemory();
+      await appendHistory(
+        sessionManager,
+        createAssistant(testModel, "historical answer to preserve"),
+      );
+      let summaryRequests = 0;
+      let cancel = () => {};
+      streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
+        if (!isSummaryRequest(context)) {
+          return textResponse(activeModel, "usable next reply");
+        }
+        summaryRequests++;
+        if (summaryRequests === 1) {
+          return createAssistantResultStream(invalidSummary(activeModel));
+        }
+        cancel();
+        throw new DOMException("This operation was aborted", "AbortError");
+      });
+      const { session } = await createTestSession({
+        sessionManager,
+        settingsManager: createAutoCompactionSettings(),
+        resourceLoader: await createResourceLoader(),
+      });
+      cancel = () => session.abortCompaction();
+      const originalEntries = sessionManager.getEntries();
+      const originalContext = sessionManager.buildSessionContext();
+      const settled = await (
+        mode === "automatic" ? session[agentSessionAutomaticCompaction]() : session.compact()
+      ).then(
+        () => "resolved",
+        () => "rejected",
+      );
+      if (mode === "manual") {
+        expect(settled).toBe("rejected");
+      }
+      expect(summaryRequests).toBe(2);
+      expect(sessionManager.getEntries().slice(originalEntries.length)).toEqual([
+        expect.objectContaining({
+          type: "custom",
+          customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+          data: {
+            provider: testModel.provider,
+            model: testModel.id,
+            usage: expect.objectContaining({ input: 1, output: 1, totalTokens: 2 }),
+          },
+        }),
+      ]);
+      expect(sessionManager.buildSessionContext()).toEqual(originalContext);
+    },
+  );
 });
 
 describe("AgentSession extension dispatch", () => {

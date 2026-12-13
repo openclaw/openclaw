@@ -75,12 +75,43 @@ async function withCompactedSession(
         messages: aggregates.messages.total,
       };
     };
-    const recount = () =>
-      refreshCostUsageCacheForAgent({
+    const recount = async () => {
+      const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+      const sources = "SELECT source_id FROM session_usage_sources WHERE session_id = ?";
+      db.prepare(
+        "UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?",
+      ).run(sessionId);
+      db.prepare(
+        `UPDATE session_usage_quarters SET total_tokens = -1, total_cost = -1 WHERE source_id IN (${sources})`,
+      ).run(sessionId);
+      await refreshCostUsageCacheForAgent({
         config: getRuntimeConfig(),
         agentId: "main",
         waitForRefresh: true,
       });
+      const rebuilt = db
+        .prepare(
+          `SELECT s.applied_seq AS appliedSeq, COUNT(q.source_id) AS quarters,
+            SUM(q.total_tokens < 0) AS poisoned, SUM(q.total_tokens) AS totalTokens
+          FROM session_usage_sources s LEFT JOIN session_usage_quarters q USING (source_id)
+          WHERE s.session_id = ? GROUP BY s.source_id`,
+        )
+        .all(sessionId) as Array<{
+        appliedSeq: number | null;
+        quarters: number;
+        poisoned: number | null;
+        totalTokens: number | null;
+      }>;
+      expect(rebuilt.length).toBeGreaterThan(0);
+      for (const source of rebuilt) {
+        expect(source.appliedSeq).not.toBeNull();
+        expect(source.quarters).toBeGreaterThan(0);
+        expect(source.poisoned).toBe(0);
+      }
+      expect(rebuilt.reduce((sum, source) => sum + (source.totalTokens ?? 0), 0)).toBe(
+        (await report()).totalTokens,
+      );
+    };
 
     const manager = await SessionManager.openAsync(scope);
     const userId = await manager.appendMessageAsync(makeUserMessage("first", at));

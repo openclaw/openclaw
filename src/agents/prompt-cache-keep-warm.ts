@@ -78,7 +78,6 @@ import {
 } from "./session-maintenance/run.js";
 import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import {
-  CheckpointSummaryError,
   collectCheckpointMessages,
   runCheckpointCompaction,
   type CheckpointCompactionResult,
@@ -719,14 +718,13 @@ async function summarizeIdleSession(params: {
       };
     },
     signal,
-  }).catch(async (error: unknown) => {
-    if (error instanceof CheckpointSummaryError && error.summaryUsage) {
-      await recordIdleSummaryAttempts(source, {
+    onFailedUsage: (summaryUsage) =>
+      recordIdleSummaryAttempts(source, {
         provider: model.provider,
         model: model.model,
-        ...error.summaryUsage,
-      });
-    }
+        ...summaryUsage,
+      }),
+  }).catch((error: unknown) => {
     if (!failure && !signal.aborted) {
       log.warn(`Prompt cache idle summary failed: ${formatErrorMessage(error)}`);
     }

@@ -84,21 +84,28 @@ export function getSessionCompactionPersistenceAsync(
 
 export type CompactionEntryUsage = { usage: Usage; provider?: string; model?: string };
 
-type CompactionUsageInvocation = { manager: object; summaryUsage: CompactionEntryUsage };
+type CompactionUsageInvocation = { manager: object; summaryUsage?: CompactionEntryUsage };
 
 const usageInvocation = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionCompactionEntryUsage"),
   () => new AsyncLocalStorage<CompactionUsageInvocation>(),
 );
 
+/** The first same-manager compaction created while `append` is pending claims the usage. */
 export async function withSessionCompactionEntryUsage<T>(
   manager: object,
   summaryUsage: CompactionEntryUsage | undefined,
   append: () => Promise<T>,
 ): Promise<T> {
-  return summaryUsage
-    ? await usageInvocation.run({ manager, summaryUsage }, append)
-    : await append();
+  if (!summaryUsage) {
+    return await usageInvocation.exit(append);
+  }
+  const current: CompactionUsageInvocation = { manager, summaryUsage };
+  try {
+    return await usageInvocation.run(current, append);
+  } finally {
+    delete current.summaryUsage;
+  }
 }
 
 function isStoredUsage(value: unknown): value is Usage {
@@ -130,7 +137,12 @@ export function readCompactionEntryUsage(entry: CompactionEntry): CompactionEntr
 
 export function readSessionCompactionEntryUsage(manager: object): CompactionEntryUsage | undefined {
   const current = usageInvocation.getStore();
-  return current?.manager === manager ? current.summaryUsage : undefined;
+  if (current?.manager !== manager) {
+    return undefined;
+  }
+  const { summaryUsage } = current;
+  delete current.summaryUsage;
+  return summaryUsage;
 }
 
 /** Both public manager append and transcript-view commit use this canonical envelope. */
