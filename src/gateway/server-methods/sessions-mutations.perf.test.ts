@@ -24,6 +24,7 @@ import {
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -388,6 +389,13 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
       }
       return originalExec(sql);
     });
+    const targetKeys = new Set(targets.map(({ key }) => key));
+    const publications = new Map<string, number>();
+    const unsubscribe = sessionChanges.subscribe((change) => {
+      if ("sessionKey" in change && targetKeys.has(change.sessionKey)) {
+        publications.set(change.sessionKey, (publications.get(change.sessionKey) ?? 0) + 1);
+      }
+    });
     try {
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
@@ -411,7 +419,9 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
       });
       expect(hostTransactions).toEqual([]);
       expect(workerGrants).toEqual(["transaction", "commit"]);
+      expect(publications).toEqual(new Map(targets.map(({ key }) => [key, 1])));
     } finally {
+      unsubscribe();
       admissionSpy.mockRestore();
       execSpy.mockRestore();
       statements.restore();
