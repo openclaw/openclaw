@@ -19,7 +19,6 @@ export function createIMessageGroupHistory() {
       !message.guid ||
       !message.sender ||
       message.chat_id == null ||
-      !message.is_group ||
       message.is_from_me ||
       message.id == null ||
       typeof message.text !== "string"

@@ -1288,7 +1288,7 @@ describe("iMessage monitor last-route updates", () => {
   });
 
   it("updates only the matching quiet group row while a question waits", async ({ signal }) => {
-    const row = createInboundMessage({ id: 11, guid: "quiet", text: "Thursday", is_group: true });
+    const row = createInboundMessage({ id: 11, guid: "quiet", text: "Thursday", is_group: false });
     const queued = createDeferred<ReplyDispatchParams>();
     dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async (params) => {
       queued.resolve(params);
@@ -1296,7 +1296,7 @@ describe("iMessage monitor last-route updates", () => {
     });
     await runMessageCase({
       monitor: {
-        imessage: { groupPolicy: "open", groups: { "*": { requireMention: true } } },
+        imessage: { groupPolicy: "open", groups: { "123": { requireMention: true } } },
         messages: { groupChat: { mentionPatterns: ["@openclaw"] } },
       },
       onClose: async (notify) => {

@@ -44,13 +44,13 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
     if (!keepContent) {
       continue;
     }
-    const text = textLength <= MAX_COALESCED_TEXT_CHARS ? (payload.text ?? "").trim() : "";
+    const text = (payload.text ?? "").trim();
     historyParts.push({
       id: payload.id,
       guid: payload.guid,
       text: text.slice(0, MAX_COALESCED_TEXT_CHARS + 1),
     });
-    if (text) {
+    if (text && textLength <= MAX_COALESCED_TEXT_CHARS) {
       const normalized = seenTexts.size > 0 ? text.toLowerCase() : undefined;
       if (normalized === undefined || !seenTexts.has(normalized)) {
         const separatorLength = textParts.length > 0 ? 1 : 0;
