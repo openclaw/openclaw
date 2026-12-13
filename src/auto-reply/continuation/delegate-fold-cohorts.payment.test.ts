@@ -5820,7 +5820,12 @@ describe("fold payment across the state and agent databases", () => {
           task: "[continuation:chain-hop:2] native hold failure control",
           cleanup: "keep",
         },
-        { now: Date.now() - 5_000, generation: 1 },
+        {
+          now: Date.now() - 5_000,
+          generation: 1,
+          lifecycleGeneration: "gen-r19-1",
+          childAgentId: "main",
+        },
       );
       rec.childSessionIdentity = c.childIdentity;
       rec.execution.status = "terminal";
