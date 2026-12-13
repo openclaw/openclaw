@@ -1482,9 +1482,8 @@ div.shell.shell--onboarding {
   color: var(--muted);
 }
 
-/* Custom group names are authored identifiers, not UI section headings. Keep
-   their casing visible so names that differ only by case remain distinguishable. */
-.sidebar-recent-sessions__group[data-zone="category"] .sidebar-recent-sessions__label-text {
+.sidebar-recent-sessions__group[data-zone="category"] .sidebar-recent-sessions__label-text,
+.sidebar-recent-sessions__group[data-zone="project-category"] .sidebar-recent-sessions__label-text {
   letter-spacing: normal;
   text-transform: none;
 }
