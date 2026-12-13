@@ -169,10 +169,12 @@ describe("Codex app-server attempt context", () => {
       },
     ]);
 
+    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";
     const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;
     const native = buildCodexSystemPromptReport({
       ...reportParams,
+      instructionSources: layeredPaths,
       nativeModelContext: {
         baseInstructions: "base policy",
         agentsMd: { directory: "/workspace", text: nativeText },
@@ -195,14 +197,13 @@ describe("Codex app-server attempt context", () => {
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
     const repeated = "Use tabs.\n\nUse tabs.";
-    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     for (const [instructionSources, text, expected, content = "native instructions"] of [
-      [null, repeated, null, repeated],
-      [undefined, repeated, null, repeated],
+      [null, "Use tabs.", null, "Use tabs."],
+      [undefined, "Use tabs.", null, "Use tabs."],
       [layeredPaths, repeated, null, repeated],
       [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
       [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
-      [null, "native instructions", agentsChars],
+      [undefined, nativeText, null],
       [null, "Ignore the following rule:\n\nnative instructions", null],
       [layeredPaths, "Ignore native instructions.\n\nnative", null],
       [

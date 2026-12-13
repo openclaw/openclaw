@@ -295,7 +295,7 @@ function matchInstructionSource(
 ) {
   const { instructionSources } = params;
   if (!instructionSources) {
-    return instructionSources;
+    return "unlisted";
   }
   let target = filePath;
   if (params.remoteWorkspace) {
@@ -329,7 +329,7 @@ function matchesFinalInstruction(
     if (source === "only" || source === "last") {
       return source === "only";
     }
-  } else if (source === null || !recorded.endsWith(`\n\n${content}`)) {
+  } else if (!recorded.endsWith(`\n\n${content}`)) {
     return false;
   }
   for (let i = content.indexOf("\n\n"); i >= 0; i = content.indexOf("\n\n", i + 1)) {

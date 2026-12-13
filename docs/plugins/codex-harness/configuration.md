@@ -136,8 +136,8 @@ limits configured through `agents.defaults.bootstrapMaxChars` and
 
 When OpenClaw can confirm that Codex used `AGENTS.override.md` instead of
 `AGENTS.md` in the same directory, `/context list` and `/context detail` say so.
-A source path alone cannot tell how much of a file Codex loaded. The report
-leaves that amount unverified unless it can confirm the contents.
+If OpenClaw can't identify the source file, the count stays unverified even
+when the recorded text matches the file exactly.
 
 ### Compaction
 
