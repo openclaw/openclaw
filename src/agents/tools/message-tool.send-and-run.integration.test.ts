@@ -34,6 +34,7 @@ afterEach(() => {
 });
 
 it.each([
+  { owners: 1, sourceOnly: false, visibility: "all", reason: "room_binding_unavailable" },
   { owners: 2, sourceOnly: false, visibility: "all", reason: "room_binding_ambiguous" },
   { owners: 1, sourceOnly: true, visibility: "all", reason: "post_permission_denied" },
   { owners: 1, sourceOnly: false, visibility: "self", reason: "turn_permission_denied" },
@@ -43,11 +44,23 @@ it.each([
     const accountId = "default";
     const target = "nextcloud-talk:reviewroom";
     const agentId = "main";
-    const sessionKey = "agent:main:nextcloud-talk:group:origin";
+    const shared = scenario.reason === "room_binding_unavailable";
+    const sessionKey = shared ? "agent:main:main" : "agent:main:nextcloud-talk:group:origin";
     const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} }, defaults: { workspace: state.workspaceDir } },
       session: { store: storePath },
+      ...(shared
+        ? {
+            bindings: [
+              {
+                agentId,
+                match: { channel, accountId, peer: { kind: "group" as const, id: "origin" } },
+                session: { groupScope: "main" as const },
+              },
+            ],
+          }
+        : {}),
       tools: {
         message: { actions: { allow: ["send", "send_and_run"] } },
         sessions: { visibility: scenario.visibility },
@@ -71,7 +84,21 @@ it.each([
     });
     const scope = { agentId, storePath };
     const sessionId = "caller-session";
-    await replaceSessionEntry({ ...scope, sessionKey }, { sessionId, updatedAt: 1 });
+    const to = "nextcloud-talk:origin";
+    await replaceSessionEntry(
+      { ...scope, sessionKey },
+      {
+        sessionId,
+        updatedAt: 1,
+        chatType: "group",
+        delivery: {
+          kind: "external",
+          route: { channel, accountId, target: { to } },
+          context: { channel, accountId, to },
+          origin: { provider: channel, accountId, chatType: "group", to },
+        },
+      },
+    );
     for (let index = 0; index < scenario.owners; index++) {
       await replaceSessionEntry(
         {
@@ -172,7 +199,10 @@ it.each([
         post: "not_attempted",
         turn: "not_started",
       });
-      if (scenario.reason !== "room_binding_ambiguous") {
+      if (
+        scenario.reason === "post_permission_denied" ||
+        scenario.reason === "turn_permission_denied"
+      ) {
         expect(result.details).toMatchObject({ nextStep: expect.stringContaining("permissions") });
       }
       expect(JSON.stringify(result)).not.toMatch(/private-(?:binding|incarnation)-/);

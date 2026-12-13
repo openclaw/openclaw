@@ -232,6 +232,33 @@ export async function executeRoomHandoff(params: {
     if (plugin.config.listAccountIds(config).length !== 1) {
       return reject("room_single_account_required");
     }
+    const sourceRoom = await resolveCurrentConversationByDelivery(scope, {
+      channel,
+      accountId,
+      target: origin,
+    });
+    const sender = sourceRoom.ambiguous ? undefined : sourceRoom.conversation;
+    if (
+      sourceRoom.ambiguous ||
+      !sender ||
+      sender.kind !== "group" ||
+      sender.role !== "primary" ||
+      sender.accountId !== accountId ||
+      sender.channel !== channel ||
+      sender.sessionId !== sourceId ||
+      sender.sessionKey !== sourceKey ||
+      sender.threadId ||
+      sender.parentConversationRef ||
+      normalize(sender.target) !== origin
+    ) {
+      return reject("room_binding_unavailable");
+    }
+    const sourceRoute = resolveAgentRoute({
+      cfg: config,
+      channel,
+      accountId,
+      peer: { kind: "group", id: sender.peerId },
+    });
     const route = resolveAgentRoute({
       cfg: config,
       channel,
@@ -239,6 +266,9 @@ export async function executeRoomHandoff(params: {
       peer: { kind: "group", id: room.peerId },
     });
     if (
+      sourceRoute.groupScope === "main" ||
+      sourceRoute.agentId !== agentId ||
+      sourceRoute.sessionKey !== sourceKey ||
       route.groupScope === "main" ||
       route.agentId !== agentId ||
       route.sessionKey !== room.sessionKey ||

@@ -23,7 +23,7 @@ export type RoomHandoffReceipt = {
 };
 
 export const rejectedPostNextStep =
-  "The room refused the post. No turn started. Ask the operator to check that the bot can post there.";
+  "The room refused the post. No turn started. Check the message format and ask the operator to verify the room and that the bot can post there.";
 export const uncertainPostNextStep =
   "Inspect the destination or observe the same request ID, target and text. Do not create a new ID to force a resend.";
 
