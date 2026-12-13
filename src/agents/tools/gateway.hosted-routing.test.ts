@@ -5,6 +5,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../../gateway/agent-runtime-approval-authority.js";
+import { readAgentRuntimeAutomaticChangePolicyAssertion } from "../../gateway/agent-runtime-automatic-change-policy.js";
 import { withAgentRuntimeExecutionLineage } from "../../gateway/agent-runtime-execution-lineage.js";
 import {
   mintAgentRuntimeIdentityToken,
@@ -279,6 +280,56 @@ describe("Gateway tool identity and hosted routing", () => {
 
         toolLifetime.abort(new Error("tool call ended"));
         expect(verified && createAgentRuntimeApprovalAuthorityValidator()(verified)).toBe(false);
+      },
+    );
+  });
+
+  it("falls back to human approval when the automatic change policy closure is gone", async () => {
+    mocks.callGateway.mockResolvedValueOnce({ sessionId: "delegate-2", reply: "Applied" });
+    const operationalRunInstance = createOperationalRunInstanceRef("run-openclaw-wire-consumed");
+    const wireContext = { ...context, localEmbedded: true } as GatewayRequestContext;
+
+    await withCaller(
+      {
+        agentId: "ops",
+        sessionKey: "agent:ops:main",
+        operationalRunInstance,
+        fullPermission: true,
+        assertAutoApproveChangesCurrent: () => {},
+        approvalSignals: [new AbortController().signal],
+        gatewayContextResolver: () => wireContext,
+      },
+      async (_caller, authority) => {
+        await callGatewayTool(
+          "openclaw.chat",
+          {},
+          {
+            sessionId: "delegate-2",
+            message: "Apply the change",
+            delegation: { agentId: "ops", sessionKey: "agent:ops:main" },
+          },
+        );
+        const minted = await verifyAgentRuntimeIdentityToken(
+          capturedGatewayCall().agentRuntimeIdentityToken,
+        );
+        expect(minted && readAgentRuntimeAutomaticChangePolicyAssertion(minted)).toEqual(
+          expect.any(Function),
+        );
+
+        // A handoff that no longer resolves must not fail the call: the signed grant still
+        // identifies its caller, so the change simply needs human approval instead.
+        const staleToken = await mintAgentRuntimeIdentityToken({
+          agentId: "ops",
+          sessionKey: "agent:ops:main",
+          operationalRunInstance,
+          approvalAuthority: authority,
+          fullPermission: true,
+          automaticChangePolicyHandoffId: "00000000-0000-4000-8000-000000000000",
+        });
+        const stale = await verifyAgentRuntimeIdentityToken(staleToken);
+        expect(stale).toMatchObject({ operationalRunInstance, fullPermission: true });
+        expect(stale && readAgentRuntimeAutomaticChangePolicyAssertion(stale)).toBeUndefined();
+        expect(stale && createAgentRuntimeApprovalAuthorityValidator()(stale)).toBe(true);
       },
     );
   });

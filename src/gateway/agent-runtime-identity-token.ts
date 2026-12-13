@@ -703,6 +703,8 @@ function resolveAgentRuntimeIdentityPayload(
     return undefined;
   }
   // Correlation alone never grants automatic changes: redeem only for the exact signed owner.
+  // A vanished closure only drops automatic change authority: the signed grant still identifies
+  // its caller, and the change falls back to human approval instead of failing the call.
   const automaticChangePolicyAssertion =
     payload.automaticChangePolicyHandoffId && payload.fullPermission === true
       ? redeemAgentRuntimeAutomaticChangePolicyHandoff({
@@ -713,9 +715,6 @@ function resolveAgentRuntimeIdentityPayload(
           delegatedAuthority: payload.delegatedAuthority,
         })
       : undefined;
-  if (payload.automaticChangePolicyHandoffId && !automaticChangePolicyAssertion) {
-    return undefined;
-  }
   const executionIdentity = handoff?.executionIdentity ?? payload.executionIdentity;
   const sessionSpawnContext = handoff?.sessionSpawnContext ?? payload.sessionSpawnContext;
   const {
