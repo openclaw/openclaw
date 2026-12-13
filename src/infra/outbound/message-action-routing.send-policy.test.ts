@@ -376,6 +376,164 @@ describe("runMessageAction core send routing", () => {
     expect(outcomes).toEqual(bindings.flatMap(() => [expected, expected]));
   });
 
+  // Slack keeps the thread apart from the channel target, and delivery posts into the thread a
+  // send selects, from replyTo ahead of threadId.
+  it.each<{
+    name: string;
+    params: Record<string, unknown>;
+    turn?: "top-level" | "headers";
+    denied?: boolean;
+  }>([
+    { name: "the channel inheriting the current thread", params: {} },
+    { name: "the current thread id", params: { threadId: "1712345678.123456" } },
+    { name: "a reply into the current thread", params: { replyTo: "1712345678.123456" } },
+    { name: "another thread id", params: { threadId: "1712349999.000100" }, denied: true },
+    { name: "a reply into another thread", params: { replyTo: "1712349999.000100" }, denied: true },
+    { name: "the channel's top level", params: { topLevel: true }, denied: true },
+    // Slack posts into the replied message's thread whatever thread id comes with it.
+    {
+      name: "a reply into the current thread with another thread id",
+      params: { replyTo: "1712345678.123456", threadId: "1712349999.000100" },
+    },
+    {
+      name: "a reply into another thread with the current thread id",
+      params: { replyTo: "1712349999.000100", threadId: "1712345678.123456" },
+      denied: true,
+    },
+    // A top-level turn is bound to the channel, which keeps the threads nested in it.
+    { name: "the channel from a top-level turn", params: {}, turn: "top-level" },
+    {
+      name: "a thread under the current message from a top-level turn",
+      params: { threadId: "1712345688.654321" },
+      turn: "top-level",
+    },
+    {
+      name: "another thread from a top-level turn",
+      params: { threadId: "1712349999.000100" },
+      turn: "top-level",
+    },
+    // `/tools/invoke` can bind the channel and the thread through separate headers. Without a
+    // reply mode, a bare send from there is posted at the channel's top level.
+    {
+      name: "the bound thread id from a header-bound call",
+      params: { threadId: "1712345678.123456" },
+      turn: "headers",
+    },
+    { name: "the channel from a header-bound call", params: {}, turn: "headers", denied: true },
+  ])("judges a restricted Slack turn's send to $name", async (scenario) => {
+    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+      pluginId: "slack",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "slack", plugin: slackPlugin, source: "test" }]),
+    );
+    const cfg: OpenClawConfig = {
+      channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
+    };
+    const thread = "1712345678.123456";
+    const currentMessageId = "1712345688.654321";
+    // A turn's context comes from Slack's own builder; core adds the current message id.
+    const toolContext =
+      scenario.turn === "headers"
+        ? { currentChannelId: "channel:C123", currentThreadTs: thread }
+        : {
+            ...slackPlugin.threading?.buildToolContext?.({
+              cfg,
+              context: {
+                To: "channel:C123",
+                ChatType: "channel",
+                CurrentMessageId: currentMessageId,
+                ...(scenario.turn === "top-level" ? {} : { MessageThreadId: thread }),
+              },
+            }),
+            currentMessageId,
+          };
+    const outcomes: string[] = [];
+    for (const crossContext of [
+      {},
+      { confineChatTypes: ["channel" as const] },
+      { allowWithinProvider: false },
+    ]) {
+      const run = runMessageAction({
+        cfg: { ...cfg, tools: { message: { crossContext } } },
+        action: "send",
+        params: {
+          channel: "slack",
+          target: "channel:C123",
+          message: "thread probe",
+          ...scenario.params,
+        },
+        toolContext: {
+          ...toolContext,
+          currentChannelProvider: "slack",
+          currentChatType: "channel",
+          skipCrossContextDecoration: true,
+        },
+        dryRun: true,
+      });
+      outcomes.push(
+        await run.then(
+          () => "allowed",
+          (error: unknown) =>
+            error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
+        ),
+      );
+    }
+    // Without a restriction every send is planned where it asked to go.
+    const expected = scenario.denied ? "message_cross_context_denied" : "allowed";
+    expect(outcomes).toEqual(["allowed", expected, expected]);
+  });
+
+  // Matrix also carries the thread apart from the room target.
+  it.each([
+    { name: "the room inheriting the current thread", threadId: undefined, denied: false },
+    { name: "another thread in the room", threadId: "$other", denied: true },
+  ])("judges a confined Matrix thread turn's send to $name", async ({ threadId, denied }) => {
+    const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
+      pluginId: "matrix",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "matrix", plugin: matrixPlugin, source: "test" }]),
+    );
+    const cfg: OpenClawConfig = {
+      channels: {
+        matrix: {
+          homeserver: "https://matrix.example.org",
+          accessToken: "test",
+          userId: "@bot:example.org",
+        },
+      },
+      tools: { message: { crossContext: { confineChatTypes: ["group"] } } },
+    };
+    const send = runMessageAction({
+      cfg,
+      action: "send",
+      params: {
+        channel: "matrix",
+        target: "room:!abc:example.org",
+        message: "probe",
+        ...(threadId ? { threadId } : {}),
+      },
+      toolContext: {
+        ...matrixPlugin.threading?.buildToolContext?.({
+          cfg,
+          context: { To: "room:!abc:example.org", MessageThreadId: "$root" },
+        }),
+        currentChannelProvider: "matrix",
+        currentChatType: "group",
+        currentMessageId: "$current",
+      },
+      dryRun: true,
+    });
+    if (denied) {
+      await expect(send).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
+      return;
+    }
+    await expect(send).resolves.toMatchObject({ kind: "send", channel: "matrix" });
+  });
+
   it("refuses a fractional Telegram thread id before the topic edit reaches the handler", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
