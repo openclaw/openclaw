@@ -762,6 +762,29 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       await close();
     }
   });
+  it("reports the missing answer when the tool-free follow-up is also empty", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-terminal", "empty-terminal", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]?.result.status).toBe("failed");
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(
+        gateway.liveEventRequests.findLast(({ event }) => event.kind === "lifecycle"),
+      ).toMatchObject({
+        event: {
+          kind: "lifecycle",
+          payload: { phase: "finishing", error: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT },
+        },
+      });
+    } finally {
+      await close();
+    }
+  });
   it("does not resume a length stop that exhausted the context window", async () => {
     const { gateway, launch } = await setup({
       inferencePlans: ["background-tool", "overflow-length", "text"],

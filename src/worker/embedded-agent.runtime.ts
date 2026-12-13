@@ -29,6 +29,7 @@ import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-run
 import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";
 import { recordModelFallbackStop } from "../agents/failover-error.js";
 import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
+import { EmptySettledTurnFinalizationError } from "../agents/harness/settled-turn-finalization-outcome.js";
 import { assertSettledTurnFinalizationResult } from "../agents/harness/settled-turn-finalization-result.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { projectRuntimeContextFragments } from "../agents/internal-runtime-context.js";
@@ -659,6 +660,16 @@ export async function runWorkerEmbeddedTurn(
         });
         const settledStop =
           terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
+        const settledAttempt = attempt;
+        const resolveSettledTurnIncompleteText = () =>
+          resolveIncompleteTurnPayloadText({
+            payloadCount,
+            aborted: false,
+            externalAbort: false,
+            timedOut: false,
+            withoutToolFailureWarning: true,
+            attempt: settledAttempt,
+          });
         const settledBatchCurrent =
           !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
         if (continuation && settledStop && settledBatchCurrent) {
@@ -674,16 +685,22 @@ export async function runWorkerEmbeddedTurn(
             { triggerTurn: true },
           );
           terminalAssistant = completion.getCurrentAttemptAssistant();
-          assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
+          let emptyFinalization: EmptySettledTurnFinalizationError | undefined;
+          try {
+            assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
+          } catch (error) {
+            // Malformed or failed finalizer results stay distinct from an empty answer.
+            if (!(error instanceof EmptySettledTurnFinalizationError)) {
+              throw error;
+            }
+            emptyFinalization = error;
+          }
+          // An empty finalizer preserves the settled turn's own outcome, as on the Gateway host.
+          if (emptyFinalization) {
+            throw new Error(resolveSettledTurnIncompleteText() ?? emptyFinalization.message);
+          }
         } else if (settledStop) {
-          const incompleteTurnText = resolveIncompleteTurnPayloadText({
-            payloadCount,
-            aborted: false,
-            externalAbort: false,
-            timedOut: false,
-            withoutToolFailureWarning: true,
-            attempt,
-          });
+          const incompleteTurnText = resolveSettledTurnIncompleteText();
           if (incompleteTurnText) {
             throw new Error(incompleteTurnText);
           }
