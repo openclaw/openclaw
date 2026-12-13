@@ -64,6 +64,18 @@ function createTestDurableInboundQueue(): WhatsAppDurableInboundQueue {
   return createWhatsAppDurableInboundQueue(randomUUID());
 }
 
+function tieReceiptTimes(
+  queue: WhatsAppDurableInboundQueue,
+  receivedAt = Date.now(),
+): WhatsAppDurableInboundQueue {
+  return {
+    ...queue,
+    enqueue: (id, payload, options) => queue.enqueue(id, payload, { ...options, receivedAt }),
+    enqueueAndClaim: (id, payload, options) =>
+      queue.enqueueAndClaim!(id, payload, { ...options, receivedAt }),
+  };
+}
+
 let connectionCount = 0;
 
 function makeGroupConfig(
@@ -149,11 +161,27 @@ async function sendNote(
   timestamp: number,
   participant = SENDER_JID,
 ) {
+  emitNote(monitor, id, text, timestamp, participant);
+  await waitForInboundWorkDrained();
+}
+
+function emitNote(
+  monitor: Monitor,
+  id: string,
+  text: string,
+  timestamp: number,
+  participant = SENDER_JID,
+) {
   monitor.sock.ev.emit(
     "messages.upsert",
     buildNotifyMessageUpsert({ id, remoteJid: GROUP_JID, participant, text, timestamp }),
   );
-  await waitForInboundWorkDrained();
+}
+
+async function waitForClaims(queue: WhatsAppDurableInboundQueue, count: number) {
+  await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(count), {
+    timeout: 5_000,
+  });
 }
 
 function sendQuestion(monitor: Monitor, id: string, text: string, timestamp: number) {
@@ -318,13 +346,24 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it.each(["Delivery Thursday", undefined])(
-    "replays only the deferred native mention edit with prior note %s",
-    async (note) => {
+  it.each([
+    { note: "Delivery Thursday", draft: "draft", buffered: false },
+    { note: undefined, draft: "draft", buffered: false },
+    // At equal intake times, the edit ID sorts first for draft-1 and last for draft-2.
+    { note: "Delivery Thursday", draft: "draft-1", buffered: true },
+    { note: undefined, draft: "draft-2", buffered: true },
+  ])(
+    "replays only the deferred native mention edit for $draft with prior note $note",
+    async ({ note, draft, buffered }) => {
       const cfg = makeGroupConfig();
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
-      const first = await startMonitor(cfg, queue, deferTurns(seen));
+      const first = await startMonitor(
+        cfg,
+        buffered ? tieReceiptTimes(queue) : queue,
+        deferTurns(seen),
+        { debounceMs: buffered ? 500 : 0 },
+      );
       const question = {
         extendedTextMessage: {
           text: "@123 When is delivery?",
@@ -335,8 +374,13 @@ describe("WhatsApp queued followup group context across restart", () => {
         if (note) {
           await sendNote(first, "note", note, 1_700_000_001);
         }
-        await sendNote(first, "draft", "Draft", 1_700_000_002);
-        sendGroupEdit(first, "draft", SENDER_JID, question, 1_700_000_003);
+        if (buffered) {
+          emitNote(first, draft, "Draft", 1_700_000_002);
+          await waitForClaims(queue, 1);
+        } else {
+          await sendNote(first, draft, "Draft", 1_700_000_002);
+        }
+        sendGroupEdit(first, draft, SENDER_JID, question, 1_700_000_003);
         await waitForInboundWorkDrained();
         expect(seen).toEqual([note ? [note] : undefined]);
       } finally {
@@ -362,52 +406,64 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it("keeps a delayed note within the history limit during overlapping replay", async () => {
-    const cfg = makeGroupConfig({ groupHistoryLimit: 1 });
-    const queue = createTestDurableInboundQueue();
-    const seen: Array<string[] | undefined> = [];
-    const first = await startMonitor(cfg, queue, deferTurns(seen), { groupHistoryLimit: 1 });
-    try {
-      await sendNote(first, "first-note", "Thursday", 1_700_000_020);
-      sendQuestion(first, "first-question", "@123 Day?", 1_700_000_021);
-      await waitForInboundWorkDrained();
-      await sendNote(first, "late-note", "Friday", 1_700_000_010);
-      sendQuestion(first, "next-question", "@123 Which day?", 1_700_000_022);
-      await waitForInboundWorkDrained();
-      expect(seen).toEqual([["Thursday"], ["Friday"]]);
-    } finally {
-      await first.listener.close();
-    }
-    const replayed: Array<string[] | undefined> = [];
-    const defer = deferTurns(replayed);
-    const resume = Promise.withResolvers<void>();
-    const second = await startMonitor(
-      cfg,
-      queue,
-      async (params) => {
-        const result = await defer(params);
-        if (replayed.length === 1) {
-          await resume.promise;
+  it.each([1, 2])(
+    "keeps a delayed note within limit %i during overlapping replay",
+    async (groupHistoryLimit) => {
+      const sibling = groupHistoryLimit === 2;
+      const cfg = makeGroupConfig({ groupHistoryLimit });
+      const queue = createTestDurableInboundQueue();
+      const seen: Array<string[] | undefined> = [];
+      const first = await startMonitor(cfg, queue, deferTurns(seen), {
+        groupHistoryLimit,
+        debounceMs: sibling ? 500 : 0,
+      });
+      try {
+        await sendNote(first, "first-note", "Thursday", 1_700_000_020);
+        sendQuestion(first, "first-question", "@123 Day?", 1_700_000_021);
+        await waitForInboundWorkDrained();
+        await sendNote(first, "late-note", "Friday", 1_700_000_010);
+        if (sibling) {
+          emitNote(first, "sibling", "One more thing", 1_700_000_021);
+          await waitForClaims(queue, 2);
         }
-        return result;
-      },
-      { groupHistoryLimit: 1 },
-    );
-    try {
-      await vi.waitFor(() => expect(replayed).toHaveLength(2), { timeout: 5000 });
-      resume.resolve();
-      await waitForInboundWorkDrained();
-      expect(replayed).toEqual(seen);
-      expect(
-        (await queue.listClaims()).map((claim) =>
-          claim.metadata?.admittedGroupHistory?.map((entry) => entry.body),
-        ),
-      ).toEqual(seen);
-    } finally {
-      resume.resolve();
-      await second.listener.close();
-    }
-  });
+        sendQuestion(first, "next-question", "@123 Which day?", 1_700_000_022);
+        await waitForInboundWorkDrained();
+        expect(seen).toEqual([["Thursday"], ["Friday"]]);
+      } finally {
+        await first.listener.close();
+      }
+      const replayed: Array<string[] | undefined> = [];
+      const defer = deferTurns(replayed);
+      const resume = Promise.withResolvers<void>();
+      const second = await startMonitor(
+        cfg,
+        queue,
+        async (params) => {
+          const result = await defer(params);
+          if (replayed.length === 1) {
+            await resume.promise;
+          }
+          return result;
+        },
+        { groupHistoryLimit },
+      );
+      try {
+        await vi.waitFor(() => expect(replayed).toHaveLength(2), { timeout: 5000 });
+        resume.resolve();
+        await waitForInboundWorkDrained();
+        const expected = sibling ? [["Thursday"], ["Friday", "One more thing"]] : seen;
+        expect(replayed).toEqual(expected);
+        expect(
+          (await queue.listClaims()).map((claim) =>
+            claim.metadata?.admittedGroupHistory?.map((entry) => entry.body),
+          ),
+        ).toEqual(expected);
+      } finally {
+        resume.resolve();
+        await second.listener.close();
+      }
+    },
+  );
 
   it("enforces history limits and context visibility when restoring admitted group context", async () => {
     const queue = createTestDurableInboundQueue();
@@ -565,14 +621,10 @@ describe("WhatsApp queued followup group context across restart", () => {
     try {
       await sendNote(first, "msg-replay-note", "Delivery: Thursday", 1_700_000_044);
       sendQuestion(first, "msg-replay-q", "@123 When is delivery?", 1_700_000_045);
-      await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(1), {
-        timeout: 5_000,
-      });
+      await waitForClaims(queue, 1);
       if (questionCount === 2) {
         sendQuestion(first, "msg-replay-sibling", "@123 Where is delivery?", 1_700_000_044);
-        await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(2), {
-          timeout: 5_000,
-        });
+        await waitForClaims(queue, 2);
       }
       sendQuietEdit(first, "msg-replay-note", SENDER_JID);
       await waitForInboundWorkDrained();
@@ -700,9 +752,7 @@ describe("WhatsApp queued followup group context across restart", () => {
           await waitForInboundWorkDrained();
         }
         sendQuestion(first, "msg-cross-b", "@123 Where is delivery?", 1_700_000_046);
-        await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(2), {
-          timeout: 5_000,
-        });
+        await waitForClaims(queue, 2);
         sendQuietEdit(first, "msg-cross-note", SENDER_JID);
         if (readQueued) {
           await vi.waitFor(() => expect(readQueued?.()).toBe("Delivery: Friday"), {
@@ -829,12 +879,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
       const receivedAt = Date.now();
-      const tiedQueue: WhatsAppDurableInboundQueue = {
-        ...queue,
-        enqueue: (id, payload, options) => queue.enqueue(id, payload, { ...options, receivedAt }),
-        enqueueAndClaim: (id, payload, options) =>
-          queue.enqueueAndClaim!(id, payload, { ...options, receivedAt }),
-      };
+      const tiedQueue = tieReceiptTimes(queue, receivedAt);
       const first = await startMonitor(cfg, tie ? tiedQueue : queue, deferTurns(seen), {
         debounceMs: tie ? 500 : 60,
       });
@@ -844,20 +889,9 @@ describe("WhatsApp queued followup group context across restart", () => {
           : ["msg-split-unmentioned", "msg-split-q-1"];
       try {
         await sendNote(first, "msg-split-note-1", "Delivery: Thursday", 1_700_000_048);
-        first.sock.ev.emit(
-          "messages.upsert",
-          buildNotifyMessageUpsert({
-            id: quietId,
-            remoteJid: GROUP_JID,
-            participant: SENDER_JID,
-            text: "One more thing",
-            timestamp: 1_700_000_049,
-          }),
-        );
+        emitNote(first, quietId, "One more thing", 1_700_000_049);
         if (tie) {
-          await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(1), {
-            timeout: 5_000,
-          });
+          await waitForClaims(queue, 1);
         }
         sendQuestion(first, questionId, "@123 When is delivery?", 1_700_000_050);
         await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });

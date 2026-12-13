@@ -415,7 +415,7 @@ export async function processMessage(params: {
     // An empty snapshot on a deferred mention edit records that its draft
     // matched, without retaining a second copy of the draft or sender.
     const admittedGroupHistory = rows.length || params.msg.event.isEdit ? rows : undefined;
-    if (!admittedGroupHistory && !hasRestoredHistory) {
+    if (!admittedGroupHistory && !hasRestoredHistory && !ingressLifecycle.hasBufferedMentionEdit) {
       return false;
     }
     registerCheckpoint();

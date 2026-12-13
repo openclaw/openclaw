@@ -51,16 +51,21 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
 
+  type MentionEdits = Map<WhatsAppQueuedInboundMessage, WhatsAppQueuedInboundMessage>;
   const batchHistoryWriter = (
     entries: WhatsAppQueuedInboundMessage[],
+    replacements: MentionEdits,
   ): WhatsAppIngressLifecycle["saveGroupHistory"] => {
     if (entries.length === 1) {
       return entries[0]?.turnAdoptionLifecycle?.saveGroupHistory;
     }
+    // A matched native edit carries the actual question. Its immutable draft
+    // may replay after it, so choose the owner among the surviving receipts.
+    const mentions = new Set(replacements.values());
     let owner: WhatsAppQueuedInboundMessage | undefined;
     for (const entry of entries) {
       const order = entry.turnAdoptionLifecycle?.replayOrder;
-      if (entry.event.isEdit || !order) {
+      if (!order || replacements.has(entry) || (entry.event.isEdit && !mentions.has(entry))) {
         continue;
       }
       const first = owner?.turnAdoptionLifecycle?.replayOrder;
@@ -73,12 +78,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       }
     }
     const save = owner?.turnAdoptionLifecycle?.saveGroupHistory;
-    if (!save) {
+    if (!owner || !save) {
       return undefined;
     }
     const previous = entries.flatMap((entry) => {
       const clear = entry.turnAdoptionLifecycle?.saveGroupHistory;
-      return entry !== owner && entry.turnAdoptionLifecycle?.admittedGroupHistory?.length && clear
+      return entry !== owner &&
+        !replacements.has(entry) &&
+        entry.turnAdoptionLifecycle?.admittedGroupHistory?.length &&
+        clear
         ? [clear]
         : [];
     });
@@ -88,12 +96,20 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         ? [{ id: entry.event.id, adopt }]
         : [];
     });
-    if (!previous.length && !edits.length) {
+    if (!previous.length && !edits.length && !replacements.size) {
       return save;
     }
     return async (rows) => {
-      if (!(await save(rows))) {
+      if (!(await save(rows ?? (owner.event.isEdit ? [] : undefined)))) {
         return false;
+      }
+      for (const [draft, edit] of replacements) {
+        // Additional mentions need only their match, never another history copy.
+        if (edit !== owner && !(await edit.turnAdoptionLifecycle?.saveGroupHistory?.([]))) {
+          return false;
+        }
+        await draft.turnAdoptionLifecycle?.onAdopted();
+        replacements.delete(draft);
       }
       for (const clear of previous) {
         await clear(undefined);
@@ -112,6 +128,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const applyBufferedEdits = async (
     entries: WhatsAppQueuedInboundMessage[],
     admittedGroupHistory: WhatsAppIngressLifecycle["admittedGroupHistory"],
+    replacements: MentionEdits,
   ) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
     for (const entry of entries) {
@@ -122,6 +139,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       const id = entry.event.id;
       const original = messages.find((msg) => matchesBufferedEdit(msg, entry));
       if (original && id && entry.admission.ingress.admission === "dispatch") {
+        if (entry.wasMentioned) {
+          replacements.set(original, entry);
+        } else {
+          replacements.delete(original);
+        }
         original.payload = entry.payload;
         original.quote = entry.quote;
         original.group = {
@@ -189,9 +211,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 : deliveries.flatMap(
                     (entry) => entry.turnAdoptionLifecycle?.admittedGroupHistory ?? [],
                   );
+            const replacements: MentionEdits = new Map();
             const orderedEntries =
               deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
-                ? await applyBufferedEdits(deliveries, admittedGroupHistory)
+                ? await applyBufferedEdits(deliveries, admittedGroupHistory, replacements)
                 : deliveries;
             const last = orderedEntries.at(-1);
             if (!last) {
@@ -269,7 +292,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               attachWhatsAppIngressLifecycle(message, {
                 ...admissionLifecycle,
                 admittedGroupHistory,
-                saveGroupHistory: batchHistoryWriter(entries),
+                hasBufferedMentionEdit: replacements.size > 0,
+                saveGroupHistory: batchHistoryWriter(entries, replacements),
               }),
             );
             await settle();

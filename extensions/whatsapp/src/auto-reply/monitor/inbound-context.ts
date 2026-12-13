@@ -3,7 +3,11 @@ import {
   formatMediaPlaceholderText,
   resolveInboundSupplementalSenderAllowed,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { evictOldHistoryKeys, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  createChannelHistoryWindow,
+  evictOldHistoryKeys,
+  type HistoryEntry,
+} from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -64,6 +68,27 @@ function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number) {
   }
   const expired = new Set(unread.slice(0, excess));
   return rows.filter((row) => !expired.has(row));
+}
+
+export function recordGroupHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  entry: GroupHistoryEntry,
+  limit: number,
+) {
+  if (limit <= 0) {
+    return;
+  }
+  // Make room among unread rows before the shared recorder trims by total size.
+  const current = histories.get(key);
+  if (current && current.length >= limit) {
+    histories.set(key, limitUnreadHistory(current, limit - 1));
+  }
+  createChannelHistoryWindow({ historyMap: histories }).record({
+    historyKey: key,
+    entry,
+    limit: Math.max(limit, (histories.get(key)?.length ?? 0) + 1),
+  });
 }
 
 export function restoreGroupHistory(

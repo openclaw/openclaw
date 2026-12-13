@@ -19,7 +19,6 @@ import {
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { parseActivationCommand } from "openclaw/plugin-sdk/group-activation";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import type { getReplyFromConfig, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
   resolveAgentRoute,
@@ -56,6 +55,7 @@ import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
 import {
   editGroupHistory,
+  recordGroupHistory,
   restoreGroupHistory,
   snapshotGroupHistory,
   type GroupHistoryEntry,
@@ -429,10 +429,10 @@ export function createWebOnMessageHandler(params: {
               senderIdentity.e164 ??
               getPrimaryIdentityId(senderIdentity) ??
               "Unknown");
-        createChannelHistoryWindow({ historyMap: params.groupHistories }).record({
-          historyKey: groupHistoryKey,
-          limit: params.groupHistoryLimit,
-          entry: {
+        recordGroupHistory(
+          params.groupHistories,
+          groupHistoryKey,
+          {
             sender,
             ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
             ...groupText(msg.payload, body),
@@ -455,7 +455,8 @@ export function createWebOnMessageHandler(params: {
                 }
               : {}),
           },
-        });
+          params.groupHistoryLimit,
+        );
         return { shouldProcess: false } as const;
       }
 
