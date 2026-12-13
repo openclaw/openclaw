@@ -478,13 +478,20 @@ export function observeTextareaOverflow(
   let width: number | undefined;
   const observer = new ResizeObserver((entries) => {
     state.cappedValue = undefined;
-    const nextWidth = entries[0]?.borderBoxSize[0]?.inlineSize ?? width;
+    if (readComposerEditor(el)) {
+      updateTextareaOverflow(el, false);
+      return;
+    }
+    const nextWidth =
+      entries.find((entry) => entry.target === el)?.borderBoxSize[0]?.inlineSize ?? width;
     if (width !== undefined && nextWidth !== width) {
       width = nextWidth;
       if (state.adjustmentFrame === null) {
         state.adjustmentFrame = requestAnimationFrame(() => {
           state.adjustmentFrame = null;
-          adjustTextareaHeight(el);
+          if (!readComposerEditor(el)) {
+            adjustTextareaHeight(el);
+          }
         });
       }
       return;
