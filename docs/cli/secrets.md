@@ -179,6 +179,10 @@ Scans OpenClaw state for:
 
 The `.env` scan covers the effective state directory and the directory containing the active config. When both paths name the same file, it is scanned once.
 
+The managed LaunchAgent scan covers `service-env/<label>.env` in the selected service state directory, including the canonical gateway and node labels for the selected profile and an explicit `OPENCLAW_LAUNCHD_LABEL`. Canonical files are still checked when a custom label is selected, even if the service is no longer installed. Other profiles, arbitrary labels, backup files, wrapper scripts, and external service-manager configuration are outside this scan.
+
+Existing, successfully parsed service-env files appear in JSON `filesScanned`. Nonempty assignments to known secret environment names produce `PLAINTEXT_FOUND` with the filename, key name, and remediation hint, never the value. Duplicate assignments still count as plaintext at rest even if a later assignment clears the variable. Missing files are skipped; unreadable, symlinked, non-regular, oversized (over 5 MiB), or malformed managed files produce `REF_UNRESOLVED`, not a clean result. The service-env scan does not execute shell syntax, rewrite service environments, or remove OAuth profiles. Verify the replacement credential before separately updating service configuration and re-auditing.
+
 Sensitive provider header detection is name-heuristic based: it flags headers whose name matches common auth/credential fragments (`authorization`, `x-api-key`, `token`, `secret`, `password`, `credential`).
 
 Doctor and secrets audit share the plaintext classification for `openclaw.json`. Known non-secret provider API-key markers such as `ollama-local`, SecretRefs, and non-sensitive provider headers do not produce plaintext warnings. Real plaintext keys still do.
@@ -194,6 +198,7 @@ Report shape:
 
 - `status`: `clean | findings | unresolved`
 - `resolution`: `refsChecked`, `skippedExecRefs`, `resolvabilityComplete`
+- `filesScanned`: audited file paths, including successfully parsed managed service-env files
 - `summary`: `plaintextCount`, `unresolvedRefCount`, `shadowedRefCount`, `storeResidueCount`, `legacyResidueCount`
 - finding codes: `PLAINTEXT_FOUND`, `REF_UNRESOLVED`, `REF_SHADOWED`, `STORE_PLAINTEXT_RESIDUE`, `LEGACY_RESIDUE`
 

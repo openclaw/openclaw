@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import {
   listLegacyAuthProfileArchives,
   listLegacyAuthProfileSources,
@@ -16,7 +17,16 @@ import {
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { coerceSecretRef, resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
+import {
+  resolveGatewayLaunchAgentLabel,
+  resolveNodeLaunchAgentLabel,
+} from "../daemon/constants.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "../daemon/launchd-env-wrapper.js";
+import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
+import { parseLaunchAgentEnvironmentFile } from "../daemon/launchd-plist.js";
+import { resolveLaunchAgentEnvFilePath } from "../daemon/launchd-service-files.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
+import { root } from "../infra/fs-safe.js";
 import { JsonFileReadError, readJsonSync } from "../infra/json-files.js";
 import { resolveUserPath } from "../utils.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -507,6 +517,75 @@ function collectShadowingFindings(collector: AuditCollector): void {
   }
 }
 
+async function collectServiceEnvSecrets(params: {
+  env: NodeJS.ProcessEnv;
+  knownKeys: ReadonlySet<string>;
+  collector: AuditCollector;
+}): Promise<void> {
+  const labels = new Set(
+    [
+      resolveGatewayLaunchAgentLabel(params.env.OPENCLAW_PROFILE),
+      resolveNodeLaunchAgentLabel(params.env.OPENCLAW_PROFILE),
+      resolveLaunchAgentLabel(params.env),
+    ].map(assertValidLaunchAgentLabel),
+  );
+  const reportFailure = (file: string) => {
+    params.collector.findings.push({
+      code: "REF_UNRESOLVED",
+      severity: "error",
+      file,
+      jsonPath: "<root>",
+      message:
+        "Cannot audit managed service-env: expected a readable regular file with generated LaunchAgent syntax (maximum 5 MiB). Inspect the service environment before treating the migration as complete.",
+    });
+  };
+  for (const label of labels) {
+    const file = resolveLaunchAgentEnvFilePath(params.env, label);
+    const directory = path.dirname(file);
+    try {
+      const stat = await fs.promises.lstat(directory);
+      if (!stat.isDirectory()) {
+        reportFailure(directory);
+        break;
+      }
+      await fs.promises.lstat(file);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        reportFailure(file);
+      }
+      continue;
+    }
+    try {
+      const stateRoot = await root(path.dirname(directory));
+      const { buffer } = await stateRoot.read(path.join("service-env", path.basename(file)), {
+        symlinks: "reject",
+        maxBytes: 5 * 1024 * 1024,
+      });
+      const content = buffer.toString("utf8");
+      if (!content.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
+        reportFailure(file);
+        continue;
+      }
+      const entries = parseLaunchAgentEnvironmentFile(content, { requireEffective: true });
+      params.collector.filesScanned.add(file);
+      for (const [key, value] of entries) {
+        if (!params.knownKeys.has(key) || !value.trim()) {
+          continue;
+        }
+        params.collector.findings.push({
+          code: "PLAINTEXT_FOUND",
+          severity: "warn",
+          file,
+          jsonPath: `$env.${key}`,
+          message: `Potential secret found in managed service-env (${key}). Remove the stale service credential through the service configuration workflow after verifying its replacement; audit does not modify this file.`,
+        });
+      }
+    } catch {
+      reportFailure(file);
+    }
+  }
+}
+
 function summarizeFindings(findings: SecretsAuditFinding[]) {
   return {
     plaintextCount: findings.filter((entry) => entry.code === "PLAINTEXT_FOUND").length,
@@ -593,12 +672,13 @@ export async function runSecretsAudit(
     });
   }
 
+  const knownKeys = new Set(listKnownSecretEnvVarNames({ config, env }));
+  await collectServiceEnvSecrets({ env, knownKeys, collector });
   for (const envPath of envPaths) {
     if (!fs.existsSync(envPath)) {
       continue;
     }
     collector.filesScanned.add(envPath);
-    const knownKeys = new Set(listKnownSecretEnvVarNames());
     for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
       const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
       if (!match) {
