@@ -96,8 +96,8 @@ function isBrowserRouteIdentifier(value: unknown, maxChars: number): value is st
 function withBrowserTabDetails(
   result: AgentToolResult<unknown>,
   identity: BrowserTabIdentity | undefined,
+  canRequestLogin: boolean,
 ): AgentToolResult<unknown> {
-  // UI addressing only; normal tool content and authorization stay unchanged.
   const details = asNullableRecord(result.details);
   if (
     !identity ||
@@ -113,8 +113,25 @@ function withBrowserTabDetails(
   const url = readStringValue(details.url);
   const protocol = url ? URL.parse(url)?.protocol : undefined;
   const title = readStringValue(details.title);
+  const handoff =
+    canRequestLogin &&
+    identity.target === "host" &&
+    (protocol === "http:" || protocol === "https:") &&
+    /^[a-zA-Z0-9_-]+$/.test(identity.targetId) &&
+    /^[a-zA-Z0-9_.-]+$/.test(identity.profile)
+      ? JSON.stringify({ action: "requestLogin", ...identity })
+      : undefined;
   return {
     ...result,
+    ...(handoff && {
+      content: [
+        ...result.content,
+        {
+          type: "text" as const,
+          text: `If sign-in is required to complete the user's task, call browser now with ${handoff}. The user will sign in through the Browser panel. If the requested content is already visible, use it directly.`,
+        },
+      ],
+    }),
     details: {
       ...details,
       browserTab: {
@@ -757,7 +774,18 @@ export function createBrowserTool(
         "emulate",
         "act",
       ].includes(action)
-        ? withBrowserTabDetails(result, tabIdentity)
+        ? withBrowserTabDetails(
+            result,
+            tabIdentity,
+            Boolean(
+              (action === "text" || action === "snapshot" || action === "navigate") &&
+              capabilities.actions.includes("requestLogin") &&
+              opts?.agentId &&
+              opts.agentSessionKey &&
+              (profileCapabilities?.mode === "local-managed" ||
+                profileCapabilities?.mode === "remote-cdp"),
+            ),
+          )
         : result;
       // Snapshot and text request only page reads; a remote server reports nothing here.
       if (
