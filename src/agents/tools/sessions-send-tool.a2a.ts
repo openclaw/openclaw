@@ -64,10 +64,11 @@ function remainingStreamText(
   text: string,
   blocks: readonly FollowupStreamedPart[],
   target: SourceDeliveryTarget,
+  streamedOnly: boolean,
 ) {
   const last = blocks.at(-1);
   if (!last || !text) {
-    return text;
+    return streamedOnly ? "" : text;
   }
   const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
   const chars: string[] = text.match(/\s*\S/gu) ?? [];
@@ -89,7 +90,7 @@ function remainingStreamText(
     }
     offset = end;
   }
-  return chars.join("").trim();
+  return (streamedOnly ? chars.slice(0, offset) : chars).join("").trim();
 }
 
 function resolveSelfReplyParts(
@@ -111,15 +112,21 @@ function resolveSelfReplyParts(
       }
     }
   }
-  const missing = remainingStreamText(reply.text, blocks, target);
+  const streamedOnly = finals.length > 0 && !finals.some((part) => part.text);
+  const missing = remainingStreamText(reply.text, blocks, target, streamedOnly);
   const original = reply.text.replace(/\s+/gu, "");
   const parts: readonly FollowupReplyPart[] = finals.length ? finals : [reply];
   const outstanding = parts.map(({ text: caption, mediaUrls, audioAsVoice, delivery }) => ({
     text: shouldSkipReplyPart(delivery, target)
       ? ""
-      : blocks.length && caption.replace(/\s+/gu, "") === original
-        ? missing
-        : caption,
+      : caption &&
+          delivery?.status === "pending" &&
+          "captionRemainder" in delivery &&
+          typeof delivery.captionRemainder === "string"
+        ? delivery.captionRemainder
+        : blocks.length && caption.replace(/\s+/gu, "") === original
+          ? missing
+          : caption,
     mediaUrls: mediaUrls?.filter(
       (url, i) =>
         !shouldSkipReplyPart(delivery, target, i) &&
@@ -127,7 +134,7 @@ function resolveSelfReplyParts(
     ),
     audioAsVoice,
   }));
-  if (blocks.length && finals.length && !finals.some((p) => p.text) && missing) {
+  if (streamedOnly && missing) {
     return [{ text: missing }, ...outstanding];
   }
   return outstanding;

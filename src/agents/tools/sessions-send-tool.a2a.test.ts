@@ -150,6 +150,22 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       "mediaUrls",
     );
   });
+  it("keeps a hook-removed caption out of a file retry after a media block", async () => {
+    await runFlow({
+      ...topic,
+      reply: {
+        ...visibleReply("Removed caption"),
+        streamedParts: [
+          { sourceText: "", mediaUrls: ["https://example.org/preview.png"], delivery: sent },
+        ],
+        finalParts: [{ text: "", mediaUrls: [file] }],
+      },
+    });
+    expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
+      { params: { message: "", mediaUrls: [file] } },
+    ]);
+  });
+
   it("keeps an accepted or vetoed stream prefix out of an eligible final retry", async () => {
     const text = "alpha beta";
     for (const delivery of [sent, { status: "rejected" as const }]) {
