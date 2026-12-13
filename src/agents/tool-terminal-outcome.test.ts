@@ -192,6 +192,24 @@ describe("tool terminal outcome observer", () => {
       expected: ["⚠️ Sub-agent failed"],
     },
     {
+      name: "keeps a failed target across a catalog miss and a different successful target",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "missing", args: {} },
+        { id: "skills_search", args: { task: "ok" } },
+      ],
+      expected: ["⚠️ Sub-agent failed"],
+    },
+    {
+      name: "recovers the original target after an intervening catalog miss",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "missing", args: {} },
+        { id: "openclaw:core:sessions_spawn", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
       name: "recovers a third-party conflict after a receipt-free retry",
       calls: [
         { id: "third_party_save", args: { requestId: conflictedId, task: "fail" } },
@@ -341,19 +359,19 @@ describe("tool terminal outcome observer", () => {
     {
       name: "keeps a missing target failure after an empty search",
       first: missingTarget,
-      discovery: emptySearch,
+      next: emptySearch,
       warning: "⚠️ OpenClaw failed",
     },
     {
       name: "keeps a missing target failure after describing a tool",
       first: missingTarget,
-      discovery: makeToolCall("call-describe", "tool_describe", { id: "sessions_spawn" }),
+      next: makeToolCall("call-describe", "tool_describe", { id: "sessions_spawn" }),
       warning: "⚠️ OpenClaw failed",
     },
     {
       name: "recovers a missing target via exec after an empty search",
       first: missingTarget,
-      discovery: emptySearch,
+      next: emptySearch,
       retry: true,
     },
     {
@@ -362,7 +380,14 @@ describe("tool terminal outcome observer", () => {
       retry: true,
       warning: "⚠️ Sub-agent failed",
     },
-  ])("scheduled NO_REPLY run $name", async ({ first, discovery, retry, warning }) => {
+    {
+      name: "keeps a real target failure across a catalog miss and unrelated exec",
+      first: realTarget,
+      next: missingTarget,
+      retry: true,
+      warning: "⚠️ Sub-agent failed",
+    },
+  ])("scheduled NO_REPLY run $name", async ({ first, next, retry, warning }) => {
     const catalogRef = createToolSearchCatalogRef();
     const spawn = fakeTool("sessions_spawn", "Starts a session.");
     vi.mocked(spawn.execute).mockRejectedValue(new ToolInputError("Unknown tool id: openclaw."));
@@ -374,7 +399,7 @@ describe("tool terminal outcome observer", () => {
     const { emit, subscription } = createSubscribedSessionHarness({ runId: "missing-tool" });
     const turns = [
       [first],
-      ...(discovery ? [[discovery]] : []),
+      ...(next ? [[next]] : []),
       ...(retry ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
       [{ type: "text" as const, text: "NO_REPLY" }],
     ];
@@ -398,10 +423,10 @@ describe("tool terminal outcome observer", () => {
     try {
       await agent.prompt("Run the scheduled scan.");
       await subscription.waitForPendingEvents();
-      if (discovery) {
+      if (next) {
         const results = agent.state.messages.filter((message) => message.role === "toolResult");
-        expect(results[1]).toMatchObject({ toolName: discovery.name, isError: false });
-        if (discovery === emptySearch) {
+        expect(results[1]).toMatchObject({ toolName: next.name, isError: next === missingTarget });
+        if (next === emptySearch) {
           expect(results[1]?.details).toEqual([]);
         }
       }

@@ -58,6 +58,7 @@ export function createToolTerminalObserver(
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
+  let pendingCatalogMiss: ToolErrorSummary | undefined;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
@@ -113,14 +114,13 @@ export function createToolTerminalObserver(
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
     const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
-    if (
-      !preservesFailure &&
-      observation.outcome === "success" &&
-      executionStarted &&
-      requestId &&
-      (receipt?.state === undefined || receipt.state === "published")
-    ) {
-      unresolvedPublications.delete(requestId);
+    if (!preservesFailure && observation.outcome === "success" && executionStarted) {
+      if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
+        unresolvedPublications.delete(requestId);
+      }
+      if (pendingCatalogMiss && !isToolDiscovery(observation.toolName)) {
+        pendingCatalogMiss = undefined;
+      }
     }
     if (!preservesFailure && observation.outcome === "failure") {
       const mutatingAction = executionStarted && mutation.mutatingAction;
@@ -142,9 +142,6 @@ export function createToolTerminalObserver(
           : {}),
         ...(observation.meta ? { meta: observation.meta } : {}),
         ...observation.failure,
-        ...(isDispatch && isMissingCatalogTarget(observation.result)
-          ? { unknownTool: true as const }
-          : {}),
         ...(conflictMessage ? { error: conflictMessage } : {}),
         ...(conflicted
           ? {
@@ -159,6 +156,8 @@ export function createToolTerminalObserver(
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
+      } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
+        pendingCatalogMiss = failure;
       } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
@@ -167,9 +166,7 @@ export function createToolTerminalObserver(
       !preservesFailure &&
       lastToolError &&
       (lastToolError.unknownTool
-        ? executionStarted &&
-          (!isToolCallDispatcherName(lastToolError.toolName) ||
-            !isToolDiscovery(observation.toolName))
+        ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
@@ -183,7 +180,8 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
-    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
+    const unresolved =
+      unresolvedPublications.values().next().value ?? lastToolError ?? pendingCatalogMiss;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,
