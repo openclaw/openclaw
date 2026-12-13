@@ -1,4 +1,3 @@
-// Preserve registry mocks before the cancellation entrypoints load.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -30,7 +29,6 @@ vi.mock("../../infra/worker-cpu.js", async (importOriginal) => {
     "CREATE TEMP TRIGGER IF NOT EXISTS reject_abort_reply BEFORE INSERT ON transcript_events " +
     "WHEN json_extract(NEW.event_json, '$.message.openclawAbort.runId') = 'run-save-failure' " +
     "BEGIN SELECT RAISE(ABORT, 'fixture transcript write failed'); END";
-  // Install the fault on the writing connection after canonical schema admission.
   const preload = `
     import { DatabaseSync } from "node:sqlite";
     const prepare = DatabaseSync.prototype.prepare;
@@ -176,7 +174,6 @@ it.each(["run", "session"] as const)(
     await expect(active.adapter.abortedPartialSave).resolves.toContain(
       "could not be saved to history",
     );
-    // The fixture's SQLite trigger, not snapshot preparation, refused the write.
     expect(context.logGateway.warn).toHaveBeenCalledWith(
       expect.stringContaining("fixture transcript write failed"),
     );

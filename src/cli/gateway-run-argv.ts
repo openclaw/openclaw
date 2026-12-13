@@ -1,4 +1,3 @@
-// Fast-path argv parser for `openclaw gateway ...` without full Commander registration.
 import {
   GATEWAY_RUN_BOOLEAN_FLAGS,
   GATEWAY_RUN_VALUE_FLAGS,
@@ -18,8 +17,6 @@ import {
 
 export { isForegroundGatewayRunArgv };
 
-// Linux rewrites /proc cmdline when setting process.title. Keep the actual
-// entrypoint for foreground update ownership, but never retain inline credentials.
 export function shouldPreserveGatewayProcessArgv(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
@@ -58,7 +55,6 @@ export function consumeGatewayFastPathRootOptionToken(
 export function resolveGatewayCommandPath(argv: string[], depth = 2): string[] | null {
   const positionals = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
-    // Internal supervisor flags still participate in Gateway invocation parsing.
     booleanFlags: [...GATEWAY_RUN_BOOLEAN_FLAGS, WINDOWS_TASK_SUPERVISOR_FLAG],
     valueFlags: [...GATEWAY_RUN_VALUE_FLAGS, WINDOWS_TASK_SUPERVISOR_CHILD_FLAG],
     maxPositionals: depth - 1,
@@ -102,7 +98,6 @@ export function resolveGatewayRunPreBootstrapOptions(
     const consumed =
       consumeRootCommandOptionToken(args, index) ||
       consumeGatewayRunOptionToken(args, index) ||
-      // Required values can look like flags; consume them before considering destructive options.
       (arg && GATEWAY_RUN_VALUE_FLAGS.has(arg) && args[index + 1] !== undefined ? 2 : 0);
     if (consumed > 0) {
       if (arg === "--force") {

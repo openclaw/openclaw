@@ -464,8 +464,7 @@ export function applyJobResult(
           retryFloorMs < (computeNaturalNext(true, result.endedAt) ?? 0))
       ) {
         normalNext = computeNormalNext();
-        if (normalNext === undefined) {
-        } else {
+        if (normalNext !== undefined) {
           const retryNextRunAtMs = scheduleNextRun(
             Math.max(result.endedAt + retryDecision.backoffMs, retryFloorMs),
           );

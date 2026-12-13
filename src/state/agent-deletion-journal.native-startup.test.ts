@@ -178,7 +178,6 @@ it.each([
         afterAuthorize = (request) => {
           if (deletionStage === request.stage && !inserted) {
             inserted = true;
-            // A separate connection bypasses canonical begin's admission invalidation.
             insertDeletion();
           }
         };

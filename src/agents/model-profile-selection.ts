@@ -5,7 +5,6 @@ import type {
 } from "./model-profile.types.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 
-/** Prepare only selected model facts; the caller owns discovery, routing, and native deferral. */
 export function prepareCandidateModelProfile(params: {
   provider: string;
   modelId: string;

@@ -301,6 +301,7 @@ export async function buildBrowserGatewayConnectPlan({
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
+          "secret-store-owner",
           "session-scoped-events",
           "session-editor-attachment-warnings",
           "personal-session-pins",

@@ -79,7 +79,6 @@ export type ResolveSandboxContextParams = {
   sessionKey?: string;
   skillsSnapshot?: SkillSnapshot;
   workspaceDir?: string;
-  /** Classification already prepared for this session's workspace setup. */
   preparedRuntimeStatus?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
 
@@ -92,8 +91,6 @@ function assertSandboxSessionSecretOwnerAvailable(
   if (resolved.cfg.backend !== "ssh") {
     return;
   }
-  // Never let an unresolved inline SSH credential silently fall through to
-  // ambient host SSH identities for this agent.
   assertSshSandboxSecretOwnerAvailable({
     config,
     scope: resolved.cfg.scope,
@@ -123,7 +120,6 @@ async function prepareSandboxWorkspaceSelection(
           params.abortSignal && operatorAuthority?.signal
             ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
             : (params.abortSignal ?? operatorAuthority?.signal),
-        // Cleanup retains the workspace owner after execution authorization closes.
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
         assertHost: () => {
@@ -174,7 +170,6 @@ export async function resolveSandboxContext(
   );
 }
 
-/** Restart retains the original authority without fabricating a new turn. */
 export async function resolveSandboxContextForPersistentExecution(
   params: ResolveSandboxContextParams,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
@@ -208,9 +203,6 @@ async function resolveSandboxContextWithAuthority(
     assertStateOwner();
   };
   const ownedParams = { ...params, assertCurrent };
-  // Once a sandbox session is selected, every remaining step is local
-  // provisioning. Preserve that owner boundary across backend, browser,
-  // registry, and filesystem-bridge setup so model fallback never retries it.
   try {
     assertSandboxSessionSecretOwnerAvailable(params.config, resolved);
     const context = await withWorktreePreparationTiming(
@@ -399,8 +391,6 @@ async function resolveSandboxContextWithAuthority(
 
           const bridgeAuth = cfg.browser.enabled
             ? await (async () => {
-                // Sandbox browser bridge server runs on a loopback TCP port; always wire up
-                // the same auth that loopback browser clients will send (token/password).
                 const cfgForAuth =
                   ownedParams.config ?? (await import("../../config/config.js")).getRuntimeConfig();
                 let browserAuth = resolveBrowserControlAuth(cfgForAuth);
@@ -522,7 +512,6 @@ async function resolveSandboxContextWithAuthority(
   }
 }
 
-/** Information-only callers release preparation ownership before returning. */
 export async function ensureSandboxWorkspaceForSession(
   params: Parameters<typeof prepareSandboxWorkspaceForSession>[0],
   readSource?: CapturedSessionEntryReadSource,
@@ -531,7 +520,6 @@ export async function ensureSandboxWorkspaceForSession(
   return prepared?.workspace ?? null;
 }
 
-/** A writer owns this preparation until its final effect settles. */
 export async function prepareSandboxWorkspaceForSession(
   params: {
     skillsSnapshot?: SkillSnapshot;

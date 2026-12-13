@@ -364,7 +364,6 @@ test.skipIf(process.platform === "win32")(
           expect(observed.details).not.toHaveProperty("cancellationRequested");
           expect(observed.details).not.toHaveProperty("aggregated");
           acknowledgeInternalToolResult(observed);
-          // The failure notification already settled through completionPrompt.
           expect(peekSystemEventEntries(scopeKey)).toHaveLength(0);
           expect(observe).toHaveBeenCalledOnce();
           expect(textContent(observed)).toContain("already finished");
@@ -554,7 +553,6 @@ test.skipIf(process.platform === "win32")(
       expect(textContent(killed)).toBe(
         `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
       );
-      // A performed kill must not read as a failed tool call.
       checkDetails(killed, { status: "completed" });
 
       await waitForExecScope(scopeKey);

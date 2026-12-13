@@ -1,4 +1,3 @@
-// Adapts controller-owned sources and terminal state to the shared activity inspector.
 import { getActiveCronJobCount } from "../cron/active-jobs.js";
 import { getSuspensionVisibleCronTaskRunCount } from "../cron/service/active-run-cancellation.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
@@ -59,7 +58,6 @@ export function createGatewayServerActiveWorkInspectors(
       }
       return {
         oldestAgeMs,
-        // Run IDs already correlate Gateway logs; omit session keys and redact before truncation.
         runIds: pending.slice(0, 8).map(([runId]) =>
           redactSensitiveText(runId, { mode: "tools" })
             .replace(/\p{Cc}/gu, " ")

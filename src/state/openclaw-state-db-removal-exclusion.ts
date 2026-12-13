@@ -7,7 +7,6 @@ import {
 } from "../infra/sqlite-lifecycle-errors.js";
 import type { OpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 
-/** Hold native file-removal exclusion under the maintenance owner until it drains. */
 export function retainSqliteDatabaseRemovalExclusion(
   databasePath: string,
   maintenance: OpenClawDatabaseMaintenanceScope,
@@ -36,11 +35,7 @@ export function retainSqliteDatabaseRemovalExclusion(
     throwSqliteLifecycleErrors(errors, "SQLite state removal exclusion cleanup failed.");
   };
   try {
-    // The maintenance owner drains this handle after state removal. A failed
-    // close retains both native custody and the external process owner.
     maintenance.own(database, "shared-handles", close);
-    // Exclusive connection mode obtains the main-file lock even in WAL mode.
-    // Do not change journal_mode: a refused removal must preserve recovery bytes.
     database.exec("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;"); // sqlite-allow-raw -- Native file-removal exclusion, without mutating journal mode.
   } catch (error) {
     try {
@@ -61,15 +56,12 @@ export function retainSqliteDatabaseRemovalExclusion(
       );
     }
     const code = sqlitePrimaryResultCode(error);
-    // Explicit reset may remove corrupt state after process ownership is established.
     if (code !== 11 && code !== 26) {
       throw error;
     }
     return;
   }
   if (process.platform === "win32") {
-    // WinVFS denies FILE_SHARE_DELETE: any peer handle prevents unlink. Our
-    // own probe must close so removal can proceed when no peer remains.
     close();
   }
 }

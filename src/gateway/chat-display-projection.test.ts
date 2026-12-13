@@ -71,7 +71,6 @@ it("keeps size recovery in text fallback without adding prose to the rich card",
     expect(message.text).toBe(
       "⚠️ file attachment: Too large to attach. Look for this file in Files.\nSaved the import pack.",
     );
-    // This reader still recognizes only the shipped four attachment-error codes.
     expect(extractTextFromMessage(message)).toBe(message.text);
     expect(message.text).not.toContain("private-filename");
     expect(message.text).not.toContain("Original model text");
@@ -476,20 +475,17 @@ it("restores widgets from Claude CLI results coalesced into the tool-call messag
   expect(augmentChatHistoryWithCanvasBlocks(messages)[2]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli", url: "/cv_cli" } }],
   });
-  // Parallel tool results stay separate user rows in Claude history; they are not a new prompt.
   const parallelResult = { type: "tool_result", tool_use_id: "toolu_2", content: [text("ok")] };
   const parallel = [...messages.slice(0, 2), { role: "user", content: [parallelResult] }];
   expect(augmentChatHistoryWithCanvasBlocks([...parallel, messages[2]])[3]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
-  // A turn that ends before its visible reply keeps the widget off the previous answer.
   const earlier = assistant([text("Earlier answer.")], {});
   const unanswered = augmentChatHistoryWithCanvasBlocks([earlier, ...messages.slice(0, 2)]);
   expect(unanswered[0]).toBe(earlier);
   expect(unanswered[2]).toMatchObject({
     content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
-  // An interrupted turn keeps its widget instead of handing it to the next prompt's answer.
   const nextAnswer = assistant([text("Next answer.")], {});
   const interrupted = augmentChatHistoryWithCanvasBlocks([
     ...messages.slice(0, 2),

@@ -20,7 +20,6 @@ export function normalizeProfileEmail(email: string): string {
   return normalized;
 }
 
-/** The caller owns the transaction; alias uniqueness and creation settle together. */
 export function ensureProfileForEmailInDatabase(
   db: EngineConnection,
   email: string,

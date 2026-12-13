@@ -196,7 +196,6 @@ export async function executeUsageCostWorker(
     };
   }
 
-  // Resolve keys before synchronously capturing the report's bounded cache inputs.
   const sessionPaths =
     operation.kind === "sessions"
       ? await resolveUsageCostTranscriptPaths(
@@ -251,7 +250,6 @@ export async function executeUsageCostWorker(
   };
   const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
   const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
-  // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
   const readCacheOrEmpty = <T>(
     read: (db: EngineConnection) => T,
     empty: () => T,
@@ -274,7 +272,6 @@ export async function executeUsageCostWorker(
     return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
   };
   if (operation.kind === "latency") {
-    // Turns live in the agent's session store, which a custom store path keeps apart from the cache.
     return readCacheOrEmpty(
       (db) => readUsageLatencyInDatabase(db, operation),
       (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
@@ -396,7 +393,6 @@ export async function executeUsageCostWorker(
   const sourcesByPath = new Map(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
-  // Read upgrade gaps before selecting expensive inputs; old live sources still own cache rows.
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
   const [quarterGaps, sourceUpdates, behind] = await readCacheOrEmpty<
     readonly [
@@ -414,11 +410,9 @@ export async function executeUsageCostWorker(
     ],
     () => [new Set<string>(), undefined, { rebuild: new Set<string>(), tails: [] }],
   );
-  // Rows behind only by appended events catch up from `applied_seq` without a re-parse.
   if (behind.tails.length > 0) {
     await host("write-quarters", { quarters: [], usage: behind.tails }, []);
   }
-  // Other lagging usage rows are gaps: rebuilt from a current rollup row, otherwise from the transcript.
   for (const key of behind.rebuild) {
     quarterGaps.add(key);
   }
@@ -462,7 +456,6 @@ export async function executeUsageCostWorker(
       }
     }
   }
-  // Sources whose usage rows lag their transcript, or that have none yet, go first.
   const lagging = new Set(
     [...sourcesByPath].flatMap(([key, source]) =>
       behind.rebuild.has(key) ||
@@ -487,8 +480,6 @@ export async function executeUsageCostWorker(
       );
   const filesByPath = new Map(files.map((file) => [file.filePath, file]));
   const livePaths = new Set(sourcesByPath.keys());
-  // Selected sources can disappear or change archive identity during expansion.
-  // Reconcile before pruning; unexpected read errors have already aborted without writes.
   for (const [filePath] of selectedSources) {
     livePaths.delete(filePath);
   }
@@ -535,7 +526,6 @@ export async function executeUsageCostWorker(
     });
     await pruner.flush();
   }
-  // Lagging rows first: the batch deadline leaves the rest for the next batch.
   const ordered = [...filesByPath.values()].toSorted(
     (a, b) =>
       Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
@@ -628,7 +618,6 @@ export async function executeUsageCostWorker(
       continue;
     }
     if (backfill && row && envelope) {
-      // One partition read derives both the packed quarter rows and the report table rows.
       const loaded = await loadRollupEntry(row, envelope);
       const derived =
         loaded.entry &&
@@ -666,7 +655,6 @@ export async function executeUsageCostWorker(
         completedFiles++;
         continue;
       }
-      // An undecodable partition rebuilds the session from its transcript.
       rebuild = true;
     }
     await host("refresh-session", { sessionFile: file.filePath });
@@ -703,14 +691,10 @@ export async function executeUsageCostWorker(
               checkProgress,
             });
     } catch (error) {
-      // Rescanning bytes that cannot be decoded cannot succeed; the rest of the batch commits.
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
       }
       unreadable.set(file.sourcePath, error);
-      // Reports read only the current identity, so carry the last committed usage
-      // to it; the checkpoint matches this file, so the archive is not rescanned
-      // until its bytes change again.
       const kept =
         row ??
         (archivePrefix &&
@@ -734,13 +718,11 @@ export async function executeUsageCostWorker(
       entry,
       checkProgress,
     );
-    // Without current report rows, every month rewrites so the rows cover the whole rollup.
     const replacePartitions =
       previous === undefined || !envelope?.projection || quarterGaps.has(file.filePath);
     const previousPartitions = new Map(
       priorPartitions.map((partition) => [partition.date, partition.valueJson]),
     );
-    // Unchanged months still rewrite when their quarter row is missing or stale.
     const changedPartitions = partitions.filter(
       (partition) =>
         replacePartitions ||
@@ -757,7 +739,6 @@ export async function executeUsageCostWorker(
         (bytes, partition) => bytes + 2 * partition.valueJson.length + partition.blob.byteLength,
         0,
       );
-    // Retained inputs keep partitions only; their committed quarter rows cover every date.
     const body =
       retainedBytes <= 8 * 1024 * 1024
         ? {
@@ -793,23 +774,18 @@ export async function executeUsageCostWorker(
         partition.quarters ? [partition.quarters.blob.buffer] : [],
       ),
     );
-    // Retained bodies stay in this worker; channel cloning copies only the
-    // changed partitions sent to the host. Oversized bodies transfer ownership.
     if (!body) {
       pendingTransfers.push(
         blob.buffer,
         ...changedPartitions.map((partition) => partition.blob.buffer),
       );
     }
-    // Bound retained bytes and writer occupancy; a single transcript may exceed
-    // the byte/time limit.
     if (pending.length === 50 || pendingBytes >= 1024 * 1024 || performance.now() >= flushAt) {
       await flush();
     }
     changed = true;
     completedFiles++;
   }
-  // Refresh completion (including a yielded batch) promises committed totals.
   await flush();
   const remainingPaths = new Set(remaining.map((file) => file.filePath));
   const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
@@ -851,7 +827,6 @@ export async function executeUsageCostWorker(
   return {
     ...refreshResult,
     ...unreadableFiles,
-    // Keep every requested alias pending even when scanning deduplicated physical keys.
     remainingFiles: [
       ...(operation.sessionFiles
         ? requestedFiles.filter((file) => remainingPaths.has(file.filePath))

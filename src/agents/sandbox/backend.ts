@@ -65,8 +65,6 @@ type SandboxBackendRegistrationEntry = {
   registration: RegisteredSandboxBackend;
 };
 
-// Only explicit overrides need a process-wide stack. Built-in defaults stay
-// module-local so repeated imports neither retain old graphs nor replace overrides.
 function getSandboxBackendFactories(): Map<SandboxBackendId, SandboxBackendRegistrationEntry[]> {
   return resolveGlobalMap(SANDBOX_BACKEND_FACTORIES_STATE_KEY);
 }
@@ -79,7 +77,6 @@ function normalizeSandboxBackendId(id: string): SandboxBackendId {
   return normalized;
 }
 
-/** Register or replace a sandbox backend and return a restore callback. */
 export function registerSandboxBackend(
   id: string,
   registration: SandboxBackendRegistration,
@@ -128,7 +125,6 @@ export function getSandboxBackendManager(id: string): SandboxBackendManager | nu
   return resolveSandboxBackendRegistration(id)?.manager ?? null;
 }
 
-/** Include legacy rows in the lifecycle selected by the currently registered backend. */
 export function usesSandboxRuntimeReservations(id: string): boolean {
   return resolveSandboxBackendRegistration(id)?.reserveRuntimeId !== undefined;
 }
@@ -137,7 +133,6 @@ export function getSandboxBackendWorkdirResolver(id: string): SandboxBackendWork
   return resolveSandboxBackendRegistration(id)?.resolveWorkdir ?? null;
 }
 
-/** Read static backend capabilities without provisioning a sandbox runtime. */
 export function getSandboxBackendCapabilities(
   id: string,
 ): RegisteredSandboxBackend["capabilities"] | undefined {
@@ -157,7 +152,6 @@ export function requireSandboxBackendFactory(id: string): SandboxBackendFactory 
   );
 }
 
-/** Create and publish a backend, reserving provider IDs only for opted-in factories. */
 export async function createSandboxBackend(
   params: CreateSandboxBackendParams,
   operatorAuthority?: AdmittedRunOperatorAuthority,
@@ -189,10 +183,8 @@ export async function createSandboxBackend(
     if (registeredRuntimeIds.length > 0) {
       preparedParams = { ...params, registeredRuntimeIds };
     }
-    // Discovery can outlive a plugin registration; dispatch only its current factory.
     factory = requireSandboxBackendFactory(params.cfg.backend);
   }
-  // Built-in containers publish their complete allocation under the lifecycle lock.
   if (factory === createDockerSandboxBackend) {
     return await createDockerSandboxBackend(
       preparedParams,
@@ -210,7 +202,6 @@ export async function createSandboxBackend(
       guard,
     );
   }
-  // Published backend callbacks retain synchronous path authority at their own effects.
   let assertRuntimeCurrent = params.assertRuntimeCurrent;
   if (guard?.stateOwnerPath && factory !== createSshSandboxBackend) {
     const stateOwnerPath = guard.stateOwnerPath;
