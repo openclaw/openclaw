@@ -673,7 +673,18 @@ extension OpenClawChatViewModel {
         guard isTerminal, let terminalRunID else { return nil }
         if chat.state == "error" {
             chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
+            #if os(iOS)
+            if let failure = ChatRunBlockingFailure(chat) {
+                self.statusStrip.post(failure.status { [weak self] in
+                    guard let self, await self.refreshHistoryAfterRun().applied else { return }
+                    self.statusStrip.clear(ChatRunBlockingFailure.stripID)
+                })
+            } else {
+                self.errorText = String(localized: "Couldn’t finish the reply.")
+            }
+            #else
             self.errorText = String(localized: "Couldn’t finish the reply.")
+            #endif
         }
         let hapticEvent: OpenClawChatHaptics.Event? = switch chat.state {
         case "final": .runCompleted
