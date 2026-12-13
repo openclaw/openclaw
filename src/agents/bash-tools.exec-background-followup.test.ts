@@ -15,6 +15,7 @@ import {
   vi,
 } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -32,7 +33,13 @@ import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { addTestHook } from "../plugins/hooks.test-fixtures.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
@@ -974,75 +981,123 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
 
-test.for(["own command", "previous turn", "other destination"] as const)(
-  "retains a follow-up through a command exit (%s)",
-  async (mode, { signal }) => {
-    const key = "agent:main:retained-command";
-    const runId = "command-followup";
-    const otherChat = mode === "other destination";
-    await seedOrigin(key);
-    const owner = SessionFollowupCompletion.bind({
-      selfOrigin: { channel: "telegram", to: otherChat ? "456" : "123" },
-      runId,
-      targetAgentId: "main",
-      targetSessionKey: key,
-      custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
+test.for([
+  "own command",
+  "previous turn",
+  "other destination",
+  "plugin veto",
+  "media only",
+] as const)("retains a follow-up through a command exit (%s)", async (mode, { signal }) => {
+  const key = "agent:main:retained-command";
+  const runId = "command-followup";
+  const otherChat = mode === "other destination";
+  await seedOrigin(key);
+  const owner = SessionFollowupCompletion.bind({
+    selfOrigin: { channel: "telegram", to: otherChat ? "456" : "123" },
+    runId,
+    targetAgentId: "main",
+    targetSessionKey: key,
+    custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
+  });
+  onTestFinished(() => owner.close());
+  if (mode === "plugin veto") onTestFinished(() => resetGlobalHookRunner());
+  const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
+  const claimYield = (requesterTurnRunId: string) =>
+    createRequesterYieldCallback({
+      requesterSessionKey: key,
+      requesterAgentId: "main",
+      requesterTurnRunId,
+    })?.();
+  owner.markAccepted(runId);
+  const answer = "Command finished";
+  if (mode === "media only") {
+    setRuntimeConfigSnapshot({
+      ...config,
+      agents: {
+        ...config.agents,
+        defaults: { ...config.agents?.defaults, blockStreamingDefault: "on" },
+      },
     });
-    onTestFinished(() => owner.close());
-    const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
-    const claimYield = (requesterTurnRunId: string) =>
-      createRequesterYieldCallback({
-        requesterSessionKey: key,
-        requesterAgentId: "main",
-        requesterTurnRunId,
-      })?.();
-    owner.markAccepted(runId);
-    const answer = "Command finished";
-    vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
-      ok: false,
-      delivered: false,
-      queueCustody: "released",
-      error: "Channel declined",
-    });
-    model.mockImplementationOnce(async (params) => {
-      await admitModelTurn(params);
-      expect(params.prompt).toContain("WAITER_DONE");
-      return {
-        payloads: [{ text: answer }],
-        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: answer } },
-      };
-    });
-    await backgroundExec(key, {
-      agentId: "main",
-      runId: mode === "own command" ? runId : "prior-request",
-      messageProvider: "telegram",
-      currentChannelId: "123",
-    })("retained", waitForRelease(release));
-    expect(await claimYield(runId)).toEqual({ execWakeArmed: true });
-    if (mode === "previous turn") {
-      const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
-      onTestFinished(() => later.close());
-      later.markAccepted(later.request.runId);
-      expect(await claimYield(later.request.runId)).toMatchObject({
-        error: expect.stringContaining("already waiting"),
+    vi.spyOn(routedReplies, "routeReply").mockImplementation(
+      async ({ onFinalDelivery, channel, to }) => {
+        onFinalDelivery?.({ status: "confirmed", route: { channel, to } });
+        return { ok: true, delivered: true };
+      },
+    );
+  }
+  vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
+    ok: false,
+    delivered: false,
+    queueCustody: "released",
+    error: "Channel declined",
+  });
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    expect(params.prompt).toContain("WAITER_DONE");
+    if (mode === "plugin veto") {
+      const registry = createEmptyPluginRegistry();
+      addTestHook({
+        registry,
+        pluginId: "control",
+        hookName: "reply_payload_sending",
+        handler: () => ({ cancel: true }),
       });
+      initializeGlobalHookRunner(registry);
     }
-    await owner.settle(runId, { status: "ok", yielded: true });
-    owner.finishExecution(runId);
-    await fs.writeFile(release, "release");
-    const reply = await withinTest(owner.take(), signal);
-    if (otherChat) {
-      expect(reply).toEqual({ status: "ok", terminalReply: { disposition: "silent" } });
-    } else {
-      expect(reply).toMatchObject({ status: "ok", replyText: answer });
+    if (mode === "media only") {
+      await params.onBlockReply?.(
+        setReplyPayloadMetadata(
+          { mediaUrl: "https://example.org/photo.png" },
+          { blockSourceText: answer },
+        ),
+      );
+      await params.onBlockReplyFlush?.({ reason: "message_end" });
     }
+    return {
+      payloads: [{ text: answer }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: answer } },
+    };
+  });
+  await backgroundExec(key, {
+    agentId: "main",
+    runId: mode === "own command" ? runId : "prior-request",
+    messageProvider: "telegram",
+    currentChannelId: "123",
+  })("retained", waitForRelease(release));
+  expect(await claimYield(runId)).toEqual({ execWakeArmed: true });
+  if (mode === "previous turn") {
+    const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
+    onTestFinished(() => later.close());
+    later.markAccepted(later.request.runId);
+    expect(await claimYield(later.request.runId)).toMatchObject({
+      error: expect.stringContaining("already waiting"),
+    });
+  }
+  await owner.settle(runId, { status: "ok", yielded: true });
+  owner.finishExecution(runId);
+  await fs.writeFile(release, "release");
+  const reply = await withinTest(owner.take(), signal);
+  if (otherChat) {
+    expect(reply).toEqual({ status: "ok", terminalReply: { disposition: "silent" } });
+  } else {
+    expect(reply).toMatchObject({ status: "ok", replyText: answer });
+  }
+  if (mode === "plugin veto") {
+    expect(routedReplies.routePreparedReply).not.toHaveBeenCalled();
+    expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
+  } else {
     await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
       status: "failed",
       deliveryError: "Channel declined",
     });
-    await withinTest(waitForExecScope(key), signal);
-  },
-);
+  }
+  if (mode === "media only") {
+    expect(reply?.streamedParts).toMatchObject([
+      { sourceText: "", mediaUrls: ["https://example.org/photo.png"] },
+    ]);
+  }
+  await withinTest(waitForExecScope(key), signal);
+});
 
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,

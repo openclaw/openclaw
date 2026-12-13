@@ -555,6 +555,7 @@ export function enqueueSessionEventForHost(
     const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
+      onReplyPayloadSuppressed: delivery.onReplyPayloadSuppressed,
       dispatcherOptions: {
         deliver: (payload, info) => deliver(payload, info.kind),
         onError: recordFailure,

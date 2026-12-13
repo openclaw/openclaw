@@ -3,6 +3,7 @@ import type {
   FollowupReplyPart,
   FollowupStreamedPart,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
+import type { ReplyPayloadSuppressedObserver } from "../../infra/outbound/deliver-hooks.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -32,19 +33,51 @@ type SessionEventDeliveryParams = Pick<
   | "assertCurrent"
 >;
 
-function isRetainedAnswerContent(payload: ReplyPayload): boolean {
-  return (
-    isReplyPayloadTerminalContent(payload) &&
-    !isHostNoticePayload(payload) &&
-    !getReplyPayloadMetadata(payload)?.precedingInputAnswer
-  );
+function createRetainedAnswer() {
+  const finalParts: FollowupReplyPart[] = [];
+  const streamedParts: FollowupStreamedPart[] = [];
+  function record(
+    payload: ReplyPayload,
+    kind: RouteReplyParams["replyKind"],
+    mirrorText?: string,
+  ): RouteReplyParams["onFinalDelivery"] {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (
+      !isReplyPayloadTerminalContent(payload) ||
+      isHostNoticePayload(payload) ||
+      metadata?.precedingInputAnswer ||
+      kind === "tool"
+    ) {
+      return;
+    }
+    const { text, mediaUrls, hasText } = resolveSendableOutboundReplyParts(payload);
+    let part: FollowupReplyPart | FollowupStreamedPart;
+    if (kind === "block") {
+      part = {
+        sourceText: hasText ? (metadata?.blockSourceText ?? text) : "",
+        assistantMessageIndex: metadata?.assistantMessageIndex,
+        assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
+        mediaUrls,
+      };
+      streamedParts.push(part);
+    } else {
+      part = { text: mirrorText ?? text, mediaUrls, audioAsVoice: payload.audioAsVoice };
+      finalParts.push(part);
+    }
+    return (outcome) => {
+      part.delivery = outcome;
+    };
+  }
+  const onReplyPayloadSuppressed: ReplyPayloadSuppressedObserver = (payload, { kind }) => {
+    record(payload, kind)?.({ status: "rejected" });
+  };
+  return { finalParts, streamedParts, record, onReplyPayloadSuppressed };
 }
 
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
   assertCurrent: () => void,
-  retainedParts?: FollowupReplyPart[],
-  streamedParts?: FollowupStreamedPart[],
+  retained?: ReturnType<typeof createRetainedAnswer>,
 ): Promise<
   (params: SessionEventDeliveryParams) => ReturnType<typeof import("./route-reply.js").routeReply>
 > {
@@ -59,25 +92,12 @@ async function prepareSessionEventDelivery(
   return async (params) => {
     const { payload, ...delivery } = params;
     const destination = { channel, to, accountId, threadId, mirror: false };
-    let part: FollowupReplyPart | FollowupStreamedPart | undefined;
-    const onFinalDelivery: RouteReplyParams["onFinalDelivery"] = (outcome) => {
-      if (part) {
-        part.delivery = outcome;
-      }
-    };
     if (params.replyKind !== "final") {
-      if (params.replyKind === "block" && streamedParts && isRetainedAnswerContent(payload)) {
-        const parts = resolveSendableOutboundReplyParts(payload);
-        const metadata = getReplyPayloadMetadata(payload);
-        part = {
-          sourceText: metadata?.blockSourceText ?? parts.text,
-          assistantMessageIndex: metadata?.assistantMessageIndex,
-          assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
-          mediaUrls: parts.mediaUrls,
-        };
-        streamedParts.push(part);
-      }
-      return routeReply({ ...params, ...destination, onFinalDelivery: part && onFinalDelivery });
+      return routeReply({
+        ...params,
+        ...destination,
+        onFinalDelivery: retained?.record(payload, params.replyKind),
+      });
     }
     // Dispatch already applied final lane policy and normalized this payload.
     // Preserve admitted reasoning without enabling raw tool or block reasoning.
@@ -87,19 +107,15 @@ async function prepareSessionEventDelivery(
     if (!plan) {
       return { ok: true, delivered: false, suppressed: true };
     }
-    if (retainedParts && isRetainedAnswerContent(plan.payload)) {
-      part = {
-        text: resolveOutboundPayloadMirrorText(plan.payload),
-        mediaUrls: plan.parts.mediaUrls,
-        audioAsVoice: plan.payload.audioAsVoice,
-      };
-      retainedParts.push(part);
-    }
     return routePreparedReply({
       ...delivery,
       ...destination,
       plan,
-      onFinalDelivery: part && onFinalDelivery,
+      onFinalDelivery: retained?.record(
+        plan.payload,
+        "final",
+        resolveOutboundPayloadMirrorText(plan.payload),
+      ),
     });
   };
 }
@@ -119,10 +135,10 @@ export function createSessionEventReplyDelivery(params: {
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
-  const finalParts: FollowupReplyPart[] | undefined = params.options.followupWake ? [] : undefined;
-  const streamedParts: FollowupStreamedPart[] | undefined = finalParts ? [] : undefined;
+  const retained = params.options.followupWake ? createRetainedAnswer() : undefined;
   const state: {
     delivered: boolean;
+    onReplyPayloadSuppressed?: ReplyPayloadSuppressedObserver;
     finalParts?: readonly FollowupReplyPart[];
     streamedParts?: readonly FollowupStreamedPart[];
     deliveryAttempted: boolean;
@@ -133,8 +149,9 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
-    finalParts,
-    streamedParts,
+    onReplyPayloadSuppressed: retained?.onReplyPayloadSuppressed,
+    finalParts: retained?.finalParts,
+    streamedParts: retained?.streamedParts,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -160,12 +177,7 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return;
       }
-      const deliverReply = await prepareSessionEventDelivery(
-        route,
-        params.assertCurrent,
-        finalParts,
-        streamedParts,
-      );
+      const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent, retained);
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
