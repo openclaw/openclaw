@@ -52,14 +52,15 @@ has no healthy match, Light and REM skip the recall. Deep skips it before
 counting its nightly promotion limit unless another source could not be checked
 because of a filesystem error.
 Other selection rejections keep the original rank window and all-or-nothing
-memory budget. The sweep keeps
-affected paths and UTF-8 repair guidance in each workspace's phase and Deep reports and
-failed events. Its error reply contains only a summary and directs readers to
-the affected workspace's `DREAMS.md` or `memory/dreaming/` reports. If today's
-inline report destination is malformed, that phase writes a separate report
-under `memory/dreaming/` instead. Preserve the original and convert a copy to UTF-8;
-the corrected note is retried on the next sweep. This does not allow rewriting
-malformed `MEMORY.md` or `DREAMS.md`.
+memory budget. A malformed note with an inaccessible fallback is rejected without
+stopping other promotions in that window.
+
+The error reply contains only a summary. Check the affected workspace's `DREAMS.md`,
+phase reports, or failed events for the file path and repair steps. If today's
+inline note or the diary is malformed, Dreaming saves a separate report under
+`memory/dreaming/` instead of overwriting the file. Preserve the original and
+convert a copy to UTF-8. Dreaming retries the corrected note on the next sweep.
+It never rewrites malformed `MEMORY.md` or `DREAMS.md`.
 
 The built-in SQLite store reads only the selected workspace's state for lookups
 and cleanup. Corrupt JSON in another workspace does not block these operations;

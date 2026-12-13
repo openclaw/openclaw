@@ -8,6 +8,7 @@ import {
   listMemoryFiles,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 
 type MemoryWorkspaceMaintenance = NonNullable<MemoryWorkspaceFiles["maintenance"]>;
@@ -24,6 +25,15 @@ export function getMemoryWorkspaceMaintenance(
     throw new WorkspaceAccessUnavailableError("Remote Memory maintenance is unavailable");
   }
   return files;
+}
+
+export async function readDailyFileProvenance(workspaceDir: string) {
+  return new Map(
+    (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => [
+      entry.relativePath.replaceAll("\\", "/"),
+      entry.provenance,
+    ]),
+  );
 }
 
 export async function readWorkspaceFile(workspaceDir: string, filePath: string): Promise<Buffer> {

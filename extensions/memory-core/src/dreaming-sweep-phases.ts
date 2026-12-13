@@ -99,7 +99,11 @@ export function createDreamingSourceFiles(
         if (code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") {
           throw error;
         }
-        return phase !== "deep" && invalidUtf8;
+        if (phase === "deep" && invalidUtf8) {
+          preparedCandidates.set(candidate.key, { candidate, source: null, invalidUtf8: false });
+          return false;
+        }
+        return invalidUtf8;
       }
       return invalidUtf8;
     },

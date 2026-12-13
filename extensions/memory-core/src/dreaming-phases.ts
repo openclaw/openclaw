@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -36,6 +35,7 @@ import { findForgottenMemorySessionIds } from "./memory-entry-origins.js";
 import {
   inspectWorkspaceFile,
   listWorkspaceDirectory,
+  readDailyFileProvenance,
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
@@ -302,15 +302,6 @@ function resolveDailyFileProvenance(params: {
     return { originClass: params.recorded.originClass, observedAt: params.recorded.observedAt };
   }
   return { originClass: "agent", observedAt: params.defaultObservedAt };
-}
-
-async function readDailyFileProvenance(workspaceDir: string) {
-  return new Map(
-    (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => [
-      entry.relativePath,
-      entry.provenance,
-    ]),
-  );
 }
 
 function findManagedDailyDreamingHeadingIndex(

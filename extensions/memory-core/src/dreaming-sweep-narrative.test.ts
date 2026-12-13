@@ -147,13 +147,13 @@ async function createSweep(
                 light: {
                   ...execution("anthropic/claude-haiku-4-5"),
                   limit: options.phaseLimit ?? 10,
-                  enabled: true,
+                  enabled: options.phaseLimit !== 0,
                   lookbackDays: 2,
                 },
                 rem: {
                   ...execution("xai/grok-4.1-fast"),
                   limit: options.phaseLimit ?? 10,
-                  enabled: true,
+                  enabled: options.phaseLimit !== 0,
                   lookbackDays: options.remLookbackDays ?? 2,
                   minPatternStrength: 0,
                 },
@@ -711,10 +711,14 @@ describe("dreaming sweep diary publication", () => {
     expect(await fs.readFile(primary)).toEqual(malformed);
   });
 
-  it.each([false, true])("keeps rank and budget (malformed primary: %s)", async (mixed) => {
+  const rankCases = ["quarantined", "mixed", "denied", "unreadable"];
+  it.each(rankCases)("keeps rank and budget (%s)", async (scenario) => {
+    const mixed = scenario === "mixed" || scenario === "denied";
+    const deepOnly = scenario === "unreadable";
     const sweep = await createSweep({
       promote: true,
       empty: true,
+      phaseLimit: deepOnly ? 0 : 10,
       promotionLimit: 2,
       bootstrapMaxChars: 1_000,
       maxPromotedSnippetTokens: 2_000,
@@ -751,16 +755,19 @@ describe("dreaming sweep diary publication", () => {
         });
       }
     }
-    vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
-      {
-        relativePath: recallPath,
-        provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
-      },
-    ]);
+    if (scenario !== "denied") {
+      vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
+        {
+          relativePath: recallPath,
+          provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
+        },
+      ]);
+    }
     const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
     vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile").mockImplementation((workspaceDir, file) => {
       if (file === path.join(sweep.workspaceDir, quarantinedPath)) {
-        return Promise.reject(Object.assign(new Error("Permission denied"), { code: "EACCES" }));
+        const code = deepOnly ? "EIO" : "EACCES";
+        return Promise.reject(Object.assign(new Error("Unavailable recall"), { code }));
       }
       return readWorkspaceFile(workspaceDir, file);
     });
@@ -775,7 +782,9 @@ describe("dreaming sweep diary publication", () => {
     expect(memory).not.toContain(quarantinedSnippet);
     expect(memory).not.toContain("detailed operational record");
     expect(memory.length).toBeLessThanOrEqual(1_000);
-    expect(await sweep.readReport("deep")).toContain("origin");
+    expect(await sweep.readReport("deep")).toContain(
+      scenario === "denied" ? "source rehydration" : "origin",
+    );
     if (mixed) {
       for (const phase of ["light", "rem"]) {
         const report = await sweep.readReport(phase);
@@ -787,6 +796,33 @@ describe("dreaming sweep diary publication", () => {
       expect(modelInputs).toContain(FRAGMENT);
       expect(modelInputs).not.toContain(quarantinedSnippet);
     }
+  });
+
+  it("reports skipped notes separately when the Deep diary is malformed", async () => {
+    const sweep = await createSweep({
+      empty: true,
+      promote: true,
+      phaseLimit: 0,
+      storageMode: "inline",
+    });
+    const diary = path.join(sweep.workspaceDir, "DREAMS.md");
+    const source = "memory/2026-04-04.md";
+    const malformed = Buffer.from([0x93]);
+    await fs.writeFile(diary, malformed);
+    await fs.writeFile(path.join(sweep.workspaceDir, source), malformed);
+    await recordShortTermRecalls({
+      workspaceDir: sweep.workspaceDir,
+      query: FRAGMENT,
+      nowMs: NOW_MS,
+      results: [
+        { path: source, startLine: 1, endLine: 1, score: 0.9, snippet: FRAGMENT, source: "memory" },
+      ],
+    });
+    expectUnreadableHandled(await sweep.run());
+    expect(await fs.readFile(diary)).toEqual(malformed);
+    const report = await sweep.readReport("deep");
+    expect(report).toContain(path.basename(source));
+    expect(report).toContain("convert a copy to UTF-8");
   });
 
   it("keeps another workspace's unreadable-file details out of the hook reply", async () => {

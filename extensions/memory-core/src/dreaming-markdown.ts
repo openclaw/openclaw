@@ -92,11 +92,18 @@ async function writeDreamingReport(
         : "- No notable updates.";
   let inlinePath: string | undefined;
   let reportPath: string | undefined;
-  let inlineError: string | undefined;
+  let inlineError: unknown;
 
   if (params.phase === "deep") {
     if (params.hasContent) {
-      inlinePath = await updateDeepDreamsFile(params);
+      try {
+        inlinePath = await updateDeepDreamsFile(params);
+      } catch (error) {
+        if (extractErrorCode(error) !== "ERR_INVALID_UTF8") {
+          throw error;
+        }
+        inlineError = error;
+      }
     }
   } else if (shouldWriteInline(params.storage)) {
     const candidatePath = resolveDailyMemoryPath(params.workspaceDir, nowMs, params.timezone);
@@ -106,8 +113,8 @@ async function writeDreamingReport(
           return undefined;
         }
         if (extractErrorCode(err) === "ERR_INVALID_UTF8" && params.onInvalidUtf8) {
-          inlineError = formatErrorMessage(err);
-          params.onInvalidUtf8(candidatePath, inlineError);
+          inlineError = err;
+          params.onInvalidUtf8(candidatePath, formatErrorMessage(err));
           return undefined;
         }
         throw err;
@@ -131,7 +138,13 @@ async function writeDreamingReport(
   }
 
   if (inlineError) {
-    body += `\n\n### Skipped memory files\n- ${inlineError}`;
+    const detail = `- ${formatErrorMessage(inlineError)}`;
+    if (!params.bodyLines.includes(detail)) {
+      if (!params.bodyLines.includes("### Skipped memory files")) {
+        body += "\n\n### Skipped memory files";
+      }
+      body += `\n${detail}`;
+    }
   }
   if (inlineError || (params.hasContent && shouldWriteSeparate(params.storage))) {
     reportPath = resolveSeparateReportPath(
@@ -149,6 +162,9 @@ async function writeDreamingReport(
     );
   }
 
+  if (params.phase === "deep" && inlineError) {
+    throw inlineError;
+  }
   await appendMemoryHostEvent(params.workspaceDir, {
     type: "memory.dream.completed",
     timestamp: resolveMemoryCoreTimestamp(nowMs),

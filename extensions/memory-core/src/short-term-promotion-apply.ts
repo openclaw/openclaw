@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   DEFAULT_MEMORY_DEEP_DREAMING_MAX_PROMOTED_SNIPPET_TOKENS,
   formatMemoryDreamingDay,
@@ -25,7 +24,7 @@ import { buildBudgetedMemoryAppend } from "./memory-budget-append.js";
 import { DEFAULT_MEMORY_FILE_MAX_CHARS } from "./memory-budget.js";
 import { pruneMemoryEntryOrigins, reserveMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { commitMemoryRewrite } from "./memory-rewrite.js";
-import { readWorkspaceFile } from "./memory-workspace-files.js";
+import { readDailyFileProvenance, readWorkspaceFile } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import {
   buildPromotionMarker,
@@ -222,13 +221,7 @@ export async function applyShortTermPromotions(
     ? [...new Set([options.agentId, ...(options.workspaceAgentIds ?? [])])]
     : [];
 
-  const dailyProvenanceEntries = await listMemoryArtifactProvenance({ workspaceDir });
-  const dailyProvenanceByPath = new Map(
-    dailyProvenanceEntries.map((entry) => [
-      entry.relativePath.replaceAll("\\", "/"),
-      entry.provenance,
-    ]),
-  );
+  const dailyProvenanceByPath = await readDailyFileProvenance(workspaceDir);
   const store = await withMemoryWorkspaceLock(workspaceDir, async () =>
     readStore(workspaceDir, nowIso),
   );
