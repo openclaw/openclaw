@@ -646,6 +646,10 @@ export const usageHandlers: GatewayRequestHandlers = {
         options: overviewOptions,
         dayBucket: reportDayBucket,
       });
+      const summedPage =
+        result.summed && !(p.selectedDays?.length && p.selectedSessions?.length)
+          ? new Set(result.summed.pageKeys)
+          : undefined;
       let visible: SessionUsageEntry[] | undefined;
       let settledReport: UsageOverviewSlice | undefined;
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -653,15 +657,17 @@ export const usageHandlers: GatewayRequestHandlers = {
         visible = readVisibleRows();
         const selected = selectRows(visible);
         const pageReport = reportFor ? await reportFor.run(selected) : undefined;
-        const page = pageReport
-          ? pageReport.sessions
-          : overviewOptions
-            ? selectUsageOverviewPage({
-                rows: selected,
-                options: overviewOptions,
-                dayBucket: reportDayBucket,
-              })
-            : selected.slice(0, limit);
+        const page =
+          pageReport?.sessions ??
+          (summedPage
+            ? selected.filter((row) => summedPage.has(usageOverviewRowKey(row)))
+            : overviewOptions
+              ? selectUsageOverviewPage({
+                  rows: selected,
+                  options: overviewOptions,
+                  dayBucket: reportDayBucket,
+                })
+              : selected.slice(0, limit));
         const pageSources = page.flatMap((row) => {
           const source = sourceFor(row);
           return source && !hydratedSources.has(source) ? [source] : [];

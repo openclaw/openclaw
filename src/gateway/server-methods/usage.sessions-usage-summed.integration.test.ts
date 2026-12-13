@@ -33,6 +33,7 @@ import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
+  contextReport,
   invokeUsage,
   usageClient,
   usageMessage,
@@ -135,6 +136,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           await upsertSessionEntryCore(scope, {
             sessionId,
             updatedAt: base,
+            systemPromptReport: contextReport(base, index),
             label: `${agentId} ${index}`,
             ...creators[index % creators.length],
           });
@@ -280,6 +282,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       for (const groupBy of ["family", "instance"]) {
         for (const order of [
           {},
+          { sort: "tokens", includeContextWeight: true },
+          { sort: "tokens", includeContextWeight: true, offset: 1 },
           { sort: "cost" },
           { sort: "tokens", sortDirection: "asc", offset: 7 },
           { sort: "messages", offset: 20 },
