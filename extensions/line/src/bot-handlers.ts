@@ -27,8 +27,8 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   DEFAULT_GROUP_HISTORY_LIMIT,
   createChannelHistoryWindow,
-  type HistoryEntry,
 } from "openclaw/plugin-sdk/reply-history";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -53,7 +53,11 @@ import {
   type PreparedLineInboundRoute,
 } from "./bot-message-context.js";
 import { downloadLineMedia, isRetryableLineInboundMediaError } from "./download.js";
-import { reserveLineGroupHistory } from "./group-history.js";
+import {
+  editLineGroupHistory,
+  reserveLineGroupHistory,
+  type LineHistoryEntry,
+} from "./group-history.js";
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { hasAnyLineMention, isLineBotMentioned } from "./mentions.js";
 import { quotesLineBotMessage } from "./outbound-message-log.js";
@@ -70,7 +74,7 @@ import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 type JoinEvent = webhook.JoinEvent;
 type MessageEvent = webhook.MessageEvent;
 type PostbackEvent = webhook.PostbackEvent;
-type WebhookEvent = webhook.Event;
+type WebhookEvent = webhook.Event | (Omit<MessageEvent, "type"> & { type: "messageEdited" });
 
 type MediaRef = Pick<ChannelInboundMediaInput, "contentType" | "fileName"> & { path: string };
 
@@ -96,12 +100,13 @@ interface LineHandlerContext {
     ctx: LineInboundContext,
     control: {
       cfg: OpenClawConfig;
+      pendingGroupHistory?: GetReplyOptions["pendingGroupHistory"];
       turnAdoptionLifecycle?: LineWebhookTurnAdoptionLifecycle;
     },
   ) => Promise<void>;
   turnAdoptionLifecycle?: LineWebhookTurnAdoptionLifecycle;
   missingParts?: number;
-  groupHistories?: Map<string, HistoryEntry[]>;
+  groupHistories?: Map<string, LineHistoryEntry[]>;
   historyLimit?: number;
 }
 
@@ -406,6 +411,28 @@ export async function handleLineWebhookEvents(
   }
   try {
     switch (event.type) {
+      case "messageEdited": {
+        const { source, message } = event;
+        if (
+          context.groupHistories &&
+          source?.type === "group" &&
+          source.userId &&
+          message?.type === "text" &&
+          message.id &&
+          typeof message.text === "string" &&
+          (await resolveLineEventAdmission({ ...event, type: "message" }, context))
+        ) {
+          editLineGroupHistory(
+            context.groupHistories,
+            source.groupId,
+            source.userId,
+            message.id,
+            event.timestamp,
+            readLineTextMessageBody(message),
+          );
+        }
+        return;
+      }
       case "message": {
         const messageSetParts = setParts.filter(
           (part): part is MessageEvent => part.type === "message",
@@ -454,6 +481,9 @@ export async function handleLineWebhookEvents(
               entry: {
                 sender,
                 body: rawText || `<${message.type}>`,
+                ...(groupId && userId && message.type === "text"
+                  ? { line: { userId, messageId: message.id } }
+                  : {}),
                 timestamp: event.timestamp,
               },
             });
@@ -532,6 +562,7 @@ export async function handleLineWebhookEvents(
           if (messageContext) {
             await processMessage(messageContext, {
               cfg: context.cfg,
+              pendingGroupHistory: historyReservation.pendingGroupHistory,
               ...(context.turnAdoptionLifecycle
                 ? { turnAdoptionLifecycle: context.turnAdoptionLifecycle }
                 : {}),
