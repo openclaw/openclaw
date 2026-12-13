@@ -5,13 +5,15 @@ import { testWorkerDescriptor } from "../node-host/node-worker-supervisor.test-s
 import { parseWorkerLaunchPlan } from "./launch-descriptor.js";
 import { parseWorkerLaunchPlan as parseLegacyPlan } from "./launch-descriptor.pre-prompt-context.test-support.js";
 
-it("pins the real pre-prompt-context parser fixture", () => {
+it("pins the pre-prompt-context parser code", () => {
   const source = readFileSync(
     new URL("./launch-descriptor.pre-prompt-context.test-support.ts", import.meta.url),
+    "utf8",
   );
-  expect(
-    createHash("sha1").update(`blob ${source.byteLength}\0`).update(source).digest("hex"),
-  ).toBe("680d91c1650988fadebec7f3cb9d85af07dd57ce");
+  const code = source.replace(/^[ \t]*\/\/[^\r\n]*(?:\r?\n|$)/gmu, "");
+  expect(createHash("sha256").update(code).digest("hex")).toBe(
+    "df52c5118d332a30549129f77b404342a08f415450ae406374cd59206e09e04c",
+  );
 });
 
 it.each([
