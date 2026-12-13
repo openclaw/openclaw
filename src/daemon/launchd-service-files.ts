@@ -668,12 +668,27 @@ async function resolveAppServiceBun(
 }
 
 export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRuntime?: string) {
-  const { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } =
+  const { GIT_RELEASE_LAUNCHER, gitReleaseSlot, resolveGitReleasePrefix } =
     await import("../infra/git-release-paths.js");
   const prefix = resolveGitReleasePrefix(env);
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-  const { isManagedReleaseLauncher } = await import("../update/launcher.js");
-  if (!(await isManagedReleaseLauncher(launcher, env))) {
+  const { isManagedReleaseLauncher, writeLauncher } = await import("../update/launcher.js");
+  const managed = await isManagedReleaseLauncher(launcher, env);
+  const { readInstallOwner } = await import("../infra/install-owner.js");
+  const canRestore = async () => {
+    const { readPackageReleaseSlotSync } = await import("../infra/package-release-slot-path.js");
+    const slot = readPackageReleaseSlotSync(gitReleaseSlot(prefix));
+    if (!slot || (await readInstallOwner(slot.releaseRoot))?.owner !== "macos-app") {
+      return false;
+    }
+    const directory = await fs.lstat(prefix);
+    if (!directory.isDirectory() || directory.uid !== process.getuid?.()) {
+      return false;
+    }
+    const { appLauncherNeedsRepair } = await import("../update/attach-launcher.js");
+    return appLauncherNeedsRepair(prefix);
+  };
+  if (!managed && (serviceRuntime || !(await canRestore()))) {
     return undefined;
   }
   const agent = await captureManagedGatewayLaunchAgent(env, false);
@@ -696,7 +711,6 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
   if (agent.resident && !appBun) {
     return undefined;
   }
-  const { readInstallOwner } = await import("../infra/install-owner.js");
   if ((await readInstallOwner(packageRoot))?.owner !== "macos-app") {
     return undefined;
   }
@@ -712,7 +726,10 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
   return async (stdout?: GatewayServiceInstallArgs["stdout"]) => {
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
     const scope = { kind: "gateway", env: serviceEnv } as const;
-    const expected = readDaemonRuntimePin(scope, repaired, agent.command);
+    const expected = readDaemonRuntimePin(scope, repaired, managed ? agent.command : undefined);
+    if (!managed && (!stdout || expected.pin?.path !== agent.runtime)) {
+      throw new Error("Cannot verify the saved launcher command. Open the app to restore it.");
+    }
     let pin = expected.pin;
     if (appBun) {
       if (pin && (pin.runtime !== "bun" || (pin.path !== agent.runtime && pin.path !== appBun))) {
@@ -723,7 +740,18 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
       programArguments[0] = appBun;
       pin = { runtime: "bun", path: appBun };
     }
-    const stage = () => agent.publish(programArguments);
+    const stage = async () => {
+      if (!managed) {
+        await agent.publication.assertCurrent();
+        if (await canRestore()) {
+          await writeLauncher(prefix);
+        }
+        if (!(await isManagedReleaseLauncher(launcher, env))) {
+          throw new Error("The launcher changed during repair. Check the saved service and retry.");
+        }
+      }
+      await agent.publish(programArguments);
+    };
     const commitPin = () => commitDaemonRuntimePin(scope, { expected, pin }, repaired);
     if (stdout) {
       const {

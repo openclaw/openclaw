@@ -4,14 +4,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { isMissingPathError } from "../infra/errno.js";
-import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
-import { attachLauncher } from "./attach-launcher.js";
+import { appLauncherNeedsRepair, attachLauncher } from "./attach-launcher.js";
 import { writeLauncher } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
 import {
@@ -53,14 +51,8 @@ export async function publishAppRelease(
           inFlight.phase === "committed" &&
           readPackageReleaseSlotSync(slot)?.releaseId === buildId))
     ) {
-      if (owner === "macos-app") {
-        const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-        const missingOrEmpty = await fs
-          .lstat(launcher)
-          .then((file) => file.isFile() && file.size === 0, isMissingPathError);
-        if (missingOrEmpty) {
-          await writeLauncher(prefix);
-        }
+      if (owner === "macos-app" && (await appLauncherNeedsRepair(prefix))) {
+        await writeLauncher(prefix);
       }
       return inFlight;
     }

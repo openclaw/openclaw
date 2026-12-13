@@ -2,9 +2,24 @@
 // launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isMissingPathError } from "../infra/errno.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
+
+export async function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
+  return fs
+    .lstat(path.join(prefix, GIT_RELEASE_LAUNCHER))
+    .then(
+      (file) =>
+        file.isFile() &&
+        file.size === 0 &&
+        file.nlink === 1 &&
+        (!process.getuid || file.uid === process.getuid()),
+      isMissingPathError,
+    );
+}
 
 /**
  * Attaches the serving release to the resident launcher once: the slot selects it, and its

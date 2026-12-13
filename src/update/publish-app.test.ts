@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { repairAppGatewayInstall } from "../cli/daemon-cli/launchd-recovery.js";
 import { registerUpdateCli } from "../cli/update-cli.js";
 import * as launchdExec from "../daemon/launchd-exec.js";
+import * as launchdInstall from "../daemon/launchd-install.js";
 import {
   buildLaunchAgentPlist,
   readLaunchAgentProgramArgumentsFromFile,
@@ -19,11 +20,12 @@ import {
   readDaemonRuntimePin,
   withDaemonRuntimePinMigration,
 } from "../daemon/runtime-pin-state.js";
-import { stageGatewayBunLaunchAgent } from "../daemon/service.js";
+import { restoreAppGatewayLauncher, stageGatewayBunLaunchAgent } from "../daemon/service.js";
 import * as supervision from "../infra/gateway-supervision.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { defaultRuntime } from "../runtime.js";
+import { createNullWriter } from "../shared/null-writer.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { VERSION } from "../version.js";
 import type * as AttachLauncherModule from "./attach-launcher.js";
@@ -339,6 +341,49 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     const staged = await fs.readFile(plistPath);
     await expect(repairAppGatewayInstall(true)).resolves.toBe(false);
     expect(await fs.readFile(plistPath)).toEqual(staged);
+  },
+);
+
+it.runIf(process.platform === "darwin").each(["missing", "empty"])(
+  "repairs a %s launcher on forced install only with the saved launcher binding",
+  async (damage) => {
+    const { env, launcher, direct, plistPath, savedScope, writeCommand } =
+      await seedDirectAppGateway();
+    const pin = { runtime: "node", path: resolveTestNodeExecPath() } as const;
+    const command = { programArguments: [pin.path, direct, "gateway"] };
+    const repaired = { programArguments: [pin.path, launcher, "gateway"] };
+    await writeCommand(command.programArguments);
+    const bind = (target: typeof command) =>
+      withDaemonRuntimePinMigration(savedScope.env, () =>
+        commitDaemonRuntimePin(
+          savedScope,
+          { expected: readDaemonRuntimePin(savedScope, null), pin },
+          target,
+        ),
+      );
+    const install = vi
+      .spyOn(launchdInstall, "installLaunchAgent")
+      .mockImplementation(async (_, repair) => {
+        await repair!.stage();
+        return { plistPath };
+      });
+    const force = () => restoreAppGatewayLauncher(env, { stdout: createNullWriter() });
+    await bind(command);
+    if (damage === "empty") {
+      await fs.truncate(launcher);
+    } else {
+      await fs.unlink(launcher);
+    }
+    await expect(force()).rejects.toThrow("changed since its runtime pin was saved");
+    expect(install).not.toHaveBeenCalled();
+    await bind(repaired);
+    await expect(force()).resolves.toBe(true);
+    expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
+    expect(await readLaunchAgentProgramArgumentsFromFile(plistPath)).toMatchObject(repaired);
+    await writeCommand(command.programArguments);
+    await fs.writeFile(launcher, "custom");
+    await expect(force()).resolves.toBe(false);
+    expect(await fs.readFile(launcher, "utf8")).toBe("custom");
   },
 );
 
