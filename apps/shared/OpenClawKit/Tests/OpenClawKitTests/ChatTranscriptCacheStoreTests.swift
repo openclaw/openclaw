@@ -705,6 +705,29 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
     }
 
+    @Test func `obsolete cache reads stop decoding after a canceled row`() async throws {
+        struct CancelOnFirstRow: Decodable {
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer().decode(Int.self)
+                #expect(value == 1)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+
+        let read = Task {
+            try await self.databases.cacheQueue.write { db in
+                try OpenClawChatSQLiteTranscriptCache.readCachedRows(
+                    CancelOnFirstRow.self,
+                    in: db,
+                    select: "SELECT 1 AS rowid, X'31' AS payload_json UNION ALL SELECT 2, X'32'",
+                    discard: "SELECT ?",
+                    arguments: [],
+                    context: "canceled cache read")
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await read.value }
+    }
+
     @Test func `malformed transcript row preserves neighboring messages`() async throws {
         await store.storeTestTranscript(sessionKey: "main", messages: [
             cacheMessage(role: "assistant", text: "first", timestamp: 1),
