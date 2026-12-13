@@ -56,6 +56,7 @@ function sampleRuntime(result: Result, previous?: GatewaySessionRow | null): Res
 export function createSessionDescribeReads(host: {
   connection: SessionConnectionOwner;
   canReuse: () => boolean;
+  eventKey: (params: Params) => string;
   currentRow: (params: Params) => GatewaySessionRow | undefined;
 }) {
   const reads = new Map<string, Read>();
@@ -151,6 +152,13 @@ export function createSessionDescribeReads(host: {
   return {
     describe,
     clear: () => reads.clear(),
+    retainCovered(keys: ReadonlySet<string>) {
+      for (const [key, read] of reads) {
+        if (!keys.has(host.eventKey(read.params))) {
+          reads.delete(key);
+        }
+      }
+    },
     invalidateEvent(payload: unknown) {
       const completeAncestors = Array.isArray(
         parseSessionChangedEvent(payload)?.[1].ancestorSessions,

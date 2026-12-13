@@ -359,7 +359,17 @@ export function createSessionRosterObservations(
     }
     return undefined;
   };
+  const eventKey = (target: { key: string; agentId?: string }) => {
+    const { sessionKey, agentId } = resolveUiConversationIdentity(
+      host.snapshot(),
+      target.key,
+      target.agentId,
+    );
+    return scopedSessionArtifactKey(sessionKey, target.agentId ?? agentId);
+  };
+  const watchKey = ({ target }: RegisteredRow) => eventKey(target);
   const descriptions = createSessionDescribeReads({
+    eventKey,
     connection: host.connection,
     canReuse: () => host.observerError() === null,
     currentRow: (params) =>
@@ -368,14 +378,6 @@ export function createSessionRosterObservations(
       ),
   });
   const readState = host.readState;
-  const watchKey = ({ target }: RegisteredRow) => {
-    const { sessionKey } = resolveUiConversationIdentity(
-      host.snapshot(),
-      target.key,
-      target.agentId,
-    );
-    return scopedSessionArtifactKey(sessionKey, target.agentId);
-  };
   const observations = {
     eventSessionKeys: () => [...registeredRows].filter(isCurrent).map(watchKey),
     catchUp(keys?: ReadonlySet<string>) {

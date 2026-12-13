@@ -222,11 +222,82 @@ describe("session selection hydration", () => {
       }
     },
   );
+  it("refreshes a returning reader after a missed completion without rereading a continuously watched row", async () => {
+    const a = "agent:main:selected";
+    const b = "agent:main:boardless";
+    let finished = false;
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
+    const reads: string[] = [];
+    const declarations: unknown[] = [];
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method === "sessions.describe") {
+        const request = requireRecord(params, "sessions.describe params");
+        const key = String(request.key);
+        if (request.includeLastMessage) {
+          return finished ? { session: row(key, 2, { status: "done" }) } : pending.promise;
+        }
+        reads.push(key);
+        return {
+          session: row(key, key === b && finished ? 2 : 1, {
+            sessionId: key,
+            status: key === b && finished ? "done" : "running",
+          }),
+        };
+      }
+      if (method === "sessions.subscribe") {
+        declarations.push(params);
+        return { subscribed: true };
+      }
+      return sessionsResult([]);
+    });
+    const h = createGatewayHarness(client, undefined, { initial: { hello: capableHello } });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    h.publish(true);
+    const watch = (key: string) => sessions.observeRow({ key, agentId: "main" }, () => {});
+    const selected = watch(a);
+    const initial = watch(b);
+    const settle = () => vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(declarations.at(-1)).toEqual({ eventSessionKeys: [b, a] });
+    expect((await sessions.describe({ key: a })).session?.status).toBe("running");
+    expect((await sessions.describe({ key: b })).session?.status).toBe("running");
+    const preview = { key: b, includeLastMessage: true };
+    const prior = sessions.describe(preview);
+    initial.dispose();
+    await settle();
+    expect(declarations.at(-1)).toEqual({ eventSessionKeys: [a] });
+    finished = true;
+    const returning = watch(b);
+    await settle();
+    expect(declarations.at(-1)).toEqual({ eventSessionKeys: [b, a] });
+    expect((await sessions.describe({ key: b })).session?.status).toBe("done");
+    expect((await sessions.describe({ key: a })).session?.status).toBe("running");
+    const current = sessions.describe(preview);
+    pending.resolve({ session: row(b, 1, { status: "running" }) });
+    expect((await prior).session?.status).toBe("running");
+    expect((await current).session?.status).toBe("done");
+    expect((await sessions.describe(preview)).session?.status).toBe("done");
+    expect(reads).toEqual([a, b, b]);
+    returning.dispose();
+    selected.dispose();
+  });
   it("catches up a scoped reader only after its queued declaration is acknowledged", async () => {
     const initial = createDeferred<{ subscribed: boolean }>();
     const next = createDeferred<{ subscribed: boolean }>();
     const declarations: unknown[] = [];
+    const target = { key: "agent:main:summary", agentId: "main" };
+    let finished = false;
     const client = createTestGatewayClient(async (method, params) => {
+      if (method === "sessions.describe") {
+        return {
+          session: row(target.key, finished ? 2 : 1, { status: finished ? "done" : "running" }),
+        };
+      }
       if (method !== "sessions.subscribe") {
         return sessionsResult([]);
       }
@@ -242,13 +313,11 @@ describe("session selection hydration", () => {
     onTestFinished(() => sessions.dispose());
     h.publish(true);
     const caughtUp = vi.fn();
-    const rowCaughtUp = vi.fn();
-    const rowObserver = sessions.observeRow(
-      { key: "agent:main:summary", agentId: "main" },
-      () => {},
-      { onInvalidate: rowCaughtUp },
-    );
+    const rowCaughtUp = vi.fn(() => sessions.describe(target));
+    const rowObserver = sessions.observeRow(target, () => {}, { onInvalidate: rowCaughtUp });
     const release = sessions.retainRosterEvents("agent:main:summary", caughtUp);
+    expect((await sessions.describe(target)).session?.status).toBe("running");
+    finished = true;
     initial.resolve({ subscribed: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(declarations).toEqual([
@@ -260,6 +329,9 @@ describe("session selection hydration", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(caughtUp).toHaveBeenCalledOnce();
     expect(rowCaughtUp).toHaveBeenCalledOnce();
+    await expect(rowCaughtUp.mock.results[0]?.value).resolves.toMatchObject({
+      session: { status: "done" },
+    });
     rowObserver.dispose();
     release();
   });
