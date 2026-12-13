@@ -38,7 +38,7 @@ import {
   createChatSendReplyFinalizationAuthority,
   type ChatSendReplyFinalizationParams,
 } from "./chat-send-delivery-authority.js";
-import { settleCommittedAssistantMedia } from "./chat-transcript-media-enrichment.js";
+import type { BoundCommittedMediaSettlement } from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -69,7 +69,9 @@ type ChatSendAgentReplyFinalization =
   | { kind: "dropped"; reason: "no-visible-content" };
 
 export function createChatSendLateReplyFinalizer(
-  params: Omit<ChatSendReplyFinalizationParams, "emitFirstAssistantServerTiming">,
+  params: Omit<ChatSendReplyFinalizationParams, "emitFirstAssistantServerTiming"> & {
+    settleCommittedMedia?: BoundCommittedMediaSettlement;
+  },
 ) {
   const sourceIsCurrent = params.terminalEntry
     ? captureChatAbortRegistrationGuard([
@@ -148,7 +150,7 @@ export function createChatSendLateReplyFinalizer(
         isCurrent,
         session: { ...session, clientRunId: runId },
         suppressFinal: completion.kind === "failed" || completion.kind === "aborted",
-        committedRunId: runtimeRunId,
+        settleCommittedMedia: params.settleCommittedMedia,
         publishMessage: (message, deliveryAuthorized, releaseAuthority) => {
           publicationStarted = true;
           if (completion.kind === "progress") {
@@ -268,7 +270,7 @@ async function finalizeChatSendAgentReplyPayloads(
       releaseAuthority: () => void,
     ) => boolean;
     isCurrent?: () => boolean;
-    committedRunId?: string;
+    settleCommittedMedia?: BoundCommittedMediaSettlement;
   },
 ): Promise<ChatSendAgentReplyFinalization> {
   const { context, emitFirstAssistantServerTiming, session } = params;
@@ -367,10 +369,12 @@ async function finalizeChatSendAgentReplyPayloads(
             const {
               persistedAssistantContent: persistedContent,
               broadcastContent: replyBroadcastContent,
+              mediaBySource,
             } = await buildContent(inputsByIndex[inputIndex] ?? []);
             const state: SourceReplyContentState = {
               broadcastContent: replyBroadcastContent ?? [],
               persistedContent: persistedContent ?? [],
+              ...(mediaBySource ? { mediaBySource } : {}),
               hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(persistedContent),
               backedManagedOutgoingContent: false,
             };
@@ -456,30 +460,30 @@ async function finalizeChatSendAgentReplyPayloads(
         });
       }
     }
-    if (sourceReplyScope && params.committedRunId) {
+    const settleCommittedMedia = params.settleCommittedMedia;
+    if (sourceReplyScope && settleCommittedMedia) {
       for (const [replyIndex, payload] of agentRunReplyPayloads.entries()) {
         const state = sourceReplyContentStates[replyIndex];
-        const source = getReplyPayloadMetadata(payload)?.assistantTranscriptSource;
+        const messageId =
+          getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.committedMessageId;
         if (
           !state ||
           state.backedManagedOutgoingContent ||
-          !source?.committedMessageId ||
-          source.expectedLifecycleRevision === undefined ||
+          !messageId ||
           !hasAssistantDisplayMediaContent(state.persistedContent)
         ) {
           continue;
         }
-        const settled = await settleCommittedAssistantMedia({
-          messageId: source.committedMessageId,
-          runId: params.committedRunId,
+        const settled = await settleCommittedMedia({
+          messageId,
           content: state.persistedContent,
+          mediaBySource: state.mediaBySource,
           mediaUrls: [
             ...(payload.mediaUrls ?? []),
             ...(payload.mediaUrl && !payload.mediaUrls?.includes(payload.mediaUrl)
               ? [payload.mediaUrl]
               : []),
           ],
-          expectedLifecycleRevision: source.expectedLifecycleRevision,
           scope: sourceReplyScope,
           assertCurrent: mediaScope.assertCurrent,
           abortSignal: params.abortSignal,

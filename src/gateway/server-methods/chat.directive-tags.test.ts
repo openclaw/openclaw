@@ -93,6 +93,10 @@ import {
 import { handleChatSend } from "./chat-send-handler.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import { createChatSendLateReplyFinalizer } from "./chat-send-source-finalization.js";
+import {
+  settleCommittedAssistantMedia,
+  type BoundCommittedMediaSettlement,
+} from "./chat-transcript-media-enrichment.js";
 import { registerChatSourceMediaTests } from "./chat.directive-tags.source-media.suite.js";
 import {
   ChatDirectiveDedupe,
@@ -3112,78 +3116,122 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     writeSavedPng,
   });
 
+  async function finalizeQueuedCommittedMedia(params: {
+    fixtureDir: string;
+    messageRunId: string;
+    boundRevision: string;
+    current: boolean;
+    paired: boolean;
+  }) {
+    const first = writeSavedPng(params.fixtureDir, "first.png");
+    const second = writeSavedPng(params.fixtureDir, "second.png");
+    const runId = "queued-followup-run";
+    mockState.sessionEntry = { lifecycleRevision: "revision-a" };
+    await seedSqliteSessionEntry(mockState.sessionEntry);
+    const committed = await appendTranscriptMessage(transcriptScope(), {
+      idempotencyLookup: "scan",
+      now: 1,
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: `First render\nMEDIA:${first}\nSecond render\nMEDIA:${second}` },
+        ],
+        api: "openai-responses",
+        provider: "openclaw",
+        model: "worker",
+        usage: createZeroUsageFixture(),
+        stopReason: "stop",
+        timestamp: 1,
+        __openclaw: { runId: params.messageRunId },
+      },
+    });
+    const payload = setReplyPayloadMetadata(
+      {
+        text: "First render\nSecond render",
+        mediaUrl: first,
+        mediaUrls: [first, second],
+        trustedLocalMedia: true,
+      },
+      params.paired
+        ? { assistantTranscriptSource: { committedMessageId: committed.messageId } }
+        : {},
+    );
+    const settle = vi.fn<BoundCommittedMediaSettlement>((settlement) =>
+      settleCommittedAssistantMedia({
+        ...settlement,
+        runId,
+        expectedLifecycleRevision: params.boundRevision,
+      }),
+    );
+    const context = createChatContext();
+    const finalize = createChatSendLateReplyFinalizer({
+      context,
+      accountId: undefined,
+      terminalEntry: undefined,
+      settleCommittedMedia: settle,
+      session: {
+        cfg: readChatDirectiveConfig(mockState),
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        backingSessionId: mockState.sessionId,
+        clientRunId: "queued-source",
+        sessionLoadOptions: { agentId: "main" },
+      },
+    });
+    await finalize({
+      runId,
+      clientRunId: "queued-source",
+      payloads: [payload],
+      completion: { kind: "completed" },
+      isCurrent: () => params.current,
+    });
+    return { context, settle, messages: await readActiveAssistantTranscriptMessages() };
+  }
+
   it.each(["current", "stale-revision", "other-run", "cancelled"] as const)(
-    "settles queued committed reply media on the committed message only while it is current (%s)",
+    "settles queued committed reply media through the bound settlement only while current (%s)",
     async (variant) => {
       await withTranscriptFixtureState(
         "openclaw-chat-send-queued-committed-",
         async (fixtureDir) => {
-          const mediaUrl = writeSavedPng(fixtureDir, "render.png");
-          const runId = "queued-followup-run";
-          const text = "Here are both renders.";
-          mockState.sessionEntry = { lifecycleRevision: "revision-a" };
-          await seedSqliteSessionEntry(mockState.sessionEntry);
-          const committed = await appendTranscriptMessage(transcriptScope(), {
-            idempotencyLookup: "scan",
-            now: 1,
-            message: {
-              role: "assistant",
-              content: [{ type: "text", text: `${text}\nMEDIA:${mediaUrl}` }],
-              api: "openai-responses",
-              provider: "openclaw",
-              model: "worker",
-              usage: createZeroUsageFixture(),
-              stopReason: "stop",
-              timestamp: 1,
-              __openclaw: { runId: variant === "other-run" ? "replaced-run" : runId },
-            },
+          const { context, messages } = await finalizeQueuedCommittedMedia({
+            fixtureDir,
+            messageRunId: variant === "other-run" ? "replaced-run" : "queued-followup-run",
+            boundRevision: variant === "stale-revision" ? "revision-old" : "revision-a",
+            current: variant !== "cancelled",
+            paired: true,
           });
-          const payload = setReplyPayloadMetadata(
-            { text, mediaUrl, mediaUrls: [mediaUrl], trustedLocalMedia: true },
-            {
-              assistantTranscriptSource: {
-                committedMessageId: committed.messageId,
-                expectedLifecycleRevision:
-                  variant === "stale-revision" ? "revision-old" : "revision-a",
-              },
-            },
-          );
-          const context = createChatContext();
-          const finalize = createChatSendLateReplyFinalizer({
-            context,
-            accountId: undefined,
-            terminalEntry: undefined,
-            session: {
-              cfg: readChatDirectiveConfig(mockState),
-              agentId: "main",
-              sessionKey: "agent:main:main",
-              backingSessionId: mockState.sessionId,
-              clientRunId: "queued-source",
-              sessionLoadOptions: { agentId: "main" },
-            },
-          });
-          await finalize({
-            runId,
-            clientRunId: "queued-source",
-            payloads: [payload],
-            completion: { kind: "completed" },
-            isCurrent: () => variant !== "cancelled",
-          });
-          const messages = await readActiveAssistantTranscriptMessages();
           expect(messages).toHaveLength(1);
-          const settled = variant === "current";
-          expect(JSON.stringify(messages[0]?.content).includes('"image"')).toBe(settled);
-          expect(JSON.stringify(messages[0])).toContain(text);
-          if (settled) {
-            expect(JSON.stringify(messages[0]?.content)).not.toContain("MEDIA:");
+          const content = messages[0]?.content as Array<{ type: string; text?: string }>;
+          if (variant === "current") {
+            expect(content.map((block) => block.type)).toEqual(["text", "image", "text", "image"]);
+            expect(content[0]?.text).toContain("First render");
+            expect(content[2]?.text).toContain("Second render");
+            expect(JSON.stringify(content)).not.toContain("MEDIA:");
             const broadcast = lastBroadcastPayload(context);
             expect(broadcast?.state).toBe("final");
             expect(JSON.stringify(broadcast?.message)).not.toContain("MEDIA:");
+          } else {
+            expect(content.some((block) => block.type === "image")).toBe(false);
           }
         },
       );
     },
   );
+
+  it("leaves a queued reply without a committed message to the existing mirror path", async () => {
+    await withTranscriptFixtureState("openclaw-chat-send-queued-unpaired-", async (fixtureDir) => {
+      const { settle, messages } = await finalizeQueuedCommittedMedia({
+        fixtureDir,
+        messageRunId: "queued-followup-run",
+        boundRevision: "revision-a",
+        current: true,
+        paired: false,
+      });
+      expect(settle).not.toHaveBeenCalled();
+      expect(messages).toHaveLength(1);
+    });
+  });
 
   it("does not broadcast an error terminal after an internal-ui source reply final", async () => {
     await createTranscriptFixture("openclaw-chat-send-agent-source-reply-error-");

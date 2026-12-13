@@ -63,7 +63,10 @@ import { resolveChatReplyDeliveryFromAnchors } from "./chat-send-reply-delivery.
 import { retainCommittedChatReplyMedia } from "./chat-send-reply-finalization.js";
 import { createChatReplySessionReader, type ChatReplySession } from "./chat-send-reply-session.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
-import { settleCommittedAssistantMedia } from "./chat-transcript-media-enrichment.js";
+import {
+  settleCommittedAssistantMedia,
+  type BoundCommittedMediaSettlement,
+} from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -112,6 +115,18 @@ export function createChatSendReplyDispatch(params: {
     const transcriptStart = captureTranscriptStart(prepared);
     assistantTranscriptRewriteState = transcriptStart;
     return transcriptStart !== undefined;
+  };
+  const settleBoundCommittedMedia: BoundCommittedMediaSettlement = async (settlement) => {
+    const transcriptStart = assistantTranscriptRewriteState;
+    const settled = await settleCommittedAssistantMedia({
+      ...settlement,
+      runId: agentRunId,
+      expectedLifecycleRevision: transcriptStart?.lifecycleRevision ?? null,
+    });
+    if (settled && transcriptStart) {
+      transcriptStart.generation = settled.generation;
+    }
+    return settled;
   };
   const { onModelSelected, ...replyPipeline } = createChannelMessageReplyPipeline({
     cfg,
@@ -449,14 +464,12 @@ export function createChatSendReplyDispatch(params: {
           return;
         }
       } else if (assistantTranscriptMessageId && transcriptScope && !ttsSupplementMarker) {
-        const exactRewrite = await settleCommittedAssistantMedia({
+        const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
-          runId: agentRunId,
           content: persistedContentForAppend,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           mediaUrls: sourceMediaUrls,
-          expectedLifecycleRevision: assistantTranscriptRewriteState?.lifecycleRevision ?? null,
           scope: transcriptScope,
           assertCurrent: mediaScope.assertCurrent,
           abortSignal: params.abortSignal,
@@ -467,9 +480,6 @@ export function createChatSendReplyDispatch(params: {
             "webchat assistant media rewrite skipped: committed occurrence unavailable",
           );
           return;
-        }
-        if (assistantTranscriptRewriteState) {
-          assistantTranscriptRewriteState.generation = exactRewrite.generation;
         }
         finalizedAgentMediaTranscriptKeys.add(finalizationKey);
         return;
@@ -679,5 +689,6 @@ export function createChatSendReplyDispatch(params: {
       (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
     resolveReplyDeliveryFacts,
     runAgentMediaTranscript,
+    settleBoundCommittedMedia,
   };
 }

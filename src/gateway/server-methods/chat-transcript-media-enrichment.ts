@@ -82,3 +82,18 @@ export async function settleCommittedAssistantMedia(
   await publishAssistantTranscriptRewrite({ scope: params.scope, rewritten: [rewritten] });
   return rewritten;
 }
+
+export type BoundCommittedMediaSettlement = (
+  settlement: Pick<
+    Parameters<typeof settleCommittedAssistantMedia>[0],
+    | "messageId"
+    | "content"
+    | "mediaBySource"
+    | "responseUsageLine"
+    | "mediaUrls"
+    | "scope"
+    | "assertCurrent"
+    | "abortSignal"
+    | "attachBlocks"
+  >,
+) => Promise<{ messageId: string } | null>;

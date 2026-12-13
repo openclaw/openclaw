@@ -739,12 +739,11 @@ describe("deliverFollowupDecision", () => {
     });
     const delivered = await deliverDecision({ turn, decision, runId: turn.runId });
     expect(source).not.toHaveBeenCalled();
-    expect(delivered.payloads.map((payload) => payload.mediaUrls)).toEqual([
-      ["/work/a.png", "/work/b.png"],
-    ]);
-    expect(getReplyPayloadMetadata(delivered.payloads[0] ?? {})?.assistantTranscriptSource).toEqual(
-      { committedMessageId: "committed-1" },
-    );
+    const payloads = expectDefined(delivered.payloads, "queued payloads");
+    expect(payloads.map((payload) => payload.mediaUrls)).toEqual([["/work/a.png", "/work/b.png"]]);
+    expect(getReplyPayloadMetadata(payloads[0] ?? {})?.assistantTranscriptSource).toEqual({
+      committedMessageId: "committed-1",
+    });
   });
 
   it("retains the event source delivery owner through progress and final settlement", async () => {
