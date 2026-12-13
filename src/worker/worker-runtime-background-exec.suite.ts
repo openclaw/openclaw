@@ -26,7 +26,10 @@ import {
   markBackgrounded,
   waitForExecScope,
 } from "../agents/bash-process-registry.js";
-import { MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT } from "../agents/reply-completion.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+} from "../agents/reply-completion.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { NodeWorkerJournalWorker } from "../node-host/node-worker-journal-worker.js";
 import {
@@ -507,6 +510,7 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
       | "empty-terminal"
       | "empty-length"
       | "overflow-length"
+      | "invalid-exec"
       | "length"
       | "media-text"
       | "voice-media-text"
@@ -716,6 +720,48 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       expect(workerSessions()).toHaveLength(0);
     },
   );
+  it.each([
+    [["invalid-exec", "empty-terminal"], MISSING_REPLY_NOTICE_TEXT],
+    [["background-tool", "invalid-exec", "empty-terminal"], MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT],
+  ] as const)(
+    "reports an unanswered rejected tool by replay evidence (%j)",
+    async (plans, notice) => {
+      const { gateway, launch } = await setup({ inferencePlans: [...plans, "text"] });
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]?.result.status).toBe("failed");
+        // The rejected call is not retried and no tool-free summary is requested.
+        expect(gateway.inferenceRequests).toHaveLength(plans.length);
+        expect(
+          gateway.liveEventRequests.findLast(({ event }) => event.kind === "lifecycle"),
+        ).toMatchObject({
+          event: { kind: "lifecycle", payload: { phase: "finishing", error: notice } },
+        });
+      } finally {
+        await close();
+      }
+    },
+  );
+  it("keeps the answer written after a rejected tool", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "invalid-exec", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "worker reply" }],
+      });
+    } finally {
+      await close();
+    }
+  });
   it("does not resume a length stop that exhausted the context window", async () => {
     const { gateway, launch } = await setup({
       inferencePlans: ["background-tool", "overflow-length", "text"],

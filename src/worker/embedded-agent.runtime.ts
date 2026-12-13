@@ -681,6 +681,7 @@ export async function runWorkerEmbeddedTurn(
             aborted: false,
             externalAbort: false,
             timedOut: false,
+            withoutToolFailureWarning: true,
             attempt,
           });
           if (incompleteTurnText) {

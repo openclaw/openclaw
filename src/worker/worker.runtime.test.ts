@@ -168,10 +168,13 @@ const toolCall = (
 const TOOL_PLANS = {
   "read-image": toolCall("read", "read-attachment", { path: "attachment.png" }),
   computer: toolCall("computer", "worker-screenshot", { action: "screenshot" }),
+  // Missing the required command, so validation rejects it before execution.
+  "invalid-exec": toolCall("exec", "worker-invalid-exec", {}),
 };
 type InferencePlan =
   | "text"
   | "read-image"
+  | "invalid-exec"
   | "tool"
   | "safe-tool"
   | "background-tool"
@@ -611,7 +614,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.sendToolCallTurn(output, plan);
       return;
     }
-    if (plan === "read-image" || plan === "computer") {
+    if (plan === "read-image" || plan === "computer" || plan === "invalid-exec") {
       return this.sendToolCallTurn(output, TOOL_PLANS[plan]);
     }
     if (plan === "hold") {
