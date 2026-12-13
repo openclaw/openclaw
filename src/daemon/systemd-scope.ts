@@ -27,7 +27,9 @@ import {
 } from "./service-inspection-budget.js";
 import {
   findServiceOwnershipRefusal,
+  findSystemdServiceAccountMismatch,
   SystemdInspectionTimeout,
+  type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
 import type {
@@ -54,16 +56,15 @@ import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
   "requireLoaded" | "loadForInspection" | "timeoutMs"
->;
+> & {
+  onAccountMismatch?: (mismatch: SystemdServiceAccountMismatch) => void;
+};
 
-/** Proves service absence without interpreting failed manager commands as absence. */
 export async function isSystemdServiceAbsent(
   env: GatewayServiceEnv,
   opts?: { timeoutMs?: number; strictCommandAbsent?: true },
 ): Promise<boolean> {
   if (opts?.strictCommandAbsent) {
-    // The caller just proved user-unit absence without loading it. System
-    // ownership needs its own live manager and complete unit-path inspection.
     try {
       await assertNoSystemSystemdOwnership(
         `${resolveSystemdServiceName(env)}.service`,
@@ -71,8 +72,6 @@ export async function isSystemdServiceAbsent(
         { requireLoaded: true },
       );
     } catch (error) {
-      // A present or unverifiable system owner prevents absence proof; it is
-      // not a refusal of this read-only inspection's admitted manager binding.
       if (isSystemSystemdOwnershipError(error)) {
         return false;
       }
@@ -105,8 +104,6 @@ export async function isSystemdServiceAbsent(
   if (![...runtimeRoots, ...userRoots].every((dir) => path.posix.isAbsolute(dir))) {
     return false;
   }
-  // sd_booted() uses /run/systemd/system; user managers own runtime/systemd/private.
-  // Require the complete runtime directory absent so transient/generated units cannot hide.
   const absentPaths = [
     "/run/systemd",
     ...runtimeRoots.map((dir) => path.posix.join(dir, "systemd")),
@@ -169,12 +166,9 @@ function systemdUnitMatchesIdentity(
     return false;
   }
   const { template, instance } = parsed;
-  // Default-profile system templates such as openclaw@.service / openclaw@gateway.service.
   if (!explicit && allowedNames.has(template) && (instance === "" || instance === "gateway")) {
     return true;
   }
-  // Explicit OPENCLAW_SYSTEMD_UNIT=openclaw@gateway.service may only have the
-  // backing template installed; keep the requested instance for inspection.
   if (instance !== "") {
     return false;
   }
@@ -214,12 +208,6 @@ export async function assertNoSystemGatewayOwnership(
   await assertNoSystemSystemdOwnership(`${resolveSystemdServiceName(env)}.service`, timeoutMs);
 }
 
-/**
- * Activation admission after the system-scope probe refused. An unverifiable
- * probe cannot make a loaded user unit whose artifacts this account owns a
- * competing manager; a proven system owner and an unloaded or foreign user unit
- * still refuse with the original error.
- */
 export async function admitUserUnitActivationPastUnverifiableOwnership(
   env: GatewayServiceEnv,
   error: unknown,
@@ -261,14 +249,19 @@ async function readSystemdGatewayCommand(
   options?: SystemdDiscoveryOptions,
 ): Promise<(GatewayServiceCommandConfig & { environment: GatewayServiceEnv }) | null> {
   let command: GatewayServiceCommandConfig | null;
+  const { onAccountMismatch, ...readOptions } = options ?? {};
   try {
     command = await readSystemdServiceExecStart(env, {
-      ...options,
+      ...readOptions,
       systemdReadTarget: target,
       requireEffective: true,
     });
   } catch (error) {
     if (findServiceOwnershipRefusal(error)?.reason === "systemd-account-refused") {
+      const mismatch = findSystemdServiceAccountMismatch(error);
+      if (mismatch) {
+        onAccountMismatch?.(mismatch);
+      }
       return null;
     }
     throw error;
@@ -276,7 +269,6 @@ async function readSystemdGatewayCommand(
   if (!command) {
     return null;
   }
-  // Resolve selectors in the service's environment and cwd, never the inspecting CLI's.
   const serviceEnv = { ...command.environment };
   const accountHome = () => os.userInfo().homedir;
   const cwd = command.workingDirectory || (target.scope === "system" ? "/" : accountHome());
@@ -401,7 +393,6 @@ async function systemdUnitsShareInstallation(
         `installation comparison for ${target.scope} ${target.unitName}`,
       );
     }
-    // Duplicate proof cannot transfer one manager's LoadUnit grant to its peer.
     const command = await readSystemdGatewayCommand(env, target, {
       requireLoaded: true,
       timeoutMs: remaining,
@@ -418,7 +409,6 @@ async function systemdUnitsShareInstallation(
     await inspectSystemdGatewayCommandLayout(command);
     assertCurrent();
     const commandPort = systemdGatewayCommandPort(command);
-    // An explicit port and an unspecified config port are not proven equivalent.
     if (port !== undefined && port !== commandPort) {
       return false;
     }
@@ -436,15 +426,15 @@ async function findMarkerOwnedSystemSystemdUnit(
   const deadline =
     options?.timeoutMs && options.timeoutMs > 0 ? now() + options.timeoutMs : undefined;
   const allowedNames = new Set(resolveInstalledSystemdServiceNameCandidates(env));
+  const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
+  const matchesIdentity = (label: string) =>
+    systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
   const allowCustom =
-    discoverCustom &&
-    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-    !isNamedProfile(env) &&
-    isDefaultInstallIdentity(env);
+    discoverCustom && !explicitUnit && !isNamedProfile(env) && isDefaultInstallIdentity(env);
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
-  const services = await findSystemGatewayServices();
+  const services = await findSystemGatewayServices(allowCustom ? undefined : matchesIdentity);
   for (const svc of services) {
     if (
       svc.platform !== "linux" ||
@@ -461,13 +451,7 @@ async function findMarkerOwnedSystemSystemdUnit(
         unitName: resolveSystemdTemplateInstanceName(svc.label, env),
         unitPath,
       };
-      if (
-        systemdUnitMatchesIdentity(
-          svc.label,
-          allowedNames,
-          Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim()),
-        )
-      ) {
+      if (matchesIdentity(svc.label)) {
         return target;
       }
       if (allowCustom && !custom.has(target.unitName)) {
@@ -505,7 +489,7 @@ async function findMarkerOwnedSystemSystemdUnit(
   return found;
 }
 
-async function findSystemdGatewayScope(
+export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
   options?: SystemdDiscoveryOptions,
@@ -529,7 +513,6 @@ async function findSystemdGatewayScope(
         }
         continue;
       }
-      // A legacy Gateway for profile node-<x> shares its name with profile <x>'s node.
       if (
         !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
         name.startsWith("openclaw-node-") &&
@@ -549,13 +532,9 @@ async function findSystemdGatewayScope(
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return null;
   }
-  // System-scope installs may use a non-canonical unit name for the default
-  // profile; fall back to a marker-owned lookup. Profile-scoped installs only
-  // accept units that match their candidate names (never an unrelated agent).
   return await findMarkerOwnedSystemSystemdUnit(env, options, discoverCustom);
 }
 
-/** Keep matching user/system units visible so Doctor can diagnose dueling managers. */
 export async function findSystemdGatewayInstallation(
   env: GatewayServiceEnv,
   options?: SystemdDiscoveryOptions,
@@ -567,7 +546,6 @@ export async function findSystemdGatewayInstallation(
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
       const user = await findSystemdGatewayScope(env, "user");
-      // With a user unit present, only this profile's known system aliases compete.
       const system = await findSystemdGatewayScope(env, "system", options, !user);
       if (user) {
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
@@ -583,7 +561,6 @@ export async function findSystemdGatewayInstallation(
   );
 }
 
-/** Lifecycle stays user-first; Doctor separately resolves matching dueling units. */
 export async function findInstalledSystemdGatewayScope(
   env: GatewayServiceEnv,
   options?: SystemdDiscoveryOptions,
@@ -597,7 +574,6 @@ export async function findInstalledSystemdGatewayScope(
   });
 }
 
-/** Doctor may remove a duplicate only when the system unit runs now and survives reboot. */
 export async function isSystemUnitActiveAndEnabled(
   env: GatewayServiceEnv,
   unitName: string,
@@ -610,10 +586,6 @@ export async function isSystemUnitActiveAndEnabled(
   if (res.code !== 0) {
     return false;
   }
-  // `is-enabled` also exits 0 for enabled-runtime, alias, static, indirect,
-  // generated, and transient (systemctl(1) Table 3). Only a plain `enabled`
-  // symlink survives a reboot, so anything else must not authorize deleting
-  // the user unit.
   return normalizeLowercaseStringOrEmpty(res.stdout) === "enabled";
 }
 
@@ -625,9 +597,6 @@ export function formatDuelingScopesWarning(
     return null;
   }
   const { user, system } = installation;
-  // Deliberately no copy-paste removal command: this formatter has no ownership
-  // evidence, and blindly deleting the user unit can remove the only working
-  // gateway. Guided Doctor decides that behind the active+enabled probe.
   return (
     `detected BOTH a user-scope (${user.unitPath}) and a system-scope (${system.unitPath}) ` +
     `gateway unit bound to port ${port}; they will SIGTERM each other in a restart loop. ` +

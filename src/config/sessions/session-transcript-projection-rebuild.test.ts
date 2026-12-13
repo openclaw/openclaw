@@ -88,7 +88,6 @@ it("preserves exact 64-bit identities, duplicates and cold rows through deletion
 
   expect(() =>
     runSqliteImmediateTransactionSync(db, () => {
-      // Exercise the schema-owned delete independently of the runtime delete helper.
       db.exec(`DELETE FROM session_transcript_fts_rows
         WHERE id = (SELECT MIN(id) FROM session_transcript_fts_rows WHERE session_id = 'session')`);
       expect(read()).toEqual(before.slice(1));
@@ -161,7 +160,6 @@ function projectionFixture(seed = true) {
   return db;
 }
 
-// Cost budget: six messages, less than 1 MiB total text, one in-memory production rebuild.
 it("bounds rebuild FTS batches by UTF-8 bytes without dropping oversized rows", () => {
   const db = projectionFixture(false);
   const texts = [
@@ -318,8 +316,8 @@ it("leaves unprojectable legacy placement facts unknown on append and rebuild", 
   expect(plan.activeRows[0]?.facts).toBeUndefined();
   runSqliteImmediateTransactionSync(db, () => {
     expect(claimProjection(db, plan, -1)).toBe(true);
-    deleteProjectionChunk(db, { sessionId: "target", maxRowsPerTable: 512 });
-    appendProjectionChunk(db, { sessionId: "target", activeRows: plan.activeRows });
+    deleteProjectionChunk(db, { sessionId: "target", claimId: -1, maxRowsPerTable: 512 });
+    appendProjectionChunk(db, { sessionId: "target", claimId: -1, activeRows: plan.activeRows });
     expect(finalizeProjection(db, plan, -1)).toBe(true);
   });
   expect(rows(db, "SELECT * FROM session_transcript_active_event_facts")).toEqual([]);
@@ -397,6 +395,24 @@ it("deletes projections without changing interleaved siblings", () => {
   expectMapped(db, 4);
 });
 
+it("preserves the replacement projection when an older rebuild resumes", () => {
+  const db = projectionFixture();
+  const plan = prepareProjection(db, "target")!;
+  const claim = { sessionId: plan.sessionId, claimId: -1 };
+  expect(claimProjection(db, plan, claim.claimId)).toBe(true);
+  expect(reconcileIndex(db, plan.sessionId)).toBe(true);
+  const before = hits(db);
+
+  runSqliteImmediateTransactionSync(db, () => {
+    deleteProjectionChunk(db, { ...claim, maxRowsPerTable: 2 });
+    expect(hits(db)).toEqual(before);
+    appendProjectionChunk(db, { ...claim, activeRows: plan.activeRows });
+    appendProjectionChunk(db, { ...claim, ftsRows: plan.ftsRows });
+    expect(finalizeProjection(db, plan, claim.claimId)).toBe(false);
+  });
+  expect(hits(db)).toEqual(before);
+});
+
 it("keeps worker chunks and interrupted rebuilds mapped with missing content", () => {
   const db = projectionFixture();
   const expected = hits(db);
@@ -411,9 +427,13 @@ it("keeps worker chunks and interrupted rebuilds mapped with missing content", (
     while (more) {
       db.exec("BEGIN");
       const result = deleteProjectionChunk(db, {
+        claimId,
         sessionId: "target",
         maxRowsPerTable: 2,
       });
+      if (!result) {
+        throw new Error("projection rebuild lost its claim");
+      }
       more = result.hasMore;
       db.exec("COMMIT");
       expectMapped(
@@ -423,6 +443,7 @@ it("keeps worker chunks and interrupted rebuilds mapped with missing content", (
     }
     db.exec("BEGIN");
     appendProjectionChunk(db, {
+      claimId,
       sessionId: "target",
       activeRows: claimId === -1 ? [] : plan.activeRows,
       ftsRows: claimId === -1 ? plan.ftsRows.slice(0, 1) : plan.ftsRows,

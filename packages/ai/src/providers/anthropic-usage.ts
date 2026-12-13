@@ -1,5 +1,5 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import type { Usage } from "../types.js";
+import type { AnthropicMessagesCompat, Usage } from "../types.js";
 
 type AnthropicUsagePayload = {
   input_tokens?: unknown;
@@ -144,8 +144,6 @@ export function readLastAnthropicIterationUsage(
   if (!Array.isArray(usage.iterations) || usage.iterations.length === 0) {
     return { state: "invalid" };
   }
-  // Anthropic documents the final iteration as the true context window.
-  // Top-level cache fields remain cumulative billing totals across iterations.
   const iteration = readAnthropicIterationUsage(usage.iterations.at(-1));
   if (!iteration) {
     return { state: "invalid" };
@@ -160,38 +158,26 @@ export function readLastAnthropicIterationUsage(
   };
 }
 
-function readAnthropicCompactionBilledUsage(iterations: unknown): AnthropicBilledUsage | undefined {
-  if (!Array.isArray(iterations) || iterations.length === 0) {
-    return undefined;
+function excludeCacheReadFromInput(
+  target: Usage,
+  usage: AnthropicUsagePayload,
+): AnthropicUsagePayload {
+  const input = readAnthropicUsageTokenCount(usage.input_tokens);
+  if (input === undefined) {
+    return usage;
   }
-  let sawCompaction = false;
-  const billed: AnthropicBilledUsage = {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-  };
-  for (const iteration of iterations) {
-    const resolved = readAnthropicIterationUsage(iteration);
-    if (!resolved) {
-      return undefined;
-    }
-    sawCompaction ||= iteration.type === "compaction";
-    for (const key of BILLED_USAGE_KEYS) {
-      const value = resolved[key];
-      if (value !== undefined) {
-        billed[key] = (billed[key] ?? 0) + value;
-      }
-    }
-  }
-  return sawCompaction ? billed : undefined;
+  const cacheRead = readAnthropicUsageTokenCount(usage.cache_read_input_tokens) ?? target.cacheRead;
+  return { ...usage, input_tokens: Math.max(0, input - cacheRead) };
 }
 
-/** Record independent billing buckets without treating zero placeholders as context proof. */
 export function applyAnthropicMessageStartUsage(
   target: Usage,
-  payload: AnthropicUsagePayload,
+  reportedPayload: AnthropicUsagePayload,
+  model?: { compat?: AnthropicMessagesCompat },
 ): AnthropicPromptUsageSnapshot | undefined {
+  const payload = model?.compat?.inputTokensIncludeCacheRead
+    ? excludeCacheReadFromInput(target, reportedPayload)
+    : reportedPayload;
   const promptUsage = readAnthropicPromptUsageSnapshot(payload);
   const promptTokens = promptUsage
     ? promptUsage.input + promptUsage.cacheRead + promptUsage.cacheWrite
@@ -208,19 +194,20 @@ export function applyAnthropicMessageStartUsage(
   return promptTokens > 0 ? promptUsage : undefined;
 }
 
-/** Keep billing and context distinct; omitted usage preserves the last snapshot. */
 export function applyAnthropicMessageDeltaUsage(
   target: Usage,
-  usage: AnthropicUsagePayload | undefined,
+  reportedUsage: AnthropicUsagePayload | undefined,
   messageStartPromptUsage: AnthropicPromptUsageSnapshot | undefined,
+  model?: { compat?: AnthropicMessagesCompat },
 ): void {
-  if (!usage) {
+  if (!reportedUsage) {
     return;
   }
-  const billedIterations = readAnthropicCompactionBilledUsage(usage.iterations);
+  const usage = model?.compat?.inputTokensIncludeCacheRead
+    ? excludeCacheReadFromInput(target, reportedUsage)
+    : reportedUsage;
   const reported = readAnthropicBilledUsage(usage);
-  // Iteration totals replace blended counters; omitted TTL buckets keep top-level reports.
-  applyAnthropicBilledUsage(target, { ...reported, ...billedIterations });
+  applyAnthropicBilledUsage(target, reported);
   const iterationUsage = readLastAnthropicIterationUsage(usage);
   if (iterationUsage.state === "valid") {
     target.contextUsage = {

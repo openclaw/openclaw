@@ -20,7 +20,6 @@ import {
   CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
   fitCodexProjectedContextForTurnStart,
   CodexContextAttachmentError,
-  isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
   resolveProjectionPromptBudgetTokens,
   type CodexProjectedImageGroup,
@@ -30,10 +29,15 @@ import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
 import { estimateCodexAppServerProjectedTurnTokens } from "./run-attempt-lifecycle.js";
 import {
+  hasCodexContinuity,
   resolveCodexPromptContinuity,
+  selectFreshHistory,
   selectCodexStaleBindingDelta,
 } from "./run-attempt-prompt-continuity.js";
-import { resolveCodexShiftedPromptRanges } from "./run-attempt-prompt-ranges.js";
+import {
+  bindCodexFrozenPrompt,
+  resolveCodexShiftedPromptRanges,
+} from "./run-attempt-prompt-ranges.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
@@ -127,17 +131,19 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     connection.assertCurrent();
     connection.runAbortController.signal.throwIfAborted();
   };
-  const inputAttachmentNote = await connection.prepareInputAttachments({
-    maxChars: Math.max(
-      0,
-      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
-        (nativeHistoryProvenancePrefix?.length ?? 0) -
-        params.prompt.length -
-        2,
-    ),
-    assertCurrent: assertProjectionCurrent,
-    signal: connection.runAbortController.signal,
-  });
+  const inputAttachmentNote = (
+    await connection.prepareInputAttachments({
+      maxChars: Math.max(
+        0,
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
+          (nativeHistoryProvenancePrefix?.length ?? 0) -
+          params.prompt.length -
+          2,
+      ),
+      assertCurrent: assertProjectionCurrent,
+      signal: connection.runAbortController.signal,
+    })
+  )?.text;
   assertProjectionCurrent();
   const admittedMessage =
     params.userTurnTranscriptRecorder?.message ??
@@ -181,7 +187,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       );
     }
   };
-  const applyContinuityProjection = async (messages: typeof historyState.messages) => {
+  const applyContinuityProjection = async (
+    messages = selectFreshHistory(historyState.messages),
+  ) => {
     const projection = await projectContextEngineAssemblyForCodex({
       assembledMessages: [...messages, ...(params.continuation?.messages ?? [])],
       prompt: params.prompt,
@@ -386,13 +394,12 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       },
       continuity: (reportedContinuity = resolveContinuity()),
     });
+  const applyFrozenPrompt = bindCodexFrozenPrompt(params);
   const decorateCodexTurnPromptText = (
-    promptBuildResult: {
-      prompt: string;
-      promptInputRange?: { start: number; end: number };
-    },
+    promptBuild: Parameters<typeof applyFrozenPrompt>[1],
     includeWorkspaceReferences = true,
   ) => {
+    const promptBuildResult = applyFrozenPrompt(promptState.promptText, promptBuild);
     const turnPromptText = prependCodexOpenClawPromptContext(
       promptBuildResult.prompt,
       buildOpenClawPromptContext(includeWorkspaceReferences),
@@ -403,10 +410,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       },
     );
     const projectedRanges = resolveCodexShiftedPromptRanges({
-      prompt: promptBuildResult.prompt,
-      promptInputRange: promptBuildResult.promptInputRange,
+      ...promptBuildResult,
       turnPromptText,
-      promptText: promptState.promptText,
       promptContextRange: promptState.promptContextRange,
     });
     const preservedRange =
@@ -460,21 +465,21 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   let threadDeveloperInstructions: string | undefined;
   let baseInDeveloperCarrier = false;
   // Observability view of OpenClaw-managed developer instructions; not the complete
-  // native/provider prompt. Reuse registered relay text so diagnostics include every
-  // relay component. Hook context is already in that text, so only native policy
-  // precedes it. These projections must never feed native thread requests.
+  // native/provider prompt. Stable context is on the thread either way; relay text
+  // already holds hook context, so only native policy precedes it. These projections
+  // must never feed native thread requests.
   const buildRenderedCodexDeveloperInstructions = () =>
     joinPresentSections(
       renderCodexThreadPolicy(
         baseInDeveloperCarrier ? reportedOpenClawBaseInstructions : undefined,
         threadDeveloperInstructions ??
-          (inferenceInstructions !== undefined
-            ? (turnState.promptBuild.threadDeveloperInstructions ??
-              turnState.promptBuild.developerInstructions)
-            : joinPresentSections(
-                turnState.promptBuild.developerInstructions,
-                refreshableInstructions,
-              )),
+          joinPresentSections(
+            inferenceInstructions !== undefined
+              ? (turnState.promptBuild.threadDeveloperInstructions ??
+                  turnState.promptBuild.developerInstructions)
+              : turnState.promptBuild.developerInstructions,
+            refreshableInstructions,
+          ),
       ),
       inferenceInstructions ?? collaboration.developer_instructions ?? undefined,
     );
@@ -546,19 +551,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     action: "started" | "resumed" | "forked",
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    // A bounded history can retain an answer after its user turn falls outside the window.
-    // Fresh threads need that text (or summaries), but tool-only suffixes are not continuity.
-    // Resumed bindings hand off only newer local conversation and durable notes.
-    const hasContinuity = historyState.messages.some(
-      (message) =>
-        message.role === "user" ||
-        isCodexDurableCustomMessage(message) ||
-        (action === "started" &&
-          (message.role === "compactionSummary" ||
-            message.role === "branchSummary" ||
-            (message.role === "assistant" &&
-              message.content.some((part) => part.type === "text" && part.text.trim())))),
-    );
     if (usesSelectedHistory) {
       if (configuredContextBudget !== undefined) {
         return false;
@@ -581,10 +573,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return true;
     }
     if (params.continuation) {
-      await applyContinuityProjection(action === "started" ? historyState.messages : []);
+      await applyContinuityProjection(action === "started" ? undefined : []);
       return true;
     }
-    if (!hasContinuity && !params.pluginRuntimeRefreshMessages?.length) {
+    if (
+      !hasCodexContinuity(historyState.messages, action === "started") &&
+      !params.pluginRuntimeRefreshMessages?.length
+    ) {
       return false;
     }
     if (action === "resumed" && precomputedStaleBindingContinuityProjectionApplied) {
@@ -600,7 +595,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return applyResumeStaleBindingContinuityProjection(binding);
     }
     if (action === "started") {
-      await applyContinuityProjection(historyState.messages);
+      await applyContinuityProjection();
       return true;
     }
     return false;
@@ -655,7 +650,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       precomputedStaleBindingContinuityProjectionApplied &&
       !inactiveThreadBootstrapBindingForcedFreshStart;
     if (staleBindingContinuityForcedFreshStart) {
-      await applyContinuityProjection(historyState.messages);
+      await applyContinuityProjection();
     }
     if (usesSelectedHistory) {
       promptState.contextEngineProjection = undefined;

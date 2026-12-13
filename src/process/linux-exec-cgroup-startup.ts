@@ -5,6 +5,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { resolveExecIoDevices } from "./linux-exec-cgroup-device.js";
 import {
   prepareAgentExecCgroupScope,
+  reloadGatewayExecCgroup,
   resolveGatewayServiceCgroupDirectory,
 } from "./linux-exec-cgroup.js";
 
@@ -44,8 +45,6 @@ function ioBudget(root: string, device: string, budget: IoBudget): IoBudget {
 }
 
 function resolveIoLimits(stateDir: string, root: string): string[] {
-  // IO sizing retains the original quarter-RAM policy; the larger memory budget
-  // must not silently increase a rotational disk's throughput ceiling.
   const constrained = process.constrainedMemory();
   const physical = constrained > 0 ? Math.min(os.totalmem(), constrained) : os.totalmem();
   const ioSizingBytes = Math.max(
@@ -55,8 +54,6 @@ function resolveIoLimits(stateDir: string, root: string): string[] {
   const devices = resolveExecIoDevices(stateDir);
   return devices.map((device) => {
     const nonRotational = readOptional(`/sys/dev/block/${device}/queue/rotational`) === "0";
-    // Btrfs measurements (2026-10-31): 250 MiB/s at 40,960 IOPS avoided
-    // multi-second Gateway WAL stalls observed at 400 MiB/s.
     const bytesPerSecond = nonRotational
       ? 250 * 1024 ** 2
       : Math.max(1, Math.floor(ioSizingBytes / 600 / devices.length));
@@ -70,7 +67,6 @@ function resolveIoLimits(stateDir: string, root: string): string[] {
   });
 }
 
-/** Keep working delegated IO in its original service envelope; memory uses the sampler. */
 function initializeDelegatedExecIo(root: string, limits: string[]): string {
   const leaf = path.join(root, "agent-exec");
   if (readOptional(path.join(leaf, "cgroup.procs"))) {
@@ -82,7 +78,6 @@ function initializeDelegatedExecIo(root: string, limits: string[]): string {
   fs.writeFileSync(path.join(root, "cgroup.subtree_control"), "+cpu +io +memory");
   fs.mkdirSync(leaf, { recursive: true });
   fs.writeFileSync(path.join(leaf, "memory.high"), "max");
-  // Publish the low CPU weight last, after the entire IO hierarchy is ready.
   fs.writeFileSync(path.join(leaf, "cpu.weight"), "100");
   for (const line of limits) {
     fs.writeFileSync(path.join(leaf, "io.max"), line);
@@ -93,11 +88,11 @@ function initializeDelegatedExecIo(root: string, limits: string[]): string {
   return `Agent exec IO isolation active: cpu.weight=10; io.max: ${limits.join("; ")}. Each session shares half the aggregate IO ceiling. Memory protection uses the shared sampler.`;
 }
 
-/** One startup owner lifts the old throttle and retains delegated IO isolation. */
 export async function initializeGatewayExecCgroup(stateDir: string): Promise<string> {
   if (process.platform !== "linux") {
     return "Agent exec cgroup isolation is only available on Linux.";
   }
+  reloadGatewayExecCgroup();
   let throttleFailure = "";
   try {
     const relative = /^0::(.+)$/mu.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
@@ -106,11 +101,8 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
     let existingIo = "";
     const inAgentExec =
       relative === `${service}/agent-exec` || relative?.startsWith(`${service}/agent-exec/`);
-    // A test Gateway launched by exec cannot lift its parent's active cache policy.
     if (legacy && !inAgentExec) {
       existingIo = readOptional(path.join(legacy, "io.max"));
-      // Lift our former quarter-RAM throttle even when delegation cannot be
-      // refreshed. Existing commands and operator memory.max policy stay in place.
       try {
         const high = Number(readOptional(path.join(legacy, "memory.high")));
         if (high > 0 && Number.isFinite(high)) {

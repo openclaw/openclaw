@@ -49,6 +49,11 @@ export function assertPortSelection(
   family?: DatabasePortFamily,
 ) {
   try {
+    if (to === "sqlite" && config.database?.postgres?.ownership === "installation") {
+      throw new Error(
+        'Database port to SQLite is incompatible with database.postgres.ownership "installation". Stop all writers. If a previous attempt left an active manifest, run --rollback <manifest> first. Then set ownership to "state-directory" or unset it before retrying.',
+      );
+    }
     const engines = resolveDatabaseFamilyEngines(config);
     if (
       !family &&
@@ -82,7 +87,6 @@ export function assertPortSelection(
 }
 
 export const inputsSchema = z.object({
-  // Legacy v1 inputs retain their original global-selection recovery reader.
   originalEngine: z.string().nullable().optional(),
   remainingSqlite: z.array(z.string()).optional(),
   selection: z
@@ -150,7 +154,6 @@ export function refuseFailure(ctx: Context, error: unknown): never {
   if (error instanceof DatabasePortError) {
     throw error;
   }
-  // Untrusted driver/config messages may contain a DSN or row payload.
   const parsed = z.object({ code: z.string().regex(/^[A-Z0-9_]+$/) }).safeParse(error);
   return refuse(
     ctx,
@@ -263,7 +266,6 @@ export function finalize(ctx: Context, outcome: "ported" | "rolled-back") {
     current.outcome = outcome;
     revise(ctx);
   }
-  // Existing v1 recoveries stored only the profile-global capture at the operation root.
   const legacyBinding = current.artifacts.find(
     (artifact) => artifact.path === path.join(ctx.directory, "client-credential-binding.json"),
   );

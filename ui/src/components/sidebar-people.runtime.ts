@@ -203,14 +203,15 @@ export class SidebarPeopleRuntime {
       return;
     }
     const data = this.host.sessionData;
-    let user = projectOnlinePresenceViewers(data.presencePayload).find(
-      (person) => presenceUserKey(person) === active.id,
-    );
+    const activityData = this.activity?.data;
+    let user = projectOnlinePresenceViewers(
+      activityData ? activityData.presencePayload : data.presencePayload,
+    ).find((person) => presenceUserKey(person) === active.id);
     if (!user && active.id.startsWith("profile:")) {
       const profileId = active.id.slice("profile:".length);
       const profile = profileDirectory(context.gateway).get(profileId);
       if (profile) {
-        user = profilePresenceViewer(profile);
+        user = { ...profilePresenceViewer(profile), isGuest: profile.isGuest };
       }
       const actor = [data.sessionsResult, ...Object.values(data.sessionResultsByAgent)]
         .flatMap((result) => result?.sessions ?? [])

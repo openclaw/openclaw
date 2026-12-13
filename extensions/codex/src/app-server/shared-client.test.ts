@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { expectCollected, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createCodexAppServerAgentHarness } from "../../harness.js";
@@ -404,6 +404,22 @@ describe("shared Codex app-server client", () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it("releases the caller's startup observer while the shared client stays open", async () => {
+    const transport = createClientHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
+    async function acquire() {
+      const onStartedClient = () => {};
+      const pending = getLeasedSharedCodexAppServerClient({ onStartedClient });
+      await sendInitializeResult(transport, "codex-cli/0.175.0");
+      expect(await pending).toBe(transport.client);
+      return new WeakRef(onStartedClient);
+    }
+    const observer = await acquire();
+    vi.clearAllMocks();
+    await expectCollected(observer);
+    releaseLeasedSharedCodexAppServerClient(transport.client);
+  });
+
   it.each(["implicit", "explicit"] as const)(
     "revalidates %s auth before reusing a warm client after account replacement",
     async (selector) => {
@@ -696,43 +712,51 @@ describe("shared Codex app-server client", () => {
     expect(fallback.process.stdin.destroyed).toBe(false);
   });
 
-  it("keeps capture clients separate from ordinary shared clients", async () => {
-    await withTempDir("openclaw-codex-capture-client-", async (root) => {
-      const command = path.join(root, "codex");
-      await fs.writeFile(command, "native-v1");
-      const normal = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
-      const captured = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
-      const startSpy = vi
-        .spyOn(CodexAppServerClient, "start")
-        .mockResolvedValueOnce(normal.client)
-        .mockResolvedValueOnce(captured.client);
-      const startOptions: CodexAppServerStartOptions = createStartOptions({
-        command,
-        commandSource: "config",
+  it.each(["native", ...(process.platform !== "win32" ? ["standalone"] : [])])(
+    "keeps %s capture clients separate from ordinary shared clients",
+    async (layout) => {
+      await withTempDir("openclaw-codex-capture-client-", async (root) => {
+        const command = path.join(root, layout === "standalone" ? "bin/codex" : "codex");
+        await fs.mkdir(path.dirname(command), { recursive: true });
+        await fs.writeFile(command, "native-v1");
+        if (layout === "standalone") {
+          await fs.writeFile(path.join(root, "codex-package.json"), "{}\n");
+          await fs.symlink("bin/codex", path.join(root, "codex"));
+        }
+        const normal = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
+        const captured = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
+        const startSpy = vi
+          .spyOn(CodexAppServerClient, "start")
+          .mockResolvedValueOnce(normal.client)
+          .mockResolvedValueOnce(captured.client);
+        const startOptions: CodexAppServerStartOptions = createStartOptions({
+          command,
+          commandSource: "config",
+        });
+
+        try {
+          const normalClient = await getLeasedSharedCodexAppServerClient({ startOptions });
+          const capturedClient = await getLeasedSharedCodexAppServerClient({
+            startOptions,
+            runtimeArtifactMode: "capture",
+          });
+
+          expect(capturedClient).not.toBe(normalClient);
+          expect(startSpy).toHaveBeenCalledTimes(2);
+          const { readCodexAppServerClientRuntimeArtifact } = await import("./runtime-artifact.js");
+          expect(readCodexAppServerClientRuntimeArtifact(normalClient)).toBeUndefined();
+          expect(readCodexAppServerClientRuntimeArtifact(capturedClient)).toEqual({
+            id: expect.stringMatching(/^codex-app-server:v1:/u),
+            fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          });
+          expect(releaseLeasedSharedCodexAppServerClient(normalClient)).toBe(true);
+          expect(releaseLeasedSharedCodexAppServerClient(capturedClient)).toBe(true);
+        } finally {
+          await Promise.all([normal.client.closeAndWait(), captured.client.closeAndWait()]);
+        }
       });
-
-      try {
-        const normalClient = await getLeasedSharedCodexAppServerClient({ startOptions });
-        const capturedClient = await getLeasedSharedCodexAppServerClient({
-          startOptions,
-          runtimeArtifactMode: "capture",
-        });
-
-        expect(capturedClient).not.toBe(normalClient);
-        expect(startSpy).toHaveBeenCalledTimes(2);
-        const { readCodexAppServerClientRuntimeArtifact } = await import("./runtime-artifact.js");
-        expect(readCodexAppServerClientRuntimeArtifact(normalClient)).toBeUndefined();
-        expect(readCodexAppServerClientRuntimeArtifact(capturedClient)).toEqual({
-          id: expect.stringMatching(/^codex-app-server:v1:/u),
-          fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
-        });
-        expect(releaseLeasedSharedCodexAppServerClient(normalClient)).toBe(true);
-        expect(releaseLeasedSharedCodexAppServerClient(capturedClient)).toBe(true);
-      } finally {
-        await Promise.all([normal.client.closeAndWait(), captured.client.closeAndWait()]);
-      }
-    });
-  });
+    },
+  );
 
   it("binds the managed fallback candidate that actually initialized", async () => {
     await withTempDir("openclaw-codex-capture-fallback-", async (root) => {
@@ -2390,5 +2414,3 @@ describe("shared Codex app-server client", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

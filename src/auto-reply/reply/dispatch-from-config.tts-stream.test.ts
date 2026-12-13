@@ -1,4 +1,3 @@
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import { emptyConfig, ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
@@ -30,6 +29,8 @@ beforeEach(() => {
   setNoAbort();
 });
 
+const fencedDirective = "~~~\n[[tts:sample]]\n~~~";
+
 it.each([
   {
     name: "opening bracket pair",
@@ -41,8 +42,20 @@ it.each([
     chunks: ["Intro [[tts:text]]hidden speech[", "[/tts:text]] visible"],
     visible: "Intro  visible",
   },
+  { name: "one complete tilde fence", chunks: [fencedDirective], visible: fencedDirective },
+  {
+    name: "tilde fence split after the first marker",
+    chunks: [fencedDirective.slice(0, 1), fencedDirective.slice(1)],
+    visible: fencedDirective,
+  },
+  {
+    name: "two tildes followed by prose across blocks",
+    chunks: ["~", "~pending"],
+    visible: "~~pending",
+    finalText: "~\n~pending",
+  },
   { name: "hidden end", chunks: ["[[tts:text]]hidden speech["], visible: "" },
-])("dispatchReplyFromConfig settles $name once", async ({ chunks, visible }) => {
+])("dispatchReplyFromConfig settles $name once", async ({ chunks, visible, finalText }) => {
   ttsMocks.state.synthesizeFinalAudio = true;
   const delivered: ReplyPayload[] = [];
   const dispatcher = createReplyDispatcher({
@@ -79,7 +92,7 @@ it.each([
   expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
     expect.objectContaining({
       kind: "final",
-      payload: expect.objectContaining({ text: chunks.join("") }),
+      payload: expect.objectContaining({ text: finalText ?? chunks.join("") }),
     }),
   );
 });
@@ -221,13 +234,13 @@ describe("source completion", () => {
         );
       }
       let buffered = false;
-      // Hold the parser's future output fixed so this regression tests source accounting alone.
       vi.spyOn(directives, "createTtsDirectiveTextStreamCleaner").mockReturnValue({
         push: (text) => {
           buffered = text === "See [";
           return buffered ? "See " : text;
         },
         hasBufferedDirectiveText: () => buffered,
+        pendingFenceLine: () => undefined,
         flush: () => "[",
       });
       const delivered: ReplyPayload[] = [];
@@ -402,6 +415,7 @@ describe("source completion", () => {
         return buffered ? "See " : text;
       },
       hasBufferedDirectiveText: () => buffered,
+      pendingFenceLine: () => undefined,
       flush: () => "[",
     });
     ttsMocks.maybeApplyTtsToPayload.mockImplementation(async (input: unknown) => {

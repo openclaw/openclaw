@@ -224,7 +224,14 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
   }
 }
 
-export async function stopSlackStream(params: StopSlackStreamParams) {
+/**
+ * Stops the stream with its closeout. `rejected` carries the code of a
+ * definitive Slack refusal of a stream whose earlier appends landed: the
+ * stream is treated as stopped, but the closeout is not on the message.
+ */
+export async function stopSlackStream(
+  params: StopSlackStreamParams,
+): Promise<{ messageId?: string; rejected?: string }> {
   const { session, chunks, metadata } = params;
 
   if (applySlackStreamStop(session) || session.stopped) {
@@ -261,7 +268,7 @@ export async function stopSlackStream(params: StopSlackStreamParams) {
       logVerbose(
         `slack-stream: finalize rejected by Slack (${code}); prior appends delivered, treating stream as stopped`,
       );
-      return {};
+      return { rejected: code };
     }
     return throwSlackStreamFailure(session, err);
   } finally {
@@ -273,7 +280,7 @@ export async function stopSlackStream(params: StopSlackStreamParams) {
 // can treat these finalize failures as stopped. Ambiguous errors must propagate.
 const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
   // Slack Connect recipients: finalize fails because the external user id
-  // is not resolvable in the host workspace (#70295).
+  // is not resolvable in the host workspace.
   "user_not_found",
   // Slack Connect team mismatch in shared channels.
   "team_not_found",
@@ -298,6 +305,10 @@ function throwSlackStreamFailure(session: SlackStreamSession, err: unknown): nev
       stateBySession.get(session)?.sessions.add(session);
     }
     throw new SlackStreamMessageTooLongError(session.pendingText);
+  }
+  if (code === "message_not_in_streaming_state") {
+    // Slack already ended this stream: nothing more can be appended or stopped.
+    session.stopped = true;
   }
   if (
     session.pendingText &&

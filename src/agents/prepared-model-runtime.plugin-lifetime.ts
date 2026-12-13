@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerTurnObjectOwner, settleTurnObjectScope } from "../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getPluginMetadataSnapshotCache,
@@ -233,8 +234,15 @@ export function ownPreparedPluginGeneration(
     }
   }
   const acquisitionFailures: unknown[] = [];
+  const censusScope = registerTurnObjectOwner(
+    "model_runtime_generation",
+    generation,
+    undefined,
+    "other",
+  );
   const lifetime = createLifetime(
     async () => {
+      settleTurnObjectScope(censusScope);
       const results = await Promise.allSettled(releases.map(async (release) => await release()));
       releaseMetadata();
       const failures = results.flatMap((result) =>
@@ -295,7 +303,7 @@ export function runWithPreparedPluginGeneration<T>(
     withPluginRetentionOwner(owner, async () => {
       // Custody keeps the generation's resources without holding work on its plugins. Each
       // plugin stays held only by its own running calls, so a plugin whose callback settled, or
-      // that the build never called, reloads while a slower lookup continues (#199521).
+      // that the build never called, reloads while a slower lookup continues.
       const release = ownPreparedPluginGeneration(generation).retain();
       try {
         return await build();

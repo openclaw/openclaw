@@ -93,6 +93,8 @@ export function createSlackReasoningCardsRuntime(params: {
   nativeCard: boolean;
   /** The detailed card: tool rows show, and the finished card summarizes the think. */
   toolRows: boolean;
+  /** The quiet card's commentary rows: each must reach a message before it leaves the window. */
+  commentaryRows: boolean;
   compositor: () => ReasoningCompositor;
   /**
    * Whether the stream message being built can still take this row, rows
@@ -181,7 +183,7 @@ export function createSlackReasoningCardsRuntime(params: {
     compositorEntry: enabled
       ? withSlackReasoningCardsWindow(
           params.entry,
-          () => params.toolRows || startedAt !== undefined,
+          () => params.toolRows || params.commentaryRows || startedAt !== undefined,
         )
       : params.entry,
     reset() {

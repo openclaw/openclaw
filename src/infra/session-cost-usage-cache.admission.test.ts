@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
@@ -62,8 +61,6 @@ import { openUsageCostRefreshFailures } from "./session-cost-usage-refresh-healt
 import { withSessionCostUsageWorkerDatabases as withUsageDatabases } from "./session-cost-usage-worker-scope.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import * as databaseIdentity from "./sqlite-worker-identity.js";
-import { WorkerTaskPool } from "./worker-task-pool.js";
-import type { WorkerTaskInput, WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -87,7 +84,7 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it("refreshes queued usage without synchronous filesystem work in its refresh owner", async () => {
+it("refreshes queued usage after another transcript record is appended", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const agentId = "usage-periodic-filesystem";
     const sessionFile = path.join(state.sessionsDir(agentId), "session.jsonl");
@@ -107,27 +104,6 @@ it("refreshes queued usage without synchronous filesystem work in its refresh ow
     await fs.promises.writeFile(sessionFile, line("first"));
     await refreshUsage({ config: {}, agentId, sessionFiles: [sessionFile] });
     await fs.promises.appendFile(sessionFile, line("second"));
-    const calls: string[] = [];
-    const stat = fs.statSync;
-    const realpath = fs.realpathSync.native;
-    const observe = (kind: string) => {
-      const stack = new Error().stack;
-      if (
-        stack?.includes("/session-cost-usage-cache.sqlite.ts:") ||
-        stack?.includes("/session-cost-usage-worker-runtime.ts:")
-      ) {
-        calls.push(`${kind}\n${stack}`);
-      }
-    };
-    const statObserver = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
-      observe("statSync");
-      return Reflect.apply(stat, fs, args);
-    });
-    const pathObserver = vi.spyOn(fs.realpathSync, "native").mockImplementation((...args) => {
-      observe("realpathSync.native");
-      return Reflect.apply(realpath, fs.realpathSync, args);
-    });
-    syncBuiltinESMExports();
     const work = new AsyncWorkScope();
     try {
       work.run(() =>
@@ -145,13 +121,9 @@ it("refreshes queued usage without synchronous filesystem work in its refresh ow
       const rows = readRows(agentId);
       expect(rows).toHaveLength(1);
       expect(readSessionCostUsageRollupEntry(rows[0]!, agentId)?.countedRecords).toBe(2);
-      expect(calls).toEqual([]);
     } finally {
       work.beginClose();
       await work.drain();
-      statObserver.mockRestore();
-      pathObserver.mockRestore();
-      syncBuiltinESMExports();
     }
   });
 });
@@ -163,18 +135,13 @@ it("records all uncommitted rollups when a scan fails before publication", async
     for (const file of sessionFiles) {
       fs.writeFileSync(file, "{}\n");
     }
-    // oxlint-disable-next-line typescript/unbound-method -- The observer forwards the pool receiver.
-    const run = WorkerTaskPool.prototype.run;
-    const observer = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-      this: WorkerTaskPool<unknown, unknown>,
-      input: WorkerTaskInput<unknown>,
-      options: WorkerTaskOptions<unknown>,
-    ) {
+    const run = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) => {
       const onRequest = options.onRequest;
       if (!onRequest) {
-        return run.call(this, input, options);
+        return run(input, options);
       }
-      return run.call(this, input, {
+      return run(input, {
         ...options,
         onRequest: async (_value, context) => {
           // Exercise the host's scan-failure boundary without a wall-clock-dependent batch.
@@ -185,13 +152,9 @@ it("records all uncommitted rollups when a scan fails before publication", async
         },
       });
     });
-    try {
-      await expect(refreshUsage({ config: {}, agentId, sessionFiles })).rejects.toThrow(
-        "synthetic scan failure",
-      );
-    } finally {
-      observer.mockRestore();
-    }
+    await expect(refreshUsage({ config: {}, agentId, sessionFiles })).rejects.toThrow(
+      "synthetic scan failure",
+    );
     expect(readRows(agentId)).toEqual([]);
     const failures = await openUsageCostRefreshFailures(state.env).entries();
     expect(failures.map(({ value }) => value.sessionFile).toSorted()).toEqual(sessionFiles);

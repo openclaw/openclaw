@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import path from "node:path";
@@ -165,7 +164,10 @@ describe("channel turn finalize", () => {
     const error = new Error("transcript read failed");
     const turn = prepared({
       history,
-      ctxPayload: createCtx({ AgentId: "main", SessionTranscriptContext: { historyLimit: 1 } }),
+      ctxPayload: createCtx({
+        AgentId: "main",
+        SessionTranscriptContext: { chatWindow: true, historyLimit: 1 },
+      }),
     });
     readRecentUserAssistantTextForSession.mockRejectedValueOnce(error);
     await expect(runPreparedChannelTurn(turn)).rejects.toBe(error);

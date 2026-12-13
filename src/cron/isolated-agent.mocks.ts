@@ -1,7 +1,5 @@
-/** Shared Vitest module mocks for isolated-agent cron tests. */
-// Isolated turns lazily consume this process-stable runtime after agent execution. Load it during
-// suite setup so first-test timings cover cron behavior rather than module initialization.
 import "../utils/usage-format.js";
+import "../model-catalog/usage-pricing.js";
 import { vi } from "vitest";
 
 const readPreparedModelCatalog = vi.hoisted(() => vi.fn());
@@ -86,7 +84,6 @@ vi.mock("../gateway/call.js", () => ({
   callGateway: vi.fn(),
 }));
 
-// These turn fixtures create no browser tabs; lifecycle cleanup has its own owner tests.
 vi.mock("../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
 }));

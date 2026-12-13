@@ -236,7 +236,9 @@ export async function createAgentSession(
     // Cleanup can yield after the last append, before this factory exposes its session.
     assertInitialSessionCurrent();
     if (hasExistingSession) {
-      agent.state.messages = sanitizeCompactionReplayMessages(existingSession.messages);
+      agent.state.messages = sanitizeCompactionReplayMessages(existingSession.messages, {
+        preserveSignedThinking: options.preserveSignedThinkingBeforeCompaction,
+      });
     }
   } catch (cause) {
     if (cause instanceof SessionMetadataCommittedError || !metadataCommit) {

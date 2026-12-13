@@ -6,7 +6,8 @@ import { selectRenderedRouteMatch } from "./router-outlet-presentation.ts";
 export type ShellRouteState = {
   routeId?: RouteId;
   routeFailed?: boolean;
-  sessionRouteNotice?: boolean;
+  /** Undefined while loading; null when the route resolved without a session. */
+  renderedSessionKey?: string | null;
   location?: RouteLocation;
   committedRouteId?: RouteId;
   committedLocation?: RouteLocation;
@@ -39,12 +40,11 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
       : match && sessionFromRouteData(match.routeId, match.data)?.sessionKey.trim();
   return {
     routeId: match?.routeId,
-    location: match?.location,
+    location: match?.location ?? routerState.location ?? undefined,
     routeFailed: match
       ? match.status === "error" || match.status === "notFound"
       : routerState.status === "notFound" || undefined,
-    sessionRouteNotice:
-      isSessionRouteId(match?.routeId) && match?.data !== undefined && !renderedSessionKey,
+    renderedSessionKey: renderedSessionKey || (match?.data === undefined ? undefined : null),
     committedRouteId: committedMatch?.routeId,
     committedLocation: committedMatch?.location,
     committedSessionKey,
@@ -60,7 +60,7 @@ export function equalShellRouteState(previous: ShellRouteState, next: ShellRoute
   return (
     previous.routeId === next.routeId &&
     previous.routeFailed === next.routeFailed &&
-    previous.sessionRouteNotice === next.sessionRouteNotice &&
+    previous.renderedSessionKey === next.renderedSessionKey &&
     sameRouteLocation(previous.location, next.location) &&
     previous.committedRouteId === next.committedRouteId &&
     sameRouteLocation(previous.committedLocation, next.committedLocation) &&

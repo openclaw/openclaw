@@ -2,6 +2,7 @@ import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import * as publication from "../../scripts/full-release-publication-contract.mjs";
 import * as validation from "../../scripts/full-release-validation-at-sha.mts";
+import { runAuthFixture } from "./ci-checkout-auth.test-support.js";
 import * as workflow from "./ci-workflow.test-support.js";
 
 const nightlyPath = ".github/workflows/full-release-validation-nightly.yml";
@@ -209,7 +210,12 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
   expect(watcher["timeout-minutes"]).toBe(waitMinutes);
   expect(steps[0]).toMatchObject({
     uses: expect.stringMatching(/^actions\/checkout@[0-9a-f]{40}$/u),
-    with: { ref: "${{ github.sha }}", "persist-credentials": false },
+    with: {
+      ref: "${{ github.sha }}",
+      "fetch-depth": 0,
+      filter: "blob:none",
+      "persist-credentials": false,
+    },
   });
   expect(helperStep?.env).toEqual({
     GH_TOKEN: "${{ github.token }}",
@@ -252,72 +258,76 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
   );
 });
 
-it("routes long watchers to their own Boat runner and always cleans up after them", () => {
-  for (const [selected, provision, waiters, cleanup] of [
-    [
-      frv,
-      "boat_release_runners",
-      ["release_decision", "diagnostic_drain"],
-      "cleanup_boat_release_runners",
-    ],
-    [nightly, "boat_nightly_runner", ["validate"], "cleanup_boat_nightly_runner"],
-  ] as const) {
-    const failedProvision = {
-      runnerBackend: "boat" as const,
-      ref: "refs/heads/main",
-      additionalNeeds: { [provision]: { result: "failure" as const, outputs: {} } },
-    };
-    for (const name of waiters) {
-      const waiter = selected.jobs[name];
-      expect(waiter.needs).toContain(provision);
-      const runnerJob = selected === frv ? watcher : waiter;
-      expect(runnerJob["timeout-minutes"]).toBe(720);
-      if (selected === frv) {
-        expect(waiter.uses).toBe(
-          "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@2cc6988bc28bd24e07a52544dae2ca180631cb85",
-        );
-      }
-      expect(
-        workflow.evaluateWorkflow(runnerJob["runs-on"], {
-          inputs: { runner_label: "selected-watcher" },
-          runnerBackend: "boat",
-          releaseRunnerGroup: "hosted-controls",
-          boatReleaseRunnerGroup: "boat-watchers",
-          additionalNeeds: {
-            [provision]: {
-              result: "success",
-              outputs: {
-                decision_label: "decision",
-                drain_label: "drain",
-                nightly_label: "nightly",
-              },
-            },
-          },
-        }),
-      ).toMatchObject({ group: "boat-watchers" });
-      expect(workflow.evaluateWorkflow(`\${{ ${waiter.if} }}`, failedProvision)).toBe(false);
-      expect(
-        workflow.evaluateWorkflow(`\${{ ${waiter.if} }}`, {
-          ...failedProvision,
-          additionalNeeds: { [provision]: { result: "success", outputs: {} } },
-        }),
-      ).toBe(true);
-    }
-    expect(selected.jobs[cleanup].needs).toEqual([provision, ...waiters]);
+it.skipIf(process.platform === "win32")(
+  "keeps full nightly ancestry and reads omitted history without retaining credentials",
+  async () => {
+    const report = await runAuthFixture("public-history", JSON.stringify(steps[0]?.with));
+    expect(report).toMatchObject({
+      shallow: false,
+      missingHistoricalBlob: true,
+      verifierFetched: false,
+      historicalReadSucceeded: true,
+      nextMainBlobOmitted: true,
+      credentialPersisted: false,
+    });
+    expect(report.postCheckoutRequests.length).toBeGreaterThan(0);
     expect(
-      workflow.evaluateWorkflow(`\${{ ${selected.jobs[cleanup].if} }}`, {
-        ...failedProvision,
-        failed: true,
-        cancelled: true,
-      }),
+      report.postCheckoutRequests.every(
+        (request: { authorizationPresent: boolean }) => !request.authorizationPresent,
+      ),
     ).toBe(true);
-    expect(
-      workflow.evaluateWorkflow(`\${{ ${selected.jobs[provision].if} }}`, {
-        ...failedProvision,
-        cancelled: true,
-      }),
-    ).toBe(false);
-  }
+  },
+  50_000,
+);
+
+it("keeps the nightly watcher on its own Boat runner and always cleans up", () => {
+  const failedProvision = {
+    runnerBackend: "boat" as const,
+    ref: "refs/heads/main",
+    additionalNeeds: { boat_nightly_runner: { result: "failure" as const, outputs: {} } },
+  };
+  const waiter = nightly.jobs.validate;
+  expect(waiter.needs).toContain("boat_nightly_runner");
+  expect(waiter["timeout-minutes"]).toBe(720);
+  expect(
+    workflow.evaluateWorkflow(waiter["runs-on"], {
+      runnerBackend: "boat",
+      releaseRunnerGroup: "hosted-controls",
+      boatReleaseRunnerGroup: "boat-watchers",
+      additionalNeeds: {
+        boat_nightly_runner: {
+          result: "success",
+          outputs: {
+            nightly_label: "nightly",
+          },
+        },
+      },
+    }),
+  ).toMatchObject({ group: "boat-watchers" });
+  expect(workflow.evaluateWorkflow(`\${{ ${waiter.if} }}`, failedProvision)).toBe(false);
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${waiter.if} }}`, {
+      ...failedProvision,
+      additionalNeeds: { boat_nightly_runner: { result: "success", outputs: {} } },
+    }),
+  ).toBe(true);
+  expect(nightly.jobs.cleanup_boat_nightly_runner.needs).toEqual([
+    "boat_nightly_runner",
+    "validate",
+  ]);
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${nightly.jobs.cleanup_boat_nightly_runner.if} }}`, {
+      ...failedProvision,
+      failed: true,
+      cancelled: true,
+    }),
+  ).toBe(true);
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${nightly.jobs.boat_nightly_runner.if} }}`, {
+      ...failedProvision,
+      cancelled: true,
+    }),
+  ).toBe(false);
 });
 
 it.each([true, false])("honors child evidence reuse=%s on the helper ref", (reuseEvidence) => {

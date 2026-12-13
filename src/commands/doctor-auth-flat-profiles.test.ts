@@ -1,4 +1,3 @@
-// Doctor flat auth-profile tests cover legacy flat profile repair and persisted auth-profile loading.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -369,7 +368,6 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
       );
       expect(fs.readFileSync(report.archivePath)).toEqual(archiveBytes);
       expect((await migrate()).changes).toEqual([]);
-      // Successful recovery must itself become non-replayable after deletion.
       writeTarget();
       expect((await migrate()).changes).toEqual([]);
       expect(readPersistedSharedAuthProfileStoreRaw(state.env)).toMatchObject({ profiles });
@@ -471,9 +469,6 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
       pathname: sourcePath,
       now: Date.now,
       targetDatabasePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-      // An out-of-union target table makes resumePendingAuthProfileMigrationArchives throw
-      // "invalid pending auth profile migration receipt" — the cheapest way to reproduce one of
-      // its 5 distinct throw causes without corrupting on-disk state.
       targetTable: "bogus_table" as AuthProfileMigrationSourceReceipt["targetTable"],
       env: state.env,
     });
@@ -1398,7 +1393,6 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     database.db
       .prepare("UPDATE session_nodes SET entry_valid = 0 WHERE session_key = ?")
       .run(sessionKey);
-    // Offline imports revoke shared readiness through the admitted owner before releasing custody.
     markCanonicalSessionValidationPending(database, [sessionKey]);
     await closeOpenClawAgentDatabasesAsync(state.root);
     closeOpenClawAgentDatabasesForTest();
@@ -1616,4 +1610,3 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     await expectSelectedCodexAccountStatus({ cfg, state, sessionKey, storePath });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

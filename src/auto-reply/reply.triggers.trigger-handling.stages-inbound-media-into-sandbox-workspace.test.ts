@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vit
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
 import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { CONFIG_DIR } from "../utils.js";
 import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";
 import {
@@ -370,6 +372,26 @@ describe("stageSandboxMedia", () => {
           `Inbound media staging skipped for input-large.bin: file exceeds limit of ${STAGED_INPUT_MAX_BYTES} bytes (got ${size})`,
         );
       }
+    }
+  });
+
+  it("stages a file the channel's declared platform limit admitted", async ({ media: m }) => {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: { chatTypes: ["direct"], mediaMaxMb: { inbound: 1024 } },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+    try {
+      const size = STAGED_INPUT_MAX_BYTES + 1;
+      const mediaPath = await m.inbound("large.bin", "");
+      await fs.truncate(mediaPath, size);
+      const { ctx, sessionCtx } = createSandboxMediaContexts(mediaPath);
+      ctx.Surface = "roomchat";
+      const result = await m.run({ ctx, sessionCtx });
+      const stagedPath = expectStaged({ ctx, sessionCtx, result }, m.sandboxDir);
+      await expect(fs.stat(join(m.sandboxDir, stagedPath))).resolves.toMatchObject({ size });
+    } finally {
+      resetPluginRuntimeStateForTest();
     }
   });
 });

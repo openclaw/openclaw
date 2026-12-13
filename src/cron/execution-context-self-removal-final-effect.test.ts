@@ -17,13 +17,6 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 type Outcome = { ok: true; details: unknown } | { ok: false; error: string };
 
-/**
- * Forces one run of a stored operator job on a real CronService, Gateway cron
- * handlers and store. The run's CLI loopback automations tool removes the run's
- * own job. With `settleDuringRemove`, the service's `remove` is held before it
- * reaches persistence; the run settles (invocation closed, run context
- * released, admission closed) and then the real removal proceeds.
- */
 async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
   let outcome: Outcome | undefined;
   let stored: unknown;
@@ -45,7 +38,6 @@ async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
     const runKey = `agent:main:cron:${job.id}:run:s1`;
     replaceSessionEntrySync({ sessionKey: runKey }, { sessionId: "run-session", updatedAt: now });
 
-    // Holds the service's removal before persistence until the run has settled.
     let resume = () => {};
     const held = new Promise<void>((resolve) => {
       resume = resolve;
@@ -78,7 +70,7 @@ async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
         jobId: job.id,
         deliveryAttemptFence: null,
         resolveGatewayContext: () => fixture.context,
-        scheduledExecution: occurrence.mint({
+        scheduledExecution: await occurrence.mint({
           cfg: fixture.cfg,
           agentId: "main",
           runId: "run-1",
@@ -89,7 +81,6 @@ async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
       const invocation: { nextCheckEnabled: boolean; assertCurrent: () => void; closed?: boolean } =
         { nextCheckEnabled: false, assertCurrent: () => {} };
       let claim: string | undefined;
-      // Settles the run the way src/cron/isolated-agent/run.ts does.
       const settle = () => {
         if (!invocation.closed) {
           invocation.closed = true;

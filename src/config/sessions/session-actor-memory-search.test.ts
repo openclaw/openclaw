@@ -131,7 +131,7 @@ describe("actor-owned transcript search", () => {
   it("preserves literal phrases, AND terms, final prefix, accents and result bounds through the search adapter", async () => {
     const { create, search } = await fixture();
     await create("complete", [
-      message("complete", "Per-session communication controls in Café UI"),
+      message("complete", "Per-session communication controls\nin Café UI"),
     ]);
     await create("earlier-prefix", [
       message("earlier-prefix", "Periodic sessions communication controls in UI"),
@@ -153,6 +153,11 @@ describe("actor-owned transcript search", () => {
       ).toEqual(ids);
     }
     await expect(search(" ")).rejects.toThrow("query must not be empty");
+    const interactive = await search("per-session caf", {
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(interactive.hits[0]?.matchLines).toEqual([0, 1]);
     await expect(search("a".repeat(4097))).rejects.toThrow("query must not exceed 4096");
     const bounded = await search("communication", { limit: 1 });
     expect(bounded.hits).toHaveLength(1);
@@ -234,7 +239,6 @@ describe("actor-owned transcript search", () => {
     });
     expect((await search("fresh", { sessionId: "before-reset" })).hits).toHaveLength(1);
     expect((await search("fresh", { sessionId: "after-reset" })).hits).toEqual([]);
-    // A current acquisition closes the previous window's handle; deletion removes every retained window.
     const current = (await acquireSessionActorStorage(
       { agentId, storePath, env, sessionKey: session.sessionKey },
       { authority, lifetime },
@@ -417,7 +421,6 @@ describe("Memory export from the session actor", () => {
   });
 
   it("blocks the next export page when a page consumer revokes permission", async () => {
-    // Each message fills one 512 KiB export page.
     const { actor } = await fixture(scope, [
       message("first", `first ${"x".repeat(600_000)}`),
       message("second", `second ${"y".repeat(600_000)}`),

@@ -1,4 +1,3 @@
-/** Provider setup wizard helpers shared by provider plugins and CLI setup flows. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -105,7 +104,6 @@ export function resolveProviderPluginChoiceCore(params: {
   providers: ProviderPlugin[];
   choice: string;
   manifestChoice?: ProviderManifestChoice;
-  /** Caller's prepared metadata lookup, bound to the method selected by dispatch. */
   resolveManifestMethodChoice?: (
     provider: ProviderPlugin,
     method: ProviderAuthMethod,
@@ -144,7 +142,6 @@ export function resolveProviderPluginChoiceCore(params: {
   const explicitChoice = parseProviderPluginMethodChoice(choice);
   const selection = explicitChoice ?? params.manifestChoice;
   if (selection) {
-    // Explicit method references outrank metadata; named choices retain their exact manifest owner.
     if (!explicitChoice && params.manifestChoice?.choiceId !== choice) {
       return null;
     }
@@ -207,6 +204,7 @@ export function resolveProviderPluginChoiceCore(params: {
 
 export async function runProviderModelSelectedHookCore(params: {
   config: OpenClawConfig;
+  configBeforeSetup?: OpenClawConfig;
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;
@@ -254,6 +252,11 @@ export async function runProviderModelSelectedHookCore(params: {
 
   await provider.onModelSelected({
     config: params.config,
+    ...(params.configBeforeSetup && {
+      modelIdsBeforeSetup: Object.entries(params.configBeforeSetup.models?.providers ?? {})
+        .filter(([id]) => normalizeProviderId(id) === selectedProviderId)
+        .flatMap(([, previous]) => previous.models?.map((row) => row.id) ?? []),
+    }),
     model: params.model,
     prompter: params.prompter,
     agentDir: params.agentDir,

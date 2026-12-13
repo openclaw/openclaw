@@ -168,7 +168,7 @@ function stubManagedProxyEnv(proxyUrl: string, loopbackMode: "gateway-only" | "p
   for (const key of ["no_proxy", "NO_PROXY"]) {
     vi.stubEnv(
       key,
-      loopbackMode === "gateway-only" ? "127.0.0.1,localhost,localhost.,::1,[::1],127.0.0.0/8" : "",
+      loopbackMode === "gateway-only" ? "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8" : "",
     );
   }
 }

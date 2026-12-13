@@ -1,6 +1,10 @@
-import { expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   resolveGatewayProbeAuthSafe,
   resolveGatewayProbeAuthSafeWithSecretInputs,
@@ -99,6 +103,58 @@ it.each(["config-first", "env-first"] as const)(
     }
   },
 );
+
+describe("newer state database schema", () => {
+  const tempDirs = useStateDatabaseTempDirs();
+  const STORE_TOKEN = { source: "store" as const, provider: "default", id: "GATEWAY_TOKEN" };
+  // A state database last written by a build newer than this one.
+  function createNewerSchemaStateDir(): string {
+    const stateDir = tempDirs.make("openclaw-probe-auth-");
+    fs.mkdirSync(path.join(stateDir, "state"));
+    using database = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+    database.exec(
+      "CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT NOT NULL);" +
+        "INSERT INTO schema_meta (meta_key, app_version) VALUES ('primary', '2099.1.1');" +
+        "PRAGMA user_version = 999;",
+    );
+    return stateDir;
+  }
+
+  it.each<[string, Pick<Input, "cfg" | "mode" | "localPrecedence">]>([
+    [
+      "config-first local",
+      {
+        cfg: { gateway: { auth: { mode: "token", token: STORE_TOKEN } } },
+        mode: "local",
+        localPrecedence: "config-first",
+      },
+    ],
+    [
+      "env-first local",
+      {
+        cfg: { gateway: { auth: { mode: "token", token: STORE_TOKEN } } },
+        mode: "local",
+        localPrecedence: "env-first",
+      },
+    ],
+    [
+      "remote",
+      {
+        cfg: { gateway: { mode: "remote", remote: { url: REMOTE_URL, token: STORE_TOKEN } } },
+        mode: "remote",
+      },
+    ],
+  ])("reports a newer state database schema to the %s probe", async (_name, input) => {
+    const result = await resolveGatewayProbeAuthSafeWithSecretInputs({
+      ...input,
+      env: { ...AMBIENT_AUTH, OPENCLAW_STATE_DIR: createNewerSchemaStateDir() },
+    });
+    expect(result.auth).toStrictEqual({});
+    expect(result.warning).toContain("newer schema version 999");
+    expect(result.warning).toContain("OpenClaw 2099.1.1");
+    expect(result.warning).not.toContain("unresolved");
+  });
+});
 
 it.each([
   ["token", "configured-token", "ambient-token"],

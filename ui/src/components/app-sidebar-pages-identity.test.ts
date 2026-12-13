@@ -84,6 +84,7 @@ async function fixture() {
     accessories: [],
     widgets: [],
     inlineViews: [],
+    noticeViews: [],
     replacements: [],
   };
   const plugins = Object.assign(context.plugins, {
@@ -210,7 +211,11 @@ describe("Pages navigation identity", () => {
       expect(entry.link.getAttribute("href")).toBe(`/${route}`);
       expect(entry.label.textContent).toBe(label);
       entry.link.click();
-      expect(navigate).toHaveBeenLastCalledWith(route, undefined);
+      if (route === "workboard") {
+        expect(navigate).toHaveBeenLastCalledWith(route, undefined, "sidebar-section");
+      } else {
+        expect(navigate).toHaveBeenLastCalledWith(route, undefined);
+      }
     }
   });
 

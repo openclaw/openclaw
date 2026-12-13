@@ -13,8 +13,10 @@ export type DeviceManagementAuthz = DeviceSessionAuthz & {
 
 export function resolveDeviceSessionAuthz(client: GatewayClient | null): DeviceSessionAuthz {
   const callerScopes = client?.connect.scopes ?? [];
+  // The accepted device token names the caller on every transport; the WebSocket
+  // connect block is not authentication and HTTP requests have none.
   const callerDeviceId = client?.isDeviceTokenAuth
-    ? client.connect.device?.id.trim() || null
+    ? (client.internal?.operatorDeviceTokenIdentity?.deviceId ?? null)
     : null;
   return {
     callerDeviceId,

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MessageReactionSummary } from "@openclaw/gateway-protocol";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type {
   AgentsListResult,
@@ -97,6 +98,9 @@ export interface ControlUiMockGatewayScenario
     string,
     {
       messages: unknown[];
+      hasMore?: boolean;
+      olderCursor?: string;
+      totalMessages?: number;
       thinkingLevel?: string | null;
       inFlightRun?: ControlUiMockGatewayScenario["inFlightRun"];
     }
@@ -197,6 +201,7 @@ export function normalizeScenario(
       ? basePathWithSlash.slice(0, -1)
       : basePathWithSlash;
   const assistantName = scenario.assistantName?.trim() || "OpenClaw";
+  const featureMethods = scenario.featureMethods ?? [...defaultControlUiFeatureMethods];
   const assistantAvatar =
     scenario.assistantAvatar ?? (assistantName === "OpenClaw" ? DEFAULT_MOCK_ASSISTANT_AVATAR : "");
   return {
@@ -230,7 +235,9 @@ export function normalizeScenario(
       "draft",
     ],
     hasMultipleSessionSharingIdentities: scenario.hasMultipleSessionSharingIdentities ?? false,
-    featureCapabilities: scenario.featureCapabilities ?? [],
+    featureCapabilities:
+      scenario.featureCapabilities ??
+      (featureMethods.includes("sessions.abort") ? [SESSION_ABORT_KEEPS_QUEUE] : []),
     // This fixture answers catalog RPCs; snapshot scenarios publish their own events.
     connectCapabilities: scenario.connectCapabilities ?? [],
     defaultAgentId,
@@ -259,7 +266,7 @@ export function normalizeScenario(
     featureEvents: scenario.featureEvents ?? [],
     // Baseline scenarios represent a current Gateway. Tests for unsupported or
     // mixed-version methods provide an explicit narrower catalog.
-    featureMethods: scenario.featureMethods ?? [...defaultControlUiFeatureMethods],
+    featureMethods,
     omitFeatureMethods: scenario.omitFeatureMethods ?? false,
     historyMessages: scenario.historyMessages ?? [],
     subscriptionInitialHistory: scenario.subscriptionInitialHistory ?? true,

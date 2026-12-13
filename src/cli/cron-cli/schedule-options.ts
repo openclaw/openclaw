@@ -13,7 +13,7 @@ import {
   parseCronStreamCommandArgv,
   parseCronTimezoneOption,
   parsePositiveCronDurationMs,
-} from "./shared.js";
+} from "./input-options.js";
 
 type ScheduleOptionInput = {
   at?: unknown;
@@ -34,7 +34,6 @@ type ScheduleOptionInput = {
 
 type NormalizedScheduleOptions = ReturnType<typeof normalizeScheduleOptions>;
 
-/** Normalized schedule edit request, including patch-only updates for cron metadata. */
 type CronEditScheduleRequest =
   | { kind: "direct"; schedule: CronSchedule }
   | { kind: "patch-existing-cron"; staggerMs: number | undefined; tz: string | undefined }
@@ -48,7 +47,6 @@ type CronEditScheduleRequest =
     }
   | { kind: "none" };
 
-/** Resolve cron creation schedule from either a positional shorthand or explicit flags. */
 export function resolveCronCreateScheduleFromArgs(
   options: ScheduleOptionInput & { positionalSchedule?: unknown },
 ): CronSchedule {
@@ -62,10 +60,6 @@ export function resolveCronCreateScheduleFromArgs(
     }
     normalized.every = /^every\s+(.+)$/iu.exec(positionalSchedule)?.[1]?.trim() ?? "";
     if (normalized.every) {
-      // An every-prefixed positional owns the every slot: a valid cron expression
-      // starts with a minute field, so it can never begin with "every". Filling
-      // cronExpr from the word count here used to double-fill and surface
-      // "Choose exactly one schedule" for a single positional argument.
       normalized.cronExpr = "";
       normalized.at = "";
     } else {
@@ -83,7 +77,6 @@ export function resolveCronCreateScheduleFromArgs(
   return expectDefined(resolveDirectSchedule(normalized), "created cron schedule");
 }
 
-/** Resolve a cron edit request, allowing at most one direct schedule replacement. */
 export function resolveCronEditScheduleRequest(
   options: ScheduleOptionInput,
 ): CronEditScheduleRequest {
@@ -123,7 +116,6 @@ export function resolveCronEditScheduleRequest(
   return { kind: "none" };
 }
 
-/** Apply stream metadata edits without requiring callers to restate the source argv. */
 export function applyExistingStreamSchedulePatch(
   existingSchedule: CronSchedule,
   request: Extract<CronEditScheduleRequest, { kind: "patch-existing-stream" }>,
@@ -152,7 +144,6 @@ export function applyExistingStreamSchedulePatch(
   };
 }
 
-/** Validate a newly-created stream schedule after edit metadata has been merged. */
 export function validateStreamScheduleMetadata(
   schedule: Extract<CronSchedule, { kind: "stream" }>,
 ): void {
@@ -165,7 +156,6 @@ export function validateStreamScheduleMetadata(
   }
 }
 
-/** Apply `--tz`, `--stagger`, or `--exact` metadata changes to an existing cron schedule. */
 export function applyExistingCronSchedulePatch(
   existingSchedule: CronSchedule,
   request: Extract<CronEditScheduleRequest, { kind: "patch-existing-cron" }>,
@@ -277,14 +267,18 @@ function resolveDirectSchedule(
   if (options.at) {
     const atIso = parseAt(options.at, options.tz);
     if (!atIso) {
-      throw new CronCliError("Invalid --at. Use an ISO timestamp or a duration like 20m.");
+      throw new CronCliError(
+        "OpenClaw couldn’t use that run time. Use a date and time like 2030-01-15T09:00:00Z or a delay like 20m.",
+      );
     }
     return { kind: "at", at: atIso };
   }
   if (options.every) {
     const everyMs = parsePositiveCronDurationMs(options.every);
     if (!everyMs) {
-      throw new CronCliError("Invalid --every. Use a duration like 10m, 1h, or 1d.");
+      throw new CronCliError(
+        'OpenClaw couldn’t use that repeat interval. Use --every 10m or, when creating an automation, "every 10m".',
+      );
     }
     return { kind: "every", everyMs };
   }
@@ -292,7 +286,7 @@ function resolveDirectSchedule(
     const tz = parseCronTimezoneOption(options.tz);
     if (!isValidCronExpression(options.cronExpr, tz)) {
       throw new CronCliError(
-        `Invalid cron expression "${options.cronExpr}". Use 5 fields like "0 9 * * *" or 6 fields like "0 0 9 * * *".`,
+        `OpenClaw couldn’t use the cron expression “${options.cronExpr}”. For example, "0 7 * * *" means every day at 7:00 AM. Six-field expressions put seconds first.`,
       );
     }
     return {

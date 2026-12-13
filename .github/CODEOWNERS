@@ -20,7 +20,6 @@
 /scripts/github/security-sensitive-guard.mjs @openclaw/openclaw-secops
 /scripts/github/security-review.mjs @openclaw/openclaw-secops
 /scripts/github/security-review-event.mjs @openclaw/openclaw-secops
-/scripts/github/security-review-rollout.mjs @openclaw/openclaw-secops
 /.github/security-review-policy.yml @openclaw/openclaw-secops
 /.github/actions/setup-security-review/ @openclaw/openclaw-secops
 /scripts/github/security-review-policy.mjs @openclaw/openclaw-secops
@@ -30,8 +29,8 @@
 /scripts/lib/release-version.mjs @openclaw/openclaw-secops
 
 # Release workflow and its supporting release-path checks.
-/.github/workflows/openclaw-npm-release.yml @openclaw/openclaw-release-managers
-/docs/reference/RELEASING.md @openclaw/openclaw-release-managers
-/scripts/openclaw-npm-publish.sh @openclaw/openclaw-release-managers
-/scripts/openclaw-npm-release-check.ts @openclaw/openclaw-release-managers
-/scripts/release-check.ts @openclaw/openclaw-release-managers
+/.github/workflows/openclaw-npm-release.yml @openclaw/release-managers-openclaw
+/docs/reference/RELEASING.md @openclaw/release-managers-openclaw
+/scripts/openclaw-npm-publish.sh @openclaw/release-managers-openclaw
+/scripts/openclaw-npm-release-check.ts @openclaw/release-managers-openclaw
+/scripts/release-check.ts @openclaw/release-managers-openclaw

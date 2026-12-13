@@ -3,9 +3,6 @@ package ai.openclaw.wear
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.media.AudioRecord
 import android.os.Looper
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -182,12 +179,9 @@ class WearAudioFailureTest {
   private fun withViewModel(test: TestScope.(WearViewModel, WearTalkTestFixture, TestCoroutineScheduler) -> Unit) =
     runTest {
       Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-      val owner =
-        object : ViewModelStoreOwner {
-          override val viewModelStore = ViewModelStore()
-        }
       val app = RuntimeEnvironment.getApplication() as WearApplication
-      val vm = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory.getInstance(app))[WearViewModel::class.java]
+      val owner = WearViewModelTestOwner(app)
+      val vm = owner.viewModel
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       val fixture = WearTalkTestFixture(app, client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
       fixture.rpcReply.complete(Unit)

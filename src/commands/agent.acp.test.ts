@@ -116,7 +116,7 @@ const runCommand = (opts: Partial<Parameters<typeof agentCommand>[0]> = {}) =>
   agentCommand({ message: "ping", sessionKey: "agent:codex:acp:test", ...opts }, runtime);
 
 type AcpConfig = Partial<NonNullable<OpenClawConfig["acp"]>>;
-function mockConfig(home: string, storePath: string, acpOverrides: AcpConfig = {}) {
+function mockConfig(home: string, storePath: string, acpOverrides: AcpConfig) {
   const cfg: OpenClawConfig = {
     acp: {
       enabled: true,
@@ -188,7 +188,6 @@ async function withAcpSession(
     },
     {
       prefix: "openclaw-agent-acp-",
-      // ACP fixtures own plugin selection.
       env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
     },
   );

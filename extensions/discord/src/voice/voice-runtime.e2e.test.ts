@@ -5,13 +5,19 @@ import { PassThrough } from "node:stream";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { vi } from "vitest";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
+
+const { sendMessageDiscord } = vi.hoisted(() => ({ sendMessageDiscord: vi.fn() }));
+vi.mock("../send.outbound.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../send.outbound.js")>()),
+  sendMessageDiscord,
+}));
 
 defineDiscordVoiceTests(
   ({
     expect,
     it,
-    vi,
     ChannelType,
     createDefaultVoiceStates,
     createConnectionMock,
@@ -51,13 +57,17 @@ defineDiscordVoiceTests(
     receiveRecordedSpeech,
   }) => {
     const lastAgentCommandTools = () => {
-      const args = lastAgentCommandArgs();
-      if (typeof args.senderIsOwner !== "boolean") {
-        throw new Error("expected agent command owner identity");
+      const { runContext } = lastAgentCommandArgs();
+      const senderId =
+        runContext && typeof runContext === "object" && "senderId" in runContext
+          ? runContext.senderId
+          : undefined;
+      if (typeof senderId !== "string") {
+        throw new Error("expected agent command sender identity");
       }
       return createOpenClawCodingTools({
         config: {},
-        senderIsOwner: args.senderIsOwner,
+        senderIsOwner: senderId === "100000000000000001",
         messageProvider: "discord",
         workspaceDir: "/tmp/openclaw-discord-voice-tools",
         agentDir: "/tmp/openclaw-discord-voice-agent",
@@ -88,6 +98,53 @@ defineDiscordVoiceTests(
       expect((await manager.leave({ guildId: "g1" })).ok).toBe(true);
       expect(manager.status()).toEqual([]);
     });
+
+    it.each(["stt-tts", "agent-proxy"] as const)(
+      "explains a destination identity failure without starting a %s turn",
+      async (mode) => {
+        sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
+          options.assertPlatformSendAuthorized();
+        });
+        const client = createClient();
+        client.fetchChannel.mockImplementation(async (channelId) => ({
+          id: channelId,
+          guildId: channelId === "2002" ? "g2" : "g1",
+          guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
+          type: ChannelType.GuildVoice,
+        }));
+        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
+          if (guildId === "g2") {
+            throw new Error("Missing Access");
+          }
+          return { user: { id: userId, username: userId }, roles: [] };
+        });
+        const manager = createManager(
+          makeVoiceConfig(
+            {
+              mode,
+              realtime: { provider: "openai" },
+              agentSession: { mode: "target", target: "channel:2002" },
+            },
+            { groupPolicy: "open", allowFrom: ["discord:100000000000000011"] },
+          ),
+          client,
+        );
+        expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
+        await receiveRecordedSpeech(
+          manager,
+          undefined,
+          getSessionEntry(manager),
+          "100000000000000011",
+        );
+        expect(client.fetchMember).toHaveBeenCalledWith("g2", "100000000000000011");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        expect(sendMessageDiscord).toHaveBeenCalledExactlyOnceWith(
+          "channel:1001",
+          expect.stringContaining("couldn’t verify your Discord identity"),
+          expect.objectContaining({ accountId: "default" }),
+        );
+      },
+    );
 
     it.each([
       {
@@ -199,7 +256,9 @@ defineDiscordVoiceTests(
           expect(agentCommandMock).not.toHaveBeenCalled();
         } else if (scenario.expectedOwner !== undefined) {
           expect(agentCommandMock).toHaveBeenCalledWith(
-            expect.objectContaining({ senderIsOwner: scenario.expectedOwner }),
+            expect.objectContaining({
+              runContext: expect.objectContaining({ senderId: scenario.userId }),
+            }),
             expect.anything(),
           );
         }
@@ -214,7 +273,7 @@ defineDiscordVoiceTests(
             );
             const result = await tool.execute("voice-non-owner-" + name, {});
             expect(result.details).toMatchObject({ gated: true });
-            expect(JSON.stringify(result.content)).toContain(name + " needs the owner's authority");
+            expect(JSON.stringify(result.content)).toContain(`I did not run ${name}.`);
           }
         }
       },
@@ -289,7 +348,8 @@ defineDiscordVoiceTests(
       expect(commandArgs?.model).toBe("openai/gpt-5.4-mini");
     });
 
-    it("runs voice replies under Discord voice output policy", async ({ signal }) => {
+    it("passes speech to the Discord voice agent and plays its reply", async ({ signal }) => {
+      transcribeAudioFileMock.mockResolvedValueOnce({ text: "Can you hear me?" });
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-discord-voice-"));
       const audioPath = path.join(tempDir, "reply.mp3");
       await fs.writeFile(audioPath, "voice");
@@ -307,7 +367,7 @@ defineDiscordVoiceTests(
       try {
         await receiveVoiceUtterance(manager, "u-guest");
         // Playback owns the reply file until its releaseAudio finally completes.
-        await withinTest(getSessionEntry(manager).playbackQueue, signal);
+        await withinTest(Promise.resolve(getSessionEntry(manager).playbackQueue), signal);
         const exists = await fs.access(audioPath).then(
           () => true,
           () => false,
@@ -323,8 +383,7 @@ defineDiscordVoiceTests(
 
       expect(commandArgs?.messageChannel).toBe("discord");
       expect(commandArgs?.messageProvider).toBe("discord-voice");
-      expect(commandArgs?.message).toContain("Do not call the tts tool");
-      expect(commandArgs?.message).toContain("repair obvious transcription artifacts");
+      expect(commandArgs?.message?.endsWith("\nCan you hear me?")).toBe(true);
       expect(prepareTtsRequestMock).toHaveBeenCalledWith(
         expect.objectContaining({ text: "hello back" }),
       );
@@ -497,9 +556,6 @@ defineDiscordVoiceTests(
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Peter"');
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Sam"');
       expect(commandArgs?.extraSystemPrompt).not.toContain("Molty");
-      expect(commandArgs?.extraSystemPrompt).toContain(
-        "Use this roster when asked who is currently present",
-      );
     });
 
     it("re-fetches member roles for repeated voice auth checks", async () => {
@@ -530,8 +586,8 @@ defineDiscordVoiceTests(
       await receiveVoiceUtterance(manager, "u-role");
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
       const expectedSpeaker = {
-        senderIsOwner: false,
-        message: expect.stringContaining('speaker "Role Speaker"'),
+        runContext: { senderId: "u-role" },
+        message: expect.stringContaining('"Role Speaker"'),
       };
       expect(lastAgentCommandArgs()).toMatchObject(expectedSpeaker);
       client.fetchMember.mockResolvedValue({ ...member, roles: [] });
@@ -778,17 +834,6 @@ defineDiscordVoiceTests(
 
       const { DiscordVoiceReadyListener } = listenersModule;
       const listener = new DiscordVoiceReadyListener(manager);
-
-      await expect(listener.handle(undefined, undefined as never)).resolves.toBeUndefined();
-      expect(autoJoinSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it("DiscordVoiceResumedListener: runs autoJoin on gateway resume", async () => {
-      const manager = createManager();
-      const autoJoinSpy = vi.spyOn(manager, "autoJoin").mockResolvedValue(undefined);
-
-      const { DiscordVoiceResumedListener } = listenersModule;
-      const listener = new DiscordVoiceResumedListener(manager);
 
       await expect(listener.handle(undefined, undefined as never)).resolves.toBeUndefined();
       expect(autoJoinSpy).toHaveBeenCalledTimes(1);

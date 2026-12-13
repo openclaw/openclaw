@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureOpenClawExtensionAlias } from "./bundled-plugin-sdk-alias.mjs";
 import { resolveReleaseTagPackageIdentity } from "./release-version.mjs";
 import { collectRootPackageExcludedExtensionDirs } from "./root-package-bundled-plugin-excludes.mjs";
 
@@ -190,11 +191,21 @@ export function stampDesktopRuntimePlugins(packageRoot, plan) {
       }
     }
   }
+  // Staged plugins keep bare SDK imports. App publication moves the package out of
+  // node_modules, so they need the relative host alias inside the package.
+  ensureOpenClawExtensionAlias({
+    repoRoot: packageRoot,
+    distExtensionsRoot: path.join(packageRoot, "dist/extensions"),
+  });
   build.stagedOfficialPlugins = { commit: plan.commit, pluginIds: plan.pluginIds };
   fs.writeFileSync(file, `${JSON.stringify(build, null, 2)}\n`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves the module URL through symlinks (macOS /tmp is /private/tmp),
+// so compare the real path or a symlinked checkout silently does nothing.
+// Importers may pass a non-path argv[1] (for example `node --eval ... <url>`).
+const entry = process.argv[1];
+if (entry && fs.existsSync(entry) && fs.realpathSync(entry) === fileURLToPath(import.meta.url)) {
   const [operation, root, planFile] = process.argv.slice(2);
   if (operation === "plan") {
     console.log(JSON.stringify(planDesktopRuntimePlugins(root)));

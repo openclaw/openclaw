@@ -288,7 +288,8 @@ function fixtureFiles(fixture) {
 }
 
 async function buildNpmPackArtifact(fixture) {
-  const tar = requireFromApp("tar/raw");
+  const fixtureRoot = process.env.OPENCLAW_E2E_CLAWHUB_FIXTURE_ROOT ?? __dirname;
+  const tar = createRequire(path.join(fixtureRoot, "package.json"))("tar/raw");
   const packRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-clawhub-fixture-"));
   try {
     const packageDir = path.join(packRoot, "package");

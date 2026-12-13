@@ -12,6 +12,7 @@ import {
 import type { ChannelPlugin, OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { buildLineMediaMessage } from "./outbound-media.js";
@@ -50,6 +51,9 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     payload,
     accountId,
     cfg,
+    mediaAccess,
+    mediaLocalRoots,
+    mediaReadFile,
     replyToId,
     onDeliveryResult,
     assertDirectAdapterHandoff,
@@ -80,6 +84,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       : undefined;
     const sendOptions = {
       cfg,
+      mediaAccess: resolveOutboundMediaAccess({ mediaAccess, mediaLocalRoots, mediaReadFile }),
       accountId: accountId ?? undefined,
       authorize,
       assertDirectAdapterHandoff,
@@ -174,17 +179,27 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       },
     );
 
+    const tablePushText = new Map<messagingApi.TextMessage, string>();
     const orderedMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(
-      (segment) =>
-        segment.type === "flex"
-          ? [segment.message]
-          : runtime.channel.text
-              .chunkMarkdownText(segment.text, chunkLimit)
-              .map((text) => ({ type: "text" as const, text })),
+      (segment) => {
+        if (segment.type === "flex") {
+          return [segment.message];
+        }
+        return outboundRuntime
+          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkMarkdownText)
+          .map(({ text, pushText }) => {
+            const message: messagingApi.TextMessage = { type: "text", text };
+            if (pushText !== undefined) {
+              tablePushText.set(message, pushText);
+            }
+            return message;
+          });
+      },
     );
     const hasText = orderedMessages.some((message) => message.type === "text");
     const mediaUrls = resolveOutboundMediaUrls(payload);
     const mediaOptions = {
+      ...sendOptions,
       mediaKind: lineData.mediaKind,
       previewImageUrl: lineData.previewImageUrl,
       durationMs: lineData.durationMs,
@@ -199,7 +214,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         }
         await recordResult(
           sendText(to, "", {
-            ...sendOptions,
             ...mediaOptions,
             mediaUrl: trimmed,
           }),
@@ -252,9 +266,14 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         } else if (isLast && hasQuickReplies) {
           await sendTextWithQuickReply(message.text, quoteToken);
         } else {
-          await recordResult(
-            sendText(to, message.text, { ...sendOptions, ...quotedOption(quoteToken) }),
-          );
+          const pushText = tablePushText.get(message);
+          if (pushText !== undefined) {
+            await sendMessageBatch([{ ...message, text: pushText, ...quotedOption(quoteToken) }]);
+          } else {
+            await recordResult(
+              sendText(to, message.text, { ...sendOptions, ...quotedOption(quoteToken) }),
+            );
+          }
         }
       }
     } else {
@@ -331,6 +350,9 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       to,
       text,
       mediaUrl,
+      mediaAccess,
+      mediaLocalRoots,
+      mediaReadFile,
       accountId,
       replyToId,
       assertDirectAdapterHandoff,
@@ -340,6 +362,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       ).pushMessageLine(to, text, {
         mediaUrl,
         cfg,
+        mediaAccess: resolveOutboundMediaAccess({ mediaAccess, mediaLocalRoots, mediaReadFile }),
         accountId: accountId ?? undefined,
         assertDirectAdapterHandoff,
         authorize: assertDirectAdapterHandoff

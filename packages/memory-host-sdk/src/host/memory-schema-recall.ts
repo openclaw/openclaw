@@ -53,8 +53,6 @@ export function ensureMemoryRecallMetadataSchema(db: DatabaseSync): void {
       return;
     }
 
-    // These columns landed only on unreleased main. Move their data into an
-    // additive owner table so older binaries still see their canonical chunk table.
     const importance = columns.has("importance") ? "importance" : "NULL";
     const triggers = columns.has("triggers") ? "triggers" : "NULL";
     const projectKey = columns.has("project_key") ? "project_key" : "NULL";

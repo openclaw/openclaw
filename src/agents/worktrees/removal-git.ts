@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -23,7 +24,7 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey } from "./orphan-paths.js";
+import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
 import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
@@ -32,6 +33,63 @@ import type { ManagedWorktreeRecord } from "./types.js";
 type GitOptions = Parameters<typeof runGit>[2];
 const log = createSubsystemLogger("agents/worktrees");
 let checkoutDeletion = Promise.resolve();
+const deletingCheckouts = new Set<string>();
+
+export function isRetiredCheckoutDeletionPending(directory: string): boolean {
+  return deletingCheckouts.has(path.resolve(directory));
+}
+
+/** One serialized deletion owner for retired checkouts and orphan recovery. */
+export async function deleteRetiredCheckout(
+  directory: string,
+  onMarkerRemoved?: () => void,
+): Promise<void> {
+  const retired = path.resolve(directory);
+  deletingCheckouts.add(retired);
+  try {
+    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
+    onMarkerRemoved?.();
+    const argv = [
+      process.execPath,
+      ...resolveRuntimeWorkerArgv(
+        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+      ),
+      retired,
+    ];
+    let complete = false;
+    let firstPass = true;
+    while (!complete) {
+      const pass = checkoutDeletion.then(async () => {
+        const args = firstPass ? argv : [...argv, "resume"];
+        firstPass = false;
+        const deleted = await runOutsideCommandProcessScope(() =>
+          withChildProcessOperation("worktree.cleanup", () =>
+            runCommandWithTimeout(
+              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
+              { timeoutMs: 30 * 60_000, killProcessTree: true },
+            ),
+          ),
+        );
+        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+          throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
+        }
+        if (deleted.code === 75) {
+          // Keep the whole deletion queue quiet for a commit interval, then let
+          // queued siblings run before continuing this tree's remaining files.
+          await pause(30_000);
+        }
+        return deleted.code === 0;
+      });
+      checkoutDeletion = pass.then(
+        () => {},
+        () => {},
+      );
+      complete = await pass;
+    }
+  } finally {
+    deletingCheckouts.delete(retired);
+  }
+}
 
 function missingPathOrThrow(error: unknown): undefined {
   if (!isMissingPathError(error)) {
@@ -44,16 +102,52 @@ export async function requireManagedWorktreeHead(
   record: ManagedWorktreeRecord,
   options: GitOptions,
 ): Promise<string> {
-  const branch = await runGit(record.path, ["symbolic-ref", "--quiet", "HEAD"], options);
-  if (branch.code !== 0 && branch.code !== 1) {
-    throw commandError("git symbolic-ref --quiet HEAD", branch);
+  const branchRef = `refs/heads/${record.branch}`;
+  const symbolic = await runGit(record.path, ["symbolic-ref", "--quiet", "HEAD"], options);
+  if (symbolic.code !== 0 && symbolic.code !== 1) {
+    throw commandError("git symbolic-ref --quiet HEAD", symbolic);
   }
-  if (branch.code !== 0 || branch.stdout.trim() !== `refs/heads/${record.branch}`) {
+  const head = await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
+  if (symbolic.code === 0 && symbolic.stdout.trim() === branchRef) {
+    return head;
+  }
+  const entry = (
+    await requireGit(
+      record.repoRoot,
+      ["for-each-ref", "--format=%(refname)%09%(worktreepath)", branchRef],
+      options,
+    )
+  )
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .find(([ref]) => ref === branchRef);
+  if (entry === undefined) {
+    const probe = await runGit(record.repoRoot, ["update-ref", "--stdin"], {
+      ...options,
+      input: `start\ncreate ${branchRef} ${head}\nprepare\nabort\n`,
+    });
+    if (probe.code !== 0) {
+      throw new WorktreeBranchMovedError(
+        `${record.branch} cannot be re-created next to an existing branch; checkout preserved.`,
+      );
+    }
+    return head;
+  }
+  const occupied = entry[1];
+  const diverged =
+    (await requireGit(
+      record.repoRoot,
+      ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
+      options,
+    )) === branchRef;
+  if (occupied || diverged) {
     throw new WorktreeBranchMovedError(
-      `Worktree HEAD no longer owns ${record.branch}; checkout and branch preserved.`,
+      occupied
+        ? `${record.branch} is checked out at ${occupied}; checkout and branch preserved.`
+        : `${record.branch} has commits the checkout HEAD lacks; checkout and branch preserved.`,
     );
   }
-  return await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
+  return head;
 }
 
 /** Keep native branch deletion's ancestry and checked-out-elsewhere checks. */
@@ -136,7 +230,7 @@ export async function removeManagedCheckout(
           return await remove();
         }
         const link = await fs.readFile(path.join(record.path, ".git"));
-        const retired = path.join(path.dirname(record.path), `.openclaw-removing-${randomUUID()}`);
+        const retired = path.join(path.dirname(record.path), retiredCheckoutName(record.id));
         let renamed = false;
         let stub = false;
         try {
@@ -161,29 +255,12 @@ export async function removeManagedCheckout(
         }
         // Serialize deletion to avoid a sweep starting many simultaneous filesystem walks.
         // The original .git marker protects rollback from concurrent orphan cleanup.
-        checkoutDeletion = checkoutDeletion
-          .then(async () => {
-            await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
-            const argv = [
-              process.execPath,
-              ...resolveRuntimeWorkerArgv(
-                resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
-              ),
-              retired,
-            ];
-            const deleted = await withChildProcessOperation("worktree.cleanup", () =>
-              runCommandWithTimeout(
-                process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv],
-                { timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS, killProcessTree: true },
-              ),
-            );
-            if (deleted.termination !== "exit" || deleted.code !== 0) {
-              throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
-            }
-          })
-          .catch((error: unknown) =>
-            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`),
-          );
+        await new Promise<void>((resolve) => {
+          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
+            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
+            resolve();
+          });
+        });
       }),
     queueSignal,
   );

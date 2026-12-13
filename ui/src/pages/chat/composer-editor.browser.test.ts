@@ -1,6 +1,7 @@
 import { redo, undo } from "@codemirror/commands";
 import { StateEffect } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -14,6 +15,11 @@ import {
   syncComposerInput,
 } from "../../lib/composer-input.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
+import {
+  composerFixture,
+  mention,
+  resetMentionComposerFixture,
+} from "./chat-composer-mentions.test-support.ts";
 import { mountMentionComposerEditor } from "./components/composer-editor-mentions.tsx";
 import { mountComposerEditor } from "./components/composer-editor-view.tsx";
 
@@ -71,7 +77,31 @@ function fixture(
   });
   const content = wrapper.querySelector<HTMLElement>('[data-composer-editor="true"]')!;
   const view = EditorView.findFromDOM(content)!;
-  return { input, surface, content, view, raw: () => raw, mentions: () => mentions, inputEvents };
+  function clipboard(type: "copy" | "cut" | "paste", clipboardData: DataTransfer) {
+    content.dispatchEvent(
+      new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData }),
+    );
+  }
+  return {
+    input,
+    surface,
+    content,
+    view,
+    clipboard,
+    raw: () => raw,
+    mentions: () => mentions,
+    inputEvents,
+  };
+}
+
+function bobClipboard() {
+  const clipboard = new DataTransfer();
+  clipboard.setData("text/plain", "@Bob");
+  clipboard.setData(
+    "application/x-openclaw-mentions",
+    JSON.stringify([{ profileId: "bob", start: 0, end: 4 }]),
+  );
+  return clipboard;
 }
 
 async function layout() {
@@ -101,6 +131,40 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       expect(f.mentions()).toEqual([{ profileId: "alex-one", start: 1, end: 6 }]);
     },
   );
+
+  it.each([false, true])("restores an emoji completion with Caps Lock %s", async (capsLock) => {
+    const f = fixture(kind, "@Alex ", 230, [{ profileId: "alex-one", start: 0, end: 5 }]);
+    focusComposerInput(f.input);
+    selectComposerInput(f.input, 6, 6);
+    await userEvent.keyboard("arrives :smi");
+    f.view.dispatch({
+      changes: { from: 14, to: 18, insert: "😄" },
+      userEvent: "input.complete",
+    });
+    const historyKey = (shiftKey: boolean) =>
+      f.content.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: capsLock !== shiftKey ? "Z" : "z",
+          code: "KeyZ",
+          keyCode: 90,
+          ctrlKey: historyModifier === "Control",
+          metaKey: historyModifier === "Meta",
+          shiftKey,
+          modifierCapsLock: capsLock,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    expect(f.raw()).toBe("@Alex arrives 😄");
+    historyKey(false);
+    expect(f.raw()).toBe("@Alex arrives :smi");
+    historyKey(true);
+    expect(f.raw()).toBe("@Alex arrives 😄");
+    expect(f.inputEvents.at(-1)?.inputType).toBe("historyRedo");
+    expect(f.mentions()).toEqual([{ profileId: "alex-one", start: 0, end: 5 }]);
+    historyKey(true);
+    expect(f.raw()).toBe("@Alex arrives 😄");
+  });
 
   it("reuses mapped mention state on owner echoes while refreshing changed avatars", async () => {
     const avatarUrls = new Map<string, string>();
@@ -146,6 +210,33 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     await layout();
     expect(getComputedStyle(f.view.dom).paddingBlock).toBe("2px");
     expect(f.view.dom.getBoundingClientRect().height).toBe(24);
+  });
+
+  it("types at the caret when WebKit targets the other side of a mention separator", () => {
+    const f = fixture(kind, "@Alex ", 230, [{ profileId: "alex-one", start: 0, end: 5 }]);
+    focusComposerInput(f.input);
+    selectComposerInput(f.input, 6, 6);
+    const { node, offset } = f.view.domAtPos(5);
+    const event = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "a",
+      targetRanges: [
+        new StaticRange({
+          startContainer: node,
+          startOffset: offset,
+          endContainer: node,
+          endOffset: offset,
+        }),
+      ],
+    });
+
+    f.content.dispatchEvent(event);
+    expect(f.raw()).toBe("@Alex a");
+    expect(event.defaultPrevented).toBe(true);
+    expect(f.input.selectionStart).toBe(7);
+    expect(f.mentions()).toEqual([{ profileId: "alex-one", start: 0, end: 5 }]);
   });
 
   it("keeps required separators when deleting whitespace beside a chip", async () => {
@@ -238,13 +329,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       { profileId: "alex-two", start: 6, end: 11 },
     ]);
     selectComposerInput(f.input, 0, 6);
-    f.content.dispatchEvent(
-      new ClipboardEvent("cut", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: new DataTransfer(),
-      }),
-    );
+    f.clipboard("cut", new DataTransfer());
     expect(f.raw()).toBe("@Alex");
     expect(f.mentions()).toEqual([{ profileId: "alex-two", start: 0, end: 5 }]);
     for (let cycle = 0; cycle < 2; cycle++) {
@@ -264,15 +349,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
   it("pads incoming chip metadata when pasted into an ordinary word", () => {
     const f = fixture(kind);
     selectComposerInput(f.input, 12, 12);
-    const clipboard = new DataTransfer();
-    clipboard.setData("text/plain", "@Bob");
-    clipboard.setData(
-      "application/x-openclaw-mentions",
-      JSON.stringify([{ profileId: "bob", start: 0, end: 4 }]),
-    );
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-    );
+    f.clipboard("paste", bobClipboard());
     expect(f.raw()).toBe("Ask @Alex af @Bob ter");
     expect(f.mentions()).toEqual([
       { profileId: "alex-one", start: 4, end: 9 },
@@ -284,13 +361,9 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     const f = fixture(kind);
     selectComposerInput(f.input, 4, 9);
     const clipboard = new DataTransfer();
-    f.content.dispatchEvent(
-      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-    );
+    f.clipboard("copy", clipboard);
     selectComposerInput(f.input, 4, 4);
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-    );
+    f.clipboard("paste", clipboard);
     expect(f.raw()).toBe("Ask @Alex @Alex after");
     expect(f.mentions()).toEqual([
       { profileId: "alex-one", start: 4, end: 9 },
@@ -444,21 +517,15 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     focusComposerInput(f.input);
     selectComposerInput(f.input, 4, 9);
     const copy = new DataTransfer();
-    f.content.dispatchEvent(
-      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: copy }),
-    );
+    f.clipboard("copy", copy);
     expect(copy.getData("text/plain")).toBe("@Alex");
     const cut = new DataTransfer();
-    f.content.dispatchEvent(
-      new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData: cut }),
-    );
+    f.clipboard("cut", cut);
     expect(cut.getData("text/plain")).toBe("@Alex");
     expect(f.raw()).toBe("Ask  after");
     const paste = new DataTransfer();
     paste.setData("text/plain", "@Alex");
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: paste }),
-    );
+    f.clipboard("paste", paste);
     expect(f.raw()).toBe("Ask @Alex after");
     expect(f.inputEvents.at(-1)?.inputType).toBe("insertFromPaste");
     expect(f.inputEvents.at(-1)?.data).toBeNull();
@@ -469,9 +536,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       { profileId: "alex-one", start: 0, end: 5 },
     ]);
     selectComposerInput(f.input, 4, 9);
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: cut }),
-    );
+    f.clipboard("paste", cut);
     expect(f.raw()).toBe("Ask @Alex after");
     expect(f.mentions()).toEqual([{ profileId: "alex-one", start: 4, end: 9 }]);
     await expect.poll(() => f.surface.querySelectorAll(".chat-composer-mention").length).toBe(1);
@@ -543,15 +608,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       f.input[lock] = true;
       syncComposerInput(f.input);
       await expect.poll(() => f.view.state.readOnly).toBe(true);
-      const clipboard = new DataTransfer();
-      clipboard.setData("text/plain", "@Bob");
-      clipboard.setData(
-        "application/x-openclaw-mentions",
-        JSON.stringify([{ profileId: "bob", start: 0, end: 4 }]),
-      );
-      f.content.dispatchEvent(
-        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-      );
+      f.clipboard("paste", bobClipboard());
       expect(f.raw()).toBe("Ask @Alex after");
       f.content.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       expect(f.raw()).toBe("Ask @Alex after");
@@ -642,6 +699,57 @@ it("wraps a name wider than the composer and keeps a short chip on the text line
   const inside = short.content.querySelector(".chat-composer-mention")!.lastChild!;
   expect(Math.abs(textBottom(inside) - textBottom(line.firstChild!))).toBeLessThan(1);
   expect(line.getBoundingClientRect().height).toBe(20);
+});
+
+describe("mention completion history", () => {
+  afterEach(resetMentionComposerFixture);
+
+  it.each(["@", "@Bea "])("keeps both recipients after redoing completion of %j", async (typed) => {
+    const first = mention("ira", 0, 4);
+    const second = mention("bea", 5, 9);
+    const view = composerFixture("chat", "@Ira  notes", [first]);
+    vi.useRealTimers();
+    view.request.mockResolvedValue({
+      users: [{ profileId: "bea", displayName: "Bea", online: true }],
+      truncated: false,
+    });
+    await vi.dynamicImportSettled();
+    expect(view.query("[data-composer-editor]")).not.toBeNull();
+    const input = expectDefined(
+      view.query<HTMLTextAreaElement>("textarea"),
+      "expected a composer textarea",
+    );
+    focusComposerInput(input);
+    selectComposerInput(input, 5, 5);
+    await userEvent.keyboard(typed);
+    view.refresh();
+    // Selecting from inside the fully typed name leaves only its identity to change.
+    selectComposerInput(input, 6, 6);
+    input.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await expect
+      .poll(() => document.querySelector('[role="option"]')?.textContent)
+      .toContain("Bea");
+    await userEvent.keyboard("{Tab}");
+    view.refresh();
+    const completed = "@Ira @Bea  notes";
+    view.expectValue(completed, [first, second]);
+
+    await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+    view.refresh();
+    view.expectValue(`@Ira ${typed} notes`, [first]);
+    await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/${historyModifier}}`);
+    view.refresh();
+    view.expectValue(completed, [first, second]);
+    const caret = input.selectionStart;
+    expect(input.selectionEnd).toBe(caret);
+    expect([second.start, second.end, second.end + 1]).toContain(caret);
+
+    await userEvent.keyboard("!");
+    view.refresh();
+    const edited = completed.slice(0, caret) + "!" + completed.slice(caret);
+    const start = edited.indexOf("@Bea");
+    view.expectValue(edited, [first, mention("bea", start, start + 4)]);
+  });
 });
 
 it("does not seed undo with a native snapshot the selection did not replace", () => {

@@ -50,6 +50,7 @@ export type PoolOptions = Omit<PreparedPoolPresenceOptions, "schedule" | "prepar
   ) => Promise<WorkerProviderPreparedIntent>;
   prepareRetention: ReturnType<typeof createWorkerProviderIntent>["prepareRetention"];
   reconcile: (record: Environment, signal: AbortSignal, before: () => void) => Promise<void>;
+  info: (message: string) => void;
   warn: (message: string) => void;
 };
 export const groupKey = (record: Environment) => {
@@ -105,7 +106,6 @@ export type PassContext = Readonly<{
   options: Readonly<PoolOptions>;
   presence: ReturnType<typeof createPreparedPoolPresence>;
   preparations: Map<string, AbortController>;
-  isAdmitted: () => boolean;
   activeDemand: ReturnType<PassContext["presence"]["current"]>;
   presenceDeferred: boolean;
   preserveReconstructing: ReturnType<PassContext["presence"]["captureReconstruction"]>;
@@ -244,6 +244,10 @@ export function admitSources(ctx: PassContext): Generations {
             Boolean(presenceOwned && deferred && !activationEligible),
           activationEligible,
         });
+      } else if (demand === null) {
+        throw new Error(
+          "Demand validation is unavailable. Check the repository integration and cloud profile.",
+        );
       } else {
         skipRefill(ctx, record, "activation demand expired or provider idle policy is ineligible");
       }
@@ -269,13 +273,24 @@ export function admitSources(ctx: PassContext): Generations {
   }
   return eligible;
 }
-export function assertGenerationCurrent(ctx: PassContext, generation: Generation): void {
-  const { options, presence, isAdmitted } = ctx;
+export function assertGenerationCurrent(
+  ctx: PassContext,
+  generation: Generation,
+  presenceAdmitted = false,
+): void {
+  const { options, presence, presenceDeferred } = ctx;
   options.signal.throwIfAborted();
   generation.assertImagePolicyCurrent?.();
-  if (generation.presenceOwned && !generation.activationEligible) {
-    if (!isAdmitted() || !presence.isDemandActive()) {
-      throw new Error("Prepared capacity demand is unavailable for preparation");
+  if (!presenceAdmitted && generation.presenceOwned && !generation.activationEligible) {
+    if (presenceDeferred) {
+      throw new Error(
+        "Prepared capacity admission is pending. Wait for repository admission to finish.",
+      );
+    }
+    if (!presence.isDemandActive()) {
+      throw new Error(
+        "Prepared capacity presence demand ended. Check the default cloud profile or reconnect an authorized Control UI browser.",
+      );
     }
   }
   if (!generation.retention?.isCurrent()) {

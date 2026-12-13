@@ -30,6 +30,7 @@ import {
   suspendSession,
   type SessionSuspensionParams,
 } from "../session-suspension.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/index.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -65,15 +66,24 @@ beforeAll(async () => {
   vi.doUnmock("../../plugins/provider-runtime.js");
   vi.doUnmock("../../plugins/provider-hook-runtime.js");
   vi.doMock("../models-config.js", () => ({ ensureOpenClawModelsJson: vi.fn() }));
-  vi.doMock("./model.js", async () => {
+  vi.doMock("./model.js", async (importOriginal) => {
     const { AuthStorage, ModelRegistry } = await import("../sessions/index.js");
     return {
+      ...(await importOriginal<typeof import("./model.js")>()),
       resolveModelAsync: async (provider: string, modelId: string) => {
         const resolved = createResolvedEmbeddedRunnerModel(provider, modelId);
         const authStorage = AuthStorage.inMemory();
         authStorage.setRuntimeApiKey(provider, "synthetic-compaction-key");
         const modelRegistry = ModelRegistry.inMemory(authStorage);
-        return { ...resolved, authStorage, modelRegistry };
+        // The real system prompt and tools take about 45k tokens, and the checkpoint request
+        // must fit beside them: a 16k window leaves no room for history. 150k usage still
+        // overflows this window.
+        return {
+          ...resolved,
+          model: { ...resolved.model, contextWindow: 128_000 },
+          authStorage,
+          modelRegistry,
+        };
       },
     };
   });
@@ -425,14 +435,14 @@ describe("embedded run detached session metadata", () => {
   );
 
   it.each([
-    ["overflow", false, "active"],
-    ["timeout", true, "active"],
-    ["timeout", false, "replaced"],
+    [false, "active"],
+    [true, "active"],
+    [false, "replaced"],
   ] as const)(
-    "compacts the caller's buffer for outer %s recovery without durable access (existing row: %s, owner: %s)",
-    async (trigger, existing, owner) => {
+    "compacts the caller's buffer for outer overflow recovery without durable access (existing row: %s, owner: %s)",
+    async (existing, owner) => {
       const { params, scope, database, seed, expectNoAgent, run } = await createRun("detached");
-      params.config.agents!.defaults!.compaction = { mode: "default", keepRecentTokens: 1 };
+      params.config.agents!.defaults!.compaction = { keepRecentTokens: 1 };
       setRuntimeConfigSnapshot(params.config);
       const manager = params.sessionManager;
       manager.appendMessage(makeUserMessage("Remember the memory-only project.", 1));
@@ -469,7 +479,9 @@ describe("embedded run detached session metadata", () => {
           await replacement.admit("embedded");
         }
         const stream = createAssistantMessageEventStream();
-        const message = assistant("The memory-only project is Blue Heron.");
+        const message = assistant(
+          checkpointText({ Goal: "The memory-only project is Blue Heron." }),
+        );
         stream.push({ type: "done", reason: "stop", message });
         stream.end();
         return stream;
@@ -486,10 +498,7 @@ describe("embedded run detached session metadata", () => {
           resolveTarget.mockClear();
           return makeEmbeddedRunnerAttempt({
             sessionIdUsed: params.sessionId,
-            terminal:
-              trigger === "overflow"
-                ? { kind: "failed", source: "prompt", error: new Error("context overflow") }
-                : { kind: "timeout", phase: "prompt", source: "runtime" },
+            terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
             attemptUsage: { input: 150_000, total: 150_000 },
             lastAssistant: buildEmbeddedRunnerAssistant({ usage: createMockUsage(150_000, 0) }),
           });

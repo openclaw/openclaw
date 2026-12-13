@@ -185,8 +185,12 @@ it.each([
             expectedHash: "a".repeat(64),
           });
           expect(save().textContent).toContain("Saving");
-          expect(save().disabled).toBe(true);
+          expect(save().getAttribute("aria-disabled")).toBe("true");
         });
+        save().click();
+        expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(
+          1,
+        );
         // The next user input starts in a new browser task, after the action's first frame.
         await new Promise((resolve) => {
           setTimeout(resolve, 0);
@@ -198,6 +202,7 @@ it.each([
         await settle();
         expect(save().textContent).not.toContain("Saving");
         expect(textarea().disabled).toBe(false);
+        expect(textarea().value).toBe(draft);
         pendingSave.resolve();
         return;
       }

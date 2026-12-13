@@ -32,6 +32,7 @@ export async function runLocalWorkspaceProjection<T>(
   ) => Promise<T>,
   options: {
     provision?: boolean;
+    archive?: boolean;
     reason?: LocalWorkspacePauseReason;
     onPhase?: (phase: LocalWorkspacePausePhase | "capturePreparation") => void;
   } = {},
@@ -88,7 +89,10 @@ export async function runLocalWorkspaceProjection<T>(
     options.reason,
     (phase) => markPhase(phase),
   );
-  if (previous) {
+  if (options.archive && previous?.baseline_ref) {
+    // Integration and retirement share this lease. A recorded refusal needs no capture.
+    await operations.assertArchiveReady();
+  } else if (previous) {
     operations.current();
   }
   const { quiesceLocalWorkspace, parseLocalWorkspacePausedRuntimes } =

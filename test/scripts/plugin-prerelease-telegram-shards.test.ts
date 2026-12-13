@@ -16,11 +16,13 @@ import { createExtensionVitestConfig } from "../vitest/vitest.extension-config.t
 import { createExtensionDatabaseWorkersVitestConfig } from "../vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionTelegramVitestConfig } from "../vitest/vitest.extension-telegram.config.ts";
 import {
-  createPrereleaseFixtures,
-  findStep,
-  parseExtensionMatrix,
-  parseManifestOutputs,
+  evaluateWorkflow,
   readWorkflow,
+  requiredWorkflowStep,
+} from "./ci-workflow.test-support.js";
+import {
+  createPrereleaseFixtures,
+  parseExtensionMatrix,
 } from "./plugin-prerelease.test-support.js";
 
 const fixtures = createPrereleaseFixtures();
@@ -59,7 +61,7 @@ function runPluginPrereleaseManifest(cwd = process.cwd(), fullReleaseValidation 
   );
   expect(result.status, result.stderr).toBe(0);
   return {
-    include: parseExtensionMatrix(parseManifestOutputs(output).plugin_prerelease_extension_matrix),
+    include: parseExtensionMatrix(output.plugin_prerelease_extension_matrix),
   };
 }
 
@@ -155,9 +157,9 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
   });
 
   it("keeps dedicated Telegram and Codex file shards inside the existing aggregate job contract", () => {
-    const workflow = readWorkflow();
+    const workflow = readWorkflow(".github/workflows/plugin-prerelease.yml");
     const extensionJob = workflow.jobs["plugin-prerelease-extension-shard"];
-    const runStep = findStep(extensionJob, "Run extension shard");
+    const runStep = requiredWorkflowStep(extensionJob.steps, "Run extension shard");
     const suite = workflow.jobs["plugin-prerelease-suite"];
     const matrix = runPluginPrereleaseManifest();
     const genericRows = matrix.include.filter((row) => row.task === "extensions-batch");
@@ -203,6 +205,13 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     ].toSorted();
 
     expect(genericRows).toHaveLength(DEFAULT_EXTENSION_TEST_SHARD_COUNT);
+    const discordRow = genericRows.find((row) => row.extensions_csv.split(",").includes("discord"));
+    const knowledgeRow = genericRows.find((row) =>
+      row.extensions_csv.split(",").includes("knowledge"),
+    );
+    expect(discordRow).toBeDefined();
+    expect(knowledgeRow).toBeDefined();
+    expect(discordRow).not.toBe(knowledgeRow);
     expect(genericRows.some((row) => row.extensions_csv.split(",").includes("telegram"))).toBe(
       false,
     );
@@ -260,15 +269,26 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     }
     expect(extensionJob.strategy).toMatchObject({
       "fail-fast": false,
-      "max-parallel": 12,
       matrix: "${{ fromJson(needs.preflight.outputs.plugin_prerelease_extension_matrix) }}",
     });
+    expect(
+      evaluateWorkflow(extensionJob.strategy?.["max-parallel"], {
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: true },
+      }),
+    ).toBe(36);
+    expect(
+      evaluateWorkflow(extensionJob.strategy?.["max-parallel"], {
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: false },
+      }),
+    ).toBe(12);
     expect(runStep?.env).toMatchObject({
       OPENCLAW_EXTENSION_INCLUDE_PATTERNS_JSON: "${{ toJson(matrix.includePatterns) }}",
       OPENCLAW_EXTENSION_TASK: "${{ matrix.task }}",
       OPENCLAW_EXTENSION_VITEST_CONFIG: "${{ matrix.vitest_config }}",
     });
-    const buildStep = findStep(extensionJob, "Build extension test runtime");
+    const buildStep = requiredWorkflowStep(extensionJob.steps, "Build extension test runtime");
     expect(buildStep).toMatchObject({
       if: "matrix.pretest_build_mode != null",
       run: "pnpm build qaRuntime",
@@ -287,7 +307,7 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
       "--retry",
     );
     expect(suite.needs).toContain("plugin-prerelease-extension-shard");
-    expect(findStep(suite, "Verify plugin prerelease suite").run).toContain(
+    expect(requiredWorkflowStep(suite.steps, "Verify plugin prerelease suite").run).toContain(
       'check_required "plugin-prerelease-extensions" "$RUN_EXTENSIONS" "$EXTENSIONS_RESULT"',
     );
   });

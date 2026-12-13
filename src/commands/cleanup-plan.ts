@@ -19,12 +19,10 @@ function buildCleanupPlanForConfig(cfg: OpenClawConfig) {
   return { cfg, stateDir, configPath, oauthDir, ...plan };
 }
 
-/** Build a read-only cleanup preview without recording config health state. */
 export async function resolveCleanupPlanForDryRun() {
   return buildCleanupPlanForConfig(await readSourceConfigBestEffort());
 }
 
-/** Resolve destructive cleanup inputs without mutating the state being guarded. */
 export async function resolveCleanupPlanForRemoval(runtime: RuntimeEnv) {
   const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
   const workspacePaths = new Set([

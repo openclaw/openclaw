@@ -1,4 +1,3 @@
-/** Handles diagnostics commands and private owner routing for sensitive diagnostics output. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { createExecTool } from "../../agents/bash-tools.js";
@@ -53,12 +52,9 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
     label: DIAGNOSTICS_COMMAND,
     match: (body) => matchCommandPrefix(body.trim(), DIAGNOSTICS_COMMAND, { allowColon: true }),
     ownerOnly: true,
-    silentUnauthorized: true,
   },
   async (input, args) => {
     const params = { ...input, command: { ...input.command } };
-    // Inventory belongs to this authorized command, not every reply's retained
-    // session view. Metadata preserves Codex target discovery without prompt snapshots.
     const commandParams = params.storePath
       ? {
           ...params,
@@ -68,6 +64,7 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
                 await readSessionEntrySummariesInWorker({
                   agentId: params.agentId,
                   storePath: params.storePath,
+                  fields: ["agentHarnessId", "authProfileOverride", "delivery"],
                 })
               ).map(({ sessionKey, entry }) => [sessionKey, entry]),
             ),

@@ -14,6 +14,7 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
+  beginSessionControllerSourceInjection,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
@@ -45,7 +46,7 @@ afterEach(async () => {
   await Promise.allSettled(inputs.map((input) => input.settlement.promise));
 });
 
-async function setup() {
+async function setup(params: { clearQueued?: true } = { clearQueued: true }) {
   const client = roleClient("view", "queued-stop-owner");
   client.connId = "queued-stop-connection";
   client.connect.scopes = ["operator.sessions.write"];
@@ -93,7 +94,7 @@ async function setup() {
   const respond = vi.fn();
   const stop = () =>
     handleGatewayRequest({
-      req: gatewayRequest("ui-stop", "sessions.abort", { key, clearQueued: true }),
+      req: gatewayRequest("ui-stop", "sessions.abort", { key, ...params }),
       client,
       context,
       respond,
@@ -138,7 +139,7 @@ function followup(
   return { run, settled };
 }
 
-it("UI-style narrow Stop clears owned lane entries through their signals and preserves foreign work", async () => {
+it("Stop all (clearQueued) clears owned lane entries through their signals and preserves foreign work", async () => {
   const fixture = await setup();
   const foreign = createActiveRun(key, {
     runId: "foreign",
@@ -200,6 +201,39 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
   } finally {
     release.resolve();
     await Promise.allSettled([blocker, ...queuedTasks]);
+  }
+});
+
+it("Stop without clearQueued ends the active turn and keeps queued input", async () => {
+  const fixture = await setup({});
+  const ownFollowup = followup("owned");
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+    true,
+    { ok: true, abortedRunId: "active", status: "aborted" },
+  ]);
+  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+  expect(getRpcSource("queued")).toBe(fixture.queued);
+  expect(ownFollowup.settled).not.toHaveBeenCalled();
+  expect(readQueue()?.items).toEqual([ownFollowup.run]);
+});
+
+it.each([false, true])("Stop during a pending steer honors clearQueued=%s", async (clearQueued) => {
+  const fixture = await setup(clearQueued ? { clearQueued } : {});
+  const injection = beginSessionControllerSourceInjection(fixture.queued.input);
+  try {
+    expect(await injection.admit()).toBe(true);
+    fixture.active.input.abortSignal.addEventListener("abort", () => injection.finish(false), {
+      once: true,
+    });
+    await fixture.stop();
+    expect(aborted(fixture.active)).toBe(true);
+    expect(aborted(fixture.queued)).toBe(clearQueued);
+    if (!clearQueued) {
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+    }
+  } finally {
+    injection.finish(false);
   }
 });
 

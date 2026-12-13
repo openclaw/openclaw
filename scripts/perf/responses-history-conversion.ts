@@ -13,7 +13,7 @@
  * exact-byte replay costs separately (wire hashes intentionally change after the fix).
  * --conversion-only omits post-conversion image sanitation; default measures both.
  * --context-usage --messages 600 measures admission followed by the managed OpenAI
- * request builder, including the saved compaction/usage prefix. Verify identical
+ * request builder, including the saved usage prefix. Verify identical
  * wire/pressure hashes and 2 -> 1 conversions; compare CPU/allocation against A/A.
  * Run at least five alternating base/candidate arms per workload and mode. Accept
  * identical wireSha256 and consistent CPU/allocation reductions without material
@@ -37,11 +37,6 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { getHeapSnapshot } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../../packages/ai/src/transports/openai-responses-compaction-replay.js";
-import { recordResponsesContextUsage } from "../../packages/ai/src/transports/openai-responses-context-usage.js";
 import { cloneResponsesInputForPayloadHook } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { resolveCompletedResponsesToolCall } from "../../packages/ai/src/transports/openai-responses-stream-terminal-internal.js";
 import { sanitizeResponsesImagePayload } from "../../packages/ai/src/transports/responses-image-payload-sanitizer.js";
@@ -51,6 +46,7 @@ import { resolveProjectedRequestPressure } from "../../src/agents/embedded-agent
 import { transformTransportMessages } from "../../src/agents/transport-message-transform.js";
 import { createOpenAIResponsesContextManagementWrapper } from "../../src/llm/providers/stream-wrappers/openai.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const iterations = Number(process.argv[process.argv.indexOf("--iterations") + 1]) || 2000;
@@ -303,28 +299,19 @@ if (contextUsage) {
   await createOpenAIResponsesContextManagementWrapper((_model, _context, preparedOptions) => {
     options = preparedOptions;
     return createAssistantMessageEventStream();
-  }, undefined)(model, context, { ...initialOptions, ...identity });
+  })(model, context, { ...initialOptions, ...identity });
   const assistant = messages.find((message) => message.role === "assistant");
   assert(assistant?.role === "assistant");
-  const checkpoint = { ...assistant, content: [] };
-  captureOpenAIResponsesCompaction(
-    checkpoint,
-    { type: "compaction", encrypted_content: "synthetic-checkpoint" },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-  );
-  messages.unshift(checkpoint);
-  const request = buildOpenAIResponsesParams(model, context, options);
+  assert(assistant.usage.cost, "Synthetic live fixture has recorded cost");
   const measured = {
     ...assistant,
     content: [{ type: "text" as const, text: "Completed inspection" }],
     usage: {
       ...assistant.usage,
+      cost: assistant.usage.cost,
       contextUsage: { state: "available" as const, promptTokens: 100_000, totalTokens: 100_100 },
     },
   };
-  recordResponsesContextUsage(measured, model, identity, request, [], "transport");
   messages.push(measured, { role: "user", content: "Continue inspection", timestamp: 999 });
   if (frozen) {
     messages.forEach(freezeJsonSnapshot);
@@ -346,7 +333,7 @@ const request = () => {
       context: requestContext,
       contextTokenBudget: 1_000_000,
       reserveTokens: 0,
-      replay: { model, ...identity },
+      model,
     });
   }
   const params = buildOpenAIResponsesParams(model, requestContext, options);
@@ -380,12 +367,7 @@ const observer = new PerformanceObserver((list) =>
 observer.observe({ entryTypes: ["gc"] });
 const inspector = new Session();
 if (allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 8192,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 8192);
 }
 const hostLoadBefore = loadavg();
 const cpu = process.cpuUsage();

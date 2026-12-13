@@ -123,27 +123,11 @@ async function installCandidatePackage(
   });
   const extensionsDir = resolveDefaultPluginExtensionsDir(params.env);
   const warnings: string[] = [];
-  // A channel fallback changes which artifact the operator gets, so it must stay
-  // visible on the success path instead of being dropped with the attempt log.
   const channelNotices: string[] = [];
-  // A stale version-bound runtime repair must preserve an operator's exact npm
-  // pin: persisting the floating catalog spec would downgrade it and trigger
-  // `installs_unpinned_npm_specs` in the deep security audit.
   const pinResolvedSpecForStaleRepair =
     staleRuntimeRepair &&
     parseRegistryNpmSpec(params.records[candidate.pluginId]?.spec ?? "")?.selectorKind ===
       "exact-version";
-  const clawhubSpecs = candidate.clawhubSpec
-    ? resolveClawHubInstallSpecsForUpdateChannel({
-        spec: candidate.clawhubSpec,
-        updateChannel: params.updateChannel,
-        officialPackageName: candidate.trustedSourceLinkedOfficialInstall
-          ? parseClawHubPluginSpec(candidate.clawhubSpec)?.name
-          : undefined,
-        coreVersion: resolveCompatibilityHostVersion(params.env),
-        versionBoundToCore: candidate.versionBoundToOpenClaw,
-      })
-    : null;
   const npmSpecs = candidate.npmSpec
     ? await resolveNpmInstallSpecsForUpdateChannel({
         spec: candidate.npmSpec,
@@ -156,7 +140,6 @@ async function installCandidatePackage(
         versionBoundToCore: candidate.versionBoundToOpenClaw,
       })
     : null;
-  const clawhubInstallSpec = clawhubSpecs?.installSpec ?? candidate.clawhubSpec;
   const npmInstallSpec = npmSpecs?.installSpec ?? candidate.npmSpec;
   const prepareConsent = (source: "npm" | "clawhub", spec: string, expectedIntegrity?: string) =>
     prepareManagedPluginArtifactConsentHandler({
@@ -170,7 +153,7 @@ async function installCandidatePackage(
       beforePersistentEffect: params.beforePersistentEffect,
     });
   const npmDir = resolveDefaultPluginNpmDir(params.env);
-  const existingClawHubPackagePath = clawhubInstallSpec
+  const existingClawHubPackagePath = candidate.clawhubSpec
     ? resolveExistingCandidateClawHubPackagePath({
         candidate,
         extensionsDir,
@@ -217,6 +200,9 @@ async function installCandidatePackage(
       failedPluginId: candidate.pluginId,
     };
   }
+  let clawhubSpecs:
+    | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
+    | undefined;
   const {
     attempt: { result: installResult, capabilityConsent: acceptedConsent },
     source: installedSource,
@@ -237,6 +223,7 @@ async function installCandidatePackage(
           extensionsDir,
           expectedPluginId: candidate.pluginId,
           expectedIntegrity: source.expectedIntegrity,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         if (source.source === "clawhub") {
@@ -271,9 +258,20 @@ async function installCandidatePackage(
       if (source.source === "npm") {
         return await install(npmSpecs?.installSpec ?? source.spec);
       }
+      clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
+        spec: source.spec,
+        updateChannel: params.updateChannel,
+        ...(recordedSource === "clawhub" ? { baseUrl: record?.clawhubUrl } : {}),
+        timeoutMs: params.timeoutMs,
+        officialPackageName: candidate.trustedSourceLinkedOfficialInstall
+          ? parseClawHubPluginSpec(source.spec)?.name
+          : undefined,
+        coreVersion: resolveCompatibilityHostVersion(params.env),
+        versionBoundToCore: candidate.versionBoundToOpenClaw,
+      });
       return await installWithChannelFallback({
-        installSpec: clawhubSpecs?.installSpec ?? source.spec,
-        ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs?.fallbackSpec }),
+        installSpec: clawhubSpecs.installSpec,
+        ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs.fallbackSpec }),
         install,
         isRetryable: (attempt) => !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
         onFallback: (message) => void channelNotices.push(message),
@@ -290,7 +288,9 @@ async function installCandidatePackage(
       warnings: [
         ...warnings,
         ...channelNotices,
-        `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
+        params.repairReason === "source-checkout-replacement"
+          ? `Failed to replace source-checkout copy of plugin "${candidate.pluginId}" with ${installedSource.spec}: ${installResult.error}`
+          : `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
       ],
       failedPluginId: candidate.pluginId,
     };
@@ -332,7 +332,9 @@ async function installCandidatePackage(
     changes: [
       staleRuntimeRepair
         ? `Refreshed stale configured plugin "${pluginId}" from ${installSpec}.`
-        : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
+        : params.repairReason === "source-checkout-replacement"
+          ? `Replaced source-checkout copy of plugin "${pluginId}" with ${installSpec}.`
+          : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
     ],
     notices: [...channelNotices, ...warnings],
     warnings: [],

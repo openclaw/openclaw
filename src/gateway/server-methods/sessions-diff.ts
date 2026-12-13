@@ -36,10 +36,10 @@ import { retainSessionScopedRead } from "./session-scoped-read.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
+type DiffMetadata = Awaited<ReturnType<typeof retainGatewaySessionEntryReadOnly>>;
 type DiffMetadataFlight = {
-  pending: ReturnType<typeof retainGatewaySessionEntryReadOnly>;
-  read?: Awaited<ReturnType<typeof retainGatewaySessionEntryReadOnly>>;
-  readers: number;
+  read?: DiffMetadata;
+  readers: Set<PromiseWithResolvers<DiffMetadata>>;
   handoff?: ReturnType<typeof setTimeout>;
 };
 const metadataFlights = new WeakMap<OpenClawConfig, Map<string, DiffMetadataFlight>>();
@@ -85,37 +85,48 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       prepare,
       "runtime:session-diff-metadata",
     );
-    flight = { pending, readers: 0 };
+    flight = { readers: new Set() };
     flights.set(key, flight);
     const selected = flight;
     void pending.then(
       (read) => {
         selected.read = read;
-        if (selected.readers === 0) {
+        if (selected.readers.size === 0) {
           // A completed background read must survive the client's 500 ms retry gap.
           selected.handoff = setTimeout(() => {
             flights.delete(key);
             selected.handoff = undefined;
-            if (selected.readers === 0) {
+            if (selected.readers.size === 0) {
               read.release();
             }
           }, 1_000);
           selected.handoff.unref();
         } else {
           flights.delete(key);
+          for (const reader of selected.readers) {
+            reader.resolve(read);
+          }
         }
       },
-      () => {
+      (error: unknown) => {
         flights.delete(key);
+        for (const reader of selected.readers) {
+          reader.reject(error);
+        }
       },
     );
   }
   const selected = flight;
-  selected.readers++;
+  const reader = Promise.withResolvers<DiffMetadata>();
+  selected.readers.add(reader);
+  if (selected.read) {
+    reader.resolve(selected.read);
+  }
   return {
-    pending: selected.pending,
+    pending: reader.promise,
     release: () => {
-      if (--selected.readers === 0 && !selected.handoff) {
+      selected.readers.delete(reader);
+      if (selected.readers.size === 0 && !selected.handoff) {
         selected.read?.release();
       }
     },
@@ -178,6 +189,15 @@ export async function loadSessionDiff(
       if (!entry?.sessionId || !storePath || !agentId) {
         return empty("unknown_session");
       }
+      const cwd = loaded.diffCwd;
+      const hasLocalWorktreeBinding = Boolean(cwd && entry.worktree?.id);
+      // The first turn captures the pre-session baseline before any workspace write.
+      // A named commit does not use the baseline.
+      const baselinePending =
+        params.scope !== "commit" && entry.sessionDiffBaselineCapture?.status === "pending";
+      if (baselinePending && !hasLocalWorktreeBinding) {
+        return empty();
+      }
       timing?.mark("repository");
       using repository = await resolveRepositoryWorkspaceAccess(
         { ...loaded, agentId },
@@ -205,13 +225,12 @@ export async function loadSessionDiff(
         delete result.root;
         return result;
       }
-      const cwd = loaded.diffCwd;
       const checkoutPending = Boolean(entry.pendingWorktree || entry.pendingProjectGitUrl);
       if (!cwd) {
         return empty(checkoutPending ? undefined : loaded.root ? "not_git" : "unknown_session");
       }
       timing?.mark("managedBase");
-      const managedBase = entry.worktree?.id
+      const managedBase = hasLocalWorktreeBinding
         ? await (
             await import("../worker-environments/local-workspace-review.js")
           ).readLocalWorkspaceReviewBase({
@@ -223,6 +242,10 @@ export async function loadSessionDiff(
           })
         : undefined;
       assertCurrent();
+      // A pending baseline hides changes, not the managed checkout's Restore guidance.
+      if (baselinePending) {
+        return empty();
+      }
       worktreeCount = 1;
       timing?.mark("git");
       if (diffTiming) {
@@ -349,7 +372,11 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
         context,
         () => read?.assertCurrent(),
         diffTiming,
-        (target) => assertSessionFileReadPolicy(options, target),
+        (target) =>
+          assertSessionFileReadPolicy(options, {
+            ...target,
+            invitedSession: read?.isInvitedWorkspaceTarget(target),
+          }),
         retained,
       );
       read?.assertCurrent();

@@ -1,6 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
+import { prepareRuntimeAuthProfileStoreSnapshotReader } from "../agents/auth-profiles/runtime-snapshots.js";
 import { resolveModelContextTokenProjection } from "../agents/context.js";
+import { resolveAutoAgentHarnessId } from "../agents/harness/support.js";
+import type { CliRuntimeAuthDirectories } from "../agents/model-runtime-aliases.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -25,13 +28,52 @@ function selectionKey(params: RuntimeSelection) {
   ];
 }
 
-/** Prepared agent scopes make keys session-independent; the next selection rechecks live harnesses. */
+export function resolveSessionProjectedAutoRuntime(
+  params: Pick<RuntimeSelection, "agentId" | "provider" | "model"> & {
+    cfg: OpenClawConfig;
+    sessionKey?: string;
+  },
+): string {
+  return (
+    resolveAutoAgentHarnessId({
+      config: params.cfg,
+      agentScope: { kind: "prepared", agentId: params.agentId },
+      provider: params.provider,
+      modelId: params.model,
+      sessionKey: params.sessionKey,
+    }) ?? "openclaw"
+  );
+}
+
+/** Share model-route decisions within a projection batch. */
 export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
   const metadata = new Map<string, ReturnType<typeof resolveCurrentSessionAgentRuntimeMetadata>>();
   const effective = new Map<string, string>();
   const placement = new Map<string, ReturnType<typeof projectWorkerPlacementAgentRuntime>>();
   const contexts = new Map<string, ReturnType<typeof resolveModelContextTokenProjection>>();
+  const authReaders = new WeakMap<
+    NodeJS.ProcessEnv,
+    Map<string, ReturnType<typeof prepareRuntimeAuthProfileStoreSnapshotReader>>
+  >();
   return {
+    readAuthStore(this: void, agentId: string, directories: CliRuntimeAuthDirectories) {
+      const env = directories.env ?? process.env;
+      let readers = authReaders.get(env);
+      if (!readers) {
+        readers = new Map();
+        authReaders.set(env, readers);
+      }
+      let read = readers.get(agentId);
+      if (!read) {
+        read = prepareRuntimeAuthProfileStoreSnapshotReader(
+          directories.agentDir,
+          () => directories.inheritedAuthDir,
+          env,
+        );
+        readers.set(agentId, read);
+      }
+      return read();
+    },
     placement(this: void, runtime: Parameters<typeof projectWorkerPlacementAgentRuntime>[0]) {
       const key = JSON.stringify(runtime);
       let value = placement.get(key);
@@ -84,20 +126,28 @@ export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
       }
       return value;
     },
-    effective(params: RuntimeSelection, route?: { api?: string; baseUrl?: unknown }) {
+    effective(
+      params: RuntimeSelection,
+      route?: { api?: string; baseUrl?: unknown },
+      preparedAutoRuntime?: string,
+    ) {
       const modelBaseUrl = normalizeOptionalString(route?.baseUrl);
       const key = JSON.stringify([...selectionKey(params), route?.api, modelBaseUrl]);
       let value = effective.get(key);
       if (value === undefined) {
-        value = resolveEffectiveAgentRuntime({
-          cfg,
-          agentScope: { kind: "prepared", agentId: params.agentId },
-          provider: params.provider,
-          modelId: params.model,
-          sessionEntry: params.entry,
-          modelApi: route?.api,
-          modelBaseUrl,
-        });
+        // Without a catalog route the caller has already resolved the policy to auto.
+        value = route
+          ? resolveEffectiveAgentRuntime({
+              cfg,
+              agentScope: { kind: "prepared", agentId: params.agentId },
+              provider: params.provider,
+              modelId: params.model,
+              sessionEntry: params.entry,
+              modelApi: route.api,
+              modelBaseUrl,
+              preparedAutoRuntime,
+            })
+          : resolveSessionProjectedAutoRuntime({ ...params, cfg });
         effective.set(key, value);
       }
       return value;

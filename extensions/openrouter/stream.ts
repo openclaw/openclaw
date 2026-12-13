@@ -1,4 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { rejectsClaudeAssistantPrefill } from "openclaw/plugin-sdk/claude-model-runtime";
 import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
@@ -189,14 +190,19 @@ export function wrapOpenRouterProviderStream(
       const sourceApi = ctx.sourceApi;
       return createPayloadPatchStreamWrapper(
         streamFn,
-        ({ payload }) => {
-          if (!isOpenRouterReasoningPayloadEnabled(payload)) {
+        ({ payload, model }) => {
+          // Claude models without prefill support reject a trailing assistant turn
+          // whether reasoning is enabled, omitted, or disabled.
+          if (
+            !isOpenRouterReasoningPayloadEnabled(payload) &&
+            !rejectsClaudeAssistantPrefill(model)
+          ) {
             return;
           }
           const stripped = stripTrailingAssistantPrefillMessages(payload);
           if (stripped > 0) {
             log.warn(
-              `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because OpenRouter-routed Anthropic reasoning requires conversations to end with a user turn`,
+              `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because this OpenRouter-routed Anthropic model requires conversations to end with a user turn`,
             );
           }
         },

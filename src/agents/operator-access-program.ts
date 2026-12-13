@@ -21,6 +21,14 @@ export function isOperatorAccessProgramAllowed(
   return grants ? grants.cyber.includes(program) : authority.scopes.includes("operator.admin");
 }
 
+export function resolvePermittedOperatorCyberAccessPrograms(
+  authority: Pick<OperatorModelExecutionPolicy, "scopes" | "rolePolicy"> | undefined,
+): CyberAccessProgram[] {
+  return (["standard", "daybreak_blue", "daybreak_red"] as const).filter((program) =>
+    isOperatorAccessProgramAllowed(authority, program),
+  );
+}
+
 /** Native dispatch must retain exact policy checks for model or Access restrictions. */
 export function requiresOperatorModelExecutionPolicy(
   authority: OperatorModelExecutionPolicy | undefined,

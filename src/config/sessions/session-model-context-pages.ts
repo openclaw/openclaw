@@ -18,13 +18,14 @@ import {
   collectSessionPendingBackgroundResultRequests,
 } from "./session-model-context-read.js";
 import type { ContextEntry, ModelContextRequest } from "./session-model-context-window.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-/** Rewrites invalidate only the navigation page containing the changed row. */
-const MODEL_CONTEXT_PAGE_SIZE = 512;
+export const MODEL_CONTEXT_PAGE_SIZE = 512;
 
 export function modelContextPageWriteScope(
   sessionId: string,
@@ -36,23 +37,20 @@ export function modelContextPageWriteScope(
   };
 }
 
-type ModelContextNavigationRow = {
+export type ModelContextNavigationRow = {
   entry: ContextEntry;
   bytes: number;
   withoutCheckpointBytes: number;
-  /** Payload needs the JavaScript projection owner; cached with the row across warm reads. */
   exceptional?: true;
 };
 type NavigationPage = {
   token: string | undefined;
-  // One byte per discarded raw row records canonical membership and checkpoint omission.
-  // Rewrites can refresh exact prefix costs from their existing page receipt.
   membership?: Uint8Array;
   bytes: number;
 };
 type NavigationSnapshot = {
   sessionId: string;
-  generation: string;
+  version: SessionTranscriptContextVersion;
   through: number;
   maxEvents: number;
   anchorId?: string;
@@ -129,7 +127,6 @@ function trimRequests(snapshot: NavigationSnapshot): void {
   rebuildEntries(snapshot);
 }
 
-/** A normal append continues the known cursor; other topology is canonically reseeded. */
 function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRow[]): boolean {
   if (rows.length === 0) {
     return true;
@@ -199,30 +196,35 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
   return true;
 }
 
-/** Retain only a selectable suffix; prefix membership and costs advance with committed deltas. */
 export function readModelContextNavigationPages(params: {
   database: EngineConnection;
   sessionId: string;
-  generation: string | null;
+  version: SessionTranscriptContextVersion;
   through: number;
   anchorId?: string;
   maxEvents?: number;
+  readCompacted?: () =>
+    | {
+        rows: Map<number, ModelContextNavigationRow>;
+        entries: ContextEntry[];
+        observedSeqs: number[];
+      }
+    | undefined;
   readRows: (after: number, through: number) => Iterable<ModelContextNavigationRow>;
 }) {
-  const { database, sessionId, generation, through, anchorId, maxEvents, readRows } = params;
+  const { database, sessionId, version, through, anchorId, maxEvents, readRows } = params;
   const cache = navigationCache(database);
   const cacheable =
-    generation !== null &&
+    version.generation !== null &&
     maxEvents !== undefined &&
     !hasUncommittedSqliteWrites(database) &&
-    // A historical read must not evict the current branch's warmed prefix facts.
     (anchorId === undefined ||
       cache.snapshot?.sessionId !== sessionId ||
       cache.snapshot.anchorId !== undefined);
   let snapshot = cacheable ? cache.snapshot : undefined;
   if (
     snapshot?.sessionId !== sessionId ||
-    snapshot.generation !== generation ||
+    snapshot.version.generation !== version.generation ||
     (maxEvents !== undefined && snapshot.maxEvents < maxEvents) ||
     snapshot.anchorId !== anchorId ||
     through < snapshot.through ||
@@ -241,6 +243,10 @@ export function readModelContextNavigationPages(params: {
     }
   };
   if (snapshot) {
+    const unchanged =
+      version.rawSeq !== null &&
+      version.updatedAt !== null &&
+      sameSessionTranscriptContextVersion(snapshot.version, version);
     const refresh: Array<{ after: number; through: number }> = [];
     const addRange = (after: number, end: number) => {
       const previous = refresh.at(-1);
@@ -250,11 +256,9 @@ export function readModelContextNavigationPages(params: {
         refresh.push({ after, through: end });
       }
     };
-    // Only pages containing rows need rewrite receipts. Appends can jump across
-    // arbitrarily large sequence gaps, so discover their pages from the new rows.
     for (const [pageIndex, page] of snapshot.pages) {
       const token = readPageToken(pageIndex);
-      if (token === undefined || page.token !== token) {
+      if (page.token !== token || (token === undefined && !unchanged)) {
         page.token = token;
         addRange(
           pageIndex * MODEL_CONTEXT_PAGE_SIZE - 1,
@@ -293,6 +297,7 @@ export function readModelContextNavigationPages(params: {
       }
     }
     if (appendRows(snapshot, appended)) {
+      snapshot.version = { ...version };
       snapshot.through = through;
       return {
         rows: snapshot.rows,
@@ -310,33 +315,49 @@ export function readModelContextNavigationPages(params: {
       };
     }
   }
-  // Old anchors, branch/reset/compaction or prompt-series restarts and displaced results need
-  // canonical ancestry once. The resulting compact state serves subsequent ordinary reads.
-  const rows = new Map(Array.from(readRows(-1, through), (row) => [row.entry.seq, row]));
-  const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
-  const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
-    ({ entry, parentId }) => {
-      entry.parentId = parentId;
-      return entry;
-    },
-  );
-  const entries = normalizeSessionContextEntryBoundaries(branch, tree.nodes);
-  const anchorFound = anchorId === undefined || tree.byId.has(anchorId);
+  const compacted = params.readCompacted?.();
+  const rows =
+    compacted?.rows ?? new Map(Array.from(readRows(-1, through), (row) => [row.entry.seq, row]));
+  let entries: ContextEntry[];
+  let leafId: string | null;
+  let appendParentId: string | null;
+  let anchorFound: boolean;
+  if (compacted) {
+    entries = compacted.entries;
+    leafId = entries.at(-1)?.id ?? null;
+    appendParentId = leafId;
+    anchorFound = true;
+  } else {
+    const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
+    const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
+      ({ entry, parentId }) => {
+        entry.parentId = parentId;
+        return entry;
+      },
+    );
+    entries = normalizeSessionContextEntryBoundaries(branch, tree.nodes);
+    leafId = tree.leafId;
+    appendParentId = tree.appendParentId;
+    anchorFound = anchorId === undefined || tree.byId.has(anchorId);
+  }
   if (cacheable && anchorFound) {
     const pages = new Map<number, NavigationPage>();
-    for (const seq of rows.keys()) {
+    for (const seq of compacted?.observedSeqs ?? rows.keys()) {
       rememberPage(pages, seq);
+    }
+    if (compacted && [...pages.values()].some((page) => page.token === undefined)) {
+      return { rows, entries, anchorFound, prepared: undefined };
     }
     const requests = collectSessionModelContextRequests(entries);
     const pending = collectSessionPendingBackgroundResultRequests(entries);
     snapshot = {
       sessionId,
-      generation,
+      version: { ...version },
       through,
       maxEvents,
       anchorId,
-      leafId: anchorId ?? tree.leafId,
-      appendParentId: tree.appendParentId,
+      leafId: anchorId ?? leafId,
+      appendParentId,
       pages,
       rows: new Map(
         [...requests, ...pending].map(({ entry }) => [entry.seq, rows.get(entry.seq)!]),

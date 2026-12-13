@@ -2,7 +2,6 @@ import { expect, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { readEmbeddedGatewayTokenForTest } from "./doctor-service-audit.test-helpers.js";
 
-// Native boundary mocks are shared; each test file registers its own reset/cleanup hooks.
 const fsMocks = vi.hoisted(() => ({ realpath: vi.fn() }));
 vi.mock("node:fs/promises", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -52,7 +51,8 @@ const mocks = vi.hoisted(() => ({
   }),
   note: vi.fn(),
 }));
-vi.mock("../config/paths.js", () => ({
+vi.mock("../config/paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/paths.js")>()),
   isDefaultInstallIdentity: mocks.isDefaultInstallIdentity,
   resolveGatewayPort: mocks.resolveGatewayPort,
   resolveIsNixMode: mocks.resolveIsNixMode,

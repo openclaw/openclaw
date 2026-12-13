@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive-hold.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
@@ -68,8 +69,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       resolveChatAgentId(state) === sourceAgentId;
     state.chatSending = true;
     try {
-      const { continueCapturedCatalogSession } =
-        await import("./chat-pane-catalog-continuation.runtime.ts");
+      const { continueCapturedCatalogSession } = await retryControlUiImport(
+        () => import("./chat-pane-catalog-continuation.runtime.ts"),
+      );
       await continueCapturedCatalogSession({
         state,
         client,
@@ -133,7 +135,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
 
   protected sessionDisabledBanner(params: {
     catalogDisabledReason: string | null | undefined;
-    modelSetupRequired: boolean;
+    onModelSetup?: () => void;
     selectedSessionArchived: boolean;
     selectedSessionId: string | undefined;
     selectedSession: GatewaySessionRow | undefined;
@@ -152,7 +154,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       );
       return {
         kind: "composer-replacement" as const,
-        presentation: this.onBackToSubagents ? ("hidden" as const) : ("compact" as const),
+        presentation: this.subagentReader ? ("hidden" as const) : ("compact" as const),
         icon: "eye" as const,
         title: t("chat.subagentViewOnly"),
         text: t("chat.subagentSessionDisabled", {
@@ -222,11 +224,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         },
       };
     }
-    return params.modelSetupRequired
-      ? createChatModelSetupBanner(() =>
-          this.context.navigate("model-providers", { search: "?connect=1" }),
-        )
-      : undefined;
+    return params.onModelSetup ? createChatModelSetupBanner(params.onModelSetup) : undefined;
   }
 
   /** Failure recovery for the visible run; "Start a new session" uses this owner's creation path. */
@@ -300,8 +298,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     this.sessionCreation.creatingHarnessUpdate = harnessUpdateSummary !== undefined;
     const signal = this.headerSessionMutationAbortController.signal;
     try {
-      const { createCapturedChatSession, createHarnessUpdateSession } =
-        await import("./chat-pane-session-operations.runtime.ts");
+      const { createCapturedChatSession, createHarnessUpdateSession } = await retryControlUiImport(
+        () => import("./chat-pane-session-operations.runtime.ts"),
+      );
       if (harnessUpdateSummary !== undefined) {
         const access = readCreateAccess();
         if (!access.allowed) {

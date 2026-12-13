@@ -12,9 +12,9 @@ import {
   getWindowsPowerShellExePath,
 } from "../infra/windows-install-roots.js";
 import { decodeXml } from "../shared/xml.js";
-import { setScheduledTaskXmlEnabled } from "./schtasks-control.js";
 import { execSchtasks } from "./schtasks-exec.js";
 import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
+import { setScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
 
 const WAIT_INTERVAL_MS = 200;
@@ -126,16 +126,6 @@ export function disableScheduledTaskXmlForFixture(xml: string): string {
   );
 }
 
-export function normalizeScheduledTaskXmlEnabledForFixture(xml: string): string {
-  // COM exports omit Enabled=true and place an explicit false in schema order.
-  // Remove its whole LF/CRLF/CRCRLF export line; every other definition byte remains checked.
-  return setScheduledTaskXmlEnabled(xml, false).replace(
-    /(<Settings(?:\s[^>]*)?>)([\s\S]*?)(<\/Settings>)/iu,
-    (_match, open: string, body: string, close: string) =>
-      `${open}<Enabled>false</Enabled>${body.replace(/(?:\r{0,2}\n[\t ]*)?<Enabled>false<\/Enabled>/u, "")}${close}`,
-  );
-}
-
 export function readTaskPrincipal(taskName: string): ScheduledTaskPrincipal {
   const encodedTaskName = Buffer.from(taskName, "utf8").toString("base64");
   const script = [
@@ -213,8 +203,6 @@ export function readRelatedProcessDiagnostics(
       matching.map((entry) => entry[key]).filter((pid): pid is number => typeof pid === "number"),
     );
   const matchingPids = ids("ProcessId");
-  // Anchors and console hosts need not carry fixture paths in argv. Expand only
-  // descendants of matching processes; context parents must not admit unrelated siblings.
   let descendantsAdded: boolean;
   do {
     descendantsAdded = false;
@@ -364,12 +352,9 @@ function assertLeastPrivilegeTask(params: {
 }): void {
   expect(params.principal.runLevel).toBe(TASK_RUNLEVEL_LEAST_PRIVILEGE);
   const exportedRunLevel = params.taskXml.match(/<RunLevel>([^<]+)<\/RunLevel>/u)?.[1];
-  // Task Scheduler may omit the default LeastPrivilege node when exporting XML.
-  // If present, it must agree with the effective COM principal checked above.
   expect(exportedRunLevel === undefined || exportedRunLevel === "LeastPrivilege").toBe(true);
 }
 
-/** Wait for the service owner to report the expected native runtime and identity. */
 export async function waitForRuntimeStatus(
   readRuntime: () => Promise<GatewayServiceRuntime>,
   expected: "running" | "stopped",
@@ -391,7 +376,6 @@ export async function waitForRuntimeStatus(
   );
 }
 
-/** Wait for Scheduler to record the completed native invocation and exit code. */
 export async function waitForCompletedScheduledTaskRun(
   taskName: string,
   exitCode: number,
@@ -503,7 +487,6 @@ export async function writeFailureDiagnostics(params: {
   rootDir: string;
   serviceOutput: string;
 }): Promise<void> {
-  // Keep the pre-stop ownership/identity census even when extinction fails.
   for (const capture of [
     params.externalStop?.before,
     params.externalStop?.failure?.processCapture,

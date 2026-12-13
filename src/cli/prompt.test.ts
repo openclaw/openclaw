@@ -1,4 +1,3 @@
-// Prompt tests cover CLI prompt input handling and cancellation behavior.
 import readline from "node:readline/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isYes, setVerbose, setYes } from "../globals.js";
@@ -8,14 +7,14 @@ const readlineState = vi.hoisted(() => {
   const question = vi.fn(async () => "");
   const close = vi.fn();
   const listeners = new Map<string, Set<() => void>>();
-  const once = vi.fn((event: string, listener: () => void) => {
+  const once = (event: string, listener: () => void) => {
     const current = listeners.get(event) ?? new Set<() => void>();
     current.add(listener);
     listeners.set(event, current);
-  });
-  const off = vi.fn((event: string, listener: () => void) => {
+  };
+  const off = (event: string, listener: () => void) => {
     listeners.get(event)?.delete(listener);
-  });
+  };
   const emit = (event: string) => {
     const current = [...(listeners.get(event) ?? [])];
     listeners.delete(event);
@@ -27,7 +26,7 @@ const readlineState = vi.hoisted(() => {
     listeners.clear();
   };
   const createInterface = vi.fn(() => ({ question, close, once, off }));
-  return { question, close, createInterface, emit, off, once, resetListeners };
+  return { question, close, createInterface, emit, resetListeners };
 });
 
 vi.mock("node:readline/promises", () => ({
@@ -41,8 +40,6 @@ beforeEach(() => {
   readlineState.question.mockResolvedValue("");
   readlineState.close.mockClear();
   readlineState.createInterface.mockClear();
-  readlineState.off.mockClear();
-  readlineState.once.mockClear();
   readlineState.resetListeners();
 });
 

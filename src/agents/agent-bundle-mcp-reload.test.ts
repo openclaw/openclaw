@@ -175,8 +175,9 @@ it("retains unchanged transports and catalogs across publication, including acti
 }) => {
   const { config, params, get, publish } = await fixture();
   const original = await get();
-  const originalCatalog = await original.getCatalog();
+  // The session's own server lists again when it starts; that catalog must survive publication.
   const healthy = await probe(original, "healthy");
+  const originalCatalog = await original.getCatalog();
   const held = path.join(params.workspaceDir, "held-call");
   const result = probe(original, "healthy", { hold: held });
   const observed = result.catch(() => undefined);

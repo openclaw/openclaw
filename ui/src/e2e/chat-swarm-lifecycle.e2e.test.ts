@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { chatSessionListResponse, waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  chatSessionListResponse,
+  waitForTranscriptScrollIdle,
+  openAiAuthor,
+} from "./chat-flow.test-support.ts";
 import { swarmSnapshot } from "./chat-swarm.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -24,12 +28,77 @@ const message = (
   runId: string | null = "review",
 ) => ({
   role,
+  ...(role === "assistant" ? openAiAuthor : {}),
   content,
   __openclaw: { id, ...(runId ? { runId } : {}) },
   timestamp,
 });
 
 suite.define(() => {
+  it("shows only subagent notices in the parent chat and leaves the interactive child usable", async () => {
+    const childKey = "agent:main:dashboard:ios-planning";
+    const interactive = { sessionKey: childKey, label: "iOS planning" };
+    const subagent = {
+      sessionKey: "agent:main:subagent:release-review",
+      runId: "review-finished",
+      label: "Release review",
+    };
+    const receipt = (runId: string, timestamp: number, includeSubagent = false) => ({
+      ...message(runId, "assistant", [{ type: "subagent_completion" }], timestamp, runId),
+      phase: "commentary",
+      subagentCompletions: [
+        { ...interactive, runId: `child-${runId}` },
+        ...(includeSubagent ? [subagent] : []),
+      ],
+    });
+
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            { key: sessionKey, label: "Parent chat", kind: "direct", hasMessages: true },
+            {
+              key: childKey,
+              label: interactive.label,
+              kind: "direct",
+              parentSessionKey: sessionKey,
+              hasMessages: true,
+            },
+          ],
+          sessionTranscripts: {
+            [sessionKey]: {
+              messages: [
+                message("start", "assistant", "Parent conversation stays readable.", 1),
+                receipt("first-completion", 2),
+                receipt("second-completion", 3),
+                receipt("mixed-completion", 4, true),
+              ],
+            },
+            [childKey]: {
+              messages: [
+                message("child-message", "assistant", "Continue planning the iOS app here.", 5),
+              ],
+            },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+        await thread.locator(".chat-work-group .chat-activity-group__summary").click();
+        await thread.getByText(subagent.label, { exact: true }).waitFor();
+        expect(await thread.locator(".chat-tool-row--subagent").count()).toBe(1);
+        expect(await thread.getByText(interactive.label, { exact: true }).count()).toBe(0);
+
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, childKey));
+        await thread.getByText("Continue planning the iOS app here.", { exact: true }).waitFor();
+        const composer = page.locator(".chat-pane-cache__pane--active .agent-chat__input textarea");
+        await composer.fill("Add the onboarding screenshots.");
+        expect(await composer.inputValue()).toBe("Add the onboarding screenshots.");
+      },
+    );
+  });
+
   it.each([
     { name: "desktop", width: 1440, height: 900, count: 6, failure: false },
     { name: "mobile", width: 390, height: 844, count: 1, failure: true },
@@ -106,18 +175,8 @@ suite.define(() => {
           .getByText("I’ll review the change before publishing it.", { exact: true })
           .waitFor();
         const swarm = pane.locator('.chat-thread [data-test-id="chat-inline-swarm"]');
-        await expect.poll(() => swarm.locator("[data-state]").count()).toBe(viewport.count);
-        expect(await swarm.count()).toBe(1);
-        expect(await swarm.locator('[data-state="running"]').count()).toBe(
-          Math.max(0, viewport.count - 4),
-        );
-        if (viewport.failure) {
-          await selectChatLayoutAction(pane, "Subagents");
-        } else {
-          await swarm
-            .getByRole("button", { name: "Check release notes: Completed" })
-            .press("Enter");
-        }
+        expect(await swarm.count()).toBe(0);
+        await selectChatLayoutAction(pane, "Subagents");
         const panel = pane.locator("openclaw-chat-subagents-panel");
         await expect.poll(() => panel.locator("[data-session-key]").count()).toBe(viewport.count);
         await pane.getByRole("button", { name: "Close Subagents", exact: true }).click();
@@ -201,16 +260,7 @@ suite.define(() => {
         await gateway.setMethodResponse("sessions.list", chatSessionListResponse([retiredParent]));
         await page.reload();
         await pane.getByText("Now look at the next change.", { exact: true }).waitFor();
-        await expect.poll(() => swarm.count()).toBe(1);
-        expect(await swarm.getByRole("status").textContent()).toContain(
-          `${viewport.count} of ${viewport.count} settled`,
-        );
-        if (viewport.failure) {
-          expect(await swarm.getByText("1 failed or stopped", { exact: true }).count()).toBe(1);
-        } else {
-          expect(await swarm.locator('[data-state="done"]').count()).toBe(viewport.count);
-          expect(await swarm.getByRole("button").count()).toBe(0);
-        }
+        expect(await swarm.count()).toBe(0);
         // Open retained work, then any aggregates; standalone launches need no second group.
         await pane.locator(".chat-work-group .chat-activity-group__summary").click();
         const closedGroups = pane.locator(

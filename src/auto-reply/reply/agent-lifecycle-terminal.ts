@@ -4,18 +4,30 @@ import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oau
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
-import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
-import { getFailoverErrorCode } from "../../agents/failover/error.js";
+import {
+  renderStorageFailureSummary,
+  SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
+} from "../../agents/failover/assistant-request-failure-copy.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  getFailoverErrorCode,
+  isFailoverError,
+} from "../../agents/failover/error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
 } from "../../agents/harness/errors.js";
+import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
+import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
   beginAttempt: () => void;
@@ -69,7 +81,6 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
   return metadata;
 }
 
-/** The deferred terminal error and metadata to publish once the run result is known. */
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
@@ -77,8 +88,7 @@ export function resolveDeferredLifecycleTerminal(
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   return recoveryError
-    ? // The precheck's overflow observation no longer describes this failure.
-      {
+    ? {
         error: recoveryError,
         metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
       }
@@ -99,11 +109,11 @@ export function createAgentLifecycleTerminalBackstop(params: {
 }): AgentLifecycleTerminalBackstop {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
   let state: LifecycleTerminalState = { kind: "pending", metadata: {} };
-  // Preparation can fail before a lifecycle start. Capture its real boundary
-  // without signaling readiness; an observed model start replaces it below.
   let startedAt = params.startedAt ?? Date.now();
+  let observedBackendStart = false;
   const beginAttempt = () => {
     if (state.kind !== "emitted") {
+      observedBackendStart = false;
       state = { kind: "pending", metadata: {} };
     }
   };
@@ -115,6 +125,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
     const phase = readStringValue(evt.data.phase);
     if (phase === "start") {
       beginAttempt();
+      observedBackendStart = true;
       if (typeof evt.data.startedAt === "number") {
         startedAt = evt.data.startedAt;
       }
@@ -142,7 +153,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       : params.resolveTerminationFields(terminalPhase === "error" ? terminalValue : undefined);
     const restartAbort = terminationFields.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON;
     const data: Record<string, unknown> = {
-      ...pending.metadata,
+      ...(workspaceFailure ? {} : pending.metadata),
       phase: restartAbort ? "end" : terminalPhase,
       endedAt: Date.now(),
       startedAt,
@@ -155,7 +166,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
-        renderFailoverCodeUserCopy(getFailoverErrorCode(terminalValue)) ??
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(terminalValue),
+          isFailoverError(terminalValue) ? terminalValue.reason : undefined,
+        ) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);
       if (oauthFailure?.summary) {
@@ -165,6 +179,23 @@ export function createAgentLifecycleTerminalBackstop(params: {
           providerRuntimeFailureKind: "auth_refresh",
           ...(oauthFailure.errorType ? { providerErrorType: oauthFailure.errorType } : {}),
           ...(oauthFailure.status ? { httpStatus: oauthFailure.status } : {}),
+        };
+      } else if (
+        isProviderAuthError(terminalValue) &&
+        buildProviderLoginRecovery({
+          provider: terminalValue.provider,
+          providerAuthFailure: readProviderAuthFailure(terminalValue),
+        })
+      ) {
+        data.errorObservation = { provider: terminalValue.provider, failoverReason: "auth" };
+      } else if (
+        isFailoverError(terminalValue) &&
+        terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+        terminalValue.provider
+      ) {
+        data.errorObservation = {
+          provider: terminalValue.provider,
+          failoverReason: terminalValue.reason,
         };
       } else if (terminalValue instanceof AgentHarnessModelRequestPolicyError) {
         data.errorObservation = {
@@ -192,17 +223,32 @@ export function createAgentLifecycleTerminalBackstop(params: {
         data.stopReason = terminationFields.stopReason;
       }
     }
-    Object.assign(data, extraData);
-    if (workspaceFailure) {
-      // Cancellation stops inference; preparation's original error owns the
-      // one terminal outcome, rather than reporting a user-requested Stop.
-      data.phase = "error";
-      data.error = workspaceFailure.message;
-      delete data.aborted;
-      delete data.stopReason;
-      delete data.timeoutPhase;
-      delete data.providerStarted;
-      delete data.yielded;
+    if (!workspaceFailure) {
+      Object.assign(data, extraData);
+      if (terminalPhase === "error" && isFailoverError(terminalValue)) {
+        const observation = isRecord(data.errorObservation) ? data.errorObservation : {};
+        const rateLimitResetAt = resolveCronRateLimitResetAt(terminalValue);
+        if (rateLimitResetAt !== undefined || observation.rateLimitResetAt !== undefined) {
+          data.errorObservation = {
+            ...observation,
+            provider: terminalValue.provider ?? observation.provider,
+            failoverReason: terminalValue.reason,
+            rateLimitResetAt,
+          };
+        }
+      }
+      if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
+        data.executionStarted ??= true;
+      }
+    }
+    const replayAdmissionConflict =
+      data.phase === "error" &&
+      data.aborted !== true &&
+      terminalValue instanceof SessionReplayAdmissionConflictError;
+    if (replayAdmissionConflict) {
+      data.error = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
+      data.errorNotice = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
+      data.summaryAsTitle = true;
     }
     return {
       runId: params.runId,
@@ -210,13 +256,12 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       stream: "lifecycle",
       data,
+      ...(replayAdmissionConflict ? { replayAdmissionConflict: true } : {}),
     };
   };
 
   const capture: AgentLifecycleTerminalBackstop["capture"] = (phase, resultOrError, extraData) => {
     if (state.kind === "pending") {
-      // Record bounded terminal facts before awaited bookkeeping can change
-      // the abort signal, lifecycle generation, or subsequent workflow outcome.
       const event = prepareTerminal(state, phase, resultOrError, extraData);
       state = { kind: "captured", event };
     }
@@ -231,8 +276,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    // Captured candidates can still be replaced by retries. Only publication
-    // settles execution; delivery and yielded-parent continuation remain separate.
     const settled = { ...event, data: { ...event.data, executionSettled: true } };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
@@ -240,7 +283,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
 
   return {
     beginAttempt,
-    // Accepted recovery replaces pending attempt facts, never a published terminal.
     replaceAttemptTerminal: beginAttempt,
     capture,
     emit,

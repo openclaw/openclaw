@@ -184,7 +184,7 @@ function assertChannelConfig() {
     );
   }
   // `channels add` stores new credentials in the protected secret store and
-  // persists only a store SecretRef (#169732).
+  // persists only a store SecretRef.
   for (const [index, field] of tokenFields.entries()) {
     const ref = entry[field];
     if (

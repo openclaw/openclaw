@@ -1,4 +1,3 @@
-// Implements text-to-speech commands and persisted voice preferences.
 import crypto from "node:crypto";
 import { readLatestAssistantTextFromSessionTranscript } from "../../config/sessions.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
@@ -202,6 +201,16 @@ async function handleTtsLatestAction(
   if (params.sessionEntry.lastTtsReadLatestHash === hash) {
     return stopWithText("🔊 Latest assistant reply was already sent as audio.");
   }
+  const { maxTextLength } = resolveTtsConfig(params.cfg, {
+    agentId: targetAgentId,
+    channelId: params.command.channel,
+    accountId,
+  });
+  if (latestText.length > maxTextLength) {
+    return stopWithText(
+      `🎤 The latest reply is ${latestText.length} characters, over the ${maxTextLength}-character limit for reading aloud. Ask for a short summary, then run /tts latest to hear it.`,
+    );
+  }
 
   const audio = await buildTtsAudioReply({
     text: latestText,
@@ -292,7 +301,7 @@ async function handleTtsStatusAction(
 }
 
 export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
-  { label: "TTS command", match: parseTtsCommand, silentUnauthorized: true },
+  { label: "TTS command", match: parseTtsCommand },
   async (params, parsed) => {
     const accountId = params.ctx?.AccountId;
     const config = resolveTtsConfig(params.cfg, {

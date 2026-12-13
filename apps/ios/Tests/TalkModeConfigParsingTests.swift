@@ -335,6 +335,81 @@ struct TalkModeManagerTests {
         #expect(manager._test_runtimeRoute() == .realtimeRelay)
     }
 
+    @Test(.testWaitLimit)
+    func `native fallback from a realtime route offers the reply chime and cues call end`() async {
+        let parsed = Self.parseRealtime(
+            provider: "openai",
+            mode: "realtime",
+            transport: "gateway-relay")
+        let chimes = AsyncStream<TalkChimeLifecycle.Cue>.makeStream()
+        defer { chimes.continuation.finish() }
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            chimePlaybackOverride: { chimes.continuation.yield($0) })
+        manager._test_applyLoadedTalkConfig(parsed)
+        #expect(manager._test_runtimeRoute() == .realtimeRelay)
+        #expect(!manager.talkReplyChimeAvailable)
+
+        manager.updateGatewayConnected(true)
+        manager.gatewayTalkConfigLoaded = true
+        manager.isEnabled = true
+        await manager.start()
+        // No gateway is attached, so the configured realtime relay cannot start and native speech
+        // owns the call. The configured route still says realtime.
+        #expect(manager.isListening)
+        #expect(manager._test_runtimeRoute() == .realtimeRelay)
+        #expect(manager.talkReplyChimeAvailable)
+        manager.stop()
+        #expect(!manager.talkReplyChimeAvailable)
+        var cues = chimes.stream.makeAsyncIterator()
+        #expect(await cues.next() == .wake)
+        #expect(await cues.next() == .bye)
+    }
+
+    @Test(.testWaitLimit)
+    func `push to talk taking over during the end cue keeps its audio session`() async throws {
+        let parsed = Self.parseRealtime(
+            provider: "openai",
+            mode: "realtime",
+            transport: "gateway-relay")
+        let endCueGate = AsyncStream<Void>.makeStream()
+        let endCueStarted = AsyncStream<Void>.makeStream()
+        var deactivations = 0
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            audioSessionDeactivationAction: { deactivations += 1 },
+            chimePlaybackOverride: { cue in
+                guard cue == .bye else { return }
+                endCueStarted.continuation.yield()
+                for await _ in endCueGate.stream {
+                    break
+                }
+            })
+        manager._test_applyLoadedTalkConfig(parsed)
+        manager.updateGatewayConnected(true)
+        manager.gatewayTalkConfigLoaded = true
+        manager.isEnabled = true
+        await manager.start()
+        #expect(manager.isListening)
+
+        manager.stop()
+        var started = endCueStarted.stream.makeAsyncIterator()
+        _ = await started.next()
+        let baseline = deactivations
+
+        let capture = try await manager.beginPushToTalk(transcriptionOnly: true)
+        endCueGate.continuation.yield()
+        endCueGate.continuation.finish()
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+
+        // The old end cue's cleanup must not deactivate the session the new capture owns.
+        #expect(deactivations == baseline)
+        #expect(manager._test_audioSessionIsActive())
+        _ = manager.cancelPushToTalk(captureId: capture.captureId)
+    }
+
     @Test func `preserves the released realtime model override`() {
         let parsed = Self.parseRealtime(
             provider: "openai",
@@ -870,42 +945,6 @@ struct TalkModeManagerTests {
         #expect(TalkModeManager._test_isPCMFormatRejectedByAPI(error) == false)
     }
 
-    @Test func `history fallback only selects the current run reply`() {
-        let messages: [[String: Any]] = [
-            [
-                "role": "assistant",
-                "idempotencyKey": "old-run",
-                "content": [["type": "text", "text": "stale answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["runId": "current-run", "idempotencyKey": "native-message-key"],
-                "content": [["type": "text", "text": "current answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["idempotencyKey": "legacy-run"],
-                "content": [["type": "text", "text": "legacy answer"]],
-            ],
-            [
-                "role": "assistant",
-                "idempotencyKey": "current-run",
-                "__openclaw": ["runId": "other-run"],
-                "content": [["type": "text", "text": "unrelated answer"]],
-            ],
-        ]
-
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "current-run") == "current answer")
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "missing-run") == nil)
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "legacy-run") == "legacy answer")
-    }
-
     @Test func `native Talk chat request inherits Gateway run timeout and thinking policy`() {
         let request = TalkModeManager.chatSendRequest(
             message: "hello",
@@ -921,16 +960,26 @@ struct TalkModeManagerTests {
         #expect(request.timeoutMs == 30000)
     }
 
-    @Test func `native Talk speaks a correlated reply without overriding the run deadline`() async throws {
+    @Test(.testWaitLimit)
+    func `native Talk speaks a correlated reply without overriding the run deadline`() async throws {
         let audio = Data([4, 5, 6])
         let synthesizer = RecordingGatewaySpeechSynthesizer(audio: TalkGatewaySpeechAudio(
             data: audio,
             provider: "xiaomi",
             outputFormat: "mp3"))
         let player = RecordingBufferedAudioPlayer()
+        let chimes = AsyncStream<TalkChimeLifecycle.Cue>.makeStream()
+        defer { chimes.continuation.finish() }
         let manager = TalkModeManager(
             allowSimulatorCapture: true,
-            gatewaySpeechSynthesizer: synthesizer)
+            gatewaySpeechSynthesizer: synthesizer,
+            chimePlaybackOverride: { cue in
+                if cue == .follow {
+                    #expect(player.finishedPlayback)
+                    #expect(player.payloads == [audio])
+                }
+                chimes.continuation.yield(cue)
+            })
         manager.bufferedPlayer = player
         let gateway = GatewayNodeSession()
         let fixture = TalkTurnGateway()
@@ -955,6 +1004,9 @@ struct TalkModeManagerTests {
             #expect(runTimeoutMs == nil)
             #expect(synthesizer.requests.map(\.text) == ["Spoken reply"])
             #expect(player.payloads == [audio])
+            var cues = chimes.stream.makeAsyncIterator()
+            #expect(await cues.next() == .wake)
+            #expect(await cues.next() == .follow)
         } catch {
             manager.stop()
             await gateway.disconnect()

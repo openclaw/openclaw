@@ -57,7 +57,8 @@ final class MacNodeOpenClawIDTransport: Sendable {
     static func prepare(
         selection: MacNodeOpenClawIDTarget,
         authority: MacNodeOpenClawIDRouteAuthority,
-        onInvalidated: @escaping @Sendable () -> Void) async throws -> MacNodeOpenClawIDTransport
+        onInvalidated: @escaping @Sendable () -> Void,
+        onOwnerReset: @escaping @Sendable () -> Void) async throws -> MacNodeOpenClawIDTransport
     {
         let store = OpenClawIDNodeNativeTrustStore(
             databaseURL: selection.databaseURL,
@@ -65,9 +66,10 @@ final class MacNodeOpenClawIDTransport: Sendable {
             assertCurrent: { try authority.check() })
         do {
             return try await self.prepare(
-                selection: selection, trustStore: store, onInvalidated: onInvalidated)
+                selection: selection, trustStore: store, onInvalidated: onInvalidated, onOwnerReset: onOwnerReset)
         } catch {
             await store.close()
+            if error as? OpenClawIDNodeEnrollmentError == .ownerReset { onOwnerReset() }
             throw error
         }
     }
@@ -75,7 +77,8 @@ final class MacNodeOpenClawIDTransport: Sendable {
     private static func prepare(
         selection: MacNodeOpenClawIDTarget,
         trustStore: OpenClawIDNodeNativeTrustStore,
-        onInvalidated: @escaping @Sendable () -> Void) async throws -> MacNodeOpenClawIDTransport
+        onInvalidated: @escaping @Sendable () -> Void,
+        onOwnerReset: @escaping @Sendable () -> Void) async throws -> MacNodeOpenClawIDTransport
     {
         let hostname = selection.hostname
         guard let enrollment = try await trustStore.savedEnrollment(hostname: hostname),
@@ -97,7 +100,9 @@ final class MacNodeOpenClawIDTransport: Sendable {
             verifiedTarget: {
                 let refreshed = try await client.refresh(hostname: hostname, enrollment: enrollment, identity: identity)
                 return (refreshed.serverKey, refreshed.relayURL)
-            }, onInvalidated: onInvalidated)
+            },
+            onInvalidated: onInvalidated,
+            onOwnerReset: onOwnerReset)
         do {
             let bridge = try await MacNodeOpenClawIDBridge.start(
                 tunnel: tunnel,
@@ -125,12 +130,17 @@ final class MacNodeOpenClawIDTransport: Sendable {
         endpoint: any OpenClawIDNodeEndpoint,
         relayURL: URL,
         verifiedTarget: @escaping @Sendable () async throws -> (serverKey: String, relayURL: URL),
-        onInvalidated: @escaping @Sendable () -> Void) -> OpenClawIDNodeTunnel
+        onInvalidated: @escaping @Sendable () -> Void,
+        onOwnerReset: @escaping @Sendable () -> Void = {}) -> OpenClawIDNodeTunnel
     {
         OpenClawIDNodeTunnel(
             endpoint: endpoint,
             verifiedServerKey: {
-                let refreshed = try await verifiedTarget()
+                let refreshed: (serverKey: String, relayURL: URL)
+                do { refreshed = try await verifiedTarget() } catch {
+                    if error as? OpenClawIDNodeEnrollmentError == .ownerReset { onOwnerReset() }
+                    throw error
+                }
                 // The endpoint and tunnel bind one relay; the coordinator must replace both.
                 guard refreshed.relayURL == relayURL else {
                     onInvalidated()

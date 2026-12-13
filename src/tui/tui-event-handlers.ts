@@ -30,7 +30,7 @@ import {
   getPendingSubmitAcceptedRunId,
   hasPendingSubmit,
 } from "./tui-submit-state.js";
-import { renderTuiActivityItem } from "./tui-tool-activity.js";
+import { renderTuiActivityItem, renderTuiToolEvent } from "./tui-tool-activity.js";
 import type {
   AgentEvent,
   BtwEvent,
@@ -82,8 +82,6 @@ export function createEventHandlers(context: EventHandlerContext) {
     restoreTerminalError: (message) => chatLog.addSystem(message),
     requestRender: (force) => tui.requestRender(force),
     finalizeHistoryOwnedRun: ({ runId, result, previouslyDisplayed }) => {
-      // Persisted history owns the final row; retain the previous display fact
-      // after a failed rebuild so delayed finals never duplicate or disappear.
       const ownsRun =
         state.activeChatRunId === runId ||
         getPendingSubmitAcceptedRunId(state) === runId ||
@@ -180,8 +178,6 @@ export function createEventHandlers(context: EventHandlerContext) {
         Boolean(extractTuiAbortedText(evt.message, state.showThinking).trim()) ||
         streamAssembler.hasDisplayText(evt.runId);
       if (!hasRecoverableFinalText) {
-        // The shared projection keeps failure precedence while allowing a real
-        // recovered reply. Attachment fallback alone cannot turn failure into completion.
         clearStaleStreamingIfNoTrackedRunRemains();
         return;
       }
@@ -201,8 +197,6 @@ export function createEventHandlers(context: EventHandlerContext) {
           !runCoordinator.liveTerminalErrorMessages.has(evt.runId) &&
           state.sessionProjection.runs[evt.runId]?.errorMessage === lateError
         ) {
-          // A completed reply remains authoritative; a later provider failure
-          // is one diagnostic and must not clear a newer run or replay the reply.
           renderTerminalRunError({ runId: evt.runId, errorMessage: lateError });
           tui.requestRender(true);
           return;
@@ -221,8 +215,6 @@ export function createEventHandlers(context: EventHandlerContext) {
         }
       }
     }
-    // Gateway events are sequenced; early embedded events are trustworthy only
-    // when their exact provisional run belongs to the selected local viewport.
     acknowledgeChatRun(evt.runId, {
       protectStream: isSequencedGatewayEvent || isOwnedLocalPendingRun,
     });
@@ -244,9 +236,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       clearPendingSubmit(state, evt.runId);
     }
     if (evt.state === "delta") {
-      // Arm watchdog and mark streaming on every delta, even when the visible
-      // text hasn't changed yet (e.g. first commentary-only or tool-call delta).
-      // Without this, the watchdog never fires and the status bar stays stale.
       setActivityStatus("streaming");
       if (state.activeChatRunId === evt.runId) {
         armStreamingWatchdog(evt.runId);
@@ -315,8 +304,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       if (!suppressEmptyExternalPlaceholder) {
         projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
       }
-      // Skip history reload for displayable output: loadHistory() rebuilds from
-      // server data that may not contain the final yet, making it vanish (#87922).
       maybeRefreshHistoryForRun(evt.runId, {
         hasDisplayableFinal: !suppressEmptyExternalPlaceholder,
         wasPendingChatRun: isPendingChatRun,
@@ -337,13 +324,9 @@ export function createEventHandlers(context: EventHandlerContext) {
     if (evt.state === "aborted") {
       forgetLocalBtwRunId?.(evt.runId);
       const wasActiveRun = state.activeChatRunId === evt.runId;
-      // Determine content from the message and stream, not the user-visible
-      // fallbacks: attachment-only aborts remain cancellation diagnostics.
       const hasDisplayableAbortedText =
         Boolean(extractTuiAbortedText(evt.message, state.showThinking).trim()) ||
         streamAssembler.hasDisplayText(evt.runId);
-      // Abort envelopes carry the complete buffered reply, including text
-      // suppressed by Gateway delta throttling; finalize it before run cleanup.
       const abortedText = streamAssembler.finalize(evt.runId, evt.message, state.showThinking);
       if (hasDisplayableAbortedText) {
         chatLog.finalizeAssistant(abortedText, evt.runId);
@@ -383,8 +366,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       if (!matchesCurrentSessionId || !isIdentityOnlyTuiSessionInvalidation(evt)) {
         return;
       }
-      // Legacy atomic batches expose no replayable message identity. Refresh
-      // their authoritative history without resetting the current run or stream.
       void runCoordinator.queueHistoryReload();
       return;
     }
@@ -450,8 +431,6 @@ export function createEventHandlers(context: EventHandlerContext) {
     const { runIds, finalizedRunIds, displayedRunIds } =
       runCoordinator.collectTrackedSessionRunIds();
     state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
-    // Reduce the old epoch before adopting its replacement ID; otherwise the
-    // canonical reducer correctly rejects the reset as a foreign session.
     reduceTuiSessionProjection(state, {
       type: "sessionReset",
       scope: readTuiSessionProjectionScope(state),
@@ -474,8 +453,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       finalizedRunIds,
       displayedRunIds,
     );
-    // The reset event can retire its own RPC acknowledgement. Its authoritative
-    // receipt belongs after the last queued history rebuild, which clears chat.
     void historyReload.then((current) => {
       if (
         current &&
@@ -538,13 +515,6 @@ export function createEventHandlers(context: EventHandlerContext) {
   });
 
   const handleAgentEvent = eventHandler((evt: AgentEvent) => {
-    // System-injected runs (bridge-notify, webhook, cron) never go through the
-    // TUI submit path, so no active/pending run id exists when their lifecycle
-    // "start" arrives — leaving the status bar idle until the response lands.
-    // Adopt such a run for the current session (lifecycle events always carry
-    // sessionKey) so the activity indicator shows work is happening, mirroring
-    // how chat deltas adopt runs in handleChatEvent. Only claim the active slot
-    // when none is held, so a concurrent user run keeps the indicator.
     const isUntrackedRun =
       evt.runId !== state.activeChatRunId &&
       evt.runId !== getPendingSubmitAcceptedRunId(state) &&
@@ -557,18 +527,11 @@ export function createEventHandlers(context: EventHandlerContext) {
       !(isLocalBtwRunId?.(evt.runId) ?? false) &&
       matchesSelectedTuiSession(state, evt)
     ) {
-      // Lifecycle start distinguishes another genuine live run from the
-      // bounded orphan-delta pool while the current run owns the status bar.
       runCoordinator.noteSessionRun(evt.runId, { protectStream: true });
-      // Mirror handleChatEvent: side-question (btw) runs never claim the active
-      // slot, so a concurrent btw run cannot hijack the main activity indicator.
       if (isUntrackedRun && !state.activeChatRunId) {
         state.activeChatRunId = evt.runId;
       }
     }
-    // Agent events (tool streaming, lifecycle) are emitted per-run. Filter against the
-    // active chat run id, not the session id. Tool results can arrive after the chat
-    // final event, so accept finalized runs for tool updates.
     const isActiveRun = evt.runId === state.activeChatRunId;
     const isPendingRun = evt.runId === getPendingSubmitAcceptedRunId(state);
     const isSessionRun = sessionRuns.has(evt.runId);
@@ -613,39 +576,15 @@ export function createEventHandlers(context: EventHandlerContext) {
       if (isActiveRun) {
         armStreamingWatchdog(evt.runId);
       }
-      const verbose = state.sessionInfo.verboseLevel ?? "off";
-      const allowToolEvents = verbose !== "off";
-      const allowToolOutput = verbose === "full";
-      if (!allowToolEvents) {
-        return;
+      if (
+        renderTuiToolEvent({ chatLog, event: evt, verboseLevel: state.sessionInfo.verboseLevel })
+      ) {
+        tui.requestRender();
       }
-      const data = evt.data ?? {};
-      const phase = formatPrimitiveString(data.phase, "");
-      const toolCallId = formatPrimitiveString(data.toolCallId, "");
-      const toolName = formatPrimitiveString(data.name, "tool");
-      if (!toolCallId) {
-        return;
-      }
-      if (phase === "start") {
-        chatLog.startTool(toolCallId, toolName, data.args, evt.runId);
-      } else if (phase === "update") {
-        if (!allowToolOutput) {
-          return;
-        }
-        chatLog.updateToolResult(toolCallId, data.partialResult, {
-          partial: true,
-        });
-      } else if (phase === "result") {
-        chatLog.updateToolResult(toolCallId, allowToolOutput ? data.result : { content: [] }, {
-          isError: Boolean(data.isError),
-        });
-      }
-      tui.requestRender();
       return;
     }
     if (evt.stream === "lifecycle") {
       if (isPendingRun) {
-        // Exact run ownership matters: concurrent clients share this event stream.
         runCoordinator.noteSessionRun(evt.runId, { protectStream: true });
         clearPendingSubmitDraft(state, evt.runId);
         state.activeChatRunId = evt.runId;
@@ -687,8 +626,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       }
       if (phase === "end") {
         if (!localMode || !isLocalRunId?.(evt.runId) || finalizedRuns.has(evt.runId)) {
-          // Local chat.final proves post-turn maintenance finished. A lifecycle
-          // end must not turn an already aborted or failed run into success.
           const runStatus = state.sessionProjection?.runs[evt.runId]?.status;
           if (runStatus === "error" || runStatus === "timeout") {
             setActivityStatus("error");
@@ -736,8 +673,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       scope: readTuiSessionProjectionScope(state),
     });
     const { runIds, displayedRunIds } = runCoordinator.collectTrackedSessionRunIds();
-    // A dropped final cannot distinguish a finished run from a still-streaming
-    // one; authoritative history must either finalize it or restore it.
     runCoordinator.queueGapHistoryReload(runIds, displayedRunIds);
   };
 
@@ -750,7 +685,6 @@ export function createEventHandlers(context: EventHandlerContext) {
     pauseStreamingWatchdog,
     reconnectStreamingWatchdog,
     consumeCompletedRunForPendingSend: (runId: string) => completedRuns.delete(runId),
-    // Events can register before sendChat resolves; do not re-arm their draft.
     isRunObserved: (runId: string) => sessionRuns.has(runId),
     captureHistoryRunMembership: () => runCoordinator.captureHistoryRunMembership(),
     reconcileHistoryAfterGap,

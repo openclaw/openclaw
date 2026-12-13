@@ -6,7 +6,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import type { ControlUiReadinessOutlet } from "../../app/control-ui-readiness.ts";
 import { consumeSessionNavigationHandoff } from "../../lib/sessions/navigation-handoff.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { StartedSessionNavigation } from "./started-session-navigation.ts";
 
 type Fixture = ReturnType<typeof createDraftFixture>;
@@ -26,11 +26,7 @@ function expectCalls(context: Fixture["context"], navigations = 1, creates = 1) 
 }
 const route = (path: string, search = "", hash = "") => ({ pathname: path, search, hash });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("confirmed session navigation", () => {
   it.each([
@@ -97,6 +93,7 @@ describe("confirmed session navigation", () => {
         agentId: "main",
       });
       await vi.mocked(context.navigateAndWait).mock.results[0]?.value;
+      expect(context.chatSubmissions.readAcceptedCreate()?.displayName).toBeUndefined();
       if (retire === "stop") {
         lifecycle.abort();
       } else {
@@ -115,7 +112,9 @@ describe("confirmed session navigation", () => {
     vi.mocked(context.preload).mockReturnValue(preload.promise);
     vi.mocked(context.navigateAndWait).mockImplementation(async (_routeId, options) => {
       expect(options?.pathname).toBe(pathname);
-      expect(consumeSessionNavigationHandoff(context.gateway, pathname)).toBe(sessionKey);
+      expect(consumeSessionNavigationHandoff(context.gateway, pathname)?.sessionKey).toBe(
+        sessionKey,
+      );
       return readyChat();
     });
     flow.setMessage("start this task");

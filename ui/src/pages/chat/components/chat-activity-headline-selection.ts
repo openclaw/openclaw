@@ -4,9 +4,10 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
-import { resolveToolOperationLabel } from "./chat-tool-row-presentation.ts";
+import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 
 export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"> & {
+  compaction?: boolean;
   key: string;
   title: string;
   status: AgentActivityItem["status"];
@@ -15,7 +16,10 @@ export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"
 /** Select the recorded operation; execution containers never replace a child's action. */
 export function selectActivityHeadline(
   activity: readonly AgentActivityItem[],
-  preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>,
+  raw?: {
+    preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>;
+    label: typeof resolveToolOperationLabel;
+  },
   subagentSessions?: readonly GatewaySessionRow[],
   recordedStopNames?: ReadonlyMap<string, string>,
 ): ActivityHeadline | undefined {
@@ -32,26 +36,25 @@ export function selectActivityHeadline(
   const callId = operation.toolCallId;
   let operationLabel: string | undefined;
   let hasRawCard = false;
-  if (callId) {
-    for (const [card, recorded] of preparedByCard) {
+  if (callId && raw) {
+    for (const [card, recorded] of raw.preparedByCard) {
       if (recorded !== operation) {
         continue;
       }
       hasRawCard = true;
       const addressed = addressedSession(card, subagentSessions, recordedStopNames);
       const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
+      const outcome =
+        status === "completed"
+          ? "succeeded"
+          : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
       operationLabel =
         addressed &&
         !addressed.name &&
         toolName !== "sessions_history" &&
         toolName !== "agents_wait"
           ? operation.title
-          : resolveToolOperationLabel(
-              card,
-              operation.status === "completed" ? "succeeded" : (operation.status ?? "unknown"),
-              addressed,
-              operation.meta,
-            );
+          : raw.label(card, outcome, addressed, operation.meta);
       if (operationLabel) {
         break;
       }
@@ -69,6 +72,7 @@ export function selectActivityHeadline(
         name: operation.name,
         commandBearing: operation.commandBearing,
         status: urgent ? status : operation.status,
+        compaction: operation.kind === "compaction",
       }
     : undefined;
 }

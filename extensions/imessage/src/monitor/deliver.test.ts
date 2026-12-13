@@ -102,7 +102,7 @@ describe("deliverIMessageReply", () => {
   });
 
   it("records outbound text and message ids in sent-message cache after send", async () => {
-    // #47830: cache sent chunks, never the full pre-send text.
+    // Cache sent chunks, never the full pre-send text.
     chunkTextWithModeMock.mockImplementation((text: string) => text.split("|"));
     sendMessageIMessageMock
       .mockResolvedValueOnce(sentText("imsg-1", "first"))

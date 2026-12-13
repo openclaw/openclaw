@@ -1,4 +1,3 @@
-/** Bounded native Windows process snapshots; callers own interpretation and control. */
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
@@ -6,9 +5,13 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
+import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
-import { readWindowsTaskSupervisorRestartExitCode } from "./windows-task-supervisor-contract.js";
+import {
+  readWindowsTaskSupervisorRestartExitCode,
+  WINDOWS_TASK_SUPERVISOR_FLAG,
+} from "./windows-task-supervisor-contract.js";
 
 export type WindowsProcessSnapshotEntry = {
   ProcessId?: number;
@@ -70,6 +73,22 @@ export function findInstalledProcessPid(
   return null;
 }
 
+export function hasInstalledGatewayLauncher(
+  entries: WindowsProcessSnapshotEntry[],
+  installedArguments: string[],
+): boolean {
+  const supervised = [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG];
+  return entries.some((entry) => {
+    const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
+    return (
+      getSnapshotProcessId(entry) !== null &&
+      argv !== null &&
+      (matchesInstalledProgramArguments(argv, installedArguments) ||
+        matchesInstalledProgramArguments(argv, supervised))
+    );
+  });
+}
+
 export function matchesInstalledGatewayChildArguments(
   actualArguments: string[],
   installedArguments: string[],
@@ -80,11 +99,11 @@ export function matchesInstalledGatewayChildArguments(
   );
 }
 
-/** Finds the current supervised child or a legacy directly launched Gateway. */
 export function findInstalledGatewayChildPid(
   entries: WindowsProcessSnapshotEntry[],
   port: number,
   installedArguments: string[],
+  directArguments = installedArguments,
 ): number | null {
   const supervisedPid = findInstalledProcessPid(
     entries,
@@ -93,7 +112,7 @@ export function findInstalledGatewayChildPid(
     (argv) => readWindowsTaskSupervisorRestartExitCode(argv) !== undefined,
     (argv) => argv.slice(0, -1),
   );
-  return supervisedPid ?? findInstalledProcessPid(entries, port, installedArguments, () => true);
+  return supervisedPid ?? findInstalledProcessPid(entries, port, directArguments, () => true);
 }
 
 function nativeImageBasename(value: unknown): string | undefined {
@@ -106,7 +125,6 @@ function nativeImageBasename(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Native image names can exclude unrelated protected processes, never prove a matching command. */
 export function isCompleteWindowsProcessSnapshot(
   entries: readonly WindowsProcessSnapshotEntry[],
   executable?: string,
@@ -119,7 +137,6 @@ export function isCompleteWindowsProcessSnapshot(
       ? nativeImageBasename(path.win32.basename(executable))
       : undefined;
   const expectedImage = basename?.endsWith(".exe") ? basename : undefined;
-  // CIM includes the System Idle Process at PID 0, which cannot own this service.
   const candidates = entries.filter((entry) => entry.ProcessId !== 0);
   return (
     candidates.length > 0 &&
@@ -148,7 +165,10 @@ export function readWindowsProcessSnapshot(
   ) {
     return null;
   }
-  const processTimeoutMs = Math.min(resolveIntegerOption(timeoutMs, 5_000), 5_000);
+  const processTimeoutMs = resolveIntegerOption(
+    timeoutMs,
+    WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+  );
   const processSnapshot = spawnSync(
     getWindowsPowerShellExePath(),
     [
@@ -158,7 +178,6 @@ export function readWindowsProcessSnapshot(
         "$ErrorActionPreference='Stop'",
         "$json = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine,Name | ConvertTo-Json -Compress",
         "$bytes = [Text.Encoding]::UTF8.GetBytes($json)",
-        // Write pipe bytes directly: OutputEncoding calls SetConsoleOutputCP without a console.
         "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       ].join("; "),
     ],
@@ -176,6 +195,5 @@ export function readWindowsProcessSnapshot(
   const entries = (Array.isArray(parsedSnapshot) ? parsedSnapshot : [parsedSnapshot]).filter(
     (entry): entry is WindowsProcessSnapshotEntry => typeof entry === "object" && entry !== null,
   );
-  // Healthy CIM includes PowerShell itself; empty output cannot prove target exit.
   return entries.length > 0 ? entries : null;
 }

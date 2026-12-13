@@ -291,7 +291,10 @@ export function evaluateWorkflowExpression(
           },
         ]),
       ),
-      resolve_target: { outputs: context.resolveTargetOutputs ?? {} },
+      resolve_target: {
+        result: context.jobResults?.resolve_target,
+        outputs: context.resolveTargetOutputs ?? {},
+      },
       "checks-baseline-ratchets": {
         result: context.jobResults?.["checks-baseline-ratchets"] ?? "success",
       },
@@ -545,14 +548,20 @@ export function readPlaywrightWebkitInstall(step: WorkflowStep, cwd: string): st
 
 /** Execute the UI phases with Actions' output/env handoff and stop-on-failure behavior. */
 export function runControlUiE2eWorkflow(options: { cwd: string; env: NodeJS.ProcessEnv }) {
-  const steps = readCiWorkflow().jobs["checks-ui-e2e"].steps as WorkflowStep[];
+  const job = readCiWorkflow().jobs["checks-ui-e2e"];
+  const steps = job.steps as WorkflowStep[];
   const first = steps.findIndex((step) => step.name === "Decode Control UI E2E selection");
   const last = steps.findIndex((step) => step.name === "Test Control UI end-to-end");
   expect(first).toBeGreaterThanOrEqual(0);
   expect(last).toBeGreaterThan(first);
   const envFile = path.join(options.cwd, "github-env");
   const outputFile = path.join(options.cwd, "github-output");
-  const env = { ...options.env, GITHUB_ENV: envFile, GITHUB_OUTPUT: outputFile };
+  const env = {
+    ...options.env,
+    OPENCLAW_UI_E2E_WEBKIT_FILES: job.env.OPENCLAW_UI_E2E_WEBKIT_FILES,
+    GITHUB_ENV: envFile,
+    GITHUB_OUTPUT: outputFile,
+  };
   writeFileSync(envFile, "");
   const context = {
     ...defaultContext,

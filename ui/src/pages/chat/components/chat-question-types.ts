@@ -5,6 +5,7 @@ export type QuestionPanelQuestion = QuestionPrompt["questions"][number];
 export type QuestionPanelViewModel = {
   requestKey: string;
   title: string;
+  message?: string;
   questions: QuestionPanelQuestion[];
   agentId?: string;
   sessionKey?: string;

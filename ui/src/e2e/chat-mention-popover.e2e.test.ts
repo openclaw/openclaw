@@ -63,7 +63,7 @@ suite.define(() => {
           const mention = input.locator(".chat-composer-mention");
           expect(await mention.getAttribute("data-profile-id")).toBe(profileId);
           expect(await tooltipTitleText(mention)).toBe(
-            "Guest invitations require the session creator or an admin.",
+            "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
           );
           const avatar = mention.locator(".markdown-person-reference__avatar");
           await expect

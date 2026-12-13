@@ -44,6 +44,36 @@ describe("parseMd", () => {
       expect(ast.raw).toBe(raw);
     }
   });
+  it("reads nested flow collections through their outer delimiter across line endings", () => {
+    let seed = 199739;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+    const names = ["Café", "東京", "🌱", "Zürich"];
+    const label = () => JSON.stringify(`${names[next(names.length)]} [#${next(10)}]`);
+
+    for (let sample = 0; sample < 16; sample++) {
+      let value = label();
+      const depth = 2 + next(3);
+      for (let level = 0; level < depth; level++) {
+        const gap = [", ", ",\n  ", ", # group\n    "][next(3)];
+        value =
+          next(2) === 0
+            ? `[${value}${gap}${label()}]`
+            : `{name: ${label()}${gap}members: ${value}}`;
+      }
+      const lines = ["---", `group: ${value} # outside`, "following: done", "---"];
+      for (const eol of ["\n", "\r\n", "\r"]) {
+        const raw = lines.join("\n").replaceAll("\n", eol);
+        expect(parseMd(raw).frontmatter, JSON.stringify(raw)).toEqual([
+          { key: "group", value, line: 2 },
+          { key: "following", value: "done", line: 2 + value.split("\n").length },
+        ]);
+      }
+    }
+  });
+
   it("derives the same slug for mixed underscores, punctuation, and hyphens", () => {
     const raw = "## Alpha_ ?_-Beta\u00a0__Gamma\n";
     const ast = parseMd(raw);

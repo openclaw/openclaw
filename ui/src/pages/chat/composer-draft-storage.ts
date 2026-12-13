@@ -1,4 +1,5 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { restoreGoalDraft, storeGoalDraft } from "../../lib/chat/goal-draft.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
@@ -83,7 +84,11 @@ export function loadCapturedChatComposerState(
     const draft = normalizeChatComposerDraft(session?.draft ?? "");
     if (
       !session ||
-      (!draft && !session.goalMode && !session.replyTarget && !session.queue?.length)
+      (!draft &&
+        session.draftAttachmentVersion === undefined &&
+        !session.goalMode &&
+        !session.replyTarget &&
+        !session.queue?.length)
     ) {
       return { snapshot: null, revisions };
     }
@@ -91,9 +96,10 @@ export function loadCapturedChatComposerState(
       revisions,
       snapshot: {
         draft,
-        ...(session.draftMentions ? { mentions: session.draftMentions } : {}),
-        ...(session.goalMode ? { goalMode: session.goalMode } : {}),
-        ...(session.replyTarget ? { replyTarget: session.replyTarget } : {}),
+        attachmentVersion: session.draftAttachmentVersion,
+        mentions: session.draftMentions,
+        goalMode: restoreGoalDraft(session),
+        replyTarget: session.replyTarget,
         queue: (session.queue ?? [])
           .filter((item) => outboxPayloadMatchesOwner(state, item))
           .map((item) => serializeQueueItemForScope(item, captured))
@@ -149,6 +155,14 @@ export function loadChatComposerState(
   );
 }
 
+export function draftMetadata(
+  mentions?: ChatComposerPersistOptions["mentions"],
+  goalMode?: ChatComposerPersistOptions["goalMode"],
+  replyTarget?: ChatComposerPersistOptions["replyTarget"],
+) {
+  return JSON.stringify([mentions ?? [], goalMode, replyTarget]);
+}
+
 export function persistCapturedChatComposerStateResult(
   state: ChatComposerPersistenceState,
   captured: Pick<ReturnType<typeof captureChatOutboxAdmission>, "scope" | "awaitingDefaults"> & {
@@ -186,10 +200,15 @@ export function persistCapturedChatComposerStateResult(
       draft,
       Object.hasOwn(options, "mentions") ? options.mentions : state.chatMentions,
     );
+    const attachmentVersion = incognito ? undefined : options.attachmentVersion;
+    const metadata = draftMetadata(mentions, goalMode, replyTarget);
     const matchesDraftMetadata = (saved: typeof session) =>
-      JSON.stringify(saved?.draftMentions ?? []) === JSON.stringify(mentions ?? []) &&
-      JSON.stringify(saved?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
-      JSON.stringify(saved?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null);
+      saved?.draftAttachmentVersion === attachmentVersion &&
+      draftMetadata(
+        saved?.draftMentions,
+        restoreGoalDraft(saved ?? undefined),
+        saved?.replyTarget,
+      ) === metadata;
     const storedDraftRevision = session?.draftRevision;
     rememberDraftRevision(storage, target.key, storeSessionKey, storedDraftRevision);
     // Draft-only rows are bounded and may evict a clear tombstone. Retain the
@@ -221,11 +240,12 @@ export function persistCapturedChatComposerStateResult(
     rememberDraftAttempt(storage, target.key, storeSessionKey, draftRevision);
     store.sessions[storeSessionKey] = {
       ...(captured.awaitingDefaults ? { awaitingDefaults: true as const } : {}),
-      ...(draft ? { draft } : {}),
-      ...(mentions ? { draftMentions: mentions } : {}),
-      ...(goalMode ? { goalMode } : {}),
+      draft: draft || undefined,
+      draftMentions: mentions,
+      ...storeGoalDraft(goalMode),
       ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
       draftRevision,
+      draftAttachmentVersion: attachmentVersion,
       ...(session?.queue?.length ? { queue: session.queue } : {}),
       updatedAt: Date.now(),
     };

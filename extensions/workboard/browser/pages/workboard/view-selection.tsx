@@ -3,7 +3,6 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { createMemo, Show } from "solid-js";
 import { Dialog, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -33,7 +32,6 @@ import { DraftChoices } from "./view-draft-choices.tsx";
 import {
   canMutate,
   formatPriorityLabel,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -471,9 +469,12 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
     if (current?.labelMode === "replace") {
       return current.labels.length > 12;
     }
-    return (
-      current?.labelMode === "add" &&
-      current.observedCards.some((card) => new Set([...card.labels, ...current.labels]).size > 12)
+    if (current?.labelMode !== "add") {
+      return false;
+    }
+    const remainingIds = new Set(current.cardIds);
+    return current.observedCards.some(
+      (card) => remainingIds.has(card.id) && new Set([...card.labels, ...current.labels]).size > 12,
     );
   };
   const close = () => {
@@ -647,10 +648,6 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
           </button>
         </openclaw-modal-actions>
       </form>
-      <WorkboardErrorToast
-        owner={state()}
-        error={workboardErrorMessage(state(), props.workboard.pageError)}
-      />
     </Dialog>
   );
 }

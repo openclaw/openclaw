@@ -1,11 +1,11 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   captureModelCostPricing,
   resolveModelCostConfigFingerprint,
   type CapturedModelCostPricing,
-} from "../utils/usage-format.js";
+} from "../model-catalog/usage-pricing.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import {
   applyUsageCostEstimate,
@@ -38,17 +38,21 @@ export async function prepareUsageCostPricing(
 export async function createUsageCostResolver(
   params?: { config?: OpenClawConfig; agentDir?: string },
   pricing?: CapturedModelCostPricing,
+  cache = true,
 ): Promise<UsageCostResolver> {
   const capturedPricing =
     pricing ?? (await prepareUsageCostPricing(params?.config, params?.agentDir));
-  const cache = new Map<string, ModelCostConfig | undefined>();
+  if (!cache) {
+    return ({ provider, model }) => capturedPricing.resolve(provider, model);
+  }
+  const prices = new Map<string, ModelCostConfig | undefined>();
   return ({ provider, model }) => {
     const key = `${provider ?? ""}\0${model ?? ""}`;
-    if (cache.has(key)) {
-      return cache.get(key);
+    if (prices.has(key)) {
+      return prices.get(key);
     }
     const cost = capturedPricing.resolve(provider, model);
-    cache.set(key, cost);
+    prices.set(key, cost);
     return cost;
   };
 }

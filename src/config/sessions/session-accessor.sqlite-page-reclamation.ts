@@ -40,7 +40,6 @@ import { createSessionWorkerExecutionSource } from "./session-worker-execution-s
 
 export type SqliteSessionPageReclaimer = (maxPages?: number) => Promise<SqliteWalReclamationResult>;
 
-/** Preview reads share the history reader without waiting for archive or writer admission. */
 export async function readSqliteSessionArchivePruning(
   input: OpenClawAgentDatabaseOptions,
 ): Promise<SessionArchivePruningSnapshot | null> {
@@ -105,7 +104,6 @@ export async function readSqliteSessionArchivePruning(
   });
 }
 
-/** Retain source custody across the sweep; archive removals and page units admit separately. */
 export async function withSqliteSessionPageReclamation<T>(
   input: OpenClawAgentDatabaseOptions,
   run: (
@@ -127,7 +125,6 @@ export async function withSqliteSessionPageReclamation<T>(
   }
   const options = resolveSessionReclamationDatabaseOptions(input);
   const nativeOwner = !supportsOpenClawAgentDatabaseExecution(options);
-  // Explicit native maintenance retains its synchronous capture and effect guards.
   const nativePhysical = nativeOwner
     ? (capturedSource?.readIdentity ?? readDatabasePathIdentitySync(options.path))
     : undefined;
@@ -154,11 +151,9 @@ export async function withSqliteSessionPageReclamation<T>(
           },
           "session.history.archive-prune",
         );
-      // Cold restoration takes archive admission before its writer; pruning must keep that order.
       return runExclusiveSqliteTranscriptArchiveWorker(write, signal);
     };
     if (nativePhysical) {
-      // Explicit Doctor/cleanup maintenance retains its native owner.
       const {
         readSessionArchivePruningInDatabase,
         deletePublishedSessionArchiveInDatabase,
@@ -206,12 +201,16 @@ export async function withSqliteSessionPageReclamation<T>(
               },
               assertNativeCurrent,
             ),
-          readRetentionCandidates: async (offset = 0) =>
+          readRetentionCandidates: async ({ offset, createdBefore }) =>
             withSqliteSessionDatabase(
               databaseOptions,
               (database) =>
-                readSessionArchivePruningInDatabase(database, ARCHIVE_RETENTION_BATCH_SIZE, offset)
-                  .archives,
+                readSessionArchivePruningInDatabase(
+                  database,
+                  ARCHIVE_RETENTION_BATCH_SIZE,
+                  offset,
+                  createdBefore,
+                ).archives,
               assertNativeCurrent,
             ),
           pruneRetention: async (retention) =>
@@ -366,13 +365,14 @@ export async function withSqliteSessionPageReclamation<T>(
                 assertPruningCurrent();
                 return result.archives[0] ?? null;
               },
-              readRetentionCandidates: async (offset = 0) => {
+              readRetentionCandidates: async ({ offset, createdBefore }) => {
                 assertPruningCurrent();
                 const result = await reader.readArchivePruning({
                   env: databaseOptions.env,
                   expectedIdentity,
                   limit: ARCHIVE_RETENTION_BATCH_SIZE,
                   offset,
+                  createdBefore,
                 });
                 assertPruningCurrent();
                 return result.archives;

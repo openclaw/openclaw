@@ -7,6 +7,17 @@ function parentIdentityCurrent() {
   return parentIdentityState() === "live";
 }
 
+function verifiedParentIsLive() {
+  let state = parentIdentityState();
+  if (state === "unknown" && process.platform === "win32") {
+    state = parentIdentityState();
+  }
+  if (state === "mismatch") throw new Error("managed update parent process identity changed");
+  if (state === "unknown" && isPidAlive(params.parentPid))
+    throw new Error("Cannot verify the update parent process identity. Retry the update.");
+  return state === "live";
+}
+
 async function activateTransferredGateway() {
   await waitForTransferredRestartDelay();
   // Validation has its own budget. The shutdown reserve starts only at activation.
@@ -16,12 +27,7 @@ async function activateTransferredGateway() {
     throw new Error("Profile update has no accepted park operation");
   while (isPidAlive(params.parentPid)) {
     if (!ownsManagedUpdateLease()) throw new Error("managed update activation ownership lost");
-    const parentState = parentIdentityState();
-    if (parentState === "dead") break;
-    if (parentState !== "live") {
-      if (!isPidAlive(params.parentPid)) break;
-      throw new Error("managed update parent identity changed during activation");
-    }
+    if (!verifiedParentIsLive()) break;
     if (Date.now() >= params.parentExitDeadlineAt) {
       try { process.kill(params.parentPid, "SIGKILL"); } catch {}
       throw new Error("managed update parent exit exceeded the activation deadline");

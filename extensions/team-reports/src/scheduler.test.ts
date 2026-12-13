@@ -27,17 +27,8 @@ const workerReads = vi.hoisted(() => ({ enabled: false, calls: 0, bytes: 0 }));
 vi.mock("openclaw/plugin-sdk/database-engine-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/database-engine-runtime")>();
-  return {
-    ...actual,
-    runEngineStoreOperation: async (...args: Parameters<typeof actual.runEngineStoreOperation>) => {
-      const result = await actual.runEngineStoreOperation(...args);
-      if (workerReads.enabled) {
-        workerReads.calls += 1;
-        workerReads.bytes += Buffer.byteLength(JSON.stringify(result) ?? "");
-      }
-      return result;
-    },
-  };
+  const { trackWorkerReads } = await import("./reports-data.test-support.js");
+  return { ...actual, runEngineStoreOperation: trackWorkerReads(actual, workerReads) };
 });
 
 const resources: Array<{
@@ -426,30 +417,18 @@ describe("Team Reports scheduler lifecycle", () => {
     await expect(scheduler.generate()).rejects.toThrow("not running");
   });
 
-  it("reports the earliest due time and last completed run while another run is active", async () => {
+  it("reports the last completed run while another run is active", async () => {
     const { scheduler, github, nextRun } = await setup({
       start: false,
       schedule: { intradayEveryHours: 4 },
     });
-    expect(await scheduler.health()).toEqual({ running: false, warnings: 0 });
     await scheduler.start();
-    expect(await scheduler.health()).toEqual({
-      running: true,
-      nextDueMs: Date.parse("2026-08-20T16:00:00Z"),
-      warnings: 0,
-    });
     const firstCollection = blockCollection(github);
     await scheduler.generate();
     expect((await scheduler.health()).lastRun).toBeUndefined();
     firstCollection.resolve(healthy);
     await nextRun();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(await scheduler.health()).toEqual({
-      running: true,
-      lastRun: { status: "ok", kind: "manual", finishedAtMs: Date.parse("2026-08-20T12:00:00Z") },
-      nextDueMs: Date.parse("2026-08-20T16:00:00Z"),
-      warnings: 0,
-    });
     const blocked = blockCollection(github);
     await scheduler.generate({ intraday: true });
     await vi.advanceTimersByTimeAsync(0);

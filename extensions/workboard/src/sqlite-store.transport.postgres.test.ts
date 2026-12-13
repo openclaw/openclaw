@@ -87,10 +87,7 @@ describe.skipIf(!connection)("Workboard PostgreSQL worker recovery", () => {
       name: "Error",
       message: "This board is not a Sessions board.",
     });
-    expect((await store.listBoards()).boards.map((board) => board.id)).toEqual([
-      "default",
-      "before",
-    ]);
+    expect((await store.listBoards()).boards.map((board) => board.id)).toEqual(["before"]);
 
     await observer.query("BEGIN");
     let pending: Promise<unknown> | undefined;
@@ -141,7 +138,7 @@ describe.skipIf(!connection)("Workboard PostgreSQL worker recovery", () => {
     // The failed mutation invalidates the primed list; this request must reopen
     // storage through the same facade, without a manual close or retry.
     const recovered = (await store.listBoards()).boards;
-    expect(recovered.map((board) => board.id)).toEqual(["default", "before"]);
+    expect(recovered.map((board) => board.id)).toEqual(["before"]);
     expect(recovered.find((board) => board.id === "before")).toMatchObject({ name: "Retained" });
     await expect(store.updateSessionsBoard("before", {})).rejects.toMatchObject({
       name: "Error",

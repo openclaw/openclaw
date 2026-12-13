@@ -11,6 +11,7 @@ import {
 import { captureSessionTranscriptStorageEnvironment } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeOwnedDirectory } from "../infra/owned-directory-observation.js";
+import { normalizeDatabasePath } from "../infra/sqlite-worker-identity.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import {
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
@@ -244,7 +245,28 @@ async function prepareSourceRequest(
     path: params.registryPath,
     includeIncompatibleSchemaVersions: true,
   });
-  const registry = await registryRead.read();
+  const registry = await registryRead.read(
+    undefined,
+    // Writer opens renew a read row for the same observed file without changing discovery facts.
+    (mutation, entries) =>
+      mutation.kind === "upsert" &&
+      mutation.sources.every(
+        (registration) =>
+          entries?.some(
+            (entry) =>
+              entry.agentId === registration.agentId &&
+              entry.path === registration.path &&
+              entry.schemaVersion === registration.schemaVersion,
+          ) &&
+          observations.some(
+            (observed) =>
+              "inode" in observed &&
+              (observed.lexicalPath === registration.path ||
+                normalizeDatabasePath(observed.realPath) === registration.physicalPath) &&
+              registration.identity === `file:${observed.device}:${observed.inode}`,
+          ),
+      ),
+  );
   if (!memo.current) {
     throw storeChanged();
   }
@@ -258,7 +280,7 @@ async function prepareSourceRequest(
         }))
       : undefined;
   const registeredPaths = (registeredDatabases ?? [])
-    .filter((registered) => registered.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION)
+    .filter((registered) => registered.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION)
     .map((registered) => registered.path);
   if (registeredPaths.length > 0) {
     const registered = await prepareSessionStoreCandidatesInWorker({

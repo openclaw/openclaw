@@ -143,7 +143,7 @@ export function createExecApprovalButton(
           await interaction.followUp({
             content:
               result.reason === "not-found"
-                ? `That approval request is no longer pending. It may have expired or already been resolved.`
+                ? "OpenClaw couldn't apply this decision. Open the Control UI to see pending approvals."
                 : `Failed to submit approval decision for **${decisionLabel}**. The request may have expired or already been resolved.`,
             ephemeral: true,
           });

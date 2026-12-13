@@ -17,21 +17,14 @@ import {
   prepareDoctorSqliteIndexCorruption,
 } from "../infra/sqlite-index-recovery.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
-import {
-  assertSqliteIntegrity,
-  isTerminalSqliteIntegrityError,
-  SqliteRepairableForeignKeyError,
-} from "../infra/sqlite-integrity.js";
+import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { configureSqliteMaintenanceCache } from "../infra/sqlite-maintenance-cache.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaTablesPresent } from "../infra/sqlite-schema-contract.js";
 import { migrateSqliteSchemaToStrictInTransaction } from "../infra/sqlite-strict.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import {
-  withStateDatabaseSchemaMaintenance,
-  withStateDatabaseSchemaMaintenanceAsync,
-} from "../infra/state-database-maintenance.js";
+import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { migrateLegacyCronRunLogsToTaskRuns } from "../infra/state-migrations.cron-run-logs.js";
 import {
   runUpdateSqliteMigration,
@@ -39,18 +32,11 @@ import {
 } from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
-import {
-  clearOpenClawDatabaseQuarantine,
-  readOpenClawDatabaseQuarantineFailure,
-} from "./openclaw-quarantine-store.js";
+import { clearOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.js";
 import { publishStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { repairAuditEventsSchema } from "./openclaw-state-db-audit-migration.js";
+import { clearOpenClawStateDatabaseOpenFailure } from "./openclaw-state-db-cache.js";
 import {
-  clearOpenClawStateDatabaseOpenFailure,
-  openClawStateDatabaseCache,
-} from "./openclaw-state-db-cache.js";
-import {
-  type OpenClawStateDatabaseOptions,
   LAZY_ADDITIVE_STATE_TABLES,
   DOCTOR_OWNED_STATE_TABLES,
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
@@ -74,6 +60,10 @@ import {
 import * as operatorApprovalMigration from "./openclaw-state-db-operator-approval-migration.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
 import {
+  classifyStateDatabaseIntegrity,
+  hasRecordedStateDatabaseDamage,
+} from "./openclaw-state-db-repair-pending.js";
+import {
   ensureAdditiveStateColumns,
   ensureFirstUseAdditiveStateColumnsForStrictMigration,
 } from "./openclaw-state-db-schema-additive.js";
@@ -85,6 +75,7 @@ import {
   dropLegacyStateTables,
   migrateAgentDatabaseRelativePaths as migrateAgentPaths,
   migrateWorkerPlacementExecutionModeSchema,
+  normalizeSqliteText,
   repairLegacyGatewayRestartHandoffsForStrictMigration,
 } from "./openclaw-state-db-schema-repair.js";
 import { ensureOpenClawStateRuntimeSchema } from "./openclaw-state-db-schema-runtime.js";
@@ -99,50 +90,12 @@ import {
   recoverOrphanTaskDeliveryRows,
   prepareOrphanTaskDeliveryRecovery,
 } from "./openclaw-state-db-task-delivery-recovery.js";
-import { resolveDatabasePath, describeAgentPathMigration } from "./openclaw-state-db.paths.js";
+import { describeAgentPathMigration } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
-
-type DoctorRepairScope = "doctor" | "indexes" | "readability" | "version";
-type DoctorRepairOptions = OpenClawStateDatabaseOptions & { integrityCheck?: "quick" | "full" };
-
-function resolveDoctorRepairTarget(options: DoctorRepairOptions, scope: DoctorRepairScope) {
-  const env = options.env ?? process.env;
-  const pathname = resolveDatabasePath(options);
-  assertOpenClawStateSchemaRepairAllowed(pathname);
-  if (!existsSync(pathname)) {
-    return undefined;
-  }
-  if (scope === "readability") {
-    // A writer close may checkpoint WAL and invalidate a recorded corruption refusal.
-    openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
-  }
-  return { pathname, env };
-}
-
-export function repairDoctorStateSchema(options: DoctorRepairOptions, scope: DoctorRepairScope) {
-  const target = resolveDoctorRepairTarget(options, scope);
-  return target
-    ? withStateDatabaseSchemaMaintenance({ databasePath: target.pathname }, () =>
-        repairStateSchema(target.pathname, target.env, scope, options.integrityCheck),
-      )
-    : { changes: [], warnings: [] };
-}
-
-export async function repairDoctorStateSchemaAsync(
-  options: DoctorRepairOptions,
-  scope: DoctorRepairScope,
-): Promise<{ changes: string[]; warnings: string[]; failure?: unknown }> {
-  const target = resolveDoctorRepairTarget(options, scope);
-  return target
-    ? withStateDatabaseSchemaMaintenanceAsync({ databasePath: target.pathname }, () =>
-        repairStateSchemaAsync(target.pathname, target.env, scope, options.integrityCheck),
-      )
-    : { changes: [], warnings: [] };
-}
 
 export function repairStateSchema(
   pathname: string,
@@ -152,7 +105,6 @@ export function repairStateSchema(
   legacyCronDefaultStoreKey?: string,
 ) {
   assertOpenClawStateSchemaRepairAllowed(pathname);
-  // This private handle rebuilds referenced tables and is closed after repair.
   const db = openNodeSqliteDatabase(pathname, { enableForeignKeyConstraints: false });
   try {
     return runUpdateSqliteMigration(db, pathname, () =>
@@ -185,7 +137,6 @@ function repairOpenedStateSchema(...args: Parameters<typeof repairOpenedStateSch
   return step.value;
 }
 
-/** Await preservation between attributed native phases, never inside a write transaction. */
 export async function repairStateSchemaAsync(
   ...args: Parameters<typeof repairStateSchema>
 ): Promise<ReturnType<typeof repairStateSchema>> {
@@ -217,7 +168,6 @@ export async function repairStateSchemaAsync(
       },
     );
   try {
-    // Native reads can recover a journal or rebuild retained WAL evidence before yielding.
     const capture =
       !["doctor", "version", "readability"].includes(scope) || existsSync(`${pathname}-wal`);
     let step = capture || existsSync(`${pathname}-journal`) ? await resume() : operation.next();
@@ -302,8 +252,6 @@ function* repairOpenedStateSchemaSteps(
         warnings: [],
       };
     }
-    // Private preservation readers cannot inspect the recognized malformed catalog.
-    // Publish its owner-rechecked repair before credential or orphan preparation.
     const preparedSchemaRepair =
       scope === "doctor" || scope === "readability"
         ? prepareStateDatabaseSchemaRepair(db, pathname, env)
@@ -315,15 +263,29 @@ function* repairOpenedStateSchemaSteps(
       };
       const apply = yield {
         sync() {
-          if (scope === "readability") {
-            repairCatalog();
-          }
+          repairCatalog();
         },
         async prepare() {
           return repairCatalog;
         },
       };
       apply?.();
+    }
+    const normalizationVersion = scope === "doctor" ? readSqliteUserVersion(db) : 0;
+    if (normalizationVersion > 0 && normalizationVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
+      const applyNormalization = yield {
+        sync() {
+          assertWriteAllowed();
+          normalizeSqliteText(db);
+        },
+        async prepare() {
+          return () => {
+            assertWriteAllowed();
+            normalizeSqliteText(db);
+          };
+        },
+      };
+      applyNormalization?.();
     }
     if (scope === "version" || scope === "doctor") {
       yield {
@@ -389,7 +351,6 @@ function* repairOpenedStateSchemaSteps(
           operationLabel: "state.schema.version-migration",
         },
       );
-      // Full-shape admission and quarantine cleanup belong to later Doctor repair.
       return { changes, warnings: [] };
     }
     const repairAdmittedSchema =
@@ -412,26 +373,13 @@ function* repairOpenedStateSchemaSteps(
       assertOpenClawStateDatabaseOwner(db, { pathname });
       assertWriteAllowed();
     };
-    const recordedDamage =
-      canInspectIndexes &&
-      Boolean(
-        openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(pathname) ||
-        readOpenClawDatabaseQuarantineFailure("state", pathname, { env, fresh: true }),
-      );
+    const recordedDamage = canInspectIndexes && hasRecordedStateDatabaseDamage(pathname, env);
     let scanCorruptIndexes = recordedDamage || (scope === "indexes" && integrityCheck === "full");
     let sourceIntegrityVerified = false;
     if (canInspectIndexes && !scanCorruptIndexes) {
-      try {
-        assertSqliteIntegrity(db, pathname, integrity);
-        sourceIntegrityVerified = true;
-      } catch (error) {
-        if (error instanceof Error && isTerminalSqliteIntegrityError(error)) {
-          scanCorruptIndexes = true;
-        } else if (!(error instanceof SqliteRepairableForeignKeyError)) {
-          throw error;
-        }
-        // Known orphan rows retain their preserving recovery inside the write transaction.
-      }
+      const verdict = classifyStateDatabaseIntegrity(db, pathname, integrity ?? {});
+      sourceIntegrityVerified = verdict === "verified";
+      scanCorruptIndexes = verdict === "corrupt";
     }
     if (canInspectIndexes && scanCorruptIndexes) {
       let applyIndexRepair: (() => string[]) | undefined;
@@ -451,7 +399,6 @@ function* repairOpenedStateSchemaSteps(
     if (indexChanges.length > 0) {
       sourceIntegrityVerified = true;
     } else if (recordedDamage) {
-      // A clean quick result cannot retire a recorded full-integrity failure.
       assertSqliteIntegrity(db, pathname);
       sourceIntegrityVerified = true;
     }
@@ -570,8 +517,6 @@ function* repairOpenedStateSchemaSteps(
             env,
             custody: preparation.credentialCustody,
           });
-          // Current-schema doctor repair may normalize recognized columns or
-          // table options, but it must never recreate a missing table empty.
           assertSqliteSchemaTablesPresent(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
             allowedMissingTables: [...LAZY_ADDITIVE_STATE_TABLES, ...DOCTOR_OWNED_STATE_TABLES],
           });
@@ -602,10 +547,7 @@ function* repairOpenedStateSchemaSteps(
           );
         }
         assertCanonicalStateSchemaShape(db, pathname);
-        // Recognized native bootstrap and schema-1 stores predate audit; Doctor must
-        // finish their schema before later workspace and agent readers consume it.
         if (previousVersion === 0 || preAuditSchema || tableExists(db, "audit_events")) {
-          // Historical delivery repair below already writes and reads the promoted columns.
           if (migratePredicateColumnsV21(db, previousVersion)) {
             applied.push(
               "Derived meeting transcript selectors and bounded delivery retention columns (v21)",
@@ -691,8 +633,6 @@ function* repairOpenedStateSchemaSteps(
       ownershipRefused = true;
       throw err;
     }
-    // Reaching this catch inside doctor means repair itself refused or failed,
-    // so the runtime asserts' "run openclaw doctor --fix" advice is circular here.
     const warning = formatSchemaMigrationFailure(
       "Failed migrating shared state database schema",
       pathname,
@@ -705,7 +645,6 @@ function* repairOpenedStateSchemaSteps(
             /has a legacy ([a-z ]+) schema; run openclaw doctor --fix to migrate it\.?/u,
             "has a legacy $1 schema; automatic repair refused the unrecognized schema shape.",
           );
-    // Keep the existing fixed public classification separate from local cause details.
     const diagnostic =
       extractErrorCode(err) === "CLIENT_CREDENTIAL_SOCKET_INVALID"
         ? "Client credential socket material is invalid.\n"
@@ -713,7 +652,6 @@ function* repairOpenedStateSchemaSteps(
     return {
       changes: indexChanges,
       warnings: [`${diagnostic}${reason}`],
-      // Warnings stay text; a caller refusing on them can still tell blocked from failed.
       ...(isSqliteLockError(err) ? { failure: err } : {}),
     };
   } finally {

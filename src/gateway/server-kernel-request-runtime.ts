@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { retireQuestionChannelGateway } from "../infra/question-channel-runtime.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { bindLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
@@ -12,9 +13,11 @@ import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
 import type { startGatewayCoreRuntime } from "./server-core-runtime.js";
+import { registerGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import { attachInitialGatewayLifetimeSidecars } from "./server-lifetime-sidecars.js";
 import { readPreparedServerMethodModelCatalogs } from "./server-methods/optional-model-catalog.js";
 import type { GatewayHostLifecycle } from "./server-public.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -25,6 +28,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
   log: GatewayLogger;
   logHealth: GatewayLogger;
   hostLifecycle?: GatewayHostLifecycle;
+  waitForPostReadyWork?: () => Promise<void>;
 }) {
   const { coreRuntime: runtime, log, logHealth } = params;
   const {
@@ -64,25 +68,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
-  const projectionReady = runtime.opts.updateCanary
-    ? undefined
-    : startupTrace.measure("sessions.projection", async () => {
-        const { createSessionRowProjection } = await import("./session-row-projection.js");
-        return createSessionRowProjection({
-          cfg: getRuntimeConfig(),
-          getConfig: getRuntimeConfig,
-          getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
-          getModelCatalog: () =>
-            readPreparedServerMethodModelCatalogs(
-              gatewayRequestContext,
-              listAgentIds(getRuntimeConfig()),
-            ),
-          context: gatewayRequestContext,
-          placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
-        });
-      });
-  // Startup and teardown retain this work even if transport setup fails first.
-  void projectionReady?.catch(() => {});
+  gatewayRequestContext.restartLoopBreakerTripped =
+    runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";
+  let projectionReady: Promise<SessionRowProjection> | undefined;
   let requestRuntimeReady: Promise<void> | undefined;
   const projectionLifetime: { closing: boolean; detach?: () => void } = { closing: false };
   runtime.registerGatewayLifetimeSidecars({
@@ -103,8 +91,29 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       projection?.dispose();
     },
   });
-  // An early request may initialize this while other listeners bind; keep startup ownership.
+  // Start after a listener binds, retaining startup ownership if its first request gets here first.
   const initializeRequestRuntime = AsyncLocalStorage.bind(async () => {
+    runtime.connectionWork.signal.throwIfAborted();
+    projectionReady = runtime.opts.updateCanary
+      ? undefined
+      : startupTrace.measure("sessions.projection", async () => {
+          const { createSessionRowProjection } = await startupTrace.measure(
+            "sessions.projection-import",
+            () => import("./session-row-projection.js"),
+          );
+          return createSessionRowProjection({
+            cfg: getRuntimeConfig(),
+            getConfig: getRuntimeConfig,
+            getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
+            getModelCatalog: () =>
+              readPreparedServerMethodModelCatalogs(
+                gatewayRequestContext,
+                listAgentIds(getRuntimeConfig()),
+              ),
+            context: gatewayRequestContext,
+            placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
+          });
+        });
     const projection = await projectionReady;
     if (projectionLifetime.closing) {
       throw new Error("Gateway closed during session projection startup");
@@ -134,7 +143,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       }
       // The initial roster must be usable before reconnecting clients can issue lists.
       // Load-bearing: exact preparations outrank the bulk drain, so an un-awaited drain can
-      // stay incomplete under traffic and every read re-prepares rows (#184368, reverted).
+      // stay incomplete under traffic and every read re-prepares rows.
       await startupTrace.measure("sessions.materialize", () => projection.ensureMaterialized());
       if (projectionLifetime.closing) {
         throw new Error("Gateway closed during session projection startup");
@@ -142,10 +151,17 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       const controlUiEnabled =
         runtime.opts.controlUiEnabled ?? getRuntimeConfig().gateway?.controlUi?.enabled ?? true;
       if (controlUiEnabled) {
-        // Facts are ready, but display rows remain lazy. Warm the recent page while sidecars start.
+        // Facts are required; display rows are advisory. Lean warmup waits outside root
+        // admission so it cannot keep the post-ready idle gate busy itself.
         void runtime.connectionWork
-          .track(() =>
-            runWithGatewayIndependentRootWorkAdmission(
+          .track(async () => {
+            if (getResourceProfile() === "lean" && params.waitForPostReadyWork) {
+              await params.waitForPostReadyWork();
+            }
+            if (runtime.lifecycle.closePreludeStarted || runtime.connectionWork.signal.aborted) {
+              return;
+            }
+            return runWithGatewayIndependentRootWorkAdmission(
               async () => {
                 const { listProjectedSessions } = await import("./session-utils-list.js");
                 runtime.connectionWork.signal.throwIfAborted();
@@ -159,8 +175,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
               },
               "startup:session-row-prewarm",
               runtime.connectionWork.signal,
-            ),
-          )
+            );
+          })
           .catch((error: unknown) => {
             if (!runtime.connectionWork.signal.aborted) {
               log.warn(`Session first-page preparation failed: ${formatErrorMessage(error)}`);
@@ -176,6 +192,10 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           gatewayRequestContext,
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
+          canStartUsageBackfill:
+            getResourceProfile() === "lean"
+              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+              : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime
             ? { reconcileGitHubPublications: githubPublicationRuntime.reconcilePublications }
@@ -200,7 +220,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     "gateway.instance-runtime-import",
     () => import("./server-instance-runtime.js"),
   );
-  const gatewayInstanceRuntime = createGatewayInstanceRuntime({
+  const instanceRuntime = createGatewayInstanceRuntime({
     getContext: () => gatewayRequestContext,
     getMethodRegistry: () => getAttachedGatewayMethodRegistry(),
     // Request entry fences new calls during the prelude. Retained principals
@@ -208,6 +228,16 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     isDispatchAvailable: () => startupState.dispatchReady,
     logError: (message) => log.error(message),
   });
+  // The listening Gateway is the process-global lifecycle owner; embedded hosts build the
+  // same runtime for their own context without claiming it.
+  const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(instanceRuntime.lifecycle);
+  const gatewayInstanceRuntime = {
+    ...instanceRuntime,
+    close: () => {
+      instanceRuntime.close();
+      releaseLifecycleRuntime();
+    },
+  };
   gatewayInstanceRuntimeRef.current = gatewayInstanceRuntime;
   gatewayRequestContext.resolveGatewayContext = () =>
     gatewayInstanceRuntime.isAvailable() ? gatewayRequestContext : undefined;

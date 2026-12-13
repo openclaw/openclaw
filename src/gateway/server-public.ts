@@ -12,6 +12,8 @@ export type GatewayCloseOptions = {
   retainSharedState?: boolean;
   reason?: string;
   restartExpectedMs?: number | null;
+  /** Identity of the admitted update that owns this restart, when known. */
+  updateRunId?: string;
   drainTimeoutMs?: number | null;
   /** Process-owning host only: the process exits after close, releasing native watchers. */
   exitAfterClose?: boolean;
@@ -59,11 +61,17 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  /** Internal to this startup; supplies a code-warm, unused state-schema inspector. */
+  stateSchemaReader?: ReturnType<
+    typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader
+  >;
   /** Retained run-loop ownership; direct servers acquire and release their own owner. */
   gatewayStateOwner?: Pick<
     import("../infra/gateway-lock.js").GatewayLockHandle,
     "assertDatabaseAccess" | "markListening"
   >;
+  /** Internal, in-memory owner projection captured at Gateway startup. */
+  getSecretsStoreOwnerId?: () => string | undefined;
   /** Internal, closure-bound host authority. Direct servers have no native lifecycle owner. */
   hostLifecycle?: GatewayHostLifecycle;
   /** Internal startup ownership; direct callers own their awaited startup work. */
@@ -128,6 +136,8 @@ export type GatewayServerOptions = {
   startupConfigSnapshotRead?: import("../config/io.js").ReadConfigFileSnapshotWithPluginMetadataResult & {
     databaseEngineSelection?: import("../infra/database-engine/context.js").DatabaseEngineSelection;
   };
+  /** Obsolete recovery files selected during preflight, to unlink after readiness. */
+  pruneRecoveryImages?: import("../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup;
   /** Restart request override; direct servers fail closed on restart-required reloads. */
   hotReloadRecovery?: GatewayRestartEmitter;
 };

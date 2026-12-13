@@ -8,7 +8,6 @@ export const AGENT_ACTIVE_EVENT_FACTS_SQL = extractSqliteTableSchema(
   { endMarker: "-- END ACTIVE EVENT FACTS", includeEndMarker: false },
 );
 
-/** Older writers do not maintain these facts and must keep their original schema contract. */
 export function withoutAgentActiveEventFacts(schema: string): string {
   return schema.replace(`${AGENT_ACTIVE_EVENT_FACTS_SQL}-- END ACTIVE EVENT FACTS\n\n`, "");
 }

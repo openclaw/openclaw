@@ -1,4 +1,3 @@
-// Runtime config tests cover plugin runtime config normalization and lookup.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";

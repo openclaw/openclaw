@@ -137,13 +137,7 @@ async function runCustomSetup(scenario: Scenario) {
     "skip",
   ];
   const prompter = createWizardPrompter({
-    confirm: vi.fn(async ({ message }) => {
-      if (message === "Does this model support image input?") {
-        return false;
-      }
-      expect(message).toBe("Connection verified. Activate this saved sign-in?");
-      return true;
-    }),
+    confirm: vi.fn(async ({ initialValue }) => initialValue === true),
     text: vi.fn(async (params) => {
       if (scenario.outcome === "prompt-cancel" && textAnswers.length === 2) {
         throw new WizardCancelledError("cancelled");

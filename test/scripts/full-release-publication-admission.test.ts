@@ -230,7 +230,7 @@ describe("publication dispatch transport", () => {
     },
     {
       name: "invalid intent",
-      value: { ...envelope, validationPurpose: "diagnostic" },
+      value: { ...envelope, validationPurpose: "main-qualification" },
       error: "nonpublish purpose must omit publication selection",
     },
     {
@@ -242,7 +242,7 @@ describe("publication dispatch transport", () => {
     {
       name: "conflicting representation",
       value: envelope,
-      extra: { validation_purpose: "diagnostic" },
+      extra: { validation_purpose: "main-qualification" },
       error: "source intent must use only the trusted_workflow_json envelope",
     },
     { name: "malformed JSON", value: "{", error: "JSON at position 1" },
@@ -2166,7 +2166,7 @@ describe("FRV publication source admission", () => {
     }),
   );
 
-  publicationIt.concurrent.for(["diagnostic"])(
+  publicationIt.concurrent.for(["main-qualification"])(
     "retains %s without publication bootstrap or added installation",
     { timeout: 30_000 },
     withCase(async (purpose, processFixture, check) => {
@@ -2406,6 +2406,66 @@ describe("FRV publication source admission", () => {
 });
 
 describe("publication source intent and durable binding", () => {
+  publicationIt(
+    "preserves empty source coverage and binds explicit selection to the manifest",
+    () => {
+      const request = publicationSourceRequest(publicationSourceEnv());
+      const source = createPublicationSourceFact(
+        request,
+        { packages: [], platforms: [] },
+        { version: stable, packages: [], platforms: [] },
+      );
+      // beta.3 Q records this key even when no historical artifact source is selected.
+      source.coverage.publication_artifact_source_json = "";
+      refreshDigest(source);
+      const bytes = publicationSourceJson(source);
+      const validationInputs = {
+        ...publicationIntentInputs(source),
+        targetContextRef: source.targetContextRef,
+        extensionTestExcludePatternsJson: "[]",
+        allowUnreleasedChangelog: "false",
+      };
+      expect(bindSource(source, { validationInputs })).toBe(source);
+      expect(
+        bindSource(source, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: "" },
+        }),
+      ).toBe(source);
+      expect(publicationSourceJson(source)).toBe(bytes);
+
+      const missingField = structuredClone(source);
+      delete missingField.coverage.publication_artifact_source_json;
+      expect(() => bindSource(missingField)).toThrow("source admission digest mismatch");
+      const pin = '{"runId":"123","runAttempt":1}';
+      const selected = structuredClone(source);
+      selected.coverage.publication_artifact_source_json = pin;
+      refreshDigest(selected);
+      expect(
+        bindSource(selected, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: pin },
+        }),
+      ).toBe(selected);
+      expect(() => bindSource(selected, { validationInputs })).toThrow(
+        "coverage publicationArtifactSourceJson differs from manifest",
+      );
+      expect(() =>
+        bindSource(source, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: pin },
+        }),
+      ).toThrow("coverage publicationArtifactSourceJson differs from manifest");
+      for (const value of ["{}", " ", '{"runAttempt":1,"runId":"123"}']) {
+        const malformed = structuredClone(source);
+        malformed.coverage.publication_artifact_source_json = value;
+        refreshDigest(malformed);
+        expect(() => bindSource(malformed)).toThrow();
+      }
+      const unknown = structuredClone(source);
+      unknown.coverage.unknown_artifact_source_json = "";
+      refreshDigest(unknown);
+      expect(() => bindSource(unknown)).toThrow("invalid source admission coverage");
+    },
+  );
+
   publicationIt.concurrent.for([
     "scripts/full-release-publication-contract.mjs",
     "scripts/full-release-publication-admission.mts",
@@ -2471,14 +2531,14 @@ describe("publication source intent and durable binding", () => {
       expect(() =>
         publicationSourceContract('env:\n  FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "2"\n'),
       ).toThrow();
-      const diagnosticIntent = {
+      const nonpublishIntent = {
         trustedWorkflow: null,
-        validationPurpose: "diagnostic",
+        validationPurpose: "main-qualification",
         publicationSelection: null,
       };
       const environment = publicationSourceEnv(
         {
-          trusted_workflow_json: JSON.stringify(diagnosticIntent),
+          trusted_workflow_json: JSON.stringify(nonpublishIntent),
           ref: "main",
           release_profile: "full",
           rerun_group: undefined,
@@ -2500,7 +2560,7 @@ describe("publication source intent and durable binding", () => {
           PUBLICATION_INPUTS_JSON: JSON.stringify({
             ...JSON.parse(environment.PUBLICATION_INPUTS_JSON),
             trusted_workflow_json: JSON.stringify({
-              ...diagnosticIntent,
+              ...nonpublishIntent,
               laneInputs: { known_flaky_jobs_json: '["normalCi:test"]' },
             }),
           }),

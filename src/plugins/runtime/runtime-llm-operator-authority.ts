@@ -34,7 +34,6 @@ function withOperatorAuthorization<T>(check: () => T): T {
   }
 }
 
-/** Keep the original requester through preparation, provider work, and asynchronous cleanup. */
 export function bindLlmOperatorAuthority(
   hostCaller: LlmCompleteCaller | undefined,
   complete: (
@@ -45,8 +44,6 @@ export function bindLlmOperatorAuthority(
   return (input) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
-      // Only the host-issued context-engine capability identifies bounded system maintenance.
-      // A request's caller/purpose fields cannot change its execution authority.
       if (hostCaller?.kind === "context-engine") {
         return await complete(params, {
           signal: params.signal,
@@ -55,8 +52,6 @@ export function bindLlmOperatorAuthority(
           bindModelExecution: () => undefined,
         });
       }
-      // Capture the trusted invocation target per call. Scheduled work deliberately
-      // has no foreground tool caller; its live host borrow owns this binding.
       const borrowed = readPluginSessionWorkAuthority();
       const caller = getGatewayToolCallerIdentity();
       const target = borrowed?.target ?? caller;
@@ -95,12 +90,10 @@ export function bindLlmOperatorAuthority(
         (signal): signal is AbortSignal => signal !== undefined,
       );
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-      // Host/source currency: the caller's own abort settles through the provider result.
       const assertCurrent = () => {
         withOperatorAuthorization(() => {
           borrowed?.assertCurrent();
           capturedOperator.assertInvocationCurrent?.();
-          operatorAuthority?.assertCurrent();
         });
       };
       assertCurrent();

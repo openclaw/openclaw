@@ -5,9 +5,6 @@
 import { describe, expect, it } from "vitest";
 import { modelSpecialTokensTextFilter } from "../shared/text/model-special-tokens.js";
 
-/**
- * @see https://github.com/openclaw/openclaw/issues/40020
- */
 describe("stripModelSpecialTokens", () => {
   it("strips tokens and inserts space between adjacent words", () => {
     expect(modelSpecialTokensTextFilter.transform("<|user|>Question<|assistant|>Answer")).toBe(

@@ -4,10 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
-import type { CronInferenceBinding } from "../../../cron/inference-binding.js";
-import { resolveCronOperatorExecutionRevision } from "../../../cron/service/jobs-tool-policy.js";
 import { noteCronJobsStoreCommit } from "../../../cron/store.js";
-import { resolveCronJobGrantDefinitionRevision } from "../../../cron/store/job-config-codec.js";
 import {
   resolveCronStoreKeyInDatabase,
   type CronStoreSelection,
@@ -24,7 +21,6 @@ import {
   upsertCronJobRow,
 } from "../../../cron/store/row-codec.js";
 import { getCronStoreKysely } from "../../../cron/store/schema.js";
-import { migrateCronInferenceStandingGrantReferences } from "../../../gateway/operator-approval-standing-grants.worker.js";
 import { engineGreatest } from "../../../infra/database-engine/scalar.js";
 import { executeSqliteQuerySync } from "../../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
@@ -78,7 +74,6 @@ export function resolveStoredCronJobOwner(job: Record<string, unknown> | undefin
   });
 }
 
-/** Pins only ownerless definitions, retaining every other authored and runtime field. */
 export async function repairLegacyCronJobOwnersForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -147,13 +142,12 @@ export async function repairLegacyCronJobOwnersForDoctor(
   return { changed: changes.length, ...backup };
 }
 
-/** Explicit selection changes only the binding, retaining every partition and receipt byte. */
 export async function repairCronDefaultStoreSelectionForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
   selection: Extract<CronStoreSelection, { status: "unresolved" }>,
   storeKey: string,
-): Promise<{ backupPath: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[] }> {
   return await commitCronDoctorRepair(scope, authority, {
     plan: ["default-store", selection, storeKey],
     assertRowsUnchanged(db) {
@@ -173,8 +167,6 @@ export async function repairCronDefaultStoreSelectionForDoctor(
 export async function inspectCronJobsForDoctor(
   scope: DoctorCronScope,
 ): Promise<PluginDoctorCronInventory> {
-  // Doctor admits live authority reads only after its offline backup boundary.
-  // Borrow that owner instead of allocating another disposable snapshot and worker.
   const databasePath = resolveOpenClawStateSqlitePath(scope.env);
   if (!existsSync(databasePath)) {
     return { jobs: [] };
@@ -197,111 +189,6 @@ function definitionEvidence(jobs: readonly PluginDoctorCronJob[]) {
   }));
 }
 
-/** Adopt a legacy binding or restore its verified path only; retain runtime state and approval terms. */
-export async function repairCronInferenceBindingsForDoctor(
-  scope: DoctorCronScope,
-  authority: PluginDoctorRepairAuthority,
-  inventory: PluginDoctorCronInventory,
-  changes: readonly {
-    job: PluginDoctorCronJob;
-    binding: CronInferenceBinding;
-    previousAuthorizationId?: string;
-  }[],
-): Promise<{ changed: number; backupPath?: string; warnings?: string[] }> {
-  authority.assertCurrent();
-  if (changes.length === 0) {
-    return { changed: 0 };
-  }
-  const expected = definitionEvidence(inventory.jobs);
-  const selected = new Set<string>();
-  for (const { job, binding, previousAuthorizationId } of changes) {
-    const key = JSON.stringify([job.storeKey, job.id]);
-    if (
-      selected.has(key) ||
-      !inventory.jobs.some((row) => isDeepStrictEqual(row, job)) ||
-      !job.definition ||
-      !isDeepStrictEqual(
-        job.definition.inferenceBinding,
-        previousAuthorizationId === undefined
-          ? undefined
-          : { ...binding, authorizationId: previousAuthorizationId },
-      )
-    ) {
-      throw new Error("Inference migration requires distinct inspected legacy cron definitions.");
-    }
-    selected.add(key);
-  }
-  const backup = await commitCronDoctorRepair(scope, authority, {
-    plan: ["inference-binding", expected, changes],
-    assertRowsUnchanged(db) {
-      if (!isDeepStrictEqual(definitionEvidence(inspectCronRowsForDoctor(db)), expected)) {
-        throw new Error(
-          "Cron definitions changed during inference migration; inspect again before retrying.",
-        );
-      }
-    },
-    write(db) {
-      for (const { job, binding, previousAuthorizationId } of changes) {
-        const row = loadCronRows(db, job.storeKey, new Set([job.id]), {
-          includeGrantDefinitionProjection: true,
-        })[0];
-        const previous = row && rowToCronJob(row, job.definition!);
-        if (!row || !previous) {
-          throw new Error(`Cannot migrate cron inference account for ${job.id}.`);
-        }
-        const next = { ...previous, inferenceBinding: binding };
-        const source = previous.operatorSource;
-        // Offline adoption only restricts inference; keep the original authenticated
-        // source bound to that definition without reviving an already stale capture.
-        if (source?.executionRevision === resolveCronOperatorExecutionRevision(previous)) {
-          next.operatorSource = {
-            ...source,
-            executionRevision: resolveCronOperatorExecutionRevision(next),
-          };
-        }
-        const validProjection =
-          row.grant_definition_revision === resolveCronJobGrantDefinitionRevision(previous) &&
-          row.grant_definition_updated_at === row.updated_at;
-        if (
-          validProjection &&
-          typeof row.grant_definition_generation === "number" &&
-          inventory.jobs.filter((entry) => entry.id === job.id).length === 1
-        ) {
-          migrateCronInferenceStandingGrantReferences(
-            db,
-            previous,
-            next,
-            row.grant_definition_generation,
-            previousAuthorizationId,
-          );
-        }
-        executeSqliteQuerySync(
-          db,
-          getCronStoreKysely(db)
-            .updateTable("cron_jobs")
-            .set({
-              job_json: JSON.stringify({
-                ...job.definition,
-                inferenceBinding: binding,
-                ...(next.operatorSource ? { operatorSource: next.operatorSource } : {}),
-              }),
-              ...(validProjection
-                ? { grant_definition_revision: resolveCronJobGrantDefinitionRevision(next) }
-                : {}),
-            })
-            .where("store_key", "=", job.storeKey)
-            .where("job_id", "=", job.id),
-        );
-      }
-      for (const storeKey of new Set(changes.map(({ job }) => job.storeKey))) {
-        deferSqlitePostCommitPublication(db, () => noteCronJobsStoreCommit(storeKey));
-      }
-    },
-  });
-  return { changed: changes.length, ...backup };
-}
-
-/** One host-owned repair transaction; plugins choose rows, never database paths or SQL. */
 export async function repairCronJobsForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -309,7 +196,6 @@ export async function repairCronJobsForDoctor(
   requested: readonly PluginDoctorCronChange[],
 ): Promise<{ changed: number; backupPath?: string; warnings?: string[] }> {
   authority.assertCurrent();
-  // Capture the plugin's plan before yielding to backup work.
   const inventory = structuredClone(inspected);
   const changes = structuredClone(requested).filter(
     (change) =>
@@ -362,7 +248,6 @@ export async function repairCronJobsForDoctor(
   return { changed: changes.length, ...backup };
 }
 
-/** Shared pre-mutation backup for core and plugin cron repairs. */
 export async function backupCronStoreForDoctor(
   scope: DoctorCronScope,
   repair: {
@@ -370,13 +255,11 @@ export async function backupCronStoreForDoctor(
     assertCurrent: () => void;
     assertRowsUnchanged: (db: EngineConnection) => void;
   },
-): Promise<{ backupPath: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[] }> {
   repair.assertCurrent();
   const sourcePath = resolveOpenClawStateSqlitePath(scope.env);
   const input = stateEngineInput();
   if (input) {
-    const backupPath = `${sourcePath}.doctor-cron-${Date.now()}-${randomUUID()}.bak`;
-    const config = { database: { engine: "postgres" as const, postgres: input } };
     const assertSource = () => {
       repair.assertCurrent();
       const present = withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
@@ -388,6 +271,8 @@ export async function backupCronStoreForDoctor(
       }
     };
     assertSource();
+    const backupPath = `${sourcePath}.doctor-cron-${Date.now()}-${randomUUID()}.bak`;
+    const config = { database: { engine: "postgres" as const, postgres: input } };
     const before = await fingerprintPostgresBackup(sourcePath, config);
     repair.assertCurrent();
     await capturePostgresBackup({
@@ -413,7 +298,6 @@ export async function backupCronStoreForDoctor(
     pendingDatabasePaths: [sourcePath],
     authority: { assertCurrent: repair.assertCurrent },
     repair: {
-      // Bind retries to both the inspected rows and planned effect, not a wall clock.
       key: createHash("sha256")
         .update(JSON.stringify(["cron", repair.plan]))
         .digest("hex"),
@@ -436,7 +320,7 @@ async function commitCronDoctorRepair(
     assertRowsUnchanged: (db: EngineConnection) => void;
     write: (db: EngineConnection) => void;
   },
-): Promise<{ backupPath: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[] }> {
   const backup = await backupCronStoreForDoctor(scope, {
     plan: repair.plan,
     assertCurrent: () => authority.assertCurrent(),
@@ -455,7 +339,7 @@ async function commitCronDoctorRepair(
     );
   } catch (error) {
     throw new Error(
-      `Cron Doctor repair failed; verified backup retained at ${backup.backupPath}: ${String(error)}`,
+      `Cron Doctor repair failed${backup.backupPath ? `; verified backup retained at ${backup.backupPath}` : ""}: ${String(error)}`,
       { cause: error },
     );
   }

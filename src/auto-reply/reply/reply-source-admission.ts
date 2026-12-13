@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
-import { prepareSessionSystemTurnAuthority } from "../../gateway/session-system-turn-authority.js";
+import { prepareSessionSystemTurnAuthority } from "../../gateway/session-sharing-authorization-async.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { assertSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -13,12 +16,13 @@ import {
 } from "../../sessions/session-controller.session-reader.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { prepareCommandOwnerAuthority } from "../command-owner-facts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { FollowupRun } from "./queue/types.js";
 
-/** Acquire original input custody before maintenance or a provider can consume it. */
 export async function prepareReplySourceAdmission(params: {
   operation: ReplyOperation;
   followupRun: FollowupRun;
@@ -29,8 +33,6 @@ export async function prepareReplySourceAdmission(params: {
   if (!recorder) {
     return undefined;
   }
-  // Session events re-admit stale policy before their owner claims the durable source.
-  // Early staging would bind that stable source to an attempt that never ran.
   if (followupRun.run.internalEventExecution) {
     return undefined;
   }
@@ -39,7 +41,6 @@ export async function prepareReplySourceAdmission(params: {
     if (operation.lifecycleGeneration) {
       assertAgentRunLifecycleGenerationCurrent(operation.lifecycleGeneration);
     }
-    followupRun.operatorAuthority?.assertCurrent();
     assertSessionControllerOperation(operation);
   };
   assertCurrent();
@@ -60,8 +61,6 @@ export async function prepareReplySourceAdmission(params: {
     : undefined;
   try {
     if (ownsCustody && getReplyOperationSessionTarget(operation)) {
-      // First-turn staging precedes dispatch; use this operation's initialized
-      // physical actor instead of the recorder's pre-initialization Gateway locator.
       bindUserTurnInputActor(recorder, {
         phase: "acceptInput",
         acquire: async () => {
@@ -86,35 +85,6 @@ export async function prepareReplySourceAdmission(params: {
   }
 }
 
-/** Required preflight can invoke models and tools before the reply runner exists. */
-export async function admitReplyMaintenance(
-  turn: {
-    readonly runId: string;
-    queued: FollowupRun;
-    operation: ReplyOperation;
-  },
-  sessionKey: string | undefined,
-  assertCurrent: () => void,
-): Promise<void> {
-  const execution = turn.queued.run.internalEventExecution;
-  await execution?.beforeScheduledStart?.(turn.runId);
-  assertCurrent();
-  // Maintenance owns the occurrence before effects, preventing pre-execution policy replay.
-  execution?.onStarted(turn.runId);
-  const automation = turn.queued.run.scheduledAutomation;
-  if (automation && sessionKey) {
-    automation.onExecutionStarted?.({
-      runId: turn.runId,
-      sessionId: turn.operation.sessionId,
-      sessionKey,
-      provider: turn.queued.run.provider,
-      model: turn.queued.run.model,
-    });
-    automation.onExecutionPhase?.({ jobId: automation.job.id, phase: "context_engine" });
-  }
-}
-
-/** Acquire caller-owned custody before publishing a queued execution. */
 export async function enqueueReplySourceAdmission(params: {
   options?: Pick<InternalGetReplyOptions, "turnAdoptionLifecycle" | "userTurnTranscriptRecorder">;
   input: SessionControllerInput;
@@ -131,12 +101,10 @@ export async function enqueueReplySourceAdmission(params: {
   const assertCurrent = () => {
     input.abortSignal.throwIfAborted();
     params.assertCurrent();
-    input.sourceAdapter?.authority?.assertCurrent();
+    input.sourceAdapter?.authority?.assertCurrent?.();
   };
   let staged = false;
   if (recorder && !recorder.getPendingInputMessage?.() && !recorder.hasPersisted()) {
-    // Gateway recorders own cleanup, but slash commands skip initial staging.
-    // Execution policy still resolves when the queued turn is admitted.
     const accepted = await recorder.stageApproved?.({ runId, assertCurrent });
     assertCurrent();
     if (recorder.isPendingInputConsumed?.()) {
@@ -150,8 +118,6 @@ export async function enqueueReplySourceAdmission(params: {
   }
   const enqueued = params.enqueue();
   if (!enqueued && staged) {
-    // Terminal overflow already records its own cause. Retryable capacity pressure
-    // leaves the accepted row and its live owner with the mailbox.
     if (recorder?.isPendingInputConsumed?.()) {
       recorder.releasePendingInput?.();
     }
@@ -160,7 +126,6 @@ export async function enqueueReplySourceAdmission(params: {
   return enqueued;
 }
 
-/** Only unattributed host inputs may fall back to the current session principal. */
 export async function prepareReplySystemPrincipalAuthority(params: {
   followupRun: FollowupRun;
   sessionKey?: string;
@@ -188,17 +153,94 @@ export async function prepareReplySystemPrincipalAuthority(params: {
   if (principal) {
     const { authority } = principal;
     const run = followupRun.run;
-    run.senderIsOwner = authority.scopes.includes("operator.admin");
+    run.senderIsOwner = authority.grant.owner;
     run.traceAuthorized = run.senderIsOwner;
     run.senderId = undefined;
     run.senderName = undefined;
     bindCommandOwnerAuthority(run, {
       operatorAuthority: authority,
-      isCurrent: () => {
-        authority.assertCurrent();
-        return true;
-      },
+      isCurrent: () => true,
     });
   }
   return principal;
+}
+
+export async function prepareReplyCommandOwnerAuthority(params: {
+  run: FollowupRun["run"];
+  config: OpenClawConfig;
+  operation: ReplyOperation;
+  hasOperatorAuthority: boolean;
+  assertCurrent: () => void;
+}): Promise<void> {
+  const { run, operation } = params;
+  const config = getRuntimeConfigSnapshot() ?? params.config;
+  const origin = run.requesterOrigin;
+  const retainedOwner = getCommandOwnerAuthority(run);
+  const ownerReference = retainedOwner?.recoveryReference;
+  const channelPrincipal =
+    retainedOwner?.channelPrincipal ??
+    (!run.internalEventExecution &&
+    !run.sessionEventOrigin &&
+    origin?.messageProvider &&
+    !origin.operatorProfileId &&
+    origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
+    origin.senderId
+      ? {
+          channelId: origin.messageProvider,
+          accountId: normalizeAccountId(origin.accountId),
+          senderId: origin.senderId,
+        }
+      : undefined);
+  const nativeOwner =
+    channelPrincipal && ownerReference?.version !== 1
+      ? {
+          channel: channelPrincipal.channelId,
+          accountId: channelPrincipal.accountId,
+          senderId: channelPrincipal.senderId,
+          senderE164:
+            origin?.messageProvider === channelPrincipal.channelId &&
+            normalizeAccountId(origin.accountId) === channelPrincipal.accountId &&
+            origin.senderId === channelPrincipal.senderId
+              ? (origin.senderE164 ?? undefined)
+              : undefined,
+        }
+      : undefined;
+  if (
+    ownerReference ||
+    nativeOwner ||
+    (origin?.messageProvider &&
+      !origin.operatorProfileId &&
+      origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
+      !run.internalEventExecution &&
+      !run.sessionEventOrigin)
+  ) {
+    const owner = await prepareCommandOwnerAuthority(
+      config,
+      nativeOwner ??
+        ownerReference ?? {
+          channel: origin?.messageProvider ?? undefined,
+          accountId: origin?.accountId ?? undefined,
+          senderId: origin?.senderId ?? undefined,
+          senderE164: origin?.senderE164 ?? undefined,
+        },
+    );
+    params.assertCurrent();
+    const senderIsOwner = owner.isCurrent(config);
+    run.senderIsOwner = senderIsOwner;
+    run.traceAuthorized = senderIsOwner;
+    bindCommandOwnerAuthority(run, {
+      recoveryReference: owner.recoveryReference,
+      channelPrincipal,
+      isCurrent: () => senderIsOwner && !operation.abortSignal.aborted && !operation.result,
+      successor: {
+        recoveryReference: owner.recoveryReference,
+        channelPrincipal,
+        isCurrent: () => senderIsOwner,
+      },
+    });
+  } else if (!params.hasOperatorAuthority && retainedOwner) {
+    run.senderIsOwner = false;
+    run.traceAuthorized = false;
+    bindCommandOwnerAuthority(run, { isCurrent: () => false });
+  }
 }

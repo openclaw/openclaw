@@ -122,8 +122,7 @@ async function occupyWorkerSlots(state: CronServiceState) {
   });
   const store = await loadCronStore(state.deps.storePath);
   await saveCronStore(state.deps.storePath, { ...store, jobs: [...store.jobs, ...jobs] });
-  // No spare memory, so these and the case's own run fill exactly the default run slots.
-  vi.spyOn(process, "availableMemory").mockReturnValue(0);
+  state.readAvailableMemoryBytes = () => 0;
   const ids = new Set(jobs.map((job) => job.id));
   const original = state.deps.runIsolatedAgentJob;
   const release = createDeferred();
@@ -150,8 +149,6 @@ describe("cron service timer regressions", () => {
     now = AT;
     resetActiveCronTaskRunsForTests();
   });
-  // Drain occupied slots before stopping services, then release abort-ignoring cores.
-  // This nested hook precedes the shared fixture's timer and store cleanup.
   afterEach(async () => {
     for (const slot of slots.splice(0)) {
       slot.release();
@@ -252,7 +249,7 @@ describe("cron service timer regressions", () => {
         cronConfig: { triggers: { enabled: true } },
         runScriptJob: async ({ abortSignal }) => {
           abortSignal?.addEventListener("abort", onAbort, { once: true });
-          return await runner.run(); // Ignore abort to exercise late-output suppression.
+          return await runner.run();
         },
       });
       const running = tick(state);

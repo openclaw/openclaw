@@ -1,4 +1,5 @@
 import type {
+  TemplatesAddApplyResult,
   TemplateLifecyclePlanResult,
   TemplatePluginAcknowledgement,
   TemplateSkillAcknowledgement,
@@ -10,20 +11,13 @@ import type {
   ClawHubTemplateCatalogOverview,
 } from "../../../../src/templates/clawhub-source.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 
 export type TemplateCatalogEntry = ClawHubTemplateCatalogEntry;
 export type TemplateCatalogDetail = ClawHubTemplateCatalogDetail;
+export type TemplateCatalogIntegration = TemplateCatalogDetail["contents"]["integrations"][number];
 export type TemplateCatalogSource = { packageName: string; version: string };
-
-export type TemplateAddApplyResult = {
-  agentId: string;
-  status: "complete" | "partial";
-  agentRetained?: true;
-  initializationPending?: true;
-  sessionKey?: string;
-  readiness: { ready: boolean; requirements?: Array<{ kind: string; owner: string }> };
-  error?: { code: string; message: string };
-};
 
 function isPublicEntry(entry: TemplateCatalogEntry): boolean {
   return entry.channel === "official" || entry.channel === "community";
@@ -48,13 +42,52 @@ export async function searchTemplates(
   return result.entries.filter(isPublicEntry);
 }
 
+// Inline icons and hover cards ask the same public catalog question. Scope both pending
+// and recent reads to the accepted hello (reconnects replace it), not to message rows.
+type ReferenceRead = { freshUntil: number; request: Promise<TemplateCatalogEntry | null> };
+const referenceEntries = new WeakMap<
+  NonNullable<ApplicationGatewaySnapshot["hello"]>,
+  Map<string, ReferenceRead>
+>();
+
+export async function readTemplateReferenceEntry(
+  snapshot: ApplicationGatewaySnapshot,
+  packageName: string,
+) {
+  if (
+    !snapshot.client ||
+    !snapshot.hello ||
+    !canCallGatewayMethod(snapshot, "templates.catalog.search", "operator.read")
+  ) {
+    return null;
+  }
+  let cache = referenceEntries.get(snapshot.hello);
+  if (!cache) {
+    cache = new Map();
+    referenceEntries.set(snapshot.hello, cache);
+  }
+  const previous = cache.get(packageName);
+  if (previous && previous.freshUntil > Date.now()) {
+    return previous.request;
+  }
+  const request = searchTemplates(snapshot.client, packageName, 100).then(
+    (entries) => entries.find((entry) => entry.packageName === packageName) ?? null,
+  );
+  cache.delete(packageName);
+  if (cache.size >= 64) {
+    cache.delete(cache.keys().next().value!);
+  }
+  cache.set(packageName, { freshUntil: Date.now() + 60_000, request });
+  return request;
+}
+
 export async function readTemplatesOverview(
   client: GatewayBrowserClient,
   limit: number,
 ): Promise<ClawHubTemplateCatalogOverview | undefined> {
   const result = await client.request<{ overview?: ClawHubTemplateCatalogOverview }>(
     "templates.catalog.search",
-    { overview: true, limit },
+    { overview: true, limit, includeCategoryEntries: true },
   );
   return result.overview
     ? {
@@ -62,6 +95,7 @@ export async function readTemplatesOverview(
         sections: result.overview.sections.map((section) => ({
           category: section.category,
           entries: section.entries.filter(isPublicEntry),
+          additionalEntries: section.additionalEntries?.filter(isPublicEntry),
         })),
       }
     : undefined;
@@ -119,8 +153,8 @@ export async function applyTemplateAdd(
     acknowledgeClawHubRisk?: boolean;
     onSent?: (requestId: string) => void;
   },
-): Promise<TemplateAddApplyResult> {
-  return await client.request<TemplateAddApplyResult>(
+): Promise<TemplatesAddApplyResult> {
+  return await client.request<TemplatesAddApplyResult>(
     "templates.add.apply",
     {
       mode: "chat",
@@ -154,8 +188,8 @@ export async function applyTemplateUpload(
   client: GatewayBrowserClient,
   source: TemplateUploadSource,
   plan: TemplateAddReviewPlan,
-): Promise<TemplateAddApplyResult> {
-  return await client.request<TemplateAddApplyResult>("templates.add.apply", {
+): Promise<TemplatesAddApplyResult> {
+  return await client.request<TemplatesAddApplyResult>("templates.add.apply", {
     source,
     planIntegrity: plan.planIntegrity,
     ...(plan.riskAcknowledgementRequired ? { acknowledgeClawHubRisk: true } : {}),

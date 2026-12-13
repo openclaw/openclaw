@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { runBtwSideQuestion } from "../agents/btw.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -10,6 +11,7 @@ import {
   onInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
 } from "../infra/diagnostic-events.js";
+import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
@@ -152,6 +154,29 @@ describe("plugin session forks", () => {
     });
   });
 
+  it("leaves an unavailable side question to its caller and reports other fork failures", async () => {
+    await withSession(async (client) => {
+      const logError = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+      const unavailable = Object.assign(
+        new AgentHarnessPreflightError("Tool policy restricts the fork"),
+        {
+          code: "SIDE_QUESTION_UNAVAILABLE",
+        },
+      );
+      sideQuestion.mockRejectedValueOnce(unavailable);
+      await expect(fork(client)).rejects.toBe(unavailable);
+      expect(logError).not.toHaveBeenCalled();
+
+      const failure = new AgentHarnessPreflightError("The model runtime failed to start");
+      sideQuestion.mockRejectedValueOnce(failure);
+      await expect(fork(client)).rejects.toBe(failure);
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining("lane task error:"),
+        expect.objectContaining({ taskKind: "plugin-session-fork" }),
+      );
+    });
+  });
+
   it("shares the configured subagent cap with completions and serializes concurrent forks", async () => {
     await withSession(async (client) => {
       config.agents!.defaults = { subagents: { maxConcurrent: 1 } };
@@ -263,68 +288,52 @@ describe("plugin session forks", () => {
     });
   });
 
-  it.each([
-    "Gateway binding",
-    "conversation access",
-    "session identity",
-    "session lifecycle",
-    "session visibility",
-  ])("revalidates %s after side-question preparation before inference", async (authority) => {
-    await withSession(async (client) => {
-      let caller = client;
-      if (authority === "session visibility") {
-        const role = config.gateway?.roles?.definitions?.limited;
-        if (!role) {
-          throw new Error("Missing fixture role");
-        }
-        role.sessions = { others: "view" };
-        caller = identifiedClient(ensureProfileForEmail("fork-viewer@example.test").id);
-      }
-      const preparing = createDeferred();
-      const finishPreparation = createDeferred();
-      const inference = vi.fn();
-      sideQuestion.mockImplementationOnce(async (params) => {
-        preparing.resolve();
-        await finishPreparation.promise;
-        params.assertCurrent?.();
-        inference();
-        return { text: "must not be generated" };
-      });
-      const result = fork(caller);
-      const rejected = expect(result).rejects.toThrow(
-        /current gateway instance binding|allowConversationAccess|changed|not found/u,
-      );
-      try {
-        await awaitGateBeforeSettlement(
-          preparing.promise,
-          result,
-          "Session fork settled before side-question preparation",
+  it.each(["Gateway binding", "conversation access", "session identity", "session lifecycle"])(
+    "revalidates %s after side-question preparation before inference",
+    async (authority) => {
+      await withSession(async (client) => {
+        const caller = client;
+        const preparing = createDeferred();
+        const finishPreparation = createDeferred();
+        const inference = vi.fn();
+        sideQuestion.mockImplementationOnce(async (params) => {
+          preparing.resolve();
+          await finishPreparation.promise;
+          params.assertCurrent?.();
+          inference();
+          return { text: "must not be generated" };
+        });
+        const result = fork(caller);
+        const rejected = expect(result).rejects.toThrow(
+          /current gateway instance binding|allowConversationAccess|changed|not found/u,
         );
-        if (authority === "Gateway binding") {
-          context = requestContext(config);
-        } else if (authority === "conversation access") {
-          config.plugins = {};
-        } else if (authority === "session visibility") {
-          await upsertSessionEntryCore(
-            { agentId: "research", sessionKey },
-            { visibility: "draft" },
+        try {
+          await awaitGateBeforeSettlement(
+            preparing.promise,
+            result,
+            "Session fork settled before side-question preparation",
           );
-        } else if (authority === "session lifecycle") {
-          await upsertSessionEntryCore(
-            { agentId: "research", sessionKey },
-            { lifecycleRevision: "replacement-lifecycle" },
-          );
-        } else {
-          await upsertSessionEntryCore(
-            { agentId: "research", sessionKey },
-            { sessionId: "replacement-session", updatedAt: 2 },
-          );
+          if (authority === "Gateway binding") {
+            context = requestContext(config);
+          } else if (authority === "conversation access") {
+            config.plugins = {};
+          } else if (authority === "session lifecycle") {
+            await upsertSessionEntryCore(
+              { agentId: "research", sessionKey },
+              { lifecycleRevision: "replacement-lifecycle" },
+            );
+          } else {
+            await upsertSessionEntryCore(
+              { agentId: "research", sessionKey },
+              { sessionId: "replacement-session", updatedAt: 2 },
+            );
+          }
+        } finally {
+          finishPreparation.resolve();
         }
-      } finally {
-        finishPreparation.resolve();
-      }
-      await rejected;
-      expect(inference).not.toHaveBeenCalled();
-    });
-  });
+        await rejected;
+        expect(inference).not.toHaveBeenCalled();
+      });
+    },
+  );
 });

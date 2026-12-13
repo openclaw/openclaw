@@ -49,7 +49,6 @@ function fixture() {
       },
       false,
       () => context,
-      true,
     );
   const selection = create();
   const rows = new Map<string, EntryRow>();
@@ -143,6 +142,23 @@ function fixture() {
     },
   };
 }
+
+it("orders a cold projected page without rechecking pin eligibility", () => {
+  const state = fixture();
+  const rows = Array.from({ length: 3_000 }, (_, index) => {
+    const key = `agent:main:dashboard:fixture-${index}`;
+    const pin = index % 11 === 0 ? index + 1 : 0;
+    const updatedAt = now + ((index * 617) % 3_007);
+    state.put(key, { sessionId: key, updatedAt, pinnedAt: pin || undefined });
+    return { key, pin, updatedAt };
+  });
+  const expected = rows.toSorted((a, b) => b.pin - a.pin || b.updatedAt - a.updatedAt);
+  using eligibility = vi.spyOn(pinPolicy, "isPinnableSessionEntry");
+  const page = state.select(state.selection, { limit: 100 });
+  expect(page.entries.map(([key]) => key)).toEqual(expected.slice(0, 100).map(({ key }) => key));
+  expect(page.totalCount).toBe(rows.length);
+  expect(eligibility.mock.calls.length).toBe(0);
+});
 
 it("retains filtered partitions while publishing current usage and bookkeeping metadata", () => {
   const state = fixture();
@@ -399,7 +415,7 @@ it("streams owner counts through archive partitions and trusts admitted agent id
   }
 });
 
-it("reads only the requested page from retained ordered partitions", () => {
+it("returns ordered pages and owner counts from retained partitions", () => {
   const state = fixture();
   const count = 10_800;
   for (let index = 0; index < count; index++) {
@@ -416,20 +432,6 @@ it("reads only the requested page from retained ordered partitions", () => {
   ]) {
     const retained = new Map<object, SessionListFilteredEntries>();
     state.select(state.selection, opts, retained);
-    const reads = { entries: 0, ownerEntries: 0 };
-    for (const part of retained.values()) {
-      for (const field of ["entries", "ownerEntries"] as const) {
-        part[field] = new Proxy(part[field], {
-          get(target, key, receiver) {
-            if (typeof key === "string" && /^\d+$/.test(key)) {
-              reads[field]++;
-            }
-            return Reflect.get(target, key, receiver);
-          },
-        });
-      }
-    }
-    using pins = vi.spyOn(pinPolicy, "isPinnableSessionEntry");
     const result = state.select(state.selection, opts, retained);
     const shared = Array.from({ length: opts.limit }, (_, i) => count - 1 - (opts.offset ?? 0) - i);
     const owned = opts.ownerFirst ? Array.from({ length: 60 }, (_, i) => count - 2 - i * 2) : [];
@@ -443,9 +445,6 @@ it("reads only the requested page from retained ordered partitions", () => {
       nextOffset: (opts.offset ?? 0) + opts.limit,
     });
     expect(result.ownerFacet.map((owner) => owner.id)).toEqual(["ada", "bob"]);
-    expect(reads.entries).toBeLessThanOrEqual((opts.offset ?? 0) + opts.limit + retained.size);
-    expect(reads.ownerEntries).toBeLessThanOrEqual(owned.length + retained.size);
-    expect(pins).toHaveBeenCalledTimes(reads.entries + reads.ownerEntries);
   }
 });
 

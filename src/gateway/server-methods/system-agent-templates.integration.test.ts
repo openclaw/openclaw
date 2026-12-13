@@ -24,6 +24,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import { loadSystemAgentOverview } from "../../system-agent/overview.js";
 import {
@@ -34,6 +35,7 @@ import type { withResolvedClawHubSource } from "../../templates/clawhub-source.j
 import { readTemplateManifestFile } from "../../templates/reader.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
 import { prepareDelegatedSystemAgentApproval } from "./system-agent-approval.js";
 import { withSystemAgentTemplateRequests } from "./system-agent-templates.js";
 import type { GatewayRequestHandlerOptions, GatewaySystemAgentSession } from "./types.js";
@@ -73,18 +75,25 @@ it.for([
   "automatic",
   "deny",
   "cancel",
-  "revoked",
   "labs",
   "authority",
   "trust",
   "trust-approved",
+  "trust-explicit-full",
   "unavailable",
   "changed",
 ] as const)(
   "routes a published Template through the setup helper and existing policy: %s",
   async (scenario, test) => {
-    const automatic = scenario === "automatic" || scenario === "trust-approved";
-    const succeeds = ["approve", "direct", "automatic", "trust-approved"].includes(scenario);
+    const explicitFull = ["trust-explicit-full", "changed", "authority"].includes(scenario);
+    const automatic = scenario === "automatic" || scenario === "trust-approved" || explicitFull;
+    const succeeds = [
+      "approve",
+      "direct",
+      "automatic",
+      "trust-approved",
+      "trust-explicit-full",
+    ].includes(scenario);
     await withOpenClawTestState({ label: "setup-template" }, async (state) => {
       let config: OpenClawConfig = {
         gateway: { controlUi: { experimental: { templates: scenario !== "labs" } } },
@@ -201,7 +210,6 @@ it.for([
               return { text: "Host review requested.", directive: directiveRef.current };
             },
           });
-          let current = true;
           const controller = new AbortController();
           const manager = createTestApprovalManager<SystemAgentApprovalRequestPayload>(test, {
             approvalKind: "system-agent",
@@ -229,7 +237,6 @@ it.for([
               },
             },
             signal: controller.signal,
-            hasCurrentClientAuthority: () => current,
             context: {
               getRuntimeConfig: () => config,
               broadcastToConnIds: vi.fn(),
@@ -247,6 +254,7 @@ it.for([
                 sessionKey: "agent:main:main",
                 operationalRunInstance,
                 fullPermission: automatic,
+                sessionFullAccessConsent: explicitFull,
                 ...(automatic ? { assertAutoApproveChangesCurrent: () => {} } : {}),
                 approvalSignals: [controller.signal],
               },
@@ -258,7 +266,7 @@ it.for([
                 const review = await engine.handle("Review this published Template");
                 expect(review.text).toContain(
                   scenario === "labs"
-                    ? "Settings > Labs"
+                    ? "Gateway configuration"
                     : scenario === "authority"
                       ? "operator.admin"
                       : "Template Add preview is unavailable",
@@ -299,18 +307,20 @@ it.for([
               let reply;
               if (pending.kind === "approval") {
                 expect(scenario).not.toBe("automatic");
+                expect(explicitFull).toBe(false);
                 const description = (await manager.getSnapshot(pending.id))?.request.description;
                 expect(description).toContain(modelReview?.planIntegrity);
                 expect(description).toContain(modelReview?.target.workspace);
-                if (scenario === "revoked") {
-                  current = false;
-                }
                 if (scenario === "cancel") {
                   controller.abort(new Error("Fixture requester cancelled"));
                   expect(validateAgentRunDelegatedAuthority(authority)).toBe(true);
                 }
                 if (scenario === "cancel") {
-                  await manager.forceDenyIfRuntimeAuthorityClosed(pending.id);
+                  await cancelAgentRuntimeBoundApprovals({
+                    authority,
+                    manager,
+                    publish: vi.fn(),
+                  });
                 } else {
                   await manager.resolve(
                     pending.id,
@@ -323,6 +333,18 @@ it.for([
                 reply = pending.reply;
               }
               expect(engine.getPendingOperatorProposal()).toBeNull();
+              if (scenario === "trust-explicit-full") {
+                const automaticDecisions = listSystemAgentAuditEntriesForTests()
+                  .map(({ value }) => value)
+                  .filter((entry) => entry.operation === "approval.automatic");
+                expect(automaticDecisions).toHaveLength(1);
+                expect(automaticDecisions[0]?.details).toMatchObject({
+                  decision: "allow-once",
+                  source: "session-full",
+                });
+                expect(automaticDecisions[0]?.details).not.toHaveProperty("resolvedBy");
+                expect(await manager.listPendingRecords()).toEqual([]);
+              }
               // Duplicate approval delivery cannot replay or allocate a second agent.
               expect(await engine.resolveOperatorApproval("allow-once", proposal.hash)).toBeNull();
               const stored = (await readConfigFileSnapshot()).config;

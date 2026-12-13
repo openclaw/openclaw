@@ -109,3 +109,112 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   await waitForSolid(() => expect(rows()).toHaveLength(250));
   expect(sidebar.textContent).not.toContain("no longer presented");
 });
+
+it("groups failures under Needs attention, unread results under Unread, and links ended one-shots from History", async () => {
+  const pages = inventory.read.getMockImplementation()!;
+  const missedDelivery = {
+    lastRunStatus: "ok",
+    lastDeliveryStatus: "not-delivered",
+    lastDeliveryError: "Destination unavailable",
+  } as const;
+  inventory.read.mockImplementation(async () => ({
+    jobs: [
+      {
+        id: "ok",
+        name: "Healthy",
+        enabled: true,
+        oneShotEnded: true,
+        updatedAtMs: 0,
+        lastRunStatus: "ok",
+        lastDeliveryStatus: "not-delivered",
+        deliverySuppressionReason: "silent",
+      },
+      { id: "missed", name: "Morning report", enabled: true, updatedAtMs: 0, ...missedDelivery },
+      {
+        id: "error",
+        name: "Broken",
+        enabled: true,
+        updatedAtMs: 0,
+        lastRunStatus: "error",
+        runningAtMs: 1,
+      },
+      { id: "stopped", name: "Stopped", enabled: false, updatedAtMs: 0, autoDisabled: true },
+      { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0, ...missedDelivery },
+      {
+        id: "retained",
+        name: "Sent once",
+        enabled: false,
+        updatedAtMs: 2000,
+        lastRunAtMs: 2000,
+        oneShotEnded: true,
+        ...missedDelivery,
+      },
+      {
+        id: "ops-result",
+        name: "Flight prices",
+        enabled: true,
+        updatedAtMs: 0,
+        lastRunStatus: "ok",
+        lastMeaningfulResult: { outcome: "progress", summary: "Round trip down to $612", atMs: 5 },
+      },
+      {
+        id: "ended",
+        name: "Release check",
+        enabled: false,
+        updatedAtMs: 2000,
+        oneShotEnded: true,
+        lastRunStatus: "error",
+      },
+    ],
+    total: 8,
+    offset: 0,
+    hasMore: false,
+    nextOffset: null,
+  }));
+  try {
+    const gateway = createGatewayHarness({} as GatewayBrowserClient);
+    gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
+    const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
+    const { sidebar } = await mountSidebarContext(context);
+    Object.assign(context, {
+      sidebarAttention: { ...context.sidebarAttention, isAutomationResultRead: () => false },
+    });
+    const onNavigate = vi.fn();
+    Object.assign(sidebar, { connected: true, navigationView: "automations", onNavigate });
+    await sidebar.updateComplete;
+    const group = (label: string) => sidebar.querySelector(`[role='group'][aria-label='${label}']`);
+    const groupNames = (label: string) =>
+      [...(group(label)?.querySelectorAll(".sidebar-automations__name") ?? [])].map(
+        (name) => name.textContent,
+      );
+    const groupFailureIndicator = (label: string) =>
+      group(label)?.querySelector<HTMLAnchorElement>("a.sidebar-session-group-status");
+    await waitForSolid(() =>
+      expect(groupNames("Needs attention")).toEqual(["Broken", "Morning report", "Stopped"]),
+    );
+    expect(
+      group("Needs attention")?.querySelector("a[href$='?job=missed']")?.textContent,
+    ).toContain("Not delivered");
+    expect(groupNames("Active")).toEqual(["Healthy"]);
+    expect(groupNames("Unread")).toEqual(["Flight prices"]);
+    const running = group("Needs attention")?.querySelector(".sidebar-automations__row");
+    expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
+    expect(running?.querySelector(".session-run-spinner")).not.toBeNull();
+    expect(groupFailureIndicator("Active")).toBeNull();
+    group("Paused")!.querySelector("button")!.click();
+    await waitForSolid(() => expect(groupNames("Paused")).toEqual(["Resting"]));
+    expect(group("Paused")?.textContent).not.toContain("Not delivered");
+    groupFailureIndicator("History")!.click();
+    expect(onNavigate).toHaveBeenCalledWith("cron", { search: "?job=ended" });
+    await waitForSolid(() =>
+      expect(
+        group("History")?.querySelector(".sidebar-automations__row")?.getAttribute("href"),
+      ).toContain("?job=ended"),
+    );
+    const retained = group("History")?.querySelector("a[href$='?job=retained']");
+    expect(retained?.textContent).toContain("Not delivered · Last run");
+    expect(retained?.querySelector("[aria-label='Failed']")).toBeNull();
+  } finally {
+    inventory.read.mockImplementation(pages);
+  }
+});

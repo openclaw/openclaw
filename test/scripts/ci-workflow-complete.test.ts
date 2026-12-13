@@ -266,11 +266,12 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         ...process.env,
         FROZEN_TARGET: "false",
         HISTORICAL_TARGET: "false",
+        GITHUB_EVENT_NAME: "",
         NARROW_CHECK_PATHS_JSON: "",
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:max-lines-ratchet",
+        FAIL_COMMAND: "check:env-var-count",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -280,6 +281,25 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
 }
 
 describe("CI check failure collection", () => {
+  it.each([
+    ["check-shard", "Run check shard"],
+    ["check-additional-shard", "Run independent checks"],
+  ])("blocks PR legacy-store writes through the %s guards row", (job, step) => {
+    const env = {
+      TASK: "guards",
+      CHECKOUT_BASE_SHA: "base",
+      FAIL_COMMAND: "check:database-first-legacy-stores",
+    };
+    const pr = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "pull_request" });
+    expect(pr.stdout).toContain("CHECK check:database-first-legacy-stores --base base");
+    expect(pr.stdout).toContain("CHECK lint:auth:pairing-account-scope");
+    expect(pr.status, pr.stderr).toBe(1);
+
+    const schedule = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "schedule" });
+    expect(schedule.status, schedule.stderr).toBe(0);
+    expect(schedule.stdout).not.toContain("CHECK check:database-first-legacy-stores");
+  });
+
   it.each([
     ["native-i18n", "Check native app generated locale parity", "node_setup"],
     ["control-ui-i18n", "Check Control UI locale parity", "node_setup"],
@@ -356,7 +376,8 @@ describe("CI check failure collection", () => {
       RATCHET_PR_HEAD_SHA: "",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:max-lines-ratchet --base base");
+    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
+    expect(result.stdout).toContain("CHECK check:lint-disables");
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
   });
@@ -735,7 +756,7 @@ ${check.run}
     ).toBe(row.expected);
   });
 
-  it("iOS runs the Access proof and Watch UI tests after lifecycle tests fail", () => {
+  it("iOS runs the Access proof after lifecycle tests fail", () => {
     const root = fixture();
     const result = run(
       root,
@@ -746,16 +767,14 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     );
     expect(result.status, result.stderr).not.toBe(0);
     const commands = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
-    expect(commands).toHaveLength(3);
+    expect(commands).toHaveLength(2);
     expect(commands[0]).toContain("OpenClawLifecycleTests.xcresult");
     expect(commands[1]).toBe("scripts/ios-access-restart-proof.py fixture-simulator");
-    expect(commands[2]).toContain("OpenClawWatchDeliveryUITests.xcresult");
   });
 
   it.each([
     { task: "test-wear", lint: "true", appLint: "play", benchmark: "false", count: 3 },
     { task: "ktlint", lint: "false", appLint: "third-party", benchmark: "true", count: 3 },
-    { task: "build-play", lint: "false", appLint: "", benchmark: "false", count: 3 },
   ])("Android $task runs trailing commands after the first Gradle failure", (row) => {
     const root = fixture();
     executable(root, "apps/android/gradlew", 'printf "%s\\n" "$*" >> "$TRACE"; exit 7');
@@ -812,11 +831,8 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["ios-build", "Configure iOS build and report simulator selection", "node-env", "tests"],
     ["ios-build", "Prepare iOS simulator", "ios-configure", "tests"],
     ["ios-build", "Build iOS app", "ios-swift-tools", "tests"],
-    ["ios-build", "Build iOS app (Release)", "ios-swift-tools", "release"],
-    ["ios-build", "Prove native managed document download and export", "ios-swift-tools", "tests"],
     ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-app-build", "tests"],
     ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-app-build", "tests"],
-    ["ios-build", "Run focused Apple Watch operation simulator tests", "ios-app-build", "tests"],
   ])("%s / %s ignores unrelated failure but requires %s", (job, name, producer, phase) => {
     const setup = Object.fromEntries(
       [
@@ -997,6 +1013,20 @@ describe("PR failure reporting", () => {
         ).toEqual({ group: "Release reserved", labels: "ubuntu-24.04" });
       }
     }
+  });
+
+  it("selects the declared Node runtime before executing the sparse failure reporter", () => {
+    const steps: WorkflowStep[] = readCiWorkflow().jobs["pr-failure-report"].steps;
+    const checkout = requiredWorkflowStep(steps, "Checkout CI failure reporter");
+    const setup = requiredWorkflowStep(steps, "Setup Node.js");
+    const report = requiredWorkflowStep(steps, "Classify completed PR failures");
+    expect(checkout.with?.["sparse-checkout"]).toContain(
+      ".github/actions/setup-pnpm-store-cache/ensure-node.sh",
+    );
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
+    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(report));
+    expect(setup.env?.REQUESTED_NODE_VERSION).toBe("${{ env.NODE_VERSION }}");
+    expect(setup.run).toContain("openclaw_ensure_node");
   });
 
   it("reports unsuccessful prerequisites with read-only grants for canonical PRs including forks", () => {
@@ -1284,7 +1314,7 @@ describe("PR failure reporting", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "publishes the classification table and machine-readable failures without changing the gate result",
+    "publishes the classification table and machine-readable failures without Node or a checkout",
     () => {
       const gate = readCiWorkflow().jobs["ci-gate"];
       const step = gate.steps.find(
@@ -1296,7 +1326,11 @@ describe("PR failure reporting", () => {
         runAttempt: 2,
       };
       expect(evaluateWorkflowExpression(`\${{ ${step.if} }}`, context)).toBe(false);
-      const summary = "| Job | Class |\n| --- | --- |\n| checks-node-example | pre-existing |\n";
+      expect(
+        gate.steps.some((entry: WorkflowStep) => entry.uses?.startsWith("actions/checkout@")),
+      ).toBe(false);
+      const summary =
+        '| Job | Class |\n| --- | --- |\n| checks-node-example | pre-existing |\nUnicode: 🦞, quotes: "ok", backslash: \\n\n';
       const failures = [
         {
           job: "checks-node-example",
@@ -1318,15 +1352,19 @@ describe("PR failure reporting", () => {
           failureReportOutputs: outputs,
         }),
       ).toBe(true);
-      const result = spawnSync("/bin/bash", ["-c", step.run], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GITHUB_STEP_SUMMARY: summaryPath,
-          SUMMARY_JSON: outputs.summary_json,
-          FAILURES_JSON: outputs.failures_json,
+      const result = spawnSync(
+        "/bin/bash",
+        ["-c", `node() { return 99; }; export -f node\n${step.run}`],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            SUMMARY_JSON: outputs.summary_json,
+            FAILURES_JSON: outputs.failures_json,
+          },
         },
-      });
+      );
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(summaryPath, "utf8")).toBe(summary);
       expect(result.stdout).toContain(summary);

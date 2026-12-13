@@ -71,14 +71,13 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "cron?new");
-      await page.locator("#cron-name").fill("Synthetic release digest");
       await page.locator("#cron-payload-text").fill("Summarize the fictional release notes.");
       const controls = page.locator(".cron-prompt__run-controls");
       const model = controls.locator('[data-chat-model-select="true"]');
       const effort = controls.locator('[data-chat-thinking-select="true"]');
       const label = (trigger: typeof model) =>
         trigger.locator(".chat-controls__inline-select-label").textContent();
-      await expect.poll(() => label(model)).toBe("GPT-5.5 Mini");
+      await expect.poll(() => label(model)).toBe("5.5 Mini");
       await expect.poll(() => label(effort)).toBe("Low");
       await page.locator(".cron-editor-placement .agent-select__trigger").click();
       await page.getByRole("option", { name: "Writer", exact: true }).click();
@@ -102,7 +101,7 @@ suite.define(() => {
       // Claude Opus does not offer Extra high, so reasoning returns to its Default.
       await model.click();
       await (await revealChatModelOption(page, "anthropic/claude-opus-4.5")).click();
-      await expect.poll(() => label(model)).toBe("Claude Opus 4.5");
+      await expect.poll(() => label(model)).toBe("Opus 4.5");
       await expect.poll(() => label(effort)).toBe("High");
       await setLevel("Home");
       await expect.poll(() => label(effort)).toBe("Off");
