@@ -19,6 +19,11 @@
   gap: 6px;
 }
 
+.logbook__idle {
+  visibility: hidden;
+  animation-play-state: paused;
+}
+
 .logbook__day {
   font-variant-numeric: tabular-nums;
   font-weight: 600;

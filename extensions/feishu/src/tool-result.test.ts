@@ -1,4 +1,3 @@
-// Feishu tests cover tool result plugin behavior.
 import { describe, expect, it } from "vitest";
 import { feishuExternalToolResult, toolExecutionErrorResult } from "./tool-result.js";
 

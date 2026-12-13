@@ -20,6 +20,7 @@ import {
   type UpdateRunStep,
 } from "../../../src/infra/update-run-record.ts";
 import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
+import { isReleaseUpdateRun } from "../../../src/infra/update-run-timing.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 
@@ -84,6 +85,9 @@ export function projectUpdateRun(
   );
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
+  // The release launcher commits the trial on the new Gateway's ready, which also ends the
+  // restart: that check is its verification, so it has no separate verifying phase.
+  const releaseRun = isReleaseUpdateRun(run);
   const historical = connected ? projectUpdateRunHistory(run, serving) : null;
   const targetNote =
     historical && serving && isServingUpdateTarget(run, serving)
@@ -113,7 +117,9 @@ export function projectUpdateRun(
     if (
       !recorded &&
       phase !== run.phase &&
-      (phase === "repairing" || (repairRun && phase !== "finished"))
+      (phase === "repairing" ||
+        (repairRun && phase !== "finished") ||
+        (releaseRun && phase === "verifying"))
     ) {
       return [];
     }
@@ -238,6 +244,9 @@ export function projectUpdateRun(
       detail: stepDetails.get(updateRunStepOwner(step)),
     })),
     detailStep: detailStep?.step,
+    /** Set while the step shown in Details is still running, so silence reads as work. */
+    detailRunning:
+      detailStep?.status === "in_progress" ? { startedAtMs: detailStep.startedAtMs } : undefined,
     details,
     historicalVerificationLabel: historical ? t("updates.run.recordedVerification") : undefined,
     oracles: managedByOcm ? [] : oracles.filter((oracle) => !terminal || oracle.observed),

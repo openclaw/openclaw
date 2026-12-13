@@ -41,8 +41,6 @@ export async function resolveMemoryWikiVaultMutationKey(vaultPath: string): Prom
     return await cached;
   }
 
-  // Vault config is process-stable. Resolve physical aliases once, then keep
-  // the cache bounded so request-time mutations never freshness-poll paths.
   const canonical = resolveCanonicalVaultKey(resolvedPath);
   if (canonicalVaultKeys.size >= MAX_CACHED_VAULT_KEYS) {
     const oldest = canonicalVaultKeys.keys().next().value;
@@ -54,10 +52,6 @@ export async function resolveMemoryWikiVaultMutationKey(vaultPath: string): Prom
   return await canonical;
 }
 
-/**
- * Keep coordinated vault read-modify-write transactions isolated across CLI and Gateway processes.
- * Nested compile calls re-enter; different agent vaults remain parallel.
- */
 export async function withMemoryWikiVaultMutation<T>(
   vaultPath: string,
   mutation: () => Promise<T>,
@@ -77,16 +71,12 @@ export async function withMemoryWikiVaultMutation<T>(
       {
         retries: { retries: 600, factor: 1, minTimeout: 500, maxTimeout: 500 },
         stale: 60_000,
-        // Large vaults can compile for minutes. Only a dead owner permits
-        // recovery; elapsed time must never revoke a running compiler's lock.
         staleRecovery: "remove-if-definitely-stale",
       },
       async () => {
         try {
           return await activeVaultMutations.run(nextActive, mutation);
         } finally {
-          // Detached children inherit this object. End reentrancy before the
-          // asynchronous file-lock release so later work joins the queue.
           lease.active = false;
         }
       },

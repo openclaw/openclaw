@@ -54,7 +54,6 @@ async function readLogTail(
       beforeRequest: () => identity?.assertSelected(),
       capture: false,
       policy: { hostnameAllowlist: LOG_HOSTS },
-      // The signed storage URL is never returned, logged, or sent GitHub credentials.
       init: { ...init, credentials: "omit", redirect: "error" },
     });
   };
@@ -91,7 +90,6 @@ async function readLogTail(
       throw unavailable();
     }
     let text = bytes.toString("utf8");
-    // A byte range can begin inside UTF-8 or a credential. Deliver complete lines only.
     if (start > 0) {
       const newline = text.indexOf("\n");
       text = newline < 0 ? "" : text.slice(newline + 1);
@@ -171,7 +169,6 @@ export async function loadGitHubJobLog(
   } catch (error) {
     identity?.signal?.throwIfAborted();
     identity?.assertSelected();
-    // Transport errors may embed the signed download URL. Never send them to a caller.
     if (error instanceof ControlUiGitHubError) {
       throw error;
     }

@@ -151,7 +151,8 @@ suite.define(() => {
           expect.soft(glyphSizes.every((size) => size <= 32)).toBe(true);
           if (!published) {
             await page.clock.fastForward(30_000);
-            const warning = "Remote access is not connected yet. This claw will keep trying.";
+            const warning =
+              "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.";
             await dialog.getByRole("button", { name: warning, exact: true }).click();
             await dialog.getByText(warning, { exact: true }).waitFor();
           }

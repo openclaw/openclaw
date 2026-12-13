@@ -31,7 +31,6 @@
     "src/agents/code-mode-node-progress.test.ts": "2938f786c785d00a56a6d424e4ffa5efa732f098265892d83d06fb799d6aa5e8",
     "src/agents/content-blocks.test.ts": "2190553e82c6e0ad264c4f5e3b60270171f4f32d1e3060291cd49ea9a71caf89",
     "src/agents/delivery-evidence-values.test.ts": "a010b7ca4fed805cd5a9b6bba8d5741e098c138f23ac02e3a554025d27a8ddc7",
-    "src/agents/embedded-agent-runner/compaction-duplicate-user-messages.test.ts": "08a6a0eb92f9ee24d1a736d9424f1e7f2bae225f321597c3daca13e9ad1216bc",
     "src/agents/embedded-agent-runner/run.lane-timeout.test.ts": "6ce78843bea5c61f1a658c295084d061b6749234ffd06006b9ce8667c710c5af",
     "src/agents/embedded-agent-runner/run/attempt.user-transcript-context-registry.test.ts": "80f92c1c7596d5c529626310917ec3f75eba9e0f2fdf7e89eb7b4c523a05cc85",
     "src/agents/embedded-agent-runner/run/compaction-live-model-selection.test.ts": "5f0ae687153c910f1fbd761546cab1fbe0a11ba8862955b440b6bc4bafc749e2",

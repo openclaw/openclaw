@@ -66,7 +66,7 @@ async function openRecoverableFile(
   state: RecoveryState,
   stateRoot: Root,
   selectedPath: string,
-  aggregateOverflow?: boolean,
+  advice?: { aggregateOverflow: boolean; inCanonical?: boolean },
 ) {
   const selected = state.current();
   if (
@@ -82,7 +82,7 @@ async function openRecoverableFile(
       "Recovery requires an unstaged guest checkpoint; existing receipts were preserved",
     );
   }
-  if ((await state.canonicalPaths()).has(selectedPath)) {
+  if (advice?.inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
     throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
   }
   const source = path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
@@ -90,7 +90,7 @@ async function openRecoverableFile(
   try {
     if (
       file.stat.size <= MAX_RECONCILIATION_FILE_BYTES &&
-      (file.stat.size === 0 || !(aggregateOverflow ?? (await hasAggregateOverflow(state))))
+      (file.stat.size === 0 || !(advice?.aggregateOverflow ?? (await hasAggregateOverflow(state))))
     ) {
       throw new Error(
         "Selected file does not exceed the 64 MiB limit and no aggregate overflow requires recovery",
@@ -103,11 +103,10 @@ async function openRecoverableFile(
   return file;
 }
 
-/** Advice uses the same eligibility checks as relocation, under the existing workspace lease. */
 export async function describeLocalWorkspaceRecovery(
   error: Error,
   owner: LocalWorkspaceOwner,
-  state: RecoveryState,
+  state: RecoveryState & Pick<ReturnType<typeof projectionOperations>, "oversizedFileIsCanonical">,
 ): Promise<Error> {
   const paths = workspaceSizeRecoveryPaths(error);
   for (const candidate of paths) {
@@ -117,13 +116,10 @@ export async function describeLocalWorkspaceRecovery(
         symlinks: "reject",
         hardlinks: "reject",
       });
-      const file = await openRecoverableFile(
-        owner,
-        state,
-        stateRoot,
-        selectedPath,
-        error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
-      );
+      const file = await openRecoverableFile(owner, state, stateRoot, selectedPath, {
+        aggregateOverflow: error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
+        inCanonical: state.oversizedFileIsCanonical(selectedPath),
+      });
       await file[Symbol.asyncDispose]();
       state.current();
       return new Error(
@@ -136,15 +132,11 @@ export async function describeLocalWorkspaceRecovery(
           "\nRun this command in Bash or zsh on the Gateway host, then retry the session. The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.",
         { cause: error },
       );
-    } catch {
-      // A diagnostic candidate is not relocation authority. Try the next new
-      // file without advertising a command for an admitted or unsafe path.
-    }
+    } catch {}
   }
   return error;
 }
 
-/** Explicit operator recovery, before settlement: never discard or ignore a guest file. */
 export async function recoverLocalWorkspaceFile(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -188,8 +180,6 @@ export async function recoverLocalWorkspaceFile(params: {
       });
       const source =
         path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
-      // Outside projection expiry as well as synchronization. The operator owns these
-      // named recovery artifacts; no automatic retention/deletion policy is added.
       const destination =
         "workspace-recovery/" + owner.worktree.id + "/" + params.recoveryId + "/" + selectedPath;
       const recoveredPath = path.join(stateRoot.rootReal, destination);
@@ -198,8 +188,6 @@ export async function recoverLocalWorkspaceFile(params: {
         current();
         return { path: recoveredPath, bytes: file.stat.size };
       };
-      // A lost response may follow a completed move. Never overwrite a recovery or
-      // replay removal when both names survive a partial filesystem operation.
       if (await stateRoot.exists(destination)) {
         if (await stateRoot.exists(source)) {
           throw new Error("Both file names exist; inspect retained artifact at " + recoveredPath);
@@ -243,13 +231,9 @@ export async function recoverLocalWorkspaceFile(params: {
           ) {
             throw new Error("Recovery copy does not match the retained file", { cause: error });
           }
-          // A crash before source removal leaves both names; the existing both-names
-          // error surfaces those copies for operator inspection on retry.
           await stateRoot.remove(source);
         }
       } catch (error) {
-        // Filesystem rejection after dispatch may have preserved either/both names.
-        // Always disclose the stable recovery path, never infer non-publication.
         throw new Error(
           "Recovery move did not finish; inspect " + recoveredPath + " before retrying",
           { cause: error },

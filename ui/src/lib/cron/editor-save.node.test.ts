@@ -13,7 +13,7 @@ import type { CronJob } from "../../api/types.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
 import { invalidateStaleDeliveryRoute } from "./form.ts";
-import { addCronJob, cancelCronEdit, startCronEdit } from "./index.ts";
+import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
@@ -60,7 +60,10 @@ function createSaveState(
 ) {
   return createStateWithRequest(
     createMethodRequest(
-      { "cron.status": { enabled, jobs: 1 } },
+      {
+        "cron.status": { enabled, jobs: 1 },
+        "cron.runs": { entries: [], hasMore: false, nextOffset: null },
+      },
       {
         "cron.update": (params) => {
           onPatch(applyWirePatch(stored, params));
@@ -79,6 +82,23 @@ async function saveAndReopen(state: CronState, readJob: () => CronJob) {
   cancelCronEdit(state, null);
   startCronEdit(state, readJob());
 }
+
+it.each([15, 600, 900, undefined])(
+  "Switch to script persists the deadline for saved timeout %s",
+  async (timeoutSeconds) => {
+    const stored = storedJob({
+      payload: {
+        kind: "agentTurn",
+        message: "Read the meter",
+        ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      },
+    });
+    const state = createSaveState(stored);
+    await switchCronJobToScript(state, readPublicJob(stored), "return {};");
+    expect(state.cronError).toBeNull();
+    expect(stored.payload).toMatchObject({ kind: "script", timeoutSeconds: timeoutSeconds ?? 300 });
+  },
+);
 
 describe("automation save editor ownership", () => {
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
@@ -141,6 +161,7 @@ describe("automation save editor ownership", () => {
       });
       expect(stored.delivery?.to).toBeUndefined();
       expect(stored.delivery?.threadId).toBeUndefined();
+      expect(stored.delivery?.bestEffort).toBeUndefined();
     }
   });
 
@@ -231,7 +252,7 @@ describe("automation save editor ownership", () => {
       expect(state.cronForm).toBe(reopenedForm);
       expect(state.cronForm.name).toBe("Newer unsaved edit");
       expect(state.cronError).toBe("New editor feedback");
-      expect(state.cronBusy).toBe(false);
+      expect(state.cronMutations.size).toBe(0);
       expect(state.cronJobs).toEqual([updated]);
     },
   );

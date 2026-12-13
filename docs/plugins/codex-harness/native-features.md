@@ -277,6 +277,14 @@ desktop actions itself. It prepares Codex app-server, verifies that the
 `computer-use` MCP server is available, and then lets Codex own the native
 MCP tool calls during Codex-mode turns.
 
+To turn Computer Use off for an agent or conversation, deny `computer` in the
+OpenClaw tool policy (`tools.deny: ["computer"]`). From the next turn, OpenClaw
+skips Computer Use setup and disables the installed Computer Use plugins for the
+thread. Shell, `view_image`, and browser tools stay, and the turn is not
+restricted. A legacy managed config that pins a Computer Use plugin on makes the
+turn fail before inference. An MCP server you added under your own name is not
+affected. See [Restricted turns](/plugins/codex-harness-reference/restricted-turns).
+
 ## Rich MCP forms
 
 OpenClaw accepts Codex's `openaiForm` elicitation variant for the

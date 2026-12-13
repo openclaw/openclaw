@@ -1,4 +1,5 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
@@ -35,9 +36,8 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
     const base = input.slice(0, atIndex);
     const ref = normalizeOptionalString(input.slice(atIndex + 1));
     if (
-      process.platform === "win32" &&
-      (isLocalGitPath(base) || /^file:\/\//i.test(base)) &&
-      /[\\/]$/.test(base)
+      (base.endsWith("/") || base.endsWith(path.sep)) &&
+      (isLocalGitPath(base) || /^file:\/\//i.test(base))
     ) {
       continue;
     }
@@ -55,6 +55,19 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
   }
 
   return { base: input };
+}
+
+export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
+  if (!/^git:file:\/\//i.test(spec)) {
+    return undefined;
+  }
+  const { base, ref } = splitGitSpecRef(spec.slice(GIT_SPEC_PREFIX.length));
+  try {
+    const localPath = fileURLToPath(base);
+    return ref ? `${localPath} (ref: ${ref})` : localPath;
+  } catch {
+    return undefined;
+  }
 }
 
 function isLocalGitPath(value: string): boolean {
@@ -134,7 +147,6 @@ function normalizeGitLabel(value: string): string {
 }
 
 export function formatGitPluginSpec(url: string, ref?: string): string {
-  // A normalized Windows path can make an @ref mistaken for part of a local repository path.
   const separator = process.platform === "win32" && path.isAbsolute(url) ? "#" : "@";
   return `git:${url}${ref ? `${separator}${ref}` : ""}`;
 }

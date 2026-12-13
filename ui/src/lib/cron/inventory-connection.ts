@@ -32,7 +32,16 @@ export type Entry<Row> = {
     subscribers: Set<Subscriber>;
   };
 };
+export type CardJob = Pick<
+  CronJob,
+  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
+> & {
+  schedule?: CronJob["schedule"];
+  payloadSource?: Pick<NonNullable<CronJob["payloadSource"]>, "kind">;
+};
+
 export type Inventory = {
+  cardJobs?: { version: number; jobs: Map<string, CardJob> };
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;
@@ -100,7 +109,7 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
 }
 
 /** Only the authenticated cron publisher supplies runtime state; it cannot change membership. */
-export function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
+function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
   if (
     !isRecord(payload) ||
     !["started", "finished", "scheduled"].includes(String(payload.action)) ||

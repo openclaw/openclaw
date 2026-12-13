@@ -30,14 +30,15 @@ import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
-  prepareAgentHarnessNativeToolPolicyRestricted,
+  describeAgentHarnessToolPolicyBlock,
+  prepareAgentHarnessNativeToolPolicies,
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../../harness/selection.js";
 import { readSessionRuntimeOwnershipAsync } from "../../harness/session-runtime-ownership.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   createModelCatalogSnapshotView,
   listModelCatalogObservedRoutes,
@@ -58,13 +59,13 @@ import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 import { buildBeforeModelResolveAttachments, resolveHookModelSelection } from "./setup.js";
 
 export type PreparedNativeSessionRuntime = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   assertCurrent: () => Promise<void>;
 } & ({ auth: "native"; modelRef?: ModelRef } | { auth: "host"; modelRef: ModelRef });
 
 async function prepareNativeSessionRuntime(
   runParams: RunEmbeddedAgentInternalParams,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   admission: Awaited<ReturnType<typeof assertAgentHarnessRunAdmission>>,
   assertCallerCurrent: () => void,
 ): Promise<PreparedNativeSessionRuntime | undefined> {
@@ -118,7 +119,6 @@ async function prepareNativeSessionRuntime(
         }
       };
       assertCurrent();
-      // Native auth must retain live authority for the entire ownership hook.
       const stop = sessionChanges.subscribeFacts((change) => {
         changed ||= sessionChangeAffectsStoredRow(change, {
           ...publication,
@@ -194,7 +194,6 @@ async function prepareNativeSessionRuntime(
       (...source) => publication.prepareSource(...source),
     );
   };
-  // Admission precedes the lane's writer claim; a snapshot without that claim must be reread.
   const expectedWriter = runParams.sessionTarget?.expectedWriterRunId;
   const ownership = await readOwnership(
     expectedWriter === undefined || admission.entry.activeWriterRunId === expectedWriter
@@ -224,7 +223,6 @@ async function prepareNativeSessionRuntime(
             return currentOwnership.modelRef;
           },
         }),
-    // Compare host-prepared auth against its exact tuple; native auth may follow its owner's model.
     assertCurrent: async () => {
       const current = await readOwnership();
       assertOperatorModelAllowed(operatorAuthority, current?.modelRef);
@@ -355,12 +353,14 @@ export async function resolveEmbeddedRunModelSetup(params: {
     runParams,
   );
   if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
+    const toolPolicies = await prepareAgentHarnessNativeToolPolicies(
+      { ...runParams, provider, modelId },
+      agentHarness,
+    );
     assertPluginHarnessConversationToolPolicySupport(
       agentHarness,
-      await prepareAgentHarnessNativeToolPolicyRestricted(
-        { ...runParams, provider, modelId },
-        agentHarness,
-      ),
+      toolPolicies.toolPolicyRestricted,
+      () => describeAgentHarnessToolPolicyBlock(toolPolicies, agentHarness),
     );
   }
   const pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";
@@ -412,7 +412,6 @@ export async function resolveEmbeddedRunModelSetup(params: {
       model: nativeModel,
       ...createEmptyAgentDiscoveryStores(),
     };
-    // Native capability rows omit transport; keep the picker routes captured for this turn.
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowedSnapshot = generation
       ? getPreparedModelRuntimeBorrowedSnapshot(generation)

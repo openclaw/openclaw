@@ -85,7 +85,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     for (const entry of managedLists.values()) {
       if (entry.key !== excludedKey && matches(entry)) {
         entry.readGeneration += 1;
-        if (options.foreground && pageActive && entry.listeners.size > 0) {
+        if (
+          options.foreground &&
+          !entry.scope.backgroundOnly &&
+          pageActive &&
+          entry.listeners.size > 0
+        ) {
           // Accepted user actions need authoritative membership now,
           // independently of a slow primary read or background bootstrap.
           void refreshManagedList(entry, { append: false, invalidated: true });
@@ -143,7 +148,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
       options: (agentId) => replacementOptions(agentId),
     },
   });
-  const refreshManagedList = requests.refresh;
+  const refreshManagedList: typeof requests.refresh = (entry, refresh, isCurrent) =>
+    requests.refresh(
+      entry,
+      entry.scope.backgroundOnly ? { ...refresh, background: true } : refresh,
+      isCurrent,
+    );
 
   const listReader = createSessionRosterListReader(
     host,
@@ -415,10 +425,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     },
     observeList: (scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) => {
       const entry = managedList(scope);
-      return primaryWindows.observe(entry, listener, pageActive, host.connection, () =>
+      return primaryWindows.observe(entry, listener, pageActive, host.connection, (coverPending) =>
         refreshManagedList(
           entry,
-          entry.snapshot.result ? { append: false, invalidated: true } : { append: false },
+          coverPending || entry.snapshot.result
+            ? { append: false, invalidated: true }
+            : { append: false },
         ),
       );
     },

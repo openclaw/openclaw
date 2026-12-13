@@ -58,7 +58,6 @@ it("keeps nested context searches bounded while preserving replies and mentions"
       return "original";
     },
   });
-  // Check the work bound before the deeper cases, which an exponential walk cannot finish.
   expect(extractMentionedJids(nest(leaf, 16))).toBeUndefined();
   expect(visits).toBeLessThanOrEqual(4);
   expect(describeReplyContext(nest({ conversation: "original" }, 45))).toBeNull();
@@ -108,6 +107,7 @@ it.each<[proto.IMessage, string]>([
   [{ templateButtonReplyMessage: { selectedId: "button-1" } }, "button-1"],
   [nativeFlow("{}", "Continue"), "Continue"],
   [nativeFlow('{"id":"shipping-express","title":"Express shipping"}'), "Express shipping"],
+  [nativeFlow('{"id":"shipping-express","title":"   "}'), "shipping-express"],
   [{ pollCreationMessageV4: { message: poll } }, "Lunch?\n- Pizza\n- Sushi"],
   [{ ptvMessage: { caption: "Watch this", mimetype: "video/mp4" } }, "Watch this"],
 ])("extracts text from %j", (message, expected) => {

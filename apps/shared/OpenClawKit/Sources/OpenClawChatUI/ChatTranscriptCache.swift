@@ -5,24 +5,40 @@ import OSLog
 
 private let cacheLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatTranscriptCache")
 
-/// Canonical gateway evidence must beat a user cancellation synchronously;
-/// actor hops would leave a window where an already-delivered row is hidden.
-private final class CanonicalMessageProofHub: @unchecked Sendable {
+struct CanonicalMessageKeys {
     private static let maxKeys = 512
-    private let lock = NSLock()
     private var keys: [String] = []
 
-    func observe(_ observed: Set<String>) {
+    mutating func observe(_ observed: Set<String>) {
         guard !observed.isEmpty else { return }
-        self.lock.lock()
-        for key in observed.sorted() {
-            self.keys.removeAll(where: { $0 == key })
-            self.keys.append(key)
+        let ordered = observed.sorted()
+        if observed.count <= 8 {
+            for key in ordered {
+                if let index = self.keys.lastIndex(of: key) { self.keys.remove(at: index) }
+            }
+        } else {
+            self.keys.removeAll(where: observed.contains)
         }
+        self.keys.append(contentsOf: ordered)
         if self.keys.count > Self.maxKeys {
             self.keys.removeFirst(self.keys.count - Self.maxKeys)
         }
-        self.lock.unlock()
+    }
+
+    func contains(_ key: String) -> Bool {
+        self.keys.contains(key)
+    }
+}
+
+/// Canonical gateway evidence must beat a user cancellation synchronously;
+/// actor hops would leave a window where an already-delivered row is hidden.
+private final class CanonicalMessageProofHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys = CanonicalMessageKeys()
+
+    func observe(_ observed: Set<String>) {
+        guard !observed.isEmpty else { return }
+        self.lock.withLock { self.keys.observe(observed) }
     }
 
     func lockProofDecision(for key: String) -> Bool {
@@ -134,15 +150,13 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatSessionEntry.self,
             select: """
-            SELECT sessions.payload_json FROM cached_agent_sessions AS sessions
+            SELECT sessions.rowid, CAST(sessions.payload_json AS BLOB) AS payload_json
+            FROM cached_agent_sessions AS sessions
             JOIN cached_session_rosters AS roster USING (gateway_id, agent_id)
             WHERE sessions.gateway_id = ? AND sessions.agent_id = ? AND roster.sidebar_json IS NULL
             ORDER BY sessions.position
             """,
-            discard: """
-            DELETE FROM cached_session_rosters
-            WHERE gateway_id = ? AND agent_id = ?
-            """,
+            discard: "DELETE FROM cached_agent_sessions WHERE rowid = ?",
             arguments: [self.gatewayID, Self.normalizedAgentID(agentID)],
             context: "gateway session cache")
     }
@@ -156,14 +170,11 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatMessage.self,
             select: """
-            SELECT payload_json FROM cached_messages
+            SELECT rowid, CAST(payload_json AS BLOB) AS payload_json FROM cached_messages
             WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
             ORDER BY position
             """,
-            discard: """
-            DELETE FROM cached_transcripts
-            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-            """,
+            discard: "DELETE FROM cached_messages WHERE rowid = ?",
             arguments: [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)],
             context: "gateway transcript cache")
     }
@@ -177,26 +188,47 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     {
         do {
             return try await self.databases.cacheQueue.write { db in
-                let arguments = StatementArguments(arguments)
-                let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
-                do {
-                    return try rows.map { row in
-                        let payload: String = row["payload_json"]
-                        return try JSONDecoder().decode(type, from: Data(payload.utf8))
-                    }
-                } catch {
-                    cacheLogger.error(
-                        "\(context, privacy: .public) decode failed: \(error.localizedDescription, privacy: .public)")
-                    // Failed decoding and exact-partition cleanup share the read's transaction.
-                    try db.execute(sql: discard, arguments: arguments)
-                    return []
-                }
+                try Self.readCachedRows(
+                    type,
+                    in: db,
+                    select: select,
+                    discard: discard,
+                    arguments: StatementArguments(arguments),
+                    context: context)
             }
+        } catch is CancellationError {
+            return []
         } catch {
             cacheLogger
                 .error("\(context, privacy: .public) read failed: \(error.localizedDescription, privacy: .public)")
             return []
         }
+    }
+
+    static func readCachedRows<Value: Decodable>(
+        _ type: Value.Type,
+        in db: Database,
+        select: String,
+        discard: String,
+        arguments: StatementArguments,
+        context: String) throws -> [Value]
+    {
+        let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
+        let decoder = JSONDecoder()
+        var discarded = 0
+        let decoded: [Value] = try rows.compactMap { row in
+            try Task.checkCancellation()
+            let payload: Data = row["payload_json"]
+            if let value = try? decoder.decode(type, from: payload) { return value }
+            let rowID: Int64 = row["rowid"]
+            try db.execute(sql: discard, arguments: [rowID])
+            discarded += 1
+            return nil
+        }
+        if discarded > 0 {
+            cacheLogger.error("\(context, privacy: .public) discarded \(discarded, privacy: .public) malformed rows")
+        }
+        return decoded
     }
 
     public func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
@@ -231,37 +263,36 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         let gatewayID = self.gatewayID
         do {
             let sidebarJSON = try sidebar.map(Self.encodeJSON)
-            let replacement = updatingPinsOnly ? nil : try Self.encodedSessionRows(
+            let sidebarReplacement = sidebar == nil || updatingPinsOnly ? nil : try Self.encodedSessionRows(
                 sessions, agentID: normalizedAgentID, sidebar: sidebar)
             try await self.databases.cacheQueue.write { db in
-                var rows = replacement
+                var rows = sidebarReplacement
                 if updatingPinsOnly, let sidebar {
                     // A pin change can update only the confirmed roster still present in this transaction.
                     guard let cached = try Self.readSidebarSessions(
                         in: db,
                         arguments: [gatewayID, normalizedAgentID],
                         credentialBinding: sidebar.credentialBinding,
-                        profileID: sidebar.profileID),
-                        cached.roster.pinKeys != sidebar.pinKeys else { return }
+                        profileID: sidebar.profileID) else { return }
                     let existingKeys = Set(cached.rows.map(\.key))
                     let added = sessions.filter { !existingKeys.contains($0.key) }
+                    guard cached.roster.pinKeys != sidebar.pinKeys || !added.isEmpty else { return }
                     rows = try Self.encodedSessionRows(
                         cached.rows + added,
                         agentID: normalizedAgentID,
                         sidebar: sidebar)
                 }
-                guard let rows else { return }
-                if sidebar == nil, try Bool.fetchOne(
-                    db,
-                    sql: """
-                    SELECT EXISTS(SELECT 1 FROM cached_session_rosters
-                        WHERE gateway_id = ? AND agent_id = ? AND sidebar_json IS NOT NULL)
-                    """,
-                    arguments: [gatewayID, normalizedAgentID]) == true
-                {
-                    // Chat refreshes its bounded window and may write after the drawer.
-                    return
+                if sidebar == nil {
+                    guard try Bool.fetchOne(
+                        db,
+                        sql: """
+                        SELECT EXISTS(SELECT 1 FROM cached_session_rosters
+                            WHERE gateway_id = ? AND agent_id = ? AND sidebar_json IS NOT NULL)
+                        """,
+                        arguments: [gatewayID, normalizedAgentID]) != true else { return }
+                    rows = try Self.encodedSessionRows(sessions, agentID: normalizedAgentID, sidebar: nil)
                 }
+                guard let rows else { return }
                 // The legacy gateway-wide rows cannot represent agent ownership.
                 // Keep them empty so a downgraded client cannot paint a mixed roster.
                 try db.execute(
@@ -273,33 +304,20 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     VALUES (?, ?, ?)
                     ON CONFLICT(gateway_id, agent_id)
                     DO UPDATE SET last_used_at = excluded.last_used_at
+                    WHERE EXISTS (
+                        SELECT 1 FROM cached_session_rosters AS other
+                        WHERE other.gateway_id = excluded.gateway_id AND other.agent_id != excluded.agent_id
+                            AND other.last_used_at >= cached_session_rosters.last_used_at
+                    )
                     """,
                     arguments: [gatewayID, normalizedAgentID, Date().timeIntervalSince1970])
-                try db.execute(
-                    sql: """
-                    DELETE FROM cached_agent_sessions
-                    WHERE gateway_id = ? AND agent_id = ?
-                    """,
-                    arguments: [gatewayID, normalizedAgentID])
-                for (position, row) in rows.enumerated() {
-                    try db.execute(
-                        sql: """
-                        INSERT INTO cached_agent_sessions(
-                            gateway_id, agent_id, session_key, position, updated_at, payload_json
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        arguments: [
-                            gatewayID,
-                            normalizedAgentID,
-                            row.key,
-                            position,
-                            row.updatedAt,
-                            row.json,
-                        ])
-                }
+                try Self.writeSessionRows(rows, gatewayID: gatewayID, agentID: normalizedAgentID, in: db)
                 if let sidebarJSON {
                     try db.execute(
-                        sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
+                        sql: """
+                        UPDATE cached_session_rosters SET sidebar_json = ?1
+                        WHERE gateway_id = ?2 AND agent_id = ?3 AND sidebar_json IS NOT ?1
+                        """,
                         arguments: [sidebarJSON, gatewayID, normalizedAgentID])
                 }
                 try db.execute(
@@ -319,9 +337,60 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         }
     }
 
+    private struct EncodedSessionRow {
+        let key: String
+        let updatedAt: Double
+        let json: String
+    }
+
+    private static func writeSessionRows(
+        _ rows: [EncodedSessionRow], gatewayID: String, agentID: String, in db: Database) throws
+    {
+        var existing: [Data: (key: String, position: Int, updatedAt: Double, json: String)] = [:]
+        let cursor = try Row.fetchCursor(
+            db,
+            sql: """
+            SELECT session_key, position, updated_at, payload_json FROM cached_agent_sessions
+            WHERE gateway_id = ? AND agent_id = ?
+            """,
+            arguments: [gatewayID, agentID])
+        while let row = try cursor.next() {
+            let key: String = row[0]
+            // SQLite's key uses binary equality; Swift String uses Unicode canonical equivalence.
+            existing[Data(key.utf8)] = (key, row[1], row[2], row[3])
+        }
+        for (position, row) in rows.enumerated() {
+            if let previous = existing.removeValue(forKey: Data(row.key.utf8)) {
+                guard previous.position != position || previous.updatedAt != row.updatedAt ||
+                    !previous.json.utf8.elementsEqual(row.json.utf8) else { continue }
+                try db.execute(
+                    sql: """
+                    UPDATE cached_agent_sessions SET position = ?, updated_at = ?, payload_json = ?
+                    WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
+                    """,
+                    arguments: [position, row.updatedAt, row.json, gatewayID, agentID, row.key])
+            } else {
+                // A duplicate key still fails the insert and rolls back the entire snapshot.
+                try db.execute(
+                    sql: """
+                    INSERT INTO cached_agent_sessions(
+                        gateway_id, agent_id, session_key, position, updated_at, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    arguments: [gatewayID, agentID, row.key, position, row.updatedAt, row.json])
+            }
+        }
+        for row in existing.values {
+            try db.execute(
+                sql: """
+                DELETE FROM cached_agent_sessions WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
+                """,
+                arguments: [gatewayID, agentID, row.key])
+        }
+    }
+
     private static func encodedSessionRows(
-        _ sessions: [OpenClawChatSessionEntry], agentID: String, sidebar: SidebarRoster?) throws
-        -> [(key: String, updatedAt: Double, json: String)]?
+        _ sessions: [OpenClawChatSessionEntry], agentID: String, sidebar: SidebarRoster?) throws -> [EncodedSessionRow]?
     {
         guard let owned = sessionsOwnedBy(sessions, agentID: agentID) else {
             cacheLogger.error("gateway session cache rejected a mixed-agent snapshot")
@@ -335,7 +404,12 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         } else {
             bounded = Self.boundedSessions(owned)
         }
-        return try bounded.map { try ($0.key, $0.updatedAt ?? 0, Self.encodeJSON(Self.sessionCacheProjection($0))) }
+        return try bounded.map {
+            try EncodedSessionRow(
+                key: $0.key,
+                updatedAt: $0.updatedAt ?? 0,
+                json: Self.encodeJSON(Self.sessionCacheProjection($0)))
+        }
     }
 
     public nonisolated func observeCanonicalMessageIdempotencyKeys(_ keys: Set<String>) {

@@ -49,8 +49,6 @@ export function collectIssuesForEnabledAccounts<
   const issues: ChannelStatusIssue[] = [];
   for (const entry of params.accounts) {
     const account = params.readAccount(entry);
-    // Disabled accounts should not produce missing credential/runtime issues in
-    // status output; they are intentionally inactive.
     if (!account || account.enabled === false) {
       continue;
     }

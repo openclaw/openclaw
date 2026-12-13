@@ -35,7 +35,6 @@ vi.mock("../infra/windows-process-start.js", async (importOriginal) => ({
   readWindowsProcessStartTimeSync: readWindowsProcessStartTimeSyncMock,
 }));
 
-// Portable cases disable native inspection; the native suite opts back in.
 beforeEach(() => {
   vi.stubGlobal("SEALED_RUNTIME_BUILD", true);
   nativeIdentity.mockReset().mockImplementation(() => {
@@ -207,7 +206,6 @@ describe("process start times", () => {
       });
 
       await withMockedPlatform(platform, async () => {
-        // Each simulated platform needs a fresh module's process-lifetime state.
         vi.resetModules();
         const { getFileLockProcessStartTime: readIdentity } = await import("./pid-alive.js");
         expect(readIdentity(process.pid)).toBeNull();
@@ -276,7 +274,6 @@ describe("native process identity policy", () => {
     "does not recover a dead native owner through ps ($probe)",
     ({ value, probe, definitelyDead }) => {
       nativeIdentity.mockReturnValue(value);
-      // The synthetic PID must not inherit the host's signal permissions.
       mockKill(probe);
       const shell = vi.spyOn(childProcess, "execFileSync");
       expect(getFileLockProcessStartTime(42)).toBeNull();

@@ -1,7 +1,6 @@
 import { computeLatencyStats, type SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { CostUsageTotals } from "./session-cost-usage.types.js";
 
-/** Quarter time of the row that holds usage without timestamps. */
 export const UNTIMESTAMPED_USAGE_QUARTER = -1;
 
 export type UsageTotalsColumns = {
@@ -34,7 +33,7 @@ export const TOTAL_COLUMNS = [
   "cache_unmeasured_input",
 ] as const satisfies ReadonlyArray<keyof UsageTotalsColumns>;
 
-type SessionUsageQuarterRow = UsageTotalsColumns & {
+export type SessionUsageQuarterRow = UsageTotalsColumns & {
   quarter_time: number;
   first_offset_ms: number;
   last_offset_ms: number;
@@ -54,16 +53,24 @@ type SessionUsageQuarterRow = UsageTotalsColumns & {
   timed_cost: number;
 };
 
-type SessionUsageModelRow = UsageTotalsColumns & {
+export type SessionUsageModelRow = UsageTotalsColumns & {
   quarter_time: number;
   provider: string;
   model: string;
   calls: number;
 };
 
-type SessionUsageToolRow = { quarter_time: number; tool: string; calls: number };
+export type SessionUsageToolRow = { quarter_time: number; tool: string; calls: number };
 
-/** One month (or the untimestamped part) of a source's usage, as table rows. */
+export const MESSAGE_COLUMNS = [
+  "messages_total",
+  "messages_user",
+  "messages_assistant",
+  "tool_calls",
+  "tool_results",
+  "errors",
+] as const satisfies ReadonlyArray<keyof SessionUsageQuarterRow>;
+
 export type SessionUsageRows = {
   quarters: SessionUsageQuarterRow[];
   models: SessionUsageModelRow[];
@@ -120,7 +127,6 @@ function addQuarter(
     timed_tokens: latency?.timedTokens ?? 0,
     timed_cost: latency?.timedCost ?? 0,
   });
-  // Two model entries can share an identity once missing parts become empty strings.
   const models = new Map<string, SessionUsageModelRow>();
   for (const model of bucket.models) {
     const provider = model.provider ?? "";
@@ -164,7 +170,6 @@ function hasUsage(bucket: SessionUsageRollupData["untimestamped"]): boolean {
   );
 }
 
-/** Rows of one month partition: one quarter row per quarter-hour bucket. */
 export function sessionUsageRowsFromMonth(
   month: Pick<SessionUsageRollupData, "buckets">,
 ): SessionUsageRows {
@@ -177,7 +182,6 @@ export function sessionUsageRowsFromMonth(
   return rows;
 }
 
-/** The untimestamped part of a rollup; empty when it holds no usage. */
 export function sessionUsageRowsFromUntimestamped(
   untimestamped: SessionUsageRollupData["untimestamped"],
 ): SessionUsageRows {

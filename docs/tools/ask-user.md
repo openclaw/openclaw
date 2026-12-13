@@ -42,6 +42,9 @@ You can answer from any supported conversation surface:
   composer stays available, including its draft and attachments. Collapsing the
   panel does not cancel the question. Answering in either session resolves the
   same question; its history stays in the child's transcript.
+  When `sessions_send` starts a peer's run, its ordinary questions and required
+  manual steps appear in the requesting chat if you can participate there and
+  answer the original question. Answering the panel resumes the waiting peer.
   Switching between pending questions preserves both selected choices and typed
   answers, even when typed text matches an option label.
   Use number keys to choose an option and Ctrl+Enter (Cmd+Enter on macOS) to
@@ -62,6 +65,8 @@ You can answer from any supported conversation surface:
   created by an active OpenClaw run when your current permissions match the
   creator's. Reply with a number, an option label, or your own answer. For
   multi-select questions, separate choices with commas.
+
+With `messages.queue.allowCollaborativeSteering: false`, native channel buttons for a channel-started turn accept answers only from the person who started that turn. Other admitted participants can answer when collaborative steering is enabled. This does not change questions started by Gateway clients, including `chat.send` with `deliver: true`.
 
 Questions from a standalone [attached MCP client](/cli/attach) do not carry an
 OpenClaw run's creator binding. Answer those using the question controls in the

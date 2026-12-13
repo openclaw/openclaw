@@ -12,10 +12,17 @@ import {
   assertOperatorModelAllowed,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { describeFailoverError, isFailoverError } from "../agents/failover-error.js";
+import { describeFailoverError, FailoverError, isFailoverError } from "../agents/failover-error.js";
+import {
+  describeProviderAuthFailureProvenance,
+  withObservedProviderAuthResolution,
+  type ObservedProviderAuthResolution,
+} from "../agents/model-auth-failure-provenance.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
+import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -29,6 +36,87 @@ import {
 } from "../plugins/provider-auth-availability.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
+
+function isProviderHttpAuthError(error: unknown): boolean {
+  if (isFailoverError(error)) {
+    const described = describeFailoverError(error);
+    if (
+      described?.reason === "auth" ||
+      described?.reason === "auth_permanent" ||
+      described?.status === 401 ||
+      described?.status === 403
+    ) {
+      return true;
+    }
+  }
+  if (error instanceof ProviderHttpError) {
+    return error.status === 401 || error.status === 403;
+  }
+  if (typeof error === "object" && error !== null) {
+    const status =
+      "status" in error && typeof error.status === "number"
+        ? error.status
+        : "statusCode" in error && typeof error.statusCode === "number"
+          ? error.statusCode
+          : undefined;
+    if (status === 401 || status === 403) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function enrichAuthFailureError(params: {
+  error: unknown;
+  provider: string;
+  cfg: OpenClawConfig;
+  agentDir?: string;
+  authStore?: AuthProfileStore;
+  observedAuth?: ObservedProviderAuthResolution;
+}): Promise<unknown> {
+  if (!isProviderHttpAuthError(params.error)) {
+    return params.error;
+  }
+  const provenance = await describeProviderAuthFailureProvenance({
+    provider: params.provider,
+    cfg: params.cfg,
+    agentDir: params.agentDir,
+    authStore: params.authStore,
+    observedAuth: params.observedAuth,
+  }).catch(() => undefined);
+  if (!provenance) {
+    return params.error;
+  }
+  const baseMessage = formatErrorMessage(params.error);
+  if (baseMessage.includes(provenance)) {
+    return params.error;
+  }
+  const enrichedMessage = `${baseMessage} (${provenance})`;
+  if (isFailoverError(params.error)) {
+    return new FailoverError(enrichedMessage, {
+      reason: params.error.reason,
+      provider: params.error.provider,
+      model: params.error.model,
+      profileId: params.error.profileId,
+      status: params.error.status,
+      code: params.error.code,
+      cause: params.error,
+    });
+  }
+  if (params.error instanceof ProviderHttpError) {
+    return new ProviderHttpError(enrichedMessage, {
+      status: params.error.status,
+      code: params.error.code,
+      type: params.error.errorType,
+      body: params.error.errorBody,
+      requestId: params.error.requestId,
+      retryAfterMs: params.error.retryAfterMs,
+    });
+  }
+  return new Error(enrichedMessage, {
+    cause: params.error instanceof Error ? params.error : undefined,
+  });
+}
 
 function buildCapabilityCandidateFailure(
   candidate: ParsedProviderModelRef,
@@ -54,6 +142,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   request: {
     cfg: OpenClawConfig;
     agentDir?: string;
+    authStore?: AuthProfileStore;
     modelOverride?: string;
     autoProviderFallback?: boolean;
   };
@@ -124,7 +213,18 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       continue;
     }
     try {
-      return await prepared(attempts);
+      return await withObservedProviderAuthResolution(
+        () => prepared(attempts),
+        async (error, observedAuth) =>
+          await enrichAuthFailureError({
+            error,
+            provider: candidate.provider,
+            cfg: params.request.cfg,
+            agentDir: params.request.agentDir,
+            authStore: params.request.authStore,
+            observedAuth,
+          }),
+      );
     } catch (error) {
       lastError = error;
       const attempt = buildCapabilityCandidateFailure(candidate, error);

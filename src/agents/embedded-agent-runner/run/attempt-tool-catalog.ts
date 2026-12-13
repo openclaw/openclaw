@@ -18,6 +18,7 @@ import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
+import { restrictToolOperations } from "../../tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
@@ -28,7 +29,7 @@ import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
-import { isOnDemandCatalogTool, selectDirectMcpToolNames } from "../../tool-search-catalog.js";
+import { selectDirectMcpToolNames } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
 import {
@@ -77,10 +78,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const uncompactedEffectiveTools =
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
-    // Detached skill review keeps every foreground schema for prompt-cache reuse
-    // but executes only the allowed tools. Wrap before catalog compaction so a
-    // tool hidden behind dispatch_action/exec is gated too; the catalog controls stay
-    // callable because they only dispatch into the gated tools.
     let effectiveTools = attempt.toolExecutionAllow
       ? gateToolExecution(uncompactedEffectiveTools, attempt.toolExecutionAllow)
       : uncompactedEffectiveTools;
@@ -104,8 +101,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       sessionKey: attempt.sessionKey,
       sessionId: attempt.sessionId,
     });
-    // Catalog controls (Code Mode exec/wait, tool search) are built after the bundle
-    // provider pass; give them the same schema normalization before diagnostics and dispatch.
     const providerTools = normalizeAgentRuntimeTools({
       runtimePlan: attempt.runtimePlan,
       tools: compacted.tools,
@@ -144,7 +139,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolSearchControlsEnabledForRun &&
       toolSearchConfig.mode === "directory" &&
       toolSearch.catalogRegistered;
-    // Use the same resolved policy that constructed and filtered the run's tools.
     const {
       agentId,
       globalPolicy,
@@ -189,7 +183,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       : toolSearchConfig.mode === "directory"
         ? [TOOL_SEARCH_RAW_TOOL_NAME, TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_CALL_RAW_TOOL_NAME]
         : [...TOOL_SEARCH_CONTROL_TOOL_NAMES];
-    // Visible tools use compacted prompt state; replay keeps uncompacted identities.
     const visibleAllowedToolNames = collectAllowedToolNames({
       tools: effectiveTools,
       clientTools: clientTools?.filter((tool) => !catalogedClientToolNames.has(tool.function.name)),
@@ -213,27 +206,21 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
     }
     if (controlsEnabled) {
-      // Visible compacted controls must remain allowed during uncompacted replay.
       for (const controlName of controlNames) {
         if (visibleAllowedToolNames.has(controlName)) {
           replayAllowedToolNames.add(controlName);
         }
       }
     }
-    // An on-demand tool is called by name before its definition is sent, so the stream knows it.
-    // Without one, live names stay the visible set itself, as before.
-    const onDemandNames = (
+    const catalogNames = (
       preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []
     )
-      .filter((entry) => entry.onDemand && !entry.requiresExactId)
+      .filter((entry) => !entry.requiresExactId)
       .map((entry) => normalizeToolPolicyName(entry.name));
     const liveAllowedToolNames = deferredDirectoryToolsCallable
       ? collectUniqueCatalogToolNames(uncompactedEffectiveTools)
-      : onDemandNames.length > 0
-        ? new Set([...visibleAllowedToolNames, ...onDemandNames])
-        : visibleAllowedToolNames;
+      : new Set([...visibleAllowedToolNames, ...catalogNames]);
     if (deferredDirectoryToolsCallable) {
-      // Hidden Tool Search controls are not deferred catalog entries.
       for (const controlName of TOOL_SEARCH_CONTROL_TOOL_NAMES) {
         if (!visibleAllowedToolNames.has(controlName)) {
           liveAllowedToolNames.delete(controlName);
@@ -254,7 +241,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         (controlName) => !explicitControlAllowlistNames.has(normalizeToolPolicyName(controlName)),
       ),
     );
-    // Explicit shell exec grants do not make an empty Code Mode bridge a task tool.
     for (const tool of effectiveTools.filter(isCodeModeControlTool)) {
       nonTaskControlNames.add(normalizeToolPolicyName(tool.name));
     }
@@ -264,7 +250,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const explicitlyAllowedClientTool = (clientTools ?? []).some(({ function: fn }) =>
       Boolean(fn?.name?.trim() && clientToolMatchers.some((matches) => matches(fn.name))),
     );
-    // Run-policy refusals (absent on main) and auto-added controls cannot hide an empty allowlist.
     const runPolicyDenied = collectAllowedToolNames({
       tools: uncompactedEffectiveTools.filter(isAgentToolRunPolicyDenied),
     });
@@ -356,7 +341,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.effectiveTools.splice(0, current.effectiveTools.length, ...next.effectiveTools);
     for (const key of [...promptPlanKeys, "replayAllowedToolNames"] as const) {
       const target = current.toolSearchRunPlan[key];
-      // Earlier tool calls remain valid history, even after their live authority is revoked.
       if (key !== "replayAllowedToolNames") {
         target.clear();
       }
@@ -373,10 +357,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
   };
   return Object.assign(current, {
-    /**
-     * Installs the session's GitHub listing pin and keeps on-demand and MCP tools the session pin
-     * already sends direct. Rebuilds the catalog once when either changes the surface.
-     */
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
       readPinnedToolNames?: () => ReadonlySet<string> | undefined,
@@ -384,18 +364,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       pinToolListing = pin;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
-      const onDemand = tools.filter(isOnDemandCatalogTool);
       const hasMcp = tools.some((tool) => classifyAgentToolSource(tool).source === "mcp");
-      // Read the transcript pin only when it could keep a cataloged tool direct.
-      const pinnedNames =
-        catalogRef?.current && (onDemand.length > 0 || hasMcp)
-          ? readPinnedToolNames?.()
-          : undefined;
-      const promoted = onDemand.filter((tool) => pinnedNames?.has(tool.name)).map((t) => t.name);
+      const pinnedNames = catalogRef?.current ? readPinnedToolNames?.() : undefined;
+      const retainedPin = pinnedNames?.size
+        ? tools.some(
+            (tool) =>
+              pinnedNames.has(tool.name) &&
+              !current.effectiveTools.some((visible) => visible.name === tool.name),
+          )
+        : false;
       let mcpChanged = false;
-      if (catalogRef?.current && hasMcp) {
-        // Only a runner that pins the session's tool listing declares MCP tools directly: the
-        // established pin owns the set, and a series' first request chooses it by size.
+      if (catalogRef?.current && (hasMcp || pinnedNames)) {
         catalogRef.sessionPinnedToolNames =
           pinnedNames ?? selectDirectMcpToolNames(tools, undefined);
         const pinnedMcp = selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames);
@@ -405,9 +384,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         mcpChanged =
           pinnedMcp.size !== builtMcp.length || builtMcp.some((tool) => !pinnedMcp.has(tool.name));
       }
-      if (catalogRef && promoted.length > 0) {
-        catalogRef.promotedToolNames = new Set(promoted);
-      } else if (!mcpChanged && pin(tools, false) === tools) {
+      if (!retainedPin && !mcpChanged && pin(tools, false) === tools) {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
@@ -440,8 +417,9 @@ function gateToolExecution(
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
-    executionAllowed(tool.name) || TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
+    TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
-      : gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames)),
+      : (restrictToolOperations(tool, executionAllowed) ??
+        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
   );
 }

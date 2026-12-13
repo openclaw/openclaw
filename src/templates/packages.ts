@@ -3,7 +3,7 @@ import { createPluginInstallLogger } from "../cli/plugins-command-helpers.js";
 import { readConfigFileSnapshotForWrite } from "../config/config.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
-import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { installManagedPlugin } from "../plugins/management-mutations.js";
 import { uninstallPluginWithPolicy } from "../plugins/management-uninstall.js";
 import {

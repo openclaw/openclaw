@@ -55,7 +55,6 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     ),
   ],
   allowedColumnDefinitions: {
-    // Historical import evidence remains stored but never grants replay authority.
     "session_pending_inputs.recovery_intent_json": ["recovery_intent_json TEXT"],
     "conversations.delivery_target": ["delivery_target TEXT NOT NULL DEFAULT ''"],
   },

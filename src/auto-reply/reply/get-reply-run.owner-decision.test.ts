@@ -26,7 +26,6 @@ describe("runPreparedReply owner decision", () => {
       sessionId,
       opts: { replyOperation: operation } as never,
     });
-    // A configured owner whose ingress binding has ended: command auth still names the owner.
     params.command = { ...params.command, senderIsOwner: true };
     bindCommandOwnerAuthority(params.ctx, { isCurrent: () => false });
     try {

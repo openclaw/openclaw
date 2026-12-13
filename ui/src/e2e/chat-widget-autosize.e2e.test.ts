@@ -1,10 +1,17 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { buildSandboxHostPath } from "../../../src/agents/sandbox-host.js";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../test/helpers/gateway-integration-fixtures.ts";
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { useCanvasSandboxFixture } from "./canvas-sandbox.test-support.ts";
+import { createLocalNetworkControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -64,6 +71,323 @@ declare global {
 
 suite.define(() => {
   const canvasView = useCanvasSandboxFixture();
+
+  it.each([false, true])(
+    "keeps the measured live widget height through its interactive result (ToolSearch %s)",
+    async (toolSearch) => {
+      await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+        const html =
+          "<h3>Observations</h3><p>Review complete.</p><button onclick=\"this.textContent='Counted'\">Count observation</button>";
+        const gateway = await installMockGateway(page, {
+          sessionKey: "main",
+          heldMethods: ["canvas.document.view"],
+          historyMessages: [
+            { role: "user", content: "Show an observations widget.", timestamp: 1 },
+            {
+              role: "assistant",
+              runId: "widget-height",
+              content: [{ type: "toolCall", id: "skill-call", name: "skills_read", arguments: {} }],
+              timestamp: 2,
+            },
+            {
+              role: "toolResult",
+              toolCallId: "skill-call",
+              toolName: "skills_read",
+              content: [{ type: "text", text: "Use an inline HTML widget." }],
+              timestamp: 3,
+            },
+          ],
+          methodResponses: {
+            "canvas.document.view": canvasView(
+              buildWidgetDocument(
+                "Observations",
+                "<script>document.body.dataset.firstWidth = String(innerWidth)</script>" + html,
+              ),
+            ),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await gateway.waitForRequest("connect");
+        await page.getByText("Show an observations widget.", { exact: true }).waitFor();
+        const emit = (phase: string, data: Record<string, unknown>, seq: number) =>
+          gateway.emitGatewayEvent("agent", {
+            runId: "widget-height",
+            sessionKey: "main",
+            seq,
+            ts: Date.now(),
+            stream: "tool",
+            data: { name: "show_widget", toolCallId: "height-call", phase, ...data },
+          });
+        await emit(
+          "widget_preview",
+          {
+            preview: {
+              title: "Observations",
+              html: '<div id="app"></div><style>#app{padding:24px;min-height:400px}</style><script>document.getElementById("app").textContent="Not available until execution";</script>',
+            },
+          },
+          1,
+        );
+        const pendingPreview = page.locator('[data-content-kind="widget-input"]');
+        await pendingPreview.waitFor({ state: "attached" });
+        await expect.poll(async () => (await pendingPreview.boundingBox())?.height).toBe(0);
+        // Resize the pane in either direction after parking but before the saved document arrives.
+        const fromWidth = toolSearch ? 668 : 420;
+        const toWidth = toolSearch ? 420 : 668;
+        const slotStyle = await page.addStyleTag({
+          content: `.chat-tool-card__preview-panel { width: ${fromWidth}px !important }`,
+        });
+        await emit("widget_preview", { preview: { title: "Observations", html } }, 2);
+        const preview = page.locator('[data-content-kind="widget-input"] iframe');
+        await preview.contentFrame().getByText("Review complete.", { exact: true }).waitFor();
+        // Wait for the real document's size report instead of assuming a particular layout size.
+        await expect
+          .poll(async () =>
+            Math.abs(
+              (await preview.boundingBox())!.height -
+                (await preview
+                  .contentFrame()
+                  .locator("body")
+                  .evaluate((body) => body.scrollHeight)),
+            ),
+          )
+          .toBeLessThanOrEqual(1);
+        expect(await preview.evaluate((frame) => frame.clientWidth)).toBe(fromWidth);
+        const learned = (await preview.boundingBox())!.height;
+        await page.evaluate(() => {
+          Reflect.set(window, "handoffHeights", []);
+          Reflect.set(window, "sampleHandoff", true);
+          const sample = () => {
+            if (!Reflect.get(window, "sampleHandoff")) {
+              return;
+            }
+            const frame = document.querySelector(
+              ".chat-pane-cache__pane--active .chat-tool-card__preview",
+            );
+            if (frame) {
+              Reflect.get(window, "handoffHeights").push(frame.getBoundingClientRect().height);
+            }
+            requestAnimationFrame(sample);
+          };
+          sample();
+        });
+        await emit("start", { name: toolSearch ? "dispatch_action" : "show_widget" }, 3);
+        if (toolSearch) {
+          await emit(
+            "start",
+            {
+              toolCallId: "height-child",
+              parentToolCallId: "height-call",
+            },
+            4,
+          );
+        }
+        const result = {
+          kind: "canvas",
+          presentation: { target: "assistant_message", title: "Observations", sandbox: "scripts" },
+          view: { id: documentId, url: `/__openclaw__/canvas/documents/${documentId}/index.html` },
+        };
+        await emit(
+          "result",
+          {
+            result: { content: [{ type: "text", text: JSON.stringify(result) }], details: result },
+            ...(toolSearch ? { toolCallId: "height-child", parentToolCallId: "height-call" } : {}),
+          },
+          5,
+        );
+        if (toolSearch) {
+          await emit(
+            "result",
+            {
+              name: "dispatch_action",
+              result: {
+                content: [{ type: "text", text: JSON.stringify(result) }],
+                details: result,
+              },
+            },
+            6,
+          );
+        }
+        await gateway.waitForRequest("canvas.document.view");
+        await page.evaluate(async () => {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+        });
+        // While the document read is held, people must still see the inert preview,
+        // not just its reserved height or a loading label.
+        const resultCard = page.locator('[data-content-kind="canvas-html"]');
+        const heldPreview = resultCard.locator('iframe[sandbox="allow-scripts"]');
+        await heldPreview
+          .contentFrame()
+          .getByText("Review complete.", { exact: true })
+          .waitFor({ timeout: 2000 });
+        // The saved row can provide a new preferred height before the real
+        // document is painted. Only the visible frame should size this card.
+        const savedView = resultCard.locator("openclaw-canvas-widget-view").filter({
+          hasNot: page.locator('iframe[sandbox="allow-scripts"]'),
+        });
+        await savedView.evaluate((element) => {
+          Object.assign(element, { preferredHeight: 420 });
+        });
+        await expect
+          .poll(() =>
+            savedView
+              .getByRole("status", { includeHidden: true })
+              .first()
+              .evaluate((status) => status.getBoundingClientRect().height),
+          )
+          .toBe(420);
+        expect((await resultCard.boundingBox())!.height).toBeCloseTo(learned, 0);
+        await slotStyle.evaluate((style, width) => {
+          style.textContent = `.chat-tool-card__preview-panel { width: ${width}px !important }`;
+        }, toWidth);
+        expect(await heldPreview.evaluate((frame) => frame.clientWidth)).toBe(toWidth);
+        await gateway.resolveDeferred("canvas.document.view");
+        await heldPreview.waitFor({ state: "detached" });
+        await preview.waitFor({ state: "detached" });
+        const completed = page
+          .locator('[data-content-kind="canvas-html"] iframe')
+          .contentFrame()
+          .frameLocator("iframe");
+        expect(await completed.locator("body").getAttribute("data-first-width")).toBe(
+          String(toWidth),
+        );
+        const outputFrame = resultCard.locator("iframe");
+        expect(await outputFrame.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe(
+          "0s",
+        );
+        await completed.getByRole("button", { name: "Count observation" }).click();
+        await completed.getByRole("button", { name: "Counted" }).waitFor();
+        const heights = await page.evaluate(() => {
+          Reflect.set(window, "sampleHandoff", false);
+          return Reflect.get(window, "handoffHeights") as number[];
+        });
+        expect(heights.length).toBeGreaterThan(1);
+        expect(Math.max(...heights)).toBeLessThanOrEqual(learned + 1);
+        expect(Math.min(...heights)).toBeGreaterThanOrEqual(learned - 1);
+      });
+    },
+  );
+
+  it.each([0, 668])(
+    "starts the saved document at the slot width (initially %i px) and publishes its laid-out height first",
+    async (initialWidth) => {
+      await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+        const html = buildWidgetDocument(
+          "Route status",
+          // Exact heights at each width keep this independent of platform font metrics.
+          "<style>body{padding:0;margin:0}main{height:197px}@media(max-width:400px){main{height:312px}}</style>" +
+            "<script>document.body.dataset.firstWidth = String(innerWidth)</script><main>Route status</main>",
+        );
+        const gateway = await installMockGateway(page, {
+          heldMethods: ["canvas.document.view"],
+          methodResponses: { "canvas.document.view": canvasView(html) },
+          historyMessages: [assistant(embed("Route status"), 100)],
+        });
+        await page.addInitScript(() => {
+          addEventListener("message", (event) => {
+            if (
+              event.source === parent &&
+              event.data?.method === "ui/notifications/sandbox-resource-ready"
+            ) {
+              document.documentElement.dataset.receivedDocument = "true";
+            }
+          });
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await gateway.waitForRequest("canvas.document.view");
+        const width = await page.addStyleTag({
+          content: `.chat-tool-card__preview-frame { width: ${initialWidth}px !important }`,
+        });
+        const reports = await page.evaluateHandle(() => {
+          const heights: number[] = [];
+          addEventListener("message", (event) => {
+            if (
+              event.data?.type === "openclaw:widget-size" &&
+              event.source ===
+                document.querySelector<HTMLIFrameElement>(".chat-tool-card__preview-frame")
+                  ?.contentWindow
+            ) {
+              heights.push(event.data.height);
+            }
+          });
+          return heights;
+        });
+        await gateway.resolveDeferred("canvas.document.view");
+        const proxy = widgetFrame(page).contentFrame();
+        await proxy.locator('html[data-received-document="true"]').waitFor({ state: "attached" });
+        const slot = proxy.locator("iframe");
+        const body = innerWidget(page).locator("body[data-first-width]");
+        if (initialWidth === 0) {
+          // If already navigated, let the parser record its actual width before resizing.
+          if (await slot.getAttribute("srcdoc")) {
+            await body.waitFor({ state: "attached" });
+          }
+          expect(await slot.evaluate((frame) => frame.clientWidth)).toBe(0);
+          expect(await reports.jsonValue()).toEqual([]);
+          await width.evaluate((style) => {
+            style.textContent = ".chat-tool-card__preview-frame { width: 668px !important }";
+          });
+        }
+        await body.waitFor({ state: "attached" });
+        expect(await body.getAttribute("data-first-width")).toBe("668");
+        await expect.poll(() => reports.evaluate((values) => values[0])).toBe(197);
+        expect(new Set(await reports.jsonValue())).toEqual(new Set([197]));
+        await width.evaluate((style) => {
+          style.textContent = ".chat-tool-card__preview-frame { width: 420px !important }";
+        });
+        await expect.poll(() => body.evaluate(() => innerWidth)).toBe(420);
+        expect(await body.getAttribute("data-first-width")).toBe("668");
+      });
+    },
+  );
+
+  it("follows the live slot while a widget resource is still loading", async () => {
+    let requested = false;
+    const images = createServer((_request, response) => {
+      requested = true;
+      response.writeHead(200, {
+        "content-type": "image/svg+xml",
+        "cross-origin-resource-policy": "cross-origin",
+      });
+      response.write('<svg xmlns="http://www.w3.org/2000/svg">');
+    });
+    const origin = await listenLoopback(images);
+    try {
+      await suite.withPage(createLocalNetworkControlUiContextOptions(), async ({ page }) => {
+        const view = {
+          ...canvasView(`<p>Route conditions</p><img src="${origin}/slow.svg">`),
+          sandboxUrl: buildSandboxHostPath({
+            blockDescendantFrames: true,
+            resourceDomains: [origin],
+          }),
+        };
+        const gateway = await installMockGateway(page, {
+          heldMethods: ["canvas.document.view"],
+          methodResponses: { "canvas.document.view": view },
+          historyMessages: [assistant(embed("Route status"), 100)],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await gateway.waitForRequest("canvas.document.view");
+        const width = await page.addStyleTag({
+          content: ".chat-tool-card__preview-frame { width: 668px !important }",
+        });
+        await gateway.resolveDeferred("canvas.document.view");
+        const body = innerWidget(page).getByText("Route conditions", { exact: true });
+        expect(await body.evaluate(() => innerWidth)).toBe(668);
+        await expect.poll(() => requested).toBe(true);
+        await width.evaluate((style) => {
+          style.textContent = ".chat-tool-card__preview-frame { width: 420px !important }";
+        });
+        await expect.poll(() => body.evaluate(() => innerWidth), { timeout: 3000 }).toBe(420);
+        expect(await body.evaluate(() => document.readyState)).not.toBe("complete");
+      });
+    } finally {
+      await closeHttpServer(images);
+    }
+  });
+
   it("reserves a learned widget height from the first reload frame through delayed content", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:dashboard:widget-reload";

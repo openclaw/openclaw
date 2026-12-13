@@ -56,12 +56,24 @@ const LLM_SPECIAL_TOKEN_LITERALS = [
   // Mistral / Mixtral
   "[INST]",
   "[/INST]",
+  "[SYSTEM_PROMPT]",
+  "[/SYSTEM_PROMPT]",
+  "[AVAILABLE_TOOLS]",
+  "[/AVAILABLE_TOOLS]",
+  "[TOOL_CALLS]",
+  "[TOOL_RESULTS]",
+  "[/TOOL_RESULTS]",
   "<<SYS>>",
   "<</SYS>>",
   // Phi and other sentencepiece-style templates
   "<s>",
   "</s>",
+  "<|system|>",
+  "<|user|>",
+  "<|assistant|>",
   // GPT-OSS / harmony
+  "<|start|>",
+  "<|end|>",
   "<|channel|>",
   "<|message|>",
   "<|return|>",
@@ -69,15 +81,33 @@ const LLM_SPECIAL_TOKEN_LITERALS = [
   // Gemma
   "<start_of_turn>",
   "<end_of_turn>",
+  "<|turn>",
+  "<turn|>",
+
+  "<｜begin▁of▁sentence｜>",
+  "<｜end▁of▁sentence｜>",
+  "<｜User｜>",
+  "<｜Assistant｜>",
+
+  "]~b]",
+  "[e~[",
 ] as const;
 
-// Token spellings do not overlap, and the replacement cannot create another token.
 // Keep the existing literal set and reserved numeric family in one native scan.
 const LLM_SPECIAL_TOKEN_PATTERN = new RegExp(
   [...LLM_SPECIAL_TOKEN_LITERALS.map(escapeRegExp), /<\|reserved_special_token_\d+\|>/.source].join(
     "|",
   ),
   "g",
+);
+const LLM_SPECIAL_TOKEN_JSON_OPEN_PATTERN = new RegExp(
+  [
+    "<(?=[|\\uFF5C])",
+    ...LLM_SPECIAL_TOKEN_LITERALS.map(
+      (token) => `${escapeRegExp(token.charAt(0))}(?=${escapeRegExp(token.slice(1))})`,
+    ),
+  ].join("|"),
+  "gu",
 );
 
 const FULLWIDTH_ASCII_OFFSET = 0xfee0;
@@ -126,76 +156,67 @@ for (const start of [0xff21, 0xff41]) {
   }
 }
 
-// Derive detection from the folds so new substitutions cannot bypass offset mapping.
-// Every key is a non-ASCII BMP code unit, not RegExp character-class syntax.
-const MARKER_FOLD_PATTERN = new RegExp(
-  `[${Object.keys(MARKER_CHAR_FOLDS)
-    .map((code) => String.fromCharCode(Number(code)))
-    .join("")}]`,
-  "u",
-);
-
-type FoldedMarkerMatch = {
-  folded: string;
-  // Without folds, offsets are identity; changed text needs each retained source start.
-  originalStartByFoldedIndex?: number[];
-};
-
-function foldMarkerTextWithIndexMap(input: string): FoldedMarkerMatch {
-  if (!MARKER_FOLD_PATTERN.test(input)) {
-    return { folded: input };
-  }
-  let folded = "";
-  const originalStartByFoldedIndex: number[] = [];
-
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input.charAt(index);
-    const code = input.charCodeAt(index);
-    const foldedChar = code < 0x80 ? char : (MARKER_CHAR_FOLDS[code] ?? char);
-    if (foldedChar === "") {
-      continue;
-    }
-    folded += foldedChar;
-    originalStartByFoldedIndex.push(index);
-  }
-
-  return { folded, originalStartByFoldedIndex };
+// Every key is a non-ASCII BMP code unit with no character-class syntax.
+function markerFoldChars(folded?: string): string {
+  return Object.entries(MARKER_CHAR_FOLDS)
+    .filter(([, value]) => folded === undefined || value === folded)
+    .map(([code]) => String.fromCharCode(Number(code)))
+    .join("");
 }
 
+const MARKER_FOLD_PATTERN = new RegExp(`[${markerFoldChars()}]`, "gu");
+const markerRemoval = `[${markerFoldChars("")}]`;
+const MARKER_REMOVAL_PATTERN = new RegExp(`${markerRemoval}+`, "gu");
+const markerLeft = `[<${markerFoldChars("<")}]`;
+// Every marker needs three opening brackets, with only removed characters between them.
+const MARKER_OPEN_PATTERN = new RegExp(`${markerLeft}(?:${markerRemoval}*${markerLeft}){2}`, "u");
+
+function foldPotentialMarkerText(input: string): string | undefined {
+  return MARKER_OPEN_PATTERN.test(input)
+    ? input.replace(MARKER_FOLD_PATTERN, (char) => MARKER_CHAR_FOLDS[char.charCodeAt(0)]!)
+    : undefined;
+}
+
+// One-for-one folds preserve offsets. After a match, walk only deleted runs,
+// advancing through the source once as callers request increasing offsets.
+function markerSourceOffsets(input: string, folded: string) {
+  if (input.length === folded.length) {
+    return undefined;
+  }
+  const removals = input.matchAll(MARKER_REMOVAL_PATTERN);
+  let next = removals.next();
+  let removed = 0;
+  return (index: number) => {
+    while (!next.done && next.value.index <= index + removed) {
+      removed += next.value[0].length;
+      next = removals.next();
+    }
+    return index + removed;
+  };
+}
+
+// Scan start/end independently to preserve overlapping matches. Accept
+// whitespace separators and escaped quotes with no limit on ID length.
+const MARKER_BOUNDARIES = [
+  [
+    /<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
+    "[[MARKER_SANITIZED]]",
+  ],
+  [
+    /<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
+    "[[END_MARKER_SANITIZED]]",
+  ],
+] as const;
+
 function replaceMarkers(content: string): string {
-  const { folded, originalStartByFoldedIndex } = foldMarkerTextWithIndexMap(content);
-  // Intentionally catch whitespace-delimited spoof variants (space, tab, newline) in addition
-  // to the legacy underscore form because LLMs may still parse them as trusted boundary markers.
-  if (!/external[\s_]+untrusted[\s_]+content/i.test(folded)) {
+  const folded = foldPotentialMarkerText(content);
+  if (folded === undefined || !/external[\s_]+untrusted[\s_]+content/i.test(folded)) {
     return content;
   }
   const replacements: Array<{ start: number; end: number; value: string }> = [];
-  // Match markers with or without ids, including JSON-escaped quotes. The id
-  // body stays unbounded: any finite cap lets a
-  // forged marker with a longer id slip through unsanitized (a real injection
-  // bypass), while `[^"]*` stays linear-time with no catastrophic backtracking.
-  const patterns: Array<{ regex: RegExp; value: string }> = [
-    {
-      regex: /<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
-      value: "[[MARKER_SANITIZED]]",
-    },
-    {
-      regex: /<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
-      value: "[[END_MARKER_SANITIZED]]",
-    },
-  ];
-
-  for (const pattern of patterns) {
-    pattern.regex.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.regex.exec(folded)) !== null) {
-      const foldedStart = match.index;
-      const foldedEnd = match.index + match[0].length;
-      replacements.push({
-        start: originalStartByFoldedIndex?.[foldedStart] ?? foldedStart,
-        end: (originalStartByFoldedIndex?.[foldedEnd - 1] ?? foldedEnd - 1) + 1,
-        value: pattern.value,
-      });
+  for (const [regex, value] of MARKER_BOUNDARIES) {
+    for (const match of folded.matchAll(regex)) {
+      replacements.push({ start: match.index, end: match.index + match[0].length, value });
     }
   }
 
@@ -204,22 +225,37 @@ function replaceMarkers(content: string): string {
   }
   replacements.sort((a, b) => a.start - b.start);
 
+  const sourceOffset = markerSourceOffsets(content, folded);
+  let sourceCursor = 0;
   let cursor = 0;
   let output = "";
   for (const replacement of replacements) {
     if (replacement.start < cursor) {
       continue;
     }
-    output += content.slice(cursor, replacement.start);
+    const start = sourceOffset?.(replacement.start) ?? replacement.start;
+    output += content.slice(sourceCursor, start);
     output += replacement.value;
     cursor = replacement.end;
+    sourceCursor = (sourceOffset?.(cursor - 1) ?? cursor - 1) + 1;
   }
-  output += content.slice(cursor);
+  output += content.slice(sourceCursor);
   return output;
 }
 
 export function sanitizeModelSpecialTokens(content: string): string {
-  return content.replace(LLM_SPECIAL_TOKEN_PATTERN, SPECIAL_TOKEN_REPLACEMENT);
+  return content.replace(LLM_SPECIAL_TOKEN_PATTERN, (token, offset: number) => {
+    const prefix = offset >= 3 && content.startsWith("[e~", offset - 3) ? " " : "";
+    const suffix = content.startsWith("~b]", offset + token.length) ? " " : "";
+    return `${prefix}${SPECIAL_TOKEN_REPLACEMENT}${suffix}`;
+  });
+}
+
+export function escapeModelSpecialTokensInJson(json: string): string {
+  return json.replace(
+    LLM_SPECIAL_TOKEN_JSON_OPEN_PATTERN,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 /** Bound sanitized external prose while preserving its exact retained source prefix. */
@@ -229,18 +265,16 @@ export function truncateSanitizedExternalContent(
 ): { text: string; truncated: boolean; retainedRawChars: number } {
   const sanitizePrefix = (candidate: string): { text: string; retainedRawChars: number } => {
     let retained = candidate;
-    if (retained.length < value.length) {
-      const folded = foldMarkerTextWithIndexMap(retained);
+    const folded = retained.length < value.length ? foldPotentialMarkerText(retained) : undefined;
+    if (folded !== undefined) {
       // Consume complete markers (including their ids) before locating a clipped
       // one, or an earlier opening marker can erase all useful wrapped content.
       const markers =
         /<<<\s*(?:END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT((?:\s+id=\\*"[^"]*")?\s*>>>)?/giu;
-      for (const match of folded.folded.matchAll(markers)) {
+      for (const match of folded.matchAll(markers)) {
         if (!match[1]) {
-          retained = retained.slice(
-            0,
-            folded.originalStartByFoldedIndex?.[match.index] ?? match.index,
-          );
+          const sourceOffset = markerSourceOffsets(retained, folded);
+          retained = retained.slice(0, sourceOffset?.(match.index) ?? match.index);
           break;
         }
       }

@@ -157,7 +157,6 @@ describe("runGatewayLoop", () => {
             ok: true,
             value: { outcome: "scheduled" },
           });
-          // Audit/history/response work remains in the admitted handler after acceptance.
           await Promise.resolve();
           expect(gatewayWorkAdmissionActual.getActiveGatewayRootWorkCount()).toBe(1);
           expect(mocks.hostedStopExecute).not.toHaveBeenCalled();
@@ -644,7 +643,6 @@ describe("runGatewayLoop", () => {
           captureSignal(stopSignal)();
           await flush();
           expect(signal.aborted).toBe(true);
-          // A duplicate signal cannot bypass the already admitted cleanup join.
           captureSignal(stopSignal)();
           if (scenario === "repaired-systemd") {
             await vi.advanceTimersByTimeAsync(2_999);
@@ -895,7 +893,6 @@ describe("runGatewayLoop", () => {
           captureSignal("SIGUSR2")();
           await waitForCalls(close, 1);
           captureSignal(stopSignal)();
-          // A repeated stop stays a no-op for the shutdown that is already exiting.
           captureSignal(stopSignal)();
           closing.resolve();
           await testLoop.waitForLoopCondition(

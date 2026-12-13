@@ -58,6 +58,8 @@ describe("moonshot provider plugin", () => {
     ["api-key-cn", MOONSHOT_CN_BASE_URL, "replace"],
     ["api-key", MOONSHOT_BASE_URL, undefined],
     ["api-key", MOONSHOT_BASE_URL, "merge"],
+    ["api-key-cn", MOONSHOT_CN_BASE_URL, undefined],
+    ["api-key-cn", MOONSHOT_CN_BASE_URL, "merge"],
   ] as const)("applies %s config at %s with mode %s", async (methodId, baseUrl, mode) => {
     const config = await applyConfig(methodId, { models: { mode } });
     const catalog = config.models?.providers?.moonshot;

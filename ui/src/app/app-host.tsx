@@ -45,6 +45,7 @@ import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
+import { NAVIGATION_AUTO_COLLAPSE_IDLE } from "./navigation-auto-collapse.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import { RouteElements, type RouteElementEvent } from "./route-elements.ts";
 import { changedServerUiPrefs } from "./server-prefs-intent.ts";
@@ -100,6 +101,7 @@ export class ShellOwner
         | "connectionFlagAllowed"
         | "navigationVisible"
         | "navigationCollapsed"
+        | "sidebarAlongsidePage"
         | "updateComplete"
         | "findSidebarHovercardRowByKey"
       >
@@ -392,6 +394,7 @@ export class ShellOwner
     this.outboxStoreRuntime?.invalidate();
     this.navDrawerOpen = false;
     this.desktopNavigationExpanded = false;
+    this.navigationAutoCollapse = NAVIGATION_AUTO_COLLAPSE_IDLE;
     this.navDrawerTrigger = null;
     this.lastWorkspaceLocation = null;
     this.activeSessionKey = "";
@@ -456,6 +459,8 @@ export class ShellOwner
   readonly handleCommandPaletteSlashCommand = this.shellChrome.handleCommandPaletteSlashCommand;
   readonly restorePendingLazyAction = this.shellChrome.restorePendingLazyAction;
   readonly nativeNavCollapsed = this.shellChrome.nativeNavCollapsed;
+  readonly showNavigation = this.shellChrome.showNavigation;
+  readonly fitNavigationToContent = this.shellChrome.fitNavigationToContent;
   /** Session publications update the title directly; renders capture route and
    * locale changes. Preserve the static boot title before the first route. */
   private syncDocumentTitle() {
@@ -545,6 +550,7 @@ export class ShellOwner
     if (!state.settingsTakeover && !state.nativeEmbed) {
       this.navigationSidebar.navigationVisible = !state.navigationSurfaceHidden;
       this.navigationSidebar.navigationCollapsed = state.navCollapsed;
+      this.navigationSidebar.sidebarAlongsidePage = state.sidebarProperties.sidebarAlongsidePage;
       this.navigationSidebar.newSessionInRail = state.sidebarProperties.newSessionInRail;
       this.navigationSidebar.connectionFlagAllowed = state.navCollapsed && !state.mobileNavLayout;
     }

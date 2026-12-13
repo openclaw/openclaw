@@ -30,13 +30,13 @@ mode.
 The current audited safe-deny names are:
 
 ```text
-agents_list, automations, canvas, code_execution, create_goal, dashboard,
+agents_list, ask_user, automations, canvas, code_execution, computer, create_goal, dashboard,
 dismiss_task, gateway, get_goal, github_identity_status, github_publish,
 image_generate, intent, memory_forget, memory_get, memory_recall, memory_search,
 memory_store, message, mobile_ui, music_generate, nodes, openclaw, plugins,
 portal, presence, progress_card, screen, secrets, session_status, show_widget,
 skill_library, skill_workshop, suggest_task, terminal, theme, tts, update_goal,
-video_generate, web_fetch, wiki_apply, wiki_get, wiki_lint, wiki_search, wiki_status, x_search,
+video_generate, web_fetch, web_search, wiki_apply, wiki_get, wiki_lint, wiki_search, wiki_status, x_search,
 agents_wait, sessions, sessions_send, sessions_list, sessions_history, sessions_search,
 sessions_spawn, sessions_yield, subagents, conversations_list, conversations_send,
 conversations_turn
@@ -44,8 +44,19 @@ conversations_turn
 
 A policy containing only those denies stays on the normal Codex native surface;
 the harness applies the named OpenClaw denial directly. Any other deny uses
-the restricted surface. For example, `tools.deny: ["computer"]`
-restricts the native surface because `computer` is not in the audited set.
+the restricted surface. For example, `tools.deny: ["browser"]`
+restricts the native surface because `browser` is not in the audited set.
+
+Denying `computer` removes Codex Computer Use and keeps the turn unrestricted.
+OpenClaw does not set up Computer Use for that turn and disables every installed
+Computer Use plugin (the configured plugin and the legacy and unified plugins,
+including installs from the remote plugin catalog) for the thread. Shell,
+`view_image`, and browser plugins such as chrome-internal, which shares the
+`node_repl` MCP server name, stay available. A change to the deny applies from
+the next turn: the harness resumes the existing thread with the new plugin
+settings. When legacy managed config pins one of those plugins on, the turn fails
+before inference instead of re-enabling it. An MCP server that you add under your
+own name is yours and is not affected.
 
 Plugin-owned names must also be present in the current plugin manifest metadata.
 For example, denying Memory Core `intent` blocks that tool without disabling
@@ -58,14 +69,22 @@ OpenClaw admin, credential, UI, status, session, conversation, and delegation-to
 denies alone do not remove native Codex tools. `screen` controls the OpenClaw
 operator UI layout. `nodes` and `mobile_ui` reach OpenClaw paired devices, and
 `presence` reads Gateway presence; Codex has no native counterpart for them.
-Desktop (`computer`) and browser (`browser`) tools remain outside the audited
+Browser (`browser`) tools remain outside the audited
 set. Denying `plugins` denies OpenClaw's plugin-management tool and enforces
 that Codex's plugin-discovery features (`tool_suggest`, `recommended_plugins`)
 stay disabled without disabling unrelated hosted apps or MCP servers. Denying
 goal tools (`get_goal`, `create_goal`, `update_goal`) enforces that Codex native
-`goals` stays disabled. When a goal or plugin-management deny applies, managed
-Codex requirements or legacy managed config that pin the corresponding Codex
-feature on make the turn fail before inference instead of re-enabling it.
+`goals` stays disabled. Denying `ask_user` disables Codex native user-input
+questions (`tools.experimental_request_user_input.enabled=false` and
+`features.default_mode_request_user_input=false`) and suppresses native
+question guidance. Denying `web_search` sets `web_search="disabled"` and turns
+off `features.standalone_web_search`, `features.web_search_cached`, and
+`features.web_search_request`, rotating an existing search-enabled thread onto a
+disabled configuration. When a goal, plugin-management, `ask_user`, or
+`web_search` deny applies, managed Codex requirements (including
+`allowedWebSearchModes` excluding `"disabled"`) or legacy managed config that
+pin the corresponding Codex feature or setting on make the turn fail before
+inference instead of re-enabling it.
 
 Denying `sessions_spawn` or `subagents` blocks those OpenClaw tools, not Codex's
 native `spawn_agent` or cross-thread tools.

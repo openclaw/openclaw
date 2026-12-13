@@ -54,7 +54,6 @@ describe("channel final text recovery", () => {
         resolveCandidateText,
       }),
     ).resolves.toBe(candidateText);
-    // Shipped plugin callers pass no payload and keep the latest-answer recovery.
     await expect(
       resolveTranscriptBackedChannelFinalText({ finalText, resolveCandidateText }),
     ).resolves.toBe(candidateText);

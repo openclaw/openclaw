@@ -320,7 +320,6 @@ it("preserves active ancestry and cyclic or missing parents", async () => {
   const now = freezeTime();
   const { key, set, load, prepare } = createPlannerStore(32, now);
   const expired = now - 40 * day;
-  // Root 0; child 1 -> 2; cycle 3 <-> 4; child 5 -> absent 32; unrelated victim 6.
   const parents = [undefined, 2, undefined, 4, 3, 32, undefined];
   for (const [index, parent] of parents.entries()) {
     set(index, {
@@ -576,7 +575,6 @@ it.for(["channel recording", "reply initialization"] as const)(
     await entryWrite;
 
     expect(writeCompletedFirst).toBe(true);
-    // Join the second cleanup before inspecting its writes; worker startup can exceed polling deadlines.
     await racePromiseWithAbortSignal(finalized.promise, signal);
     expect(loadSessionEntry({ sessionKey: staleKey, storePath })).toBeUndefined();
     expect(loadSessionEntry({ sessionKey: laterKey, storePath })).toBeUndefined();

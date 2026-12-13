@@ -110,12 +110,10 @@ describe("agents bind/unbind commands", () => {
     };
     setConfig(config);
 
-    // bind for another agent on the same channel: cased route must conflict
     await update("bind", { agent: "main", bind: ["telegram:default"], json: true });
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(writeConfigFileMock).not.toHaveBeenCalled();
 
-    // unbind for the owning agent: cased route must be found and removed
     setConfig({
       agents: explicitAgents,
       bindings: [{ ...route("telegram", "default", "ops"), match: { channel: "Telegram" } }],

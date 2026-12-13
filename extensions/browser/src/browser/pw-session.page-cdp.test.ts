@@ -143,12 +143,15 @@ describe("pw-session page-scoped CDP client", () => {
         phase === "identity"
           ? readDocumentIdentitiesForPage(page as never)
           : withPageScopedCdpClient({ page: page as never, timeoutMs: 50, fn: action });
-      const rejection = expect(operation).rejects.toThrow(
-        phase === "identity" ? "timed out after 5000ms" : /timed out/,
-      );
+      const outcome =
+        phase === "detach"
+          ? expect(operation).resolves.toBeUndefined()
+          : expect(operation).rejects.toThrow(
+              phase === "identity" ? "timed out after 5000ms" : /timed out/,
+            );
       try {
         await vi.advanceTimersByTimeAsync(phase === "identity" ? 5_000 : 50);
-        await rejection;
+        await outcome;
         if (phase === "identity") {
           expect(session.detach).toHaveBeenCalledOnce();
         }

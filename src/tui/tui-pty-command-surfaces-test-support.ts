@@ -26,6 +26,7 @@ export async function exerciseTuiCommandSurface(
       OPENCLAW_TUI_PTY_ROWS: "24",
       ...(surface === "slash-commands" ? { OPENCLAW_TUI_PTY_SAFE_THINKING_LABEL: "max" } : {}),
       ...(surface === "pickers" ? { OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1" } : {}),
+      ...(surface === "settings" ? { OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss" } : {}),
     },
   });
   try {
@@ -67,7 +68,10 @@ export async function exerciseTuiCommandSurface(
           objectFieldEquals(entry, "model", "fixture-provider/fixture-model-2"),
         signal,
       );
-      await fixture.run.write("/sessions\r", { delay: false });
+      const draft = "only for the original chat";
+      await fixture.run.write(draft, { delay: false });
+      await waitForRows((rows) => rowsInclude(rows, draft));
+      await fixture.run.write("\x10", { delay: false });
       await fixture.waitForLogEntry(
         (entry) => entry.method === "listSessions" && objectFieldEquals(entry, "purpose", "picker"),
         signal,
@@ -89,6 +93,16 @@ export async function exerciseTuiCommandSurface(
       );
       expect(sent.payload).toMatchObject({ sessionKey: "agent:main:picker-target" });
       await waitForRows((rows) => rowsInclude(rows, "PTY_RESPONSE: picker selection proof"));
+      await fixture.run.write("/session main\r", { delay: false });
+      await waitForRows(
+        (rows) => rows.some((row) => row.trim() === "session main") && rowsInclude(rows, draft),
+      );
+      await fixture.run.write("\r", { delay: false });
+      const restored = await fixture.waitForLogEntry(
+        (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", draft),
+        signal,
+      );
+      expect(restored.payload).toMatchObject({ sessionKey: "main" });
       return;
     }
     await fixture.run.write("/btw picker focus proof\r", { delay: false });
@@ -113,6 +127,11 @@ export async function exerciseTuiCommandSurface(
     await fixture.run.write("\x1b", { delay: false });
     const chat = await waitForRows((rows) => !rowsInclude(rows, "Show thinking"));
     expect(chat.join("\n")).toContain("PTY_SIDE_OK");
+    await fixture.run.write("/gateway-status\r", { delay: false });
+    const reconnected = await waitForRows((rows) =>
+      rowsInclude(rows, "gateway reconnected after transport loss"),
+    );
+    expect(reconnected.join("\n")).toContain("PTY_SIDE_OK");
   } finally {
     await fixture.cleanup();
   }

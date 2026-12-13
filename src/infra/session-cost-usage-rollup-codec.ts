@@ -4,15 +4,13 @@ import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
-// Cache data is rebuildable. Semantic changes get a new version; old rows are
-// ignored and rebuilt instead of normalized through a runtime compatibility path.
 export const USAGE_COST_ROLLUP_VERSION = 13;
+const USAGE_COST_ROLLUP_READ_VERSIONS: ReadonlySet<unknown> = new Set([
+  USAGE_COST_ROLLUP_VERSION,
+  14,
+]);
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
-/**
- * Fingerprint of a rollup whose totals no catalog price can change: every turn with usage
- * recorded its own cost. It stays valid when pricing changes (a new build or catalog update).
- */
 export const USAGE_COST_UNPRICED_FINGERPRINT = "unpriced";
 const zstd = resolveZstdCodec();
 
@@ -24,13 +22,11 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
-  /** Last committed totals carried to an archive that can no longer be decoded; never fresh. */
   undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
-  /** Existing transcript rewrite watermark; absent legacy checkpoints rebuild once. */
   generation?: string | null;
   maxSeq: number;
   eventCount: number;
@@ -67,13 +63,16 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
   };
 };
 
-/** Envelope facts a reader checks for validity and freshness, stored beside report rows. */
 export type UsageCostRollupFacts = Pick<
   UsageCostRollupEnvelope,
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
 >;
 
-/** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
+export const USAGE_COST_ROLLUP_FACTS_PREFIXES = [
+  `{"version":${USAGE_COST_ROLLUP_VERSION},"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
+  `{"version":14,"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
+] as const;
+
 export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
   return JSON.stringify({
     version: USAGE_COST_ROLLUP_VERSION,
@@ -86,10 +85,6 @@ export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedA
   });
 }
 
-/**
- * Facts written with the rollup update `updatedAt` under the current version, or `undefined`
- * when a reader must check the rollup envelope instead. Pricing follows the envelope rule.
- */
 export function decodeUsageCostRollupFacts(
   text: string | null,
   updatedAt: number,
@@ -103,11 +98,6 @@ export function decodeUsageCostRollupFacts(
     : undefined;
 }
 
-/**
- * Column values of the facts written with rollup update `updatedAt`, for SQL validity and
- * freshness checks; `undefined` when the facts do not describe that update. Only SQLite
- * checkpoints carry a mutation time and generation; JSONL sources leave them `null`.
- */
 export function usageCostRollupFactColumns(
   text: string | null,
   updatedAt: number,
@@ -115,6 +105,7 @@ export function usageCostRollupFactColumns(
   | {
       checkpointMtimeMs: number | null;
       checkpointGeneration: string | null;
+      appliedSeq: number | null;
       timed: number;
       scannedAt: number;
     }
@@ -127,6 +118,7 @@ export function usageCostRollupFactColumns(
   return {
     checkpointMtimeMs: checkpoint.kind === "sqlite" ? checkpoint.mtimeMs : null,
     checkpointGeneration: checkpoint.kind === "sqlite" ? (checkpoint.generation ?? null) : null,
+    appliedSeq: checkpoint.kind === "sqlite" ? checkpoint.maxSeq : null,
     timed: facts.includesTimedUsage ? 1 : 0,
     scannedAt: facts.scannedAt,
   };
@@ -143,7 +135,7 @@ function parseUsageCostRollupFacts(
     const record: unknown = JSON.parse(text);
     if (
       !isRecord(record) ||
-      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      !USAGE_COST_ROLLUP_READ_VERSIONS.has(record.version) ||
       record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
       record.updatedAt !== updatedAt ||
       typeof record.pricingFingerprint !== "string" ||
@@ -187,7 +179,6 @@ export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
       sha256: sha256Hex(raw),
     },
   };
-  // Transfer ownership without exposing a pooled Buffer's backing allocation.
   return { valueJson: JSON.stringify(envelope), blob: Uint8Array.from(bytes) };
 }
 
@@ -223,7 +214,6 @@ export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope)
           size: source.size,
           mtimeMs: source.mtimeMs,
         };
-  // Keep numeric checkpoints and a fixed generation digest within the descriptor allowance.
   if (
     Object.entries(checkpoint).every(
       ([key, value]) => key === "kind" || (typeof value === "number" && Number.isFinite(value)),
@@ -233,7 +223,6 @@ export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope)
     return {
       checkpoint,
       scannedAt: envelope.scannedAt,
-      // Keep generation equality within the fixed descriptor allowance, regardless of token length.
       ...(source.kind === "sqlite"
         ? { sqliteGenerationHash: sha256Hex(JSON.stringify(source.generation ?? null)) }
         : {}),
@@ -252,7 +241,7 @@ export function decodeUsageCostRollupEnvelope(
       return undefined;
     }
     if (
-      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      !USAGE_COST_ROLLUP_READ_VERSIONS.has(record.version) ||
       record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
       typeof record.pricingFingerprint !== "string" ||
       (pricingFingerprint !== undefined &&
@@ -275,7 +264,6 @@ export function decodeUsageCostRollupEnvelope(
       typeof record.body.utf16Length !== "number" ||
       !Number.isSafeInteger(record.body.utf16Length) ||
       record.body.utf16Length <= 0 ||
-      // The producer stores UTF-8 JSON and only chooses compression when smaller.
       record.body.bytes < record.body.utf16Length ||
       record.body.bytes > 3 * record.body.utf16Length ||
       (record.body.encoding === "identity"
@@ -301,7 +289,6 @@ export function decodeUsageCostRollupEnvelope(
     // SAFETY: The current producer owns nested shapes; the reader validates the persisted envelope.
     return record as UsageCostRollupEnvelope;
   } catch {
-    // Rebuildable cache row. The refresh path replaces it.
     return undefined;
   }
 }

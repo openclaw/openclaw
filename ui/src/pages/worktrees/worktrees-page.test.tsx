@@ -117,6 +117,12 @@ function createWorktreesPage(request?: Request, initial: ModelState = {}) {
       setContext(contextWithGateway(gateway));
     },
     query: element.querySelector.bind(element),
+    deleteButton(name = "worktree-1") {
+      return element.querySelector<HTMLButtonElement>(`button[aria-label="Delete: ${name}"]`)!;
+    },
+    repository() {
+      return element.querySelector(".session-row__fact:nth-child(2)");
+    },
     button(label: string) {
       return [...element.querySelectorAll<HTMLButtonElement>("button")].find(
         (button) => button.textContent?.trim() === label,
@@ -217,6 +223,25 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.query(`[title="${branch}"]`)?.textContent).toBe(branch);
   });
 
+  it("groups active and restorable worktrees under counted headings", async () => {
+    const page = await createWorktreesPage(
+      listRequest([
+        worktree("recent", { lastActiveAt: 3 }),
+        worktree("removed", { removedAt: 4 }),
+        worktree("older", { lastActiveAt: 2 }),
+      ]),
+    ).ready();
+
+    const groups = [...page.element.querySelectorAll(".session-list__group")].map((group) => [
+      group.querySelector(".session-list__heading")?.textContent,
+      [...group.querySelectorAll(".worktree-row__name")].map((name) => name.getAttribute("title")),
+    ]);
+    expect(groups).toEqual([
+      ["Active2", ["recent", "older"]],
+      ["Restorable1", ["removed"]],
+    ]);
+  });
+
   it("reuses a held row and resolves distinct off-roster owners in bounded batches", async () => {
     const held = "agent:main:existing-owner";
     const misses = Array.from(
@@ -293,7 +318,7 @@ describe("WorktreesPage lifecycle", () => {
     lookup.resolve({ sessions: [] });
     await waitForSolid(() => {
       expect(page.query('a[title="Existing owner"]')).toBeNull();
-      expect(page.query(".worktree-row__details a")?.textContent).toBe("Session");
+      expect(page.query(".worktree-row__owner")?.textContent).toBe("Session");
     });
   });
 
@@ -302,7 +327,7 @@ describe("WorktreesPage lifecycle", () => {
     const request = listRequest([worktree()]).mockReturnValueOnce(first.promise);
     const page = createWorktreesPage(request).mount();
     await waitForRead(request);
-    await waitForSolid(() => expect(page.element.textContent).toContain("Loading"));
+    await waitForSolid(() => expect(page.query(".session-list--skeleton")).not.toBeNull());
     expect(page.element.textContent).not.toContain("No managed worktrees");
     const cleanup = page.button("Clean up now");
     expect(cleanup).toMatchObject({ disabled: true });
@@ -357,13 +382,14 @@ describe("WorktreesPage lifecycle", () => {
     source.setScopes(["operator.admin"]);
     page.mount();
     await waitForSolid(() => expect(page.model.records).toHaveLength(2));
-    expect(page.query('button[aria-label="Delete: worktree-1"]')).toBe(page.button("Delete"));
+    expect(page.deleteButton()).not.toBeNull();
     expect(page.query('button[aria-label="Restore: removed"]')).toBe(page.button("Restore"));
     page.model.update({ createOpen: true, createRepoRoot: "/tmp/repo", createName: "local draft" });
     source.emit(false);
     await settle();
     expect(page.button("New worktree").disabled).toBe(false);
-    expectDisabled(page, ["Clean up now", "Create", "Delete", "Restore"]);
+    expectDisabled(page, ["Clean up now", "Create", "Restore"]);
+    expect(page.deleteButton().disabled).toBe(true);
     const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
     expect(name).toMatchObject({ disabled: false, value: "local draft" });
   });
@@ -381,9 +407,10 @@ describe("WorktreesPage lifecycle", () => {
     await waitForSolid(() => expect(page.model.records).toEqual([record]));
     await settle();
     expect(page.query(".callout.info")?.textContent).toContain(
-      "You can view managed worktrees, but only admins can change them.",
+      "You need write access to view worktrees and admin access to change them on this page.",
     );
-    expectDisabled(page, ["New worktree", "Clean up now", "Delete"]);
+    expectDisabled(page, ["New worktree", "Clean up now"]);
+    expect(page.deleteButton().disabled).toBe(true);
 
     await page.model.loadCreateBranches();
     await page.model.removeWorktree(record);
@@ -393,7 +420,7 @@ describe("WorktreesPage lifecycle", () => {
   });
 
   it("closes an open create draft when admin access is lost", async () => {
-    const request = listRequest();
+    const request = listRequest([worktree()]);
     const { source, page } = mutablePage(request, { createRepoRoot: "/tmp/repo" });
     await page.ready();
     const newWorktreeButton = page.button("New worktree");
@@ -403,8 +430,11 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.draftControls()).toHaveLength(3);
     expect(newWorktreeButton?.getAttribute("aria-expanded")).toBe("true");
 
+    const remove = page.deleteButton();
+    expect(remove.disabled).toBe(false);
     source.setScopes(["operator.read"]);
     await settle();
+    expect(remove.disabled).toBe(true);
     expect(page.model.createOpen).toBe(false);
     expect(page.draftControls()).toHaveLength(0);
     expect(newWorktreeButton?.disabled).toBe(true);
@@ -449,7 +479,7 @@ describe("WorktreesPage lifecycle", () => {
     await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
     await settle();
 
-    const deleteButton = page.query<HTMLButtonElement>("button.danger");
+    const deleteButton = page.deleteButton();
     expect(deleteButton?.disabled).toBe(true);
     vi.mocked(showConfirmDialog).mockResolvedValue(true);
     await page.model.removeWorktree(record);
@@ -458,6 +488,7 @@ describe("WorktreesPage lifecycle", () => {
 
     pendingList.resolve({ worktrees: [record] });
     await refreshing;
+    await waitForSolid(() => expect(deleteButton?.disabled).toBe(false));
 
     await page.model.removeWorktree(record);
     expect(showConfirmDialog).toHaveBeenCalledOnce();
@@ -694,7 +725,7 @@ describe("WorktreesPage lifecycle", () => {
     await waitForSolid(() => expect(page.button("Retry")).toBeDefined());
 
     vi.mocked(showConfirmDialog).mockRejectedValueOnce(new Error("Confirmation unavailable"));
-    page.button("Delete").click();
+    page.deleteButton().click();
 
     await waitForSolid(() =>
       expect(page.query('[role="alert"]')?.textContent).toContain("Confirmation unavailable"),
@@ -716,7 +747,9 @@ describe("WorktreesPage lifecycle", () => {
     ]);
     const { source, page } = mutablePage(request, { createOpen: true });
     await page.ready();
-    await waitForSolid(() => expect(page.query('summary[title="/repos/first"]')).not.toBeNull());
+    await waitForSolid(() =>
+      expect(page.query('.session-row__fact[title="/repos/first"]')).not.toBeNull(),
+    );
     readRoot.mockClear();
     source.emit(true);
     await settle();
@@ -726,7 +759,9 @@ describe("WorktreesPage lifecycle", () => {
       worktrees: [worktree("replacement", { repoRoot: "/repos/next" })],
     });
     await page.model.load();
-    await waitForSolid(() => expect(page.query('summary[title="/repos/next"]')).not.toBeNull());
+    await waitForSolid(() =>
+      expect(page.query('.session-row__fact[title="/repos/next"]')).not.toBeNull(),
+    );
     page.query<HTMLButtonElement>("#worktrees-create-repo")!.click();
     await waitForSolid(() => {
       const choices = [...document.querySelectorAll('[role="option"]')].map(
@@ -801,24 +836,67 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.draftControls().map((input) => input.disabled)).toEqual([false, false, false]);
   });
 
-  it.each([undefined, "main"])(
-    "leaves base resolution to the Gateway (remote default: %s)",
-    async (defaultBranch) => {
-      const request = pendingRequest(
-        "worktrees.branches",
-        Promise.resolve({
-          branches: [{ name: "main" }],
-          headBranch: "main",
-          defaultBranch,
-        }),
+  it.each([
+    [8, undefined],
+    [200, "main"],
+  ] as const)(
+    "opens creation from %i held worktrees and leaves base resolution to the Gateway (%s)",
+    async (count, defaultBranch) => {
+      const repoRoot = "/fixture/checkout";
+      const root = vi.fn(() => repoRoot);
+      const records = Array.from({ length: count }, (_, index) => ({
+        ...worktree(String(index)),
+        get repoRoot() {
+          return root();
+        },
+      }));
+      let inventory: WorktreeRecord[] = records;
+      const branches = deferred<unknown>();
+      const request = vi.fn(async (method: string) =>
+        method === "worktrees.branches" ? branches.promise : { worktrees: inventory },
       );
-      const page = createWorktreesPage(request, { createRepoRoot: "/tmp/repo" }).mount();
-      await waitForRead(request);
-      await page.model.loadCreateBranches();
+      const page = createWorktreesPage(request);
+      Object.assign(page.model.context, {
+        agents: {
+          state: {
+            agentsList: { defaultId: "agent", agents: [{ id: "agent", workspace: repoRoot }] },
+          },
+        },
+      });
+      await page.ready();
+      const row = page.repository();
+      expect(row?.textContent).toBe("checkout");
+      root.mockClear();
+      const access = vi.spyOn(page.model, "operatorAccess", "get");
+      const pending = vi.spyOn(page.model, "operationPending", "get");
+      const open = page.button("New worktree");
+      open.focus();
+      open.click();
+      await waitForRead(request, "worktrees.branches", { repoRoot });
+      expect(page.query("#worktrees-create-repo")?.textContent).toContain("checkout");
+      branches.resolve({ branches: [{ name: "main" }], headBranch: "main", defaultBranch });
       await waitForSolid(() => expect(page.model.createBranches).toEqual(["main"]));
-      expect(page.model.createBaseRef).toBe("");
-      await page.model.createWorktree();
-      expect(request).toHaveBeenCalledWith("worktrees.create", { repoRoot: "/tmp/repo" });
+      await waitForSolid(() => expect(page.model.createBranchesRefreshing).toBe(false));
+      // Opening and settling the branch read may update page readiness, never once per row.
+      expect(access.mock.calls.length).toBeLessThan(8);
+      expect(pending.mock.calls.length).toBeLessThan(8);
+      expect(document.activeElement).toBe(open);
+      expect(page.repository()).toBe(row);
+      expect(root).not.toHaveBeenCalled();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "worktrees.list",
+        "worktrees.branches",
+      ]);
+      inventory = [worktree("0", { repoRoot: "/fixture/replacement" })];
+      page.button("Create").click();
+      await waitForCall(request, "worktrees.create", { repoRoot });
+      await waitForSolid(() => expect(page.repository()?.textContent).toBe("replacement"));
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "worktrees.list",
+        "worktrees.branches",
+        "worktrees.create",
+        "worktrees.list",
+      ]);
     },
   );
 

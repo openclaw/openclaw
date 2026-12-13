@@ -2,9 +2,11 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import type { MentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -24,7 +26,6 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
 type ChatTerminal = { state: string; message?: Record<string, unknown> };
 type GatewayEventFrame = { event?: string; payload?: unknown };
 
-/** Two signed-in Control UI operators (Alice sends, Bob receives) on one agent with a mock model. */
 async function startMentionGateway(params: {
   label: string;
   cleanup: AsyncDisposableStack;
@@ -179,10 +180,22 @@ async function startMentionGateway(params: {
   };
 }
 
-it("delivers a committed human mention once through authenticated chat.send", async ({
-  signal,
-}) => {
-  await using cleanup = new AsyncDisposableStack();
+function test(
+  name: string,
+  body: (fixture: { cleanup: AsyncDisposableStack; signal: AbortSignal }) => Promise<void>,
+) {
+  it(name, (context) => {
+    const cleanup = new AsyncDisposableStack();
+    return runQaGatewayTestFixture(
+      context,
+      ({ signal }) => body({ cleanup, signal }),
+      () => cleanup.disposeAsync(),
+    );
+  });
+}
+
+test("delivers a committed human mention once through authenticated chat.send", async (fixture) => {
+  const { cleanup, signal } = fixture;
   const releaseProvider = createDeferred();
   const { alice, bob, bobClient, sender, target, inboxChanged } = await startMentionGateway({
     label: "committed-mention",
@@ -208,14 +221,13 @@ it("delivers a committed human mention once through authenticated chat.send", as
     sessionKey: target,
     message: "@Bob Please review.",
     idempotencyKey: "mention-original",
-    // Human-only followups commit without steering or dispatching another agent turn.
     queueMode: "followup",
     mentions: [{ profileId: bob.id, start: 0, end: 4 }],
   };
   const accepted = await sender.request<{ runId: string }>("chat.send", request);
   releaseProvider.resolve();
   await withinTest(inboxChanged.promise, signal);
-  const inbox = await bobClient.request<{ items: { messageId: string }[] }>("mentions.list", {});
+  const inbox = await bobClient.request<MentionsListResult>("mentions.list", {});
   expect(inbox.items).toHaveLength(1);
   expect(inbox.items[0]).toMatchObject({
     sessionKey: target,
@@ -223,11 +235,13 @@ it("delivers a committed human mention once through authenticated chat.send", as
     excerpt: request.message,
     messageId: expect.stringMatching(/\S/),
   });
+  const sessionTitle = "Renamed after mention";
+  await sender.request("sessions.patch", { key: target, label: sessionTitle });
   const replay = await sender.request<{ runId: string }>("chat.send", request);
   expect(replay.runId).toBe(accepted.runId);
-  expect((await bobClient.request<{ items: unknown[] }>("mentions.list", {})).items).toEqual(
-    inbox.items,
-  );
+  expect((await bobClient.request<MentionsListResult>("mentions.list", {})).items).toEqual([
+    { ...inbox.items[0], sessionTitle },
+  ]);
   expect(await sender.request("agent.wait", { runId: "mention-seed" }, { signal })).toMatchObject({
     status: "ok",
   });
@@ -239,7 +253,6 @@ it("delivers a committed human mention once through authenticated chat.send", as
     "Start this conversation.",
     request.message,
   ]);
-  // An inline message event can be replaced by a history invalidation. Check the saved rows.
   expect(users).toMatchObject([
     { idempotencyKey: "mention-seed:user", __openclaw: { seq: seed.messageSeq } },
     { idempotencyKey: "mention-original:user", __openclaw: { id: inbox.items[0]?.messageId } },
@@ -247,8 +260,7 @@ it("delivers a committed human mention once through authenticated chat.send", as
   expect(users[1]?.["__openclaw"]?.seq).toBeGreaterThan(0);
 });
 
-it("records a message addressed to people without an agent turn", async ({ signal }) => {
-  await using cleanup = new AsyncDisposableStack();
+test("records a message addressed to people without an agent turn", async ({ cleanup, signal }) => {
   const agentTurns: string[] = [];
   const firstTurnStarted = createDeferred();
   const releaseFirstTurn = createDeferred();
@@ -295,7 +307,6 @@ it("records a message addressed to people without an agent turn", async ({ signa
     mentions: [{ profileId: bob.id, start: seedMessage.indexOf("@Bob"), end: seedMessage.length }],
     idempotencyKey: "seed",
   });
-  // A copied teammate must not suppress the very first agent turn.
   expect(
     await withinTest(
       Promise.race([
@@ -306,8 +317,6 @@ it("records a message addressed to people without an agent turn", async ({ signa
     ),
   ).toBe("started");
 
-  // While the agent is still working, Alice talks to Bob. Interrupt mode would
-  // normally abort the active run; a message to people leaves it alone.
   const toBob = await sender.request<{ runId: string }>("chat.send", {
     sessionKey: target,
     message: "@Bob some of the stickers are cool",
@@ -357,13 +366,11 @@ it("records a message addressed to people without an agent turn", async ({ signa
     idempotencyKey: "to-both",
     mentions: [{ profileId: bob.id, start: 0, end: 4 }],
   });
-  // A queued reply is already in the transcript; its final event need not repeat the text.
   expect((await withinTest(terminal(toBoth.runId).promise, signal)).state).toBe("final");
   expect(agentTurns).toHaveLength(2);
   expect(agentTurns[1]).toContain("put them on one sheet");
   expect(agentTurns[1]).toContain("stickers are cool");
 
-  // Incidental mentions still reach the model, but do not demand chatter.
   const chatter = "Thanks @Bob, those stickers look good.";
   const silent = await sender.request<{ runId: string }>("chat.send", {
     sessionKey: target,

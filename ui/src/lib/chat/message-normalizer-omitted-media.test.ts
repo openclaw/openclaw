@@ -3,14 +3,14 @@
 import { describe, expect, it } from "vitest";
 import { normalizeMessage } from "./message-normalizer.ts";
 
+function historicalImage(fields: Record<string, unknown>) {
+  return normalizeMessage({ role: "user", content: [{ type: "image", omitted: true, ...fields }] })
+    .content;
+}
+
 describe("message-normalizer omitted historical media", () => {
   it("preserves omitted historical images as non-recoverable media placeholders", () => {
-    const result = normalizeMessage({
-      role: "user",
-      content: [{ type: "image", omitted: true, bytes: 12 * 1024 }],
-    });
-
-    expect(result.content).toEqual([
+    expect(historicalImage({ bytes: 12 * 1024 })).toEqual([
       {
         type: "omitted_media",
         media: {
@@ -29,12 +29,7 @@ describe("message-normalizer omitted historical media", () => {
   ])(
     "omits %s byte metadata without dropping the historical image placeholder",
     (_label, bytes) => {
-      const result = normalizeMessage({
-        role: "user",
-        content: [{ type: "image", omitted: true, ...(bytes === undefined ? {} : { bytes }) }],
-      });
-
-      expect(result.content).toEqual([
+      expect(historicalImage(bytes === undefined ? {} : { bytes })).toEqual([
         {
           type: "omitted_media",
           media: { kind: "image" },
@@ -44,27 +39,14 @@ describe("message-normalizer omitted historical media", () => {
   );
 
   it("does not treat ordinary image blocks as omitted media", () => {
-    const result = normalizeMessage({
-      role: "user",
-      content: [{ type: "image", omitted: false, bytes: 12 * 1024 }],
-    });
-
-    expect(result.content).not.toContainEqual(expect.objectContaining({ type: "omitted_media" }));
+    expect(historicalImage({ omitted: false, bytes: 12 * 1024 })).not.toContainEqual(
+      expect.objectContaining({ type: "omitted_media" }),
+    );
   });
 
   it("does not add an omitted-media placeholder when a renderable URL remains", () => {
-    const result = normalizeMessage({
-      role: "user",
-      content: [
-        {
-          type: "image",
-          omitted: true,
-          bytes: 12 * 1024,
-          url: "https://files.example/history-image.png",
-        },
-      ],
-    });
-
-    expect(result.content).not.toContainEqual(expect.objectContaining({ type: "omitted_media" }));
+    expect(
+      historicalImage({ bytes: 12 * 1024, url: "https://files.example/history-image.png" }),
+    ).not.toContainEqual(expect.objectContaining({ type: "omitted_media" }));
   });
 });

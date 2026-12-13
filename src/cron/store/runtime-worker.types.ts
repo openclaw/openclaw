@@ -144,9 +144,7 @@ export type CronRuntimeMutationInputs = {
   };
 };
 
-/** Completed run facts sent to the worker; live execution owners stay on the host. */
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
-  // Undefined is a completed classification, not a request for worker-side inference.
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;
@@ -248,6 +246,7 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
+      hostExecutionDisabled?: boolean;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {

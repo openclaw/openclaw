@@ -21,10 +21,14 @@ export function formatResourceBytes(bytes: number): string {
   });
 }
 
-export function formatCountdown(deadlineMs: number, nowMs: number, padMinutes = false): string {
+export function formatCountdown(deadlineMs: number, nowMs: number): string {
   const totalSeconds = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1_000));
-  const minutes = String(Math.floor(totalSeconds / 60));
-  return `${padMinutes ? minutes.padStart(2, "0") : minutes}:${String(totalSeconds % 60).padStart(2, "0")}`;
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
 }
 
 let localeFormatters:

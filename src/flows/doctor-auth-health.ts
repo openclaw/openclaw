@@ -47,7 +47,6 @@ export async function runAuthProfileMigration(ctx: DoctorHealthFlowContext): Pro
     renderStructuredHealthFindings(ctx, authRepair.findings);
     ctx.cfg = authRepair.config;
     ctx.configResult.openAICodexAuthProfileIdMap = authRepair.profileIdMap;
-    ctx.configResult.cronBindingRenameProofs = authRepair.cronBindingRenameProofs;
     if (authRepair.changes.length > 0) {
       ctx.configResult.pendingChangePanels = [
         ...(ctx.configResult.pendingChangePanels ?? []),

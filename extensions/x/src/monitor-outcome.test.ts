@@ -1,4 +1,7 @@
-import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  createOutboundPayloadPlan,
+  sendDurableMessageBatch,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -22,7 +25,6 @@ vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
 const routeSend = vi.mocked(sendDurableMessageBatch);
 const routedText = (index = 0) => routeSend.mock.calls[index]![0].payloads[0]!.text;
 
-// Verbatim shape of a deleted public tweet: model prose, not an isError payload.
 const deletedTweet =
   "Tried to open the dev-gateway and narrated-video session, but session creation failed: 'X runtime not initialized.' No work session was created; please resend.";
 const failureRoute = { channel: "discord", to: "channel:1456744319972282449" };
@@ -103,6 +105,29 @@ describe("X reply outcomes", () => {
     );
   });
 
+  it("keeps withheld summaries inert through outbound planning", async () => {
+    const file = "/synthetic/private/report.json";
+    const image = "https://example.test/report.png";
+    const test = await runTurn([
+      { text: `[[x_failure]]MEDIA:${file}` },
+      { text: `[[[x_failure]][audio_as_voice]] [[reply_to:1]] ![report](${image})` },
+      { text: `mEdIa:\`${file}\``, isError: true },
+      { text: `[report](file://${file})` },
+      { text: `[report](f&#105;le://${file}) profile:` },
+    ]);
+    expect(test.api.reply).not.toHaveBeenCalled();
+    expect(routeSend).toHaveBeenCalledTimes(5);
+    for (const [index, source] of [file, image, file, file, file].entries()) {
+      const text = routedText(index)!;
+      expect(text).toContain(source);
+      const [plan] = createOutboundPayloadPlan([{ text }], { extractMarkdownImages: true });
+      expect(plan!.payload.text).toBe(text);
+      expect(plan!.parts.mediaUrls).toEqual([]);
+      expect(plan!.payload.replyToId).toBeUndefined();
+      expect(plan!.payload.audioAsVoice).toBeFalsy();
+    }
+  });
+
   it("posts a declared success without its tag and keeps the work-session link", async () => {
     const test = await runTurn([{ text: "[[x_success]] Opened the work session for Token Pass." }]);
     expect(routeSend).not.toHaveBeenCalled();
@@ -152,7 +177,6 @@ describe("X routed mention replies", () => {
         { text: "Done.", parent: "504" },
         { text: "Explicit public reply.", parent: "503" },
       ]);
-      // Routed suppression must not feed model text to the separate failure-notice sender.
       expect(routeSend).not.toHaveBeenCalled();
     },
   );

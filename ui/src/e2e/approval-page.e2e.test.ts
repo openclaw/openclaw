@@ -152,7 +152,10 @@ async function visitApproval({ page }: ApprovalSurface, url = approvalUrl("")) {
 }
 
 async function expectLoadedApproval({ page, gateway }: ApprovalSurface): Promise<void> {
-  expect((await gateway.waitForRequest("approval.get")).params).toEqual({ id: APPROVAL_ID });
+  expect((await gateway.waitForRequest("approval.get")).params).toEqual({
+    id: APPROVAL_ID,
+    includeReviewEvidence: true,
+  });
   await expectStandaloneApprovalPage(page);
 }
 

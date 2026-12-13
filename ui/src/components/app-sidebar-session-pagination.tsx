@@ -17,15 +17,16 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const busy = () => !canShowMore() && (section().reading ?? host().sessionData.sessionsLoading);
-  const moreLabel = () => t(busy() ? "common.loading" : "chat.selectors.loadMoreSessions");
+  let primaryButton: HTMLButtonElement | undefined;
+  const primaryLabel = () =>
+    t(canShowMore() ? "chat.selectors.loadMoreSessions" : "usage.details.collapse");
   const showMore = () => {
     const group = section();
-    if (host().sidebarAgentsMode === "chip" && host().effectiveSessionsGrouping() !== "none") {
-      void host().loadMoreSidebarSessions(group);
-    } else {
-      host().setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
-    }
+    host().setVisibleSessionLimit(group.id, group.visibleRowCount + SIDEBAR_SESSION_PAGE_SIZE);
+  };
+  const collapse = () => {
+    host().clearSessionSelection();
+    host().resetVisibleSessionLimit(section().id);
   };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
@@ -53,26 +54,27 @@ export default function SessionPagination(params: {
   onSettled(() => scroll?.subscribeScroll(onScroll));
   return (
     <div ref={(element) => (end = element)} class="sidebar-session-pagination">
-      {canShowMore() || section().canReadRoster ? (
+      {canShowMore() || canShowLess() ? (
         <button
+          ref={(element) => (primaryButton = element)}
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={moreLabel()}
-          disabled={busy()}
-          aria-busy={busy() ? "true" : "false"}
-          onClick={showMore}
+          aria-label={primaryLabel()}
+          onClick={() => (canShowMore() ? showMore() : collapse())}
         >
-          {moreLabel()}
+          {primaryLabel()}
         </button>
       ) : undefined}
-      {canShowLess() ? (
+      {canShowMore() && canShowLess() ? (
         <button
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={t("usage.details.collapse")}
-          onClick={() => {
-            host().clearSessionSelection();
-            host().resetVisibleSessionLimit(section().id);
+          onClick={(event) => {
+            if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+              primaryButton?.focus({ preventScroll: true });
+            }
+            collapse();
           }}
         >
           {t("usage.details.collapse")}

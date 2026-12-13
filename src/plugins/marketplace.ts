@@ -475,9 +475,6 @@ async function loadMarketplace(params: {
   }): Promise<{ ok: true; marketplace: LoadedMarketplace } | { ok: false; error: string }> => {
     let raw: string;
     try {
-      // Resolve symlinks so a marketplace.json that points to a regular file
-      // keeps working, while the bounded regular-file read still rejects
-      // directories, FIFOs, and oversized targets.
       const resolvedManifestPath = await fs.realpath(paramsLocal.manifestPath);
       const { buffer } = await readRegularFile({
         filePath: resolvedManifestPath,
@@ -487,9 +484,6 @@ async function loadMarketplace(params: {
     } catch (err) {
       await paramsLocal.cleanup?.();
       const message = err instanceof Error ? err.message : String(err);
-      // readRegularFile rejects symlinks/non-files and caps file size. Only the
-      // size cap should be reported as an oversize manifest; other read failures
-      // need their own diagnostic so users don't chase the wrong problem.
       if (message.startsWith("File exceeds")) {
         return { ok: false, error: "Marketplace manifest too large" };
       }
@@ -523,7 +517,6 @@ async function loadMarketplace(params: {
     };
   };
 
-  // Resolve aliases against one snapshot so a cycle cannot retain a plugin lifecycle lease.
   const knownMarketplaces = await readClaudeKnownMarketplaces();
   const visitedKnownMarketplaces = new Set<string>();
   let source = params.source;
@@ -743,8 +736,6 @@ async function ensureInsideMarketplaceRoot(
 
     const rootRealPath = await fs.realpath(options.canonicalRootDir);
     let existingPath = resolved;
-    // Dangling symlinks are treated as missing; live symlinks stop the ancestor
-    // search here and are canonicalized below.
     while (!(await pathExists(existingPath))) {
       const parentPath = path.dirname(existingPath);
       if (parentPath === existingPath) {
@@ -952,6 +943,7 @@ export async function installPluginFromMarketplace(
       plugin: string;
       extensionsDir?: string;
       expectedPluginId?: string;
+      onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
       onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
       beforePersistentApply?: () => void;
     },
@@ -1011,6 +1003,7 @@ export async function installPluginFromMarketplace(
         workTimeoutMs: params.workTimeoutMs,
         dryRun: params.dryRun,
         expectedPluginId: params.expectedPluginId,
+        onPluginArtifactAccept: params.onPluginArtifactAccept,
         onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
         beforePersistentApply: params.beforePersistentApply,
         installPolicyRequest: marketplaceInstallPolicyRequest({
