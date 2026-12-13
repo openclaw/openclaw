@@ -661,6 +661,11 @@ export function startGatewayConfigReloader(
     return completeApplication(runtime);
   };
 
+  const runWithWaitingWriters = <T>(
+    run: () => Promise<T>,
+    candidate?: GatewayConfigReloadCandidate | null,
+  ) => waiters.run(() => runWithCandidateWaitingRoots(run, candidate));
+
   const runAcceptedTransaction = async (
     run: () => Promise<void>,
     candidate?: GatewayConfigReloadCandidate,
@@ -668,7 +673,7 @@ export function startGatewayConfigReloader(
     // Writer continuations identify roots waiting for this receipt, not the reload's
     // lifecycle owner. Always restore the Gateway context before borrowing those roots.
     const runTransaction = opts.runTransaction;
-    const transaction = () => waiters.run(() => runWithCandidateWaitingRoots(run, candidate));
+    const transaction = () => runWithWaitingWriters(run, candidate);
     await runOutsideSetupCredentialAccess(() =>
       runTransaction ? runTransaction(transaction) : transaction(),
     );
@@ -1133,26 +1138,24 @@ export function startGatewayConfigReloader(
         retryCandidate = null;
         activeConfigCandidate = candidate;
         // Retain the plugin invoker's authority while excluding writers awaiting this application.
-        const applied = await waiters.run(() =>
-          runWithCandidateWaitingRoots(
-            () =>
-              applySnapshot(snapshot, candidate, epoch, {
-                pluginLifecycle: {
-                  pluginIds: params.pluginIds,
-                  reason: params.reason,
-                  operationId,
-                  ...(params.waitForDrain
-                    ? { waitForDrain: true, drainSignal: params.drainSignal }
-                    : {}),
-                  expectedSourceDigests: params.expectedSourceDigests,
-                },
-                onRuntimeCommitted: () => {
-                  committed = true;
-                },
-                assertInvokerOwned: params.assertInvokerOwned,
-              }),
-            candidate,
-          ),
+        const applied = await runWithWaitingWriters(
+          () =>
+            applySnapshot(snapshot, candidate, epoch, {
+              pluginLifecycle: {
+                pluginIds: params.pluginIds,
+                reason: params.reason,
+                operationId,
+                ...(params.waitForDrain
+                  ? { waitForDrain: true, drainSignal: params.drainSignal }
+                  : {}),
+                expectedSourceDigests: params.expectedSourceDigests,
+              },
+              onRuntimeCommitted: () => {
+                committed = true;
+              },
+              assertInvokerOwned: params.assertInvokerOwned,
+            }),
+          candidate,
         );
         if (!applied.runtime) {
           throw new Error("Plugin runtime application did not produce a completed receipt.");

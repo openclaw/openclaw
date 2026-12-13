@@ -47,8 +47,8 @@ afterEach(resetGatewayWorkAdmission);
 
 it("excludes a queued writer only from its own reload until its last receipt settles", async () => {
   const waiters = createGatewayReloadWaiters();
-  const first = createDeferredCore<void>();
-  const second = createDeferredCore<void>();
+  const first = createDeferredCore();
+  const second = createDeferredCore();
   const writer = tryBeginGatewayRootWorkAdmission("writer");
   if (!writer) {
     throw new Error("expected writer admission");

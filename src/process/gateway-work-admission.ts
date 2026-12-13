@@ -59,7 +59,7 @@ export function runWithGatewayReloadWaitingRoot<T>(run: () => T): T {
   const current = currentRootWork.getStore();
   const outer = reloadWaitingRoots.getStore();
   return current
-    ? reloadWaitingRoots.run((root) => root === current || !!outer?.(root), run)
+    ? reloadWaitingRoots.run((root) => root === current || Boolean(outer?.(root)), run)
     : run();
 }
 
