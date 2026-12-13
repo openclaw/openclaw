@@ -46,7 +46,10 @@ function formatSlackGroupThreadReply(text: string, participant: { name: string }
 
 export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessage) {
   const setup = await createSlackDispatchSetup(prepared);
-  const beginSessionRun = () =>
+  const explicitlyAddressed =
+    prepared.ctxPayload.ChatType === "channel" &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload);
+  const beginSessionRun = (addressed = explicitlyAddressed) =>
     registerSlackSessionRun(
       prepared.ctx,
       {
@@ -65,6 +68,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         ...prepared.route,
         sessionKey: prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey,
       },
+      addressed,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
   let releaseDeferred: (() => void) | undefined;
@@ -73,7 +77,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
-        releaseDeferred ??= beginSessionRun();
+        releaseDeferred ??= beginSessionRun(false);
       }
       return accepted;
     },
@@ -120,17 +124,6 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
-  const addressedThreadTs = setup.streamThreadHint ?? message.ts;
-  if (
-    prepared.ctxPayload.ChatType === "channel" &&
-    addressedThreadTs &&
-    isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
-  ) {
-    recordSlackThreadParticipation(account.accountId, message.channel, addressedThreadTs, {
-      agentId: route.agentId,
-      teamId: prepared.eventScope?.teamId,
-    });
-  }
   let dispatchError: unknown;
   const delivery = createSlackStreamingDeliveryRuntime(setup);
   const progress = createSlackProgressRuntime({ setup, delivery });
