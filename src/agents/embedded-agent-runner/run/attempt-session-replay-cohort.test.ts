@@ -376,7 +376,6 @@ describe("transcript replay cohorts", () => {
             }
             release.resolve();
             if (change === "rewrite" && phase === "selected-initial") {
-              // Hydration refreshes after the mutation; the removed user cannot authorize replay.
               const refreshed = await preparation!;
               expect(refreshed.prepareInitialUserTurnReplay).toBeUndefined();
               expect(refreshed.sessionManager.getBranch()).toEqual([]);

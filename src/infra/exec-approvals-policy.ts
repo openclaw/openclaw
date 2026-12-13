@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AllowAlwaysPersistenceDecision } from "./exec-approvals-contracts.js";
-// Resolves exec approval requirements and approval-decision availability.
 import {
   EXEC_APPROVAL_DECISIONS,
   normalizeExecAsk,
@@ -85,7 +84,6 @@ export function resolveExecApprovalRequestAllowedDecisions(params?: {
   return policyDecisions.filter((decision) => !unavailableDecisions.has(decision));
 }
 
-/** These worker commands may change grants/usage, never host execution floors. */
 export function assertExecApprovalsHostPolicyUnchanged(
   before: ExecApprovalsFile,
   after: ExecApprovalsFile,

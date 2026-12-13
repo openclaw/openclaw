@@ -62,7 +62,6 @@ export const runDefaultChannelSetupWizard: ChannelSetupWizardRunner = async (...
   return runChannelsSetupWizard(...args);
 };
 
-/** A signed-in person administrator can link their own operator account during channel setup. */
 async function resolveChannelSetupOperatorProfile(
   request: GatewayRequestHandlerOptions,
 ): Promise<ChannelSetupOperatorProfile | undefined> {
@@ -89,8 +88,6 @@ async function runHostedWizard(run: (runtime: RuntimeEnv) => Promise<void>): Pro
       withPluginCache(cache, () => run(createNonExitingRuntime())),
     );
   } catch (error) {
-    // Hosted wizards share the Gateway process; a successful CLI-style exit
-    // must complete only its session, while failures remain session errors.
     if (error instanceof ExitError && error.code === 0) {
       return;
     }
@@ -161,8 +158,6 @@ export const wizardHandlers: GatewayRequestHandlers = {
                 {
                   channel: params.channel,
                   onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
-                  // Durable effects (plugin installs, config commit) must finish
-                  // even if the client cancels mid-write.
                   beforePersistentEffect: async () => wizardSession.lockCancellation(),
                   assertPersistentEffectCurrent: () =>
                     wizardSession.assertPersistentEffectCurrent(),
@@ -185,16 +180,12 @@ export const wizardHandlers: GatewayRequestHandlers = {
     await startGatewayWizard({
       request,
       sessionId,
-      // A lost start reply leaves the modal without a session id to cancel.
-      // Retire abandoned channel input without interrupting in-flight writes.
       closeInputOnDisconnect: flow === "channels",
       lockSetupTarget: flow === "setup",
       createSession,
       respondStarted: async (session) => {
         const result = await session.next();
         if (result.done) {
-          // Let the runner release setup admission before the terminal response,
-          // so an immediate replacement wizard is not rejected as still busy.
           await whenAdmittedWizardSessionSettled(session);
           context.purgeWizardSession(sessionId);
         }
@@ -233,7 +224,6 @@ export const wizardHandlers: GatewayRequestHandlers = {
       }
       const result = sanitizeWizardResultForClient(await session.next());
       if (result.done) {
-        // Keep terminal response ordering identical to wizard.start.
         await whenAdmittedWizardSessionSettled(session);
         holdWizardTerminalResult(context.wizardSessions, sessionId, session, result);
         context.purgeWizardSession(sessionId);

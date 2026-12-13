@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -360,7 +359,6 @@ it("hydrates a cold durable source before advancing its replacement generation",
       outcome: { status: "ok" },
     };
   });
-  // Evict only the resident value; its canonical row remains the replacement source.
   subagentRuns.delete("cold-predecessor");
   expect(loadSubagentRegistryFromSqlite().get("cold-predecessor")?.generation).toBe(2);
   expect(
@@ -439,7 +437,6 @@ it.each(["end", "error"] as const)(
     const childSessionKey = "agent:main:subagent:late-owner-terminal";
     const sessionId = "late-owner-terminal-session";
     const storePath = await writeSession(childSessionKey, sessionId);
-    // Required completion reserves its real requester before the mocked transport runs.
     await writeSession("agent:main:main", "late-owner-requester-session");
     await register("timeout-predecessor", childSessionKey, sessionId, {
       sessionEntry: loadSessionEntry({ storePath, sessionKey: childSessionKey }),
@@ -1029,7 +1026,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     draft.execution = { ...draft.execution, status: "terminal", endedAt: pausedEndedAt };
   });
 
-  // Seed a settled terminal-error row at the deterministic settle run id (same child session).
   await register(settleRunId, childSessionKey, sessionId, { task: "failed attempt" });
   await updateRun(settleRunId, (draft) => {
     draft.execution = {
@@ -1046,7 +1042,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
   });
   const failedGeneration = subagentRuns.get(settleRunId)?.generation ?? 0;
 
-  // Retry adopting the paused run with the same deterministic settle run id succeeds cleanly.
   await expect(
     replaceRun(pausedRunId, settleRunId, {
       allowEndedSource: true,
@@ -1066,7 +1061,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
   });
   expect(replaced?.generation).toBeGreaterThan(failedGeneration);
 
-  // Active (running) collision must still be rejected.
   const secondPausedId = "paused-parent-run-2";
   await register(secondPausedId, childSessionKey, sessionId, { task: "second parent" });
   await updateRun(secondPausedId, (draft) => {
@@ -1077,7 +1071,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     "Replacement subagent id already exists",
   );
 
-  // Terminal ok collision must still be rejected.
   const okCollisionId = "collision-terminal-ok";
   await register(okCollisionId, childSessionKey, sessionId, { task: "completed ok" });
   await updateRun(okCollisionId, (draft) => {
@@ -1093,7 +1086,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     replaceRun(secondPausedId, okCollisionId, { allowEndedSource: true }),
   ).rejects.toThrow("Replacement subagent id already exists");
 
-  // Unsettled (cleanupHandled=false) terminal error collision must still be rejected.
   const unsettledErrorId = "collision-unsettled-error";
   await register(unsettledErrorId, childSessionKey, sessionId, { task: "unsettled error" });
   await updateRun(unsettledErrorId, (draft) => {
@@ -1110,7 +1102,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     replaceRun(secondPausedId, unsettledErrorId, { allowEndedSource: true }),
   ).rejects.toThrow("Replacement subagent id already exists");
 
-  // Terminal error belonging to a different child session must still be rejected.
   const foreignErrorId = "collision-foreign-error";
   await register(foreignErrorId, otherSessionKey, "retry-collision-other-session", {
     task: "other session error",

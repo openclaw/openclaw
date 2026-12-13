@@ -198,7 +198,6 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   await vi.waitFor(() => expect(hasSender(bus)).toBe(false));
   expect(roomSubscriptionIds(skipped.roomId)).toEqual([]);
 
-  // Model a stale relay snapshot after the client has accepted the newer denial.
   fixture.events.splice(fixture.events.indexOf(newerDenial), 1);
   publishBotRole(skipped.roomId, "bot", skipped.createdAt + 2);
   const staleQuery = fixture.pauseNextMembershipQuery();
@@ -247,7 +246,6 @@ it.each(["live downgrade", "shutdown during reconciliation"] as const)(
       await reconciliation.started;
       expect(hasSender(bus)).toBe(true);
     } else {
-      // A registered room subscription can receive a live roster before its EOSE.
       fixture.sendUnchecked(roomRoster(skipped.roomId, "member", skipped.createdAt + 2, false));
       await vi.waitFor(() => expect(fatal).toHaveLength(1));
       expect(turnSignal?.aborted).toBe(true);

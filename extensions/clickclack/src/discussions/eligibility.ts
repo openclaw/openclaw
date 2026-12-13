@@ -24,12 +24,10 @@ export type DiscussionBindingAccountResolution =
   | { state: "unavailable" }
   | { state: "stale"; account: ResolvedClickClackAccount };
 
-/** Resolves the sole live account and rejects bindings pinned to an older destination. */
 export function resolveDiscussionBindingAccount(
   cfg: CoreConfig,
   binding: ClickClackDiscussionBinding,
 ): DiscussionBindingAccountResolution {
-  // Explicit public synchronous visibility callers retain their documented live-read contract.
   const accounts = listEnabledClickClackAccounts(cfg).filter(
     (account) => account.configured && account.discussions.enabled,
   );
@@ -55,7 +53,6 @@ function resolveBindingAccount(
   return { state: "active", account };
 }
 
-/** Config and binding checks stay synchronous after credential preparation. */
 export function isDiscussionAccountCurrent(
   cfg: CoreConfig,
   account: ResolvedClickClackAccount,
@@ -95,7 +92,6 @@ export async function prepareDiscussionBindingAccount(
   return resolveBindingAccount(account, binding);
 }
 
-/** Public embed/open URLs for one bound discussion channel. */
 export function discussionInfoForBinding(
   binding: ClickClackDiscussionBinding,
   account: ResolvedClickClackAccount,
@@ -103,8 +99,6 @@ export function discussionInfoForBinding(
   const baseUrl = normalizedServerBaseUrl(account);
   return {
     state: "open",
-    // Only this provider may opt into host-owned theme parameters; signed
-    // discussion URLs from other providers must remain opaque.
     embedUrl: `${baseUrl}/embed/channel/${encodeURIComponent(binding.workspaceRouteId)}/${encodeURIComponent(binding.channelRouteId)}?openclawHostTheme=1`,
     openUrl: `${baseUrl}/app/${encodeURIComponent(binding.workspaceRouteId)}/${encodeURIComponent(binding.channelRouteId)}`,
   };

@@ -82,7 +82,6 @@ module.exports = { id: "search-fixture", register(api) {
     const cancellation = vi.fn();
     instance.lifecycle.onDispose(cancellation);
     const queries = Array.from({ length: 50 }, (_, index) => `query-${index}`);
-    // Gateway turns execute inside the generation that registered the provider.
     const calls = Promise.allSettled(
       queries.map((query) =>
         withPluginRuntimeGenerationRegistryScope(registry, () => tool.execute(query, { query })),

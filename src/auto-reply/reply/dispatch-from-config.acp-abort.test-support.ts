@@ -21,7 +21,6 @@ export function createDispatchConfig(diagnostics = true): OpenClawConfig {
   };
 }
 
-/** Build the ACP manager adapter used by dispatch abort boundary tests. */
 export function createMockAcpSessionManager() {
   return {
     resolveSessionAsync: async (params: {

@@ -1,14 +1,3 @@
-// MXC's BaseContainerRunner treats a non-empty `process.env` as a replacement
-// environment block for CreateProcessInSandbox: when present it replaces the
-// entire default OS environment, so any required OS var (SystemRoot, COMSPEC, …)
-// that is not listed is missing and cmd.exe fails with ERROR_ENVVAR_NOT_FOUND.
-// These helpers build a minimal-but-complete Windows env block from required OS
-// defaults plus caller overrides, and a separate launcher env for the spawn
-// process itself.
-
-// Env vars forwarded to the plugin-side Node launcher process (not the sandboxed
-// child). The launcher only needs enough OS context to locate Node, temp dirs,
-// and the user profile; the sandbox policy itself travels via the JSON payload.
 const LAUNCHER_ENV_KEYS = [
   "SystemRoot",
   "SystemDrive",
@@ -26,8 +15,6 @@ const LAUNCHER_ENV_KEYS = [
   "ProgramW6432",
 ] as const;
 
-// Env vars required by cmd.exe / CreateProcess inside the AppContainer. Caller
-// overrides are layered on top; nothing else from the host environment leaks in.
 const WINDOWS_PROCESS_ENV_DEFAULT_KEYS = [
   ...LAUNCHER_ENV_KEYS,
   "ProgramData",
@@ -72,10 +59,6 @@ function setCaseInsensitiveEnvEntry(
   entries.set(key.toLowerCase(), { key, value });
 }
 
-// Build the Windows replacement env block: required OS defaults first, then
-// caller overrides (case-insensitively, since Windows env names are
-// case-insensitive). Keys containing `=` are dropped so a malicious caller key
-// cannot inject extra `NAME=VALUE` pairs into the block.
 export function normalizeWindowsProcessEnvRecord(
   callerEnv: Record<string, string>,
   hostEnv: NodeJS.ProcessEnv = process.env,

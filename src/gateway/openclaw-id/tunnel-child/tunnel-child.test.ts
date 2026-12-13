@@ -23,8 +23,6 @@ import { loadIrohBinding, type IrohBinding } from "./addon.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey, stagedKeyPath } from "./keyfile.js";
 import { createTunnelTestClient } from "./tunnel-client.test-support.js";
 
-// Runs the real tunnel child (production entry, supervisor launch path) against a
-// stand-in Gateway on a Unix socket. Needs the iroh binding; skipped without it.
 let binding: IrohBinding | undefined;
 try {
   binding = loadIrohBinding();
@@ -222,7 +220,6 @@ describe.skipIf(!binding)("tunnel child", () => {
   it("closes a live connection with revoked when membership drops the key", async () => {
     const { client, session } = await admittedClient();
     try {
-      // connect() resolves before the server admits; one exchange proves admission.
       expect((await session.http("GET", "/echo", [])).head.status).toBe(200);
       supervisor.pushMembership(2, []);
       const closed = await session.conn.closed();
@@ -232,7 +229,6 @@ describe.skipIf(!binding)("tunnel child", () => {
     }
   });
 
-  // Without forced termination, a serving child must still leave once the Gateway goes.
   it.each(["disconnect", "SIGTERM"] as const)(
     "exits 0 by itself after %s",
     async (how) => {
@@ -269,14 +265,12 @@ describe.skipIf(!binding)("tunnel child", () => {
   );
 });
 
-// A linked claw's child loads only the K_srv its binding names (enrollment.md, "Key files at every start").
 describe.skipIf(!binding)("tunnel child for a linked claw", () => {
   const supervisors: TunnelSupervisor[] = [];
   afterAll(async () => {
     await Promise.all(supervisors.map((started) => started.stop()));
   });
 
-  // Starts a supervised production child bound to `expected`; resolves with its first settled status.
   async function startBound(keyPath: string, expected: string) {
     const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
     const bound = createTunnelSupervisor({
@@ -334,7 +328,6 @@ describe.skipIf(!binding)("tunnel child for a linked claw", () => {
   }, 30_000);
 });
 
-// Forks the production child entry the way its supervisor does.
 function forkChild() {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
   return fork(fileURLToPath(entry), [], {
@@ -344,7 +337,6 @@ function forkChild() {
   });
 }
 
-// The production child must leave on its own, with the status its supervisor reads.
 describe.skipIf(binding)("tunnel child without the iroh binding", () => {
   it("exits by itself as transport unavailable", async () => {
     const child = forkChild();

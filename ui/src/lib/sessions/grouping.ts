@@ -21,11 +21,8 @@ export type SidebarSessionSection<Row> = {
   category?: string;
   projectCategory?: string;
   personOwner?: NonNullable<GatewaySessionRow["owner"]>["actor"] & { id: string };
-  /** Repo/workspace section (project grouping); `path` disambiguates same-named repos. */
   project?: { name: string; path: string };
-  /** Built-in smart group-conversation section (kind "group" rows). */
   groups?: boolean;
-  /** Built-in smart coding section (worktree/exec-node/ACP sessions). */
   work?: boolean;
   rows: Row[];
 };
@@ -96,7 +93,6 @@ export function normalizeSessionSectionOrder(
 
 export const moveSessionSection = moveArrayEntry<string>;
 
-/** How the sidebar buckets non-pinned rows before its built-in smart zones. */
 export type SidebarSessionsGrouping = "category" | "person" | "project" | "none";
 
 export function normalizeSidebarSessionsGrouping(raw: unknown): SidebarSessionsGrouping {
@@ -107,13 +103,9 @@ type SidebarGroupableRow = {
   pinned?: boolean;
   category?: string | null;
   owner?: GatewaySessionRow["owner"];
-  /** Resolved repo/workspace of the session's checkout (project grouping). */
   workContext?: { path: string };
-  /** Session kind from the gateway row; "group" rows form the Groups zone. */
   kind?: string;
-  /** Session bound to a managed worktree or exec node (Coding zone). */
   workSession?: boolean;
-  /** ACP-backed harness session (Coding zone). */
   acpSession?: boolean;
 };
 
@@ -124,7 +116,6 @@ function automaticSidebarSection(row: SidebarGroupableRow): "groups" | "work" | 
   return row.workSession || row.acpSession ? "work" : "ungrouped";
 }
 
-/** Built-in drop destination revealed by clearing a group chat's category or removing a personal pin. */
 export function sidebarReturnSection(
   row: SidebarGroupableRow,
   grouping: SidebarSessionsGrouping,
@@ -140,20 +131,6 @@ export function sidebarReturnSection(
   return fromPersonalPin && section !== "work" ? section : null;
 }
 
-/**
- * Zone partition: pinned, named categories (persisted `knownGroups` order,
- * new ones alphabetical), other sessions ("ungrouped"),
- * group conversations, then coding (worktree/exec-node/ACP). An explicit user
- * category wins over the smart group/coding classification so manual curation
- * sticks. `grouping: "none"` is a flat list: every non-pinned row lands in
- * "ungrouped" with no smart zones. `grouping: "project"` buckets rows by their
- * resolved work checkout (alphabetical, ahead of the stored zones) and leaves
- * checkout-less rows in their smart zones, mirroring how "person" treats
- * ownerless rows. The coding section is always emitted (even empty) so its
- * ordered position remains a stable sibling of any catalog sections. Groups
- * also stays visible while a categorized group row can deterministically
- * return there.
- */
 export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   rows: readonly Row[],
   options: {
@@ -211,7 +188,6 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
       : [];
   const orderedSections = orderedCategories.map((category) => grouped.get(`category:${category}`)!);
   if (grouping !== "category") {
-    // Derived groups sort ahead of persisted zones; each group's first row owns its metadata.
     sections.push(
       ...[...grouped.values()].toSorted((left, right): number => {
         const selfOwnerId = options.selfOwnerId;
@@ -306,7 +282,6 @@ function sidebarRowGroup<Row extends SidebarGroupableRow>(
   groups: ReadonlyMap<string, SidebarSessionSection<Row>>,
 ): SidebarSessionSection<Row> | undefined {
   if (grouping === "project" && row.workContext) {
-    // Worktree checkouts share their origin repo with the harness catalogs.
     const path = foldWorktreeCheckoutPath(row.workContext.path);
     if (path) {
       return (

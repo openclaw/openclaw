@@ -169,13 +169,11 @@ suite.define(() => {
     const links = user.getByRole("button", { name: "Send now", exact: true });
     const link = links.first();
     await link.waitFor({ state: "visible" });
-    // Steers waiting together drain together: one Send now, on the newest sendable steer.
     await expectCount(links, 1);
     await expectCount(user, 1);
     const bubble = await user.locator(".chat-bubble").first().elementHandle();
     const banner = page.locator(".chat-pending-inputs");
     const historyReads = async () => (await gateway.getRequests("chat.history")).length;
-    // A refused Send now refreshes the row instead of raising a composer banner.
     await gateway.setMethodResponse("chat.steerNow", {
       __mockError: {
         code: "FORBIDDEN",
@@ -189,7 +187,6 @@ suite.define(() => {
     await gateway.waitForRequest("chat.history", { after: reads });
     await expectCount(banner, 0);
     await expectCount(links, 1);
-    // Steers waiting on the same run share one quiet label on the newest message.
     const blocked = (input: (typeof history.pendingInputs.items)[number]) => ({
       ...input,
       steerNow: { status: "blocked", tools: ["upload"] },
@@ -213,7 +210,6 @@ suite.define(() => {
     await expectCount(banner, 0);
     await expectCount(user, 1);
     expect(await bubble?.evaluate((element) => element.isConnected)).toBe(true);
-    // When only the earlier steer can interrupt, it carries Send now and the newest stays bare.
     const [firstInput] = history.pendingInputs.items;
     const remaining = {
       ...history,
@@ -230,7 +226,6 @@ suite.define(() => {
       pendingInputs: { items: [], total: 0 },
     });
     await links.click();
-    // Request history is per page load.
     const second = await gateway.waitForRequest("chat.steerNow");
     expect(second.params).toMatchObject({ runId });
     await expectCount(links, 0);
@@ -330,7 +325,6 @@ suite.define(() => {
       };
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
-      // Even an envelope-only event reads back with its canonical transcript identity.
       await gateway.setHistoryMessages([persistedUserMessage]);
       await emitDelta(gateway, runId, partial);
       await streamingText(page, partial).waitFor({ timeout: 10_000 });

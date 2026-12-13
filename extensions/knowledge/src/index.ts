@@ -35,8 +35,6 @@ const feature = defineFeaturePlugin({
       timeline: ({ mode, ...input }) => (!mode ? input : undefined),
       chronicle_day: ({ mode, ...input }) => (mode === "day" ? input : undefined),
       chronicle_last_seen: ({ mode, ...input }) => (mode === "last_seen" ? input : undefined),
-      // Since has a required lower bound and always runs oldest first. Never
-      // let that narrower grant call timeline with arbitrary fields or order.
       chronicle_since: ({ mode, order, ...input }) =>
         !mode && order !== "desc" && input.since ? input : undefined,
     },
@@ -56,12 +54,7 @@ const feature = defineFeaturePlugin({
   },
   setup: (api, events) => leanToolResults(createKnowledgeService(api, events)),
 });
-// This host's feature helper has no config option. Compose its shared adapters
-// with the public entry/config and build-metadata SDK, without duplicating them.
 const configSchema = PluginConfig;
-// Membership edits must not reload the plugin: a hot plugin reload admits no
-// new model runs Gateway-wide while it drains. Knowledge applies membership
-// in-process; the host still publishes the new runtime config for no-op plans.
 const reload = { noopPrefixes: [STORES_CONFIG_PATH.join(".")] };
 const entry = definePluginEntry({
   ...feature,
@@ -79,7 +72,6 @@ const entry = definePluginEntry({
           const registered = factory(context);
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
-            // Grouped-operation policy metadata belongs to the original tool object.
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
             }

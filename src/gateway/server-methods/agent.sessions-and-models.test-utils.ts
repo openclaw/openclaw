@@ -1,5 +1,4 @@
 import path from "node:path";
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -162,7 +161,6 @@ describe("gateway agent handler", () => {
           expectsCompletionMessage: true,
         });
         mockSpawnedChildSessionEntry(childSessionKey, root);
-        // Seed first, then fail the replacement at the row owner's worker boundary.
         const replacementWrite = mocks.registryWrite.mockClear().mockImplementationOnce(() => {
           throw new Error("task replacement failed");
         });
@@ -363,9 +361,6 @@ describe("gateway agent handler", () => {
         expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, { status: "ok" });
         expect(announce).toHaveBeenCalledTimes(1);
 
-        // An explicit requester is a delivery opt-in. Adopting the paused row here
-        // would drop that audience with nothing recording why, so the follow-up
-        // gets its own row and the paused run keeps its original requester.
         const originalRuns = listSubagentRunsForRequester(originalRequester);
         expect(originalRuns.map((entry) => entry.runId)).toEqual([previousRunId]);
         expectRecordFields(requireValue(originalRuns[0], "expected original paused owner"), {
@@ -391,7 +386,6 @@ describe("gateway agent handler", () => {
             terminalReply,
           }),
         );
-        // Keep the live owner read independent of post-cleanup payload compaction.
         const prepared = await readSubagentRunAnnounceResult(run, (id) => subagentRuns.get(id));
         expect(prepared.text).toBe(result);
         expect(prepared.isCurrent()).toBe(true);
@@ -1820,7 +1814,6 @@ describe("gateway agent handler", () => {
             label: "plugin:memory-core",
           });
         });
-        // Detached announcement must finish before withTestDir removes its database.
         await fixture.cleanupCompleted;
       });
     });
@@ -1853,7 +1846,6 @@ describe("gateway agent handler", () => {
             expect.objectContaining({ status: "accepted", runId }),
             undefined,
           ]);
-          // Join the accepted execution on real timers, including pre-dispatch failures.
           expect(execution, JSON.stringify(respond.mock.calls)).toBeDefined();
           await execution;
           expect(respond.mock.calls.at(-1)?.slice(0, 2)).toEqual([

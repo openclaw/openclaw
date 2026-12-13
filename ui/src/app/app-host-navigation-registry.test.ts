@@ -59,7 +59,6 @@ it("registers, dismisses, and retires shell and route attention hosts", async ()
     expect(dismissRoute).toHaveBeenCalledOnce();
     expect(shell.navDrawerOpen).toBe(false);
 
-    // Reconnect outside the registry so connection filtering cannot hide a leaked entry.
     routeAttention.remove();
     document.body.append(routeAttention);
     expect(shell.queryRenderedElements("openclaw-sidebar-attention")).toEqual([shellAttention]);

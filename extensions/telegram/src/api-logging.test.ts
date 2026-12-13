@@ -110,7 +110,6 @@ const typingContext = async (api: Api, token: string) => {
   const { chatActions } = getOrCreateAccountThrottler(token);
   const context = await buildTelegramMessageContextForTest({
     message: { chat: { id: 42, type: "private" } },
-    // Mirrors bot-core: the account's chat-action guard around the bot's own API.
     sendChatActionHandler: {
       ...chatActions,
       sendChatAction: (chatId, action, threadParams) =>
@@ -133,8 +132,6 @@ it.each([
     "sendChatAction",
     "recovered topic",
     async (api: Api, token: string) => {
-      // Topic recovery reads only thread facts; a private-chat context keeps
-      // forum topic-name lookups (plugin state) out of this test.
       const context = await typingContext(api, token);
       context.ctxPayload.MessageThreadId = 77;
       const forumGeneral = { ...context, threadSpec: { scope: "forum" as const, id: 1 } };
@@ -180,7 +177,6 @@ it.each([
     );
     const sendTyping = await createSendTyping(api, token);
 
-    // Telegram floods a preview edit, so the account limiter holds the next typing back.
     await expect(
       runReplaceableTelegramRequest(() => api.editMessageText(42, 7, "preview")),
     ).rejects.toMatchObject({ error_code: 429 });
@@ -221,7 +217,6 @@ it("logs a final the flood wait kept from Telegram past the delivery budget", as
     ).transformer,
   );
 
-  // A ten-minute flood on a preview edit outlasts the five-minute budget a final may wait.
   await expect(
     runReplaceableTelegramRequest(() => api.editMessageText(42, 7, "preview")),
   ).rejects.toMatchObject({ error_code: 429 });

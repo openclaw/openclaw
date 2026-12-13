@@ -192,7 +192,6 @@ export async function requestDiscord<T>(
             errorPayload,
             bodyRetryAfter,
           );
-          // JSON and text errors can both reflect the request Authorization value.
           const detail = untrustedDetail ? redactToolPayloadText(untrustedDetail) : untrustedDetail;
           const suffix = detail ? `: ${detail}` : "";
           const retryAfter =
@@ -238,7 +237,6 @@ export async function requestDiscord<T>(
         err instanceof DiscordApiError && typeof err.retryAfter === "number"
           ? Math.min(Math.max(0, err.retryAfter * 1000), retryConfig.maxDelayMs)
           : undefined,
-      // 429 backoffs can run for minutes; keep them abortable like the fetch itself.
       sleep: (ms) => sleepWithAbort(ms, options?.signal),
     },
   );

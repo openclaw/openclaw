@@ -76,7 +76,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.preferredProvider.mockResolvedValue(undefined);
   mocks.providerChoice.mockReturnValue(null);
-  // These provider fixtures expose no CLI backends; policy checks need no plugin discovery.
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [],
     resolvePluginSetupRegistry: () => createEmptyPluginSetupRegistry(),
@@ -151,7 +150,6 @@ describe("promptAuthConfig", () => {
 
     const result = await promptAuthConfig({}, makeRuntime(), noopPrompter);
 
-    // Configure never creates an allowlist.
     expect(result.agents?.defaults?.modelPolicy).toBeUndefined();
     expect(result.agents?.defaults?.model).toEqual({ primary: "openai/gpt-5.5" });
     expect(result.agents?.defaults?.models).toEqual(models);
@@ -297,7 +295,6 @@ describe("promptAuthConfig", () => {
     expect(result.agents?.defaults?.model).toEqual(
       owner === "shared" ? { ...defaultModel, primary: recommended } : defaultModel,
     );
-    // The mocked scope is not a complete provider catalog, so the pick stays exact.
     expect(result.agents?.entries?.OPS?.modelPolicy?.allow).toEqual([
       "shared/available",
       recommended,

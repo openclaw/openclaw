@@ -13,7 +13,6 @@ import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";
 
 type OpenActivity = (source: HTMLButtonElement) => void;
 
-/** Mount only in the native mobile presentation branch, not a narrow desktop pane. */
 export type ChatActivityPillsProps = {
   onLayout?: (layout: ComposerActivityLayout, detached?: boolean) => void;
   presented: boolean;
@@ -21,7 +20,6 @@ export type ChatActivityPillsProps = {
   subagents?: { activities: readonly ChatSubagentActivity[]; onOpen: OpenActivity };
   goal?: {
     value: SessionGoal;
-    /** Confirmed direct execution, never queued/submitted/accepted Resume alone. */
     executionConfirmed: boolean;
     pending?: ChatGoalPending;
     onOpen: OpenActivity;
@@ -34,11 +32,9 @@ export type ChatActivityPillsProps = {
     onOpen: OpenActivity;
   };
   pullRequests?: {
-    /** Native visible collection, already ordered and filtered by its owner. */
     items: readonly ControlUiSessionPullRequest[];
     status: ControlUiSessionPullRequestSnapshot["status"];
     onOpen: (pullRequest: ControlUiSessionPullRequest, source: HTMLButtonElement) => void;
   };
-  /** Supply only an eligible branch offer or retained publication owned by this session. */
   publication?: { view: GitHubPublicationView; onOpen: OpenActivity };
 };

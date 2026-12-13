@@ -32,7 +32,6 @@ describe.each(engines)("%s interrupted update cleanup", (engine) => {
       ).run!;
       const { db } = openOpenClawStateDatabase(options);
       const ledger = getNodeSqliteKysely<Pick<DB, "update_runs">>(db);
-      // Previously stored fields must not be re-encoded using this observer's redaction roots.
       const target = { version: "/synthetic/retained-target" };
       const diagnostics = Array.from({ length: 14 }, (_, index) => ({
         step: `diagnostic:fixture:${index}`,

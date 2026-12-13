@@ -106,8 +106,6 @@ async function resolveLiveOAuthProfile(): Promise<
       throw error;
     }
   }
-  // The live probe may run while an older local OpenClaw profile awaits Doctor.
-  // Codex CLI OAuth proves the same bearer/account wire without changing runtime fallback rules.
   const credential = readCodexCliCredentialsCached({ allowKeychainPrompt: false, ttlMs: 0 });
   if (!credential) {
     return undefined;

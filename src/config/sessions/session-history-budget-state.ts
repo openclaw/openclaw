@@ -53,16 +53,12 @@ export function createPhysicalBudgetResult(params: {
 
 export const PHYSICAL_BUDGET_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 export const FORCED_PHYSICAL_BUDGET_CHECK_INTERVAL_MS = 60 * 1000;
-// Single-slot per store: ordinary entry writes kick a throttled background
-// budget pass so an over-budget database self-heals without waiting for a
-// manual `sessions cleanup` invocation.
 export type SessionHistoryBudgetKick = {
   agentId?: string;
   env?: NodeJS.ProcessEnv;
   storePath: string;
   maintenanceConfig?: ResolvedSessionMaintenanceConfig;
   now?: number;
-  /** Use the shorter post-delete interval; freshly written archives can double usage. */
   force?: boolean;
 };
 
@@ -89,7 +85,6 @@ type BudgetKickState = {
 
 const budgetKickStateByStore = new Map<string, BudgetKickState>();
 
-/** Per-agent legacy and SQLite locators share one lane; custom stores can aggregate partitions. */
 export function sessionHistoryBudgetStoreKey(storePath: string): string {
   const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
   return sqliteReaderDatabasePathKey(target.agentId ? target.path : storePath);
@@ -141,7 +136,6 @@ export function getBudgetKickState(
     state.budget.highWaterBytes !== budget.highWaterBytes ||
     state.budget.preserveRecentMs !== budget.preserveRecentMs
   ) {
-    // Operator budget/protection changes should take effect on the next kick.
     state.budget = budget;
     state.lastCheckAt = -Infinity;
     state.lastForcedCheckAt = -Infinity;

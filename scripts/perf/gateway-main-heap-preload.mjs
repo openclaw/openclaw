@@ -1,13 +1,3 @@
-/**
- * Opt-in cold-start diagnostic for an isolated synthetic Gateway only:
- * node --expose-gc --import ./scripts/perf/gateway-main-heap-preload.mjs dist/entry.js gateway run --port 41000 ...
- * After readiness and any desired RPCs, send SIGUSR2 to the owned Gateway PID.
- * Wait for <OPENCLAW_STATE_DIR>/main-heap-startup.json matching that PID before
- * stopping the Gateway. The capture includes post-GC
- * heap/RSS, loaded dependency scripts, main-thread CPU, sampled allocation and
- * host load. Run uninstrumented startup timing separately: inspector sampling
- * and forced GC change timings. Worker threads are excluded.
- */
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
