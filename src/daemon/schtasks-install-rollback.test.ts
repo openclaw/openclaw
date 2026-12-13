@@ -19,6 +19,7 @@ import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-pref
 import * as windowsEncoding from "../infra/windows-encoding.js";
 import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
+import { defaultRuntime } from "../runtime.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureFullEnv } from "../test-utils/env.js";
 import { quoteCmdScriptArg } from "./cmd-argv.js";
@@ -667,7 +668,11 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(doctorProof + ".fail");
+    const log = vi.spyOn(defaultRuntime, "log");
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringMatching(/keeping npm.*different Node\.js.*disabled.*PATH.*retry/iu),
+    );
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(runtimePath);

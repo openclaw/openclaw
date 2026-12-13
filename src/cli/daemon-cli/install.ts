@@ -305,6 +305,9 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       await fs.stat(process.execPath, { bigint: true }),
     )
   ) {
+    defaultRuntime.log(
+      "Keeping npm because the Gateway uses a different Node.js installation. Leave the task disabled. If it uses a supported version, put its Node.js folder first on PATH and retry the installer.",
+    );
     return false;
   }
   for (const file of new Set([
