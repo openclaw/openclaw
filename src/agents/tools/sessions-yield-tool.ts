@@ -151,7 +151,6 @@ export function createSessionsYieldTool(opts?: {
     // A yield waits, so it must pause an async-tool response: the next request then
     // delivers this response's async results ahead of the yield result.
     async: false,
-    repeatable: true,
     description:
       'End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions. Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session. For background tools, follow their continuation instructions. Automation turns end here; the scheduler delivers child output under the job delivery policy. Collector runs require explicit collection instead.',
     parameters: SessionsYieldToolSchema,
