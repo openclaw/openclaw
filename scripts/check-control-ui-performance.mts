@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { tokenizer, tokTypes } from "acorn";
 import {
   CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE,
   selectControlUiRoutePreloads,
@@ -53,11 +54,63 @@ const controlUiPerformanceBudgets = {
   startupCssGzipBytes: 50 * KIB,
   largestJsGzipBytes: 577_243,
   largestCssGzipBytes: 58_315,
-  totalCssGzipBytes: 354_060,
-  totalCssRawBytes: 1_805_518,
+  // Vyctor approved the Activity home and person profile (2026-12-11): on main
+  // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
+  totalCssGzipBytes: 355_646,
+  totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
+
+const literal = /["'`][^"'`{}]+["'`]/u.source;
+const assetValue = String.raw`(?:${literal}|new URL\(${literal},import\.meta\.url\)\.href)`;
+const pluginDistribution = new RegExp(
+  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)/u
+    .source +
+    String.raw`(${assetValue},styles:\[(?:${assetValue}(?:,${assetValue})*)?\])(?=,(?:imports|settingsViews):)`,
+  "gu",
+);
+const pluginAsset =
+  /(["'`](?:(?:(?:https?:)?\/\/[^/"'`?#]+)?\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
+const normalizedRevision = "0".repeat(64);
+
+function normalizePluginDistributions(source: string) {
+  if (source.search(pluginDistribution) < 0) {
+    return source;
+  }
+  const tokens = tokenizer(source, { ecmaVersion: "latest", sourceType: "module" });
+  let token = tokens.getToken();
+  return source.replace(
+    pluginDistribution,
+    (
+      record,
+      metadata: string,
+      id: string,
+      revision: string | undefined,
+      assets: string,
+      offset: number,
+    ) => {
+      while (token.start < offset) {
+        token = tokens.getToken();
+      }
+      if (token.start !== offset || token.type !== tokTypes.braceL) {
+        return record;
+      }
+      const encodedId = encodeURIComponent(id);
+      const urls = assets.replace(
+        pluginAsset,
+        (url, prefix: string, pluginId: string, digest: string) =>
+          pluginId === encodedId && (!revision || revision === digest)
+            ? prefix + normalizedRevision
+            : url,
+      );
+      if (urls === assets) {
+        return record;
+      }
+      return metadata.replace(/(?<=revision:["'`])[a-f0-9]{64}/u, normalizedRevision) + urls;
+    },
+  );
+}
 
 function readAssetMetrics(
   assetsDir: string,
@@ -83,7 +136,7 @@ function readAssetMetrics(
     servedBrotliBytes,
     ...measureControlUiBudgetAsset(
       fs.readFileSync(sourcePath, "utf8"),
-      normalize,
+      type === "js" ? (source) => normalize(normalizePluginDistributions(source)) : normalize,
       { gzipBytes: servedGzipBytes, brotliBytes: servedBrotliBytes },
       {
         eligible: shouldPrecompressControlUiAsset(file, rawBytes, bootAssets.has(file)),
