@@ -10,8 +10,10 @@ import {
 } from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
+import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { ToolInputError } from "./common.js";
+import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
@@ -28,7 +30,6 @@ const RUN_SEND_KEYS = new Set([
 
 export type MessageSendRun = {
   sessionKey: string;
-  message: string;
   options: SessionsSendToolOptions;
 };
 
@@ -39,6 +40,15 @@ export type MessageSendRunOutcome =
 
 function refuse(reason: string): never {
   throw new ToolInputError(`run=true: ${reason} Nothing was sent.`);
+}
+
+function sessionInputError(message: string): string | undefined {
+  try {
+    readSessionsSendContent({ message });
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 export async function prepareMessageSendRun(params: {
@@ -62,9 +72,16 @@ export async function prepareMessageSendRun(params: {
   const target = normalizeOptionalString(args.target);
   const message = normalizeOptionalString(args.message);
   const threadId = normalizeOptionalString(args.threadId);
-  const channel = normalizeAnyChannelId(params.channel);
+  const channel = normalizeAnyChannelId(normalizeOptionalString(args.channel));
   if (!channel || !target || !message || !params.agentId) {
     refuse("channel, target and message are required.");
+  }
+  if (channel !== normalizeAnyChannelId(params.channel)) {
+    refuse(`the send would not use the requested ${channel} channel.`);
+  }
+  const inputError = sessionInputError(message);
+  if (inputError) {
+    refuse(`the destination session cannot take this message: ${inputError}.`);
   }
   const route = await resolveOutboundSessionRoute({
     cfg,
@@ -74,8 +91,13 @@ export async function prepareMessageSendRun(params: {
     target,
     ...(threadId ? { threadId } : {}),
   });
-  if (!route) {
-    refuse(`${channel} cannot resolve a session for this target.`);
+  if (
+    !route ||
+    route.recipientSessionExact !== true ||
+    route.sessionKey ===
+      buildAgentMainSessionKey({ agentId: params.agentId, mainKey: cfg.session?.mainKey })
+  ) {
+    refuse(`${channel} cannot resolve a session of its own for this target.`);
   }
   if (params.ownSessionKeys.includes(route.sessionKey)) {
     refuse("the target is this conversation; reply directly instead.");
@@ -97,11 +119,15 @@ export async function prepareMessageSendRun(params: {
       "no existing session is bound to this target; it only starts conversations that already exist.",
     );
   }
-  return {
-    sessionKey: route.sessionKey,
-    message,
-    options: params.sessionsSend,
-  };
+  for (const sessionKey of new Set(params.ownSessionKeys)) {
+    const own = sessionKey
+      ? await readSessionEntryReadOnlyInWorker({ agentId: params.agentId, sessionKey, storePath })
+      : undefined;
+    if (own?.completionOwnerSessionKey === route.sessionKey) {
+      refuse("the target receives this session's completion report; it does not start a turn.");
+    }
+  }
+  return { sessionKey: route.sessionKey, options: params.sessionsSend };
 }
 
 export async function startMessageSendRun(
@@ -141,6 +167,15 @@ export async function startMessageSendRun(
         "The message was posted, but not to the conversation that was checked, so no session was started. Do not resend the message.",
     };
   }
+  const visibleText = normalizeOptionalString(result.visibleText);
+  const inputError = visibleText ? sessionInputError(visibleText) : "the posted text is unknown";
+  if (!visibleText || inputError) {
+    return {
+      status: "not_started",
+      posted: true,
+      reason: `The message was posted, but the destination session cannot take it: ${inputError}. Do not resend the message.`,
+    };
+  }
   const tool = createSessionsSendTool({
     ...run.options,
     replyDestination: {
@@ -154,7 +189,7 @@ export async function startMessageSendRun(
     const started = readToolResultDetails(
       await tool.execute(
         `${toolCallId}:run`,
-        { sessionKey: run.sessionKey, message: run.message, mode: "followup", timeoutSeconds: 0 },
+        { sessionKey: run.sessionKey, message: visibleText, mode: "followup", timeoutSeconds: 0 },
         signal,
       ),
     );

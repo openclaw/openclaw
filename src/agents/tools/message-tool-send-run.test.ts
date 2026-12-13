@@ -5,6 +5,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
+import { buildChannelOutboundSessionRoute } from "../../plugin-sdk/thread-aware-outbound-session-route.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createOpenClawTestState,
@@ -42,10 +43,35 @@ const config = {
 
 type GatewayRequest = Parameters<AgentToolGatewayRequestCaller>[0];
 
+function exactSlackRegistry() {
+  const registry = createSessionConversationTestRegistry();
+  const slack = registry.channels.find((entry) => entry.plugin.id === "slack")?.plugin;
+  if (!slack?.messaging) {
+    throw new Error("expected the Slack test plugin");
+  }
+  slack.messaging.resolveOutboundSessionRoute = ({ cfg, agentId, accountId, target }) => {
+    const [kind, id = target] = target.split(":");
+    const chatType = kind === "user" ? "direct" : "channel";
+    return buildChannelOutboundSessionRoute({
+      cfg,
+      agentId,
+      channel: "slack",
+      accountId,
+      recipientSessionExact: !id.startsWith("shared"),
+      peer: { kind: chatType, id },
+      chatType,
+      from: `slack:${target}`,
+      to: target,
+    });
+  };
+  return registry;
+}
+
 function postedResult(
   deliveryStatus: "sent" | "failed" | "partial_failed",
   routeKey: string,
   threadId?: string,
+  visibleText = "Summarize",
 ): MessageActionResult {
   return {
     kind: "send",
@@ -64,6 +90,7 @@ function postedResult(
       ...(deliveryStatus === "partial_failed" ? { sentBeforeError: true } : {}),
     },
     sessionRoute: { sessionKey: routeKey, ...(threadId ? { threadId } : {}) },
+    visibleText,
     dryRun: false,
   };
 }
@@ -129,7 +156,7 @@ describe("message send with run", () => {
     mocks.dispatch.mockReset();
     state = await createOpenClawTestState({ scenario: "minimal" });
     setRuntimeConfigSnapshot(config);
-    setActivePluginRegistry(createSessionConversationTestRegistry());
+    setActivePluginRegistry(exactSlackRegistry());
     callGateway.mockClear();
     const route = await resolveOutboundSessionRoute({
       cfg: config,
@@ -163,10 +190,26 @@ describe("message send with run", () => {
     await expect(prepare({}, { ownSessionKeys: [targetSessionKey] })).rejects.toThrow(
       /reply directly/,
     );
-    await expect(prepare({})).resolves.toMatchObject({
-      sessionKey: targetSessionKey,
-      message: "Summarize",
-    });
+    await expect(prepare({ channel: undefined })).rejects.toThrow(/channel, target and message/);
+    await expect(prepare({}, { channel: "discord" })).rejects.toThrow(/requested slack channel/);
+    await expect(prepare({ message: "x".repeat(281) })).rejects.toThrow(/cannot take this message/);
+    await expect(prepare({ target: "channel:shared-room" })).rejects.toThrow(/of its own/);
+    await expect(
+      prepare({ target: "user:U1" }, { ownSessionKeys: ["agent:main:other"] }),
+    ).rejects.toThrow(/of its own/);
+    await expect(prepare({})).resolves.toMatchObject({ sessionKey: targetSessionKey });
+  });
+
+  it("refuses to start the session that receives this session's completion report", async () => {
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: requesterSessionKey },
+      {
+        sessionId: "requester-session",
+        updatedAt: Date.now(),
+        completionOwnerSessionKey: targetSessionKey,
+      },
+    );
+    await expect(prepare({})).rejects.toThrow(/completion report/);
   });
 
   it.each([
@@ -201,7 +244,9 @@ describe("message send with run", () => {
   });
 
   it("starts one destination turn after a confirmed post and answers in that conversation", async () => {
-    mocks.dispatch.mockResolvedValue(postedResult("sent", targetSessionKey, "1700.1"));
+    mocks.dispatch.mockResolvedValue(
+      postedResult("sent", targetSessionKey, "1700.1", "Summarize\nfrom the post"),
+    );
     const details = await executeRun();
     expect(mocks.dispatch).toHaveBeenCalledTimes(1);
     expect(details.run).toEqual({ status: "started", runId: "destination-run" });
@@ -209,7 +254,7 @@ describe("message send with run", () => {
     expect(agent).toHaveLength(1);
     expect(agent[0]).toMatchObject({
       sessionKey: targetSessionKey,
-      message: expect.stringContaining("Summarize"),
+      message: expect.stringContaining("Summarize\nfrom the post"),
       deliver: true,
       channel: "slack",
       to: "channel:C42",
