@@ -144,6 +144,9 @@ export function GroupedMessage(props: {
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
                     data-message-text={state().actionText || undefined}
+                    data-message-timestamp={
+                      props.preparation.normalizedMessage.timestamp || undefined
+                    }
                     prop:messageActions={props.options.messageActions}
                   >
                     <Show when={props.options.replyLine}>
