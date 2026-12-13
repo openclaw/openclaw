@@ -118,6 +118,14 @@ export type SessionEventOptions = {
     // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
   contextKey?: string;
+  /**
+   * Replace a pending occurrence with the same contextKey+route instead of
+   * appending. Streaming producers (e.g. the ACP parent relay's `:progress`
+   * updates) use this so each context occupies at most one queue slot and a
+   * long-running child cannot saturate the shared per-session queue. Requires
+   * `contextKey`; the MAX_EVENTS cap for new keys is unchanged.
+   */
+  replace?: boolean;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */

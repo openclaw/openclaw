@@ -174,6 +174,9 @@ export function claimSessionEventOccurrenceInput(params: {
               sessionKey,
               contextKey: options.contextKey,
               deliveryContext: route,
+              // S-87: forward the producer's replace intent so a streaming relay keeps one
+              // slot per progress category instead of appending a slot per flush.
+              ...(options.replace ? { replace: true as const } : {}),
             },
             agentId,
           ),

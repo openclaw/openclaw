@@ -109,9 +109,14 @@ describe("startAcpSpawnParentStreamRelay", () => {
       "codex run completed in 2s.",
     ]);
     expect(enqueueSessionEventMock.mock.calls.map(([, options]) => options)).toEqual(
-      ["start", "progress", "done"].map((phase) =>
+      [
+        // S-87: the assistant progress key carries its finite category suffix; start/done stay plain.
+        "acp-spawn:run:start",
+        "acp-spawn:run:progress:assistant:unknown",
+        "acp-spawn:run:done",
+      ].map((contextKey) =>
         expect.objectContaining({
-          contextKey: `acp-spawn:run:${phase}`,
+          contextKey,
           sessionKey: "agent:main:main",
           deliveryContext,
           agentId: "main",

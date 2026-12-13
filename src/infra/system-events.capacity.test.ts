@@ -148,3 +148,33 @@ it("captures only its selected notices before preparation and releases failed ad
   expect(texts(sessionKey)).toEqual(["Sibling", "Captured"]);
   expect(release).toHaveBeenCalledTimes(3);
 });
+
+// S-87: the ACP parent relay relies on `replace` coalescing each progress context
+// key into one slot. A single key must keep only its latest text, while distinct
+// keys must each survive so a progress-kind boundary is not silently dropped.
+it("coalesces replace per context key and keeps distinct keys apart", () => {
+  const sessionKey = "agent:main:replace-keys";
+  const route = { channel: "forum", to: "-1", accountId: "default", threadId: "42" };
+  enqueueSystemEventEntry("codex: first", {
+    sessionKey,
+    contextKey: "acp-spawn:run-x:progress:assistant:unknown",
+    deliveryContext: route,
+    replace: true,
+  });
+  enqueueSystemEventEntry("codex: second", {
+    sessionKey,
+    contextKey: "acp-spawn:run-x:progress:assistant:unknown",
+    deliveryContext: route,
+    replace: true,
+  });
+  enqueueSystemEventEntry("codex: plan: inspect first", {
+    sessionKey,
+    contextKey: "acp-spawn:run-x:progress:acp:status",
+    deliveryContext: route,
+    replace: true,
+  });
+  expect(peekSystemEventEntries(sessionKey).map(({ text }) => text)).toEqual([
+    "codex: second",
+    "codex: plan: inspect first",
+  ]);
+});
