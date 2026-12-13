@@ -1,4 +1,3 @@
-// Android node capability live tests verify paired node command allowlists and remote policy behavior.
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
