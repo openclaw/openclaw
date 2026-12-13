@@ -162,7 +162,7 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     if (node instanceof Text) {
       return node.data;
     }
-    if (!(node instanceof Element)) {
+    if (!(node instanceof Element) || node.localName === "mphantom") {
       return "";
     }
     if (node.localName === "mspace") {

@@ -268,14 +268,21 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     }
     const glyphs = readBlock(node, (child) => {
       if (
+        child.nodeName === "math" ||
+        (child instanceof HTMLElement && child.style.color === "transparent")
+      ) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      if (
         child instanceof Text ||
+        child.parentElement?.classList.contains("vlist") ||
         (child instanceof HTMLElement &&
           child.classList.contains("mspace") &&
           Number.parseFloat(child.style.marginRight) > 0)
       ) {
         return NodeFilter.FILTER_ACCEPT;
       }
-      return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      return NodeFilter.FILTER_SKIP;
     });
     const rendered = matchText(glyphs, pattern, reveal);
     if (rendered.length) {

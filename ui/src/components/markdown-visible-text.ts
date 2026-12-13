@@ -133,13 +133,23 @@ function collectVisibleText(
   return math;
 }
 
-function withSessionTitles(
-  texts: readonly string[],
-  projections: readonly string[][] | undefined,
+function projectParts(
+  parts: string[],
+  trees: [number, string][] | undefined,
   sessionLinks: readonly SessionLinkReference[],
 ): VisibleTexts {
+  const texts = [parts.join("").normalize("NFC")];
+  let tree: string[] | undefined;
+  if (trees?.length) {
+    tree = [...parts];
+    for (const [index, text] of trees) {
+      tree[index] = text;
+    }
+    texts.push(tree.join("").normalize("NFC"));
+  }
   const visible: VisibleTexts = { texts };
-  if (projections) {
+  if (sessionLinks.length) {
+    const projections = tree ? [parts, tree] : [parts];
     const templates = projections.map((projection) => {
       const segments: SessionTextPart[] = [];
       let cursor = 0;
@@ -231,15 +241,14 @@ export function markdownVisibleTexts(
     }
     return visible;
   }
-  const sessionLinks: SessionLinkReference[] = [];
-  let projections: string[][] | undefined;
-  let raw = markdown;
-  let tree: string | undefined;
-  let readMathTexts: VisibleTexts["readMathTexts"];
+  let visible: VisibleTexts | undefined;
   const json = formatted ? parseMarkdownJson(markdown) : null;
   if (json?.root && assistant) {
-    tree = renderMarkdownJsonTree(json, "text");
+    const raw = markdown.normalize("NFC");
+    const tree = renderMarkdownJsonTree(json, "text").normalize("NFC");
+    visible = { texts: tree === raw ? [raw] : [raw, tree] };
   } else if (formatted && !json) {
+    const sessionLinks: SessionLinkReference[] = [];
     const parts: string[] = [];
     try {
       parser ??= createMarkdownParser();
@@ -268,11 +277,10 @@ export function markdownVisibleTexts(
         trees,
         sessionLinks,
       );
-      raw = parts.join("");
+      visible = projectParts(parts, trees, sessionLinks);
       if (math) {
-        const rawParts = trees?.length ? [...parts] : parts;
         let rendered: VisibleTexts | undefined;
-        readMathTexts = () => {
+        visible.readMathTexts = () => {
           if (rendered) {
             return rendered;
           }
@@ -283,45 +291,19 @@ export function markdownVisibleTexts(
             }
             return undefined;
           }
-          const projected = [...rawParts];
+          const projected = [...parts];
           for (const [index, token] of math) {
             projected[index] =
               runtime.getMarkdownMathText(token.content, token.markup !== "\\)") +
               (token.block ? "\n" : "");
           }
-          const texts = [projected.join("").normalize("NFC")];
-          const mathProjections = sessionLinks.length
-            ? [trees?.length ? [...projected] : projected]
-            : undefined;
-          if (trees?.length) {
-            for (const [index, text] of trees) {
-              projected[index] = text;
-            }
-            texts.push(projected.join("").normalize("NFC"));
-            mathProjections?.push(projected);
-          }
-          rendered = withSessionTitles(texts, mathProjections, sessionLinks);
+          rendered = projectParts(projected, trees, sessionLinks);
           return rendered;
         };
       }
-      projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
-      if (trees?.length) {
-        for (const [index, text] of trees) {
-          parts[index] = text;
-        }
-        tree = parts.join("");
-        projections?.push(parts);
-      }
     } catch {}
   }
-  const texts = [raw.normalize("NFC")];
-  if (tree !== undefined && tree !== raw) {
-    texts.push(tree.normalize("NFC"));
-  }
-  const visible = withSessionTitles(texts, projections, sessionLinks);
-  if (readMathTexts) {
-    visible.readMathTexts = readMathTexts;
-  }
+  visible ??= { texts: [markdown.normalize("NFC")] };
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,

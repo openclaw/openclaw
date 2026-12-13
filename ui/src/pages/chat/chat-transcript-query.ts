@@ -1,7 +1,10 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { subscribeMarkdownMathReady } from "../../components/markdown-math-element.ts";
+import {
+  getLoadedMarkdownMath,
+  subscribeMarkdownMathReady,
+} from "../../components/markdown-math-element.ts";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
@@ -145,7 +148,7 @@ export function compileTranscriptSearch(
   };
   return {
     query,
-    subscribe: subscribeMarkdownMathReady,
+    subscribe: getLoadedMarkdownMath() ? undefined : subscribeMarkdownMathReady,
     highlightMatcher: createSearchHighlightMatcher(phrase),
     matches,
     matchesStreams: (items, prepare) =>
