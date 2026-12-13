@@ -113,6 +113,30 @@ it.each([false, true])("submits Scout’s selected identity (inherit main: %s)",
   view.dispose();
 });
 
+it("keeps the entered name and permits a restricted retry after rejected inheritance", async () => {
+  const { view, name, onCreate, onCancel } = mountDialog();
+  const pending = createDeferred<boolean>();
+  onCreate.mockImplementationOnce(() => pending.promise);
+  name.value = "Scout";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
+  const submit = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  access.value = "inherit-main";
+  flush();
+  submit.click();
+  pending.reject(new Error("main.tools.exec.ask is not portable"));
+  await waitForSolid(() => expect(submit.disabled).toBe(false));
+  expect(onCancel).not.toHaveBeenCalled();
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "main.tools.exec.ask",
+  );
+  expect(name.value).toBe("Scout");
+  access.value = "restricted";
+  submit.click();
+  expect(onCreate.mock.lastCall?.[0]).not.toHaveProperty("accessPreset");
+  view.dispose();
+});
+
 it("cancels without creating an agent", () => {
   const { view, onCancel, onCreate } = mountDialog();
   view.container.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();

@@ -5,7 +5,7 @@ const enAgentCreation = {
   agentChip: {
     creationAccess: "Working access",
     creationAccessMain: "Main’s saved access (not approvals)",
-    creationAccessRestricted: "Restricted (minimal tools, no exec)",
+    creationAccessRestricted: "Restricted (no exec, read-only chats)",
     createDialogTitle: "New agent",
     browseAgentTemplates: "Browse templates",
     createDialogName: "Name your agent",

@@ -7,6 +7,7 @@ import {
   validateAgentsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
+import { AgentCreationAccessError, creationAccess } from "../../agents/agent-creation-access.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
@@ -35,6 +36,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
+import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -69,7 +71,7 @@ import {
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 function respondAgentNotFound(respond: RespondFn, agentId: string): void {
@@ -118,6 +120,38 @@ function createAgentConfigApplication(respond: RespondFn) {
   };
 }
 
+function bindInheritedAccess(options: GatewayRequestHandlerOptions) {
+  const { client, context } = options;
+  const sourceCurrent = readGatewayDeviceSourceAuthority(options.hasCurrentClientAuthority);
+  if (
+    !sourceCurrent ||
+    !client?.connId ||
+    !client.internal?.authenticatedOperator ||
+    client.internal.remoteIngressPrincipal ||
+    client.connect.role !== "operator" ||
+    !client.connect.scopes?.includes("operator.admin")
+  ) {
+    throw new AgentCreationAccessError(
+      "Inheriting working access requires a direct operator with admin access.",
+    );
+  }
+  const authority = readGatewayRequestMutationAuthority(options);
+  const assertCurrent = () => {
+    authority.assertCurrent();
+    if (!sourceCurrent() || client.invalidated || client.connectionSignal?.aborted) {
+      throw new AgentCreationAccessError("The direct operator connection is no longer current.");
+    }
+  };
+  assertCurrent();
+  const cfg = context.getRuntimeConfig();
+  const requestedId = options.params.agentId ?? options.params.name;
+  if (typeof requestedId === "string" && isConfiguredAgent(cfg, requestedId)) {
+    throw new AgentCreationAccessError("Access presets apply only to new agents.");
+  }
+  creationAccess(cfg, "inherit-main");
+  return assertCurrent;
+}
+
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
   "agents.create": async (options) => {
@@ -142,9 +176,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         "Working access requires a direct operator.",
       );
     }
-    const presetAuthority = params.accessPreset
-      ? readGatewayRequestMutationAuthority(options)
-      : undefined;
+    let assertPresetCurrent = readGatewayRequestMutationAuthority(options).assertCurrent;
+    if (params.accessPreset === "inherit-main") {
+      try {
+        assertPresetCurrent = bindInheritedAccess(options);
+      } catch (error) {
+        if (error instanceof AgentCreationAccessError) {
+          return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
+        }
+        throw error;
+      }
+    }
     let assertOwnerCurrent: (() => void) | undefined;
     try {
       assertOwnerCurrent = params.expectedOwnerId
@@ -185,15 +227,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
-            presetAuthority?.assertCurrent();
+            assertPresetCurrent();
             preparation?.assertAuthorityCurrent();
           },
-          ...(preparation
-            ? {
-                expectedConfigHash: preparation.expectedConfigHash,
-                assertBeforePublish: preparation.assertCurrent,
-              }
-            : {}),
+          assertBeforePublish: () => {
+            assertPresetCurrent();
+            preparation?.assertCurrent();
+          },
+          ...(preparation ? { expectedConfigHash: preparation.expectedConfigHash } : {}),
           assertIdentityInputAllowed: captureGatewayClientUploadCommitGuard({
             method: "agents.create",
             requestParams: params,
@@ -304,6 +345,9 @@ export const agentsHandlers: GatewayRequestHandlers = {
         });
       }
     } catch (error) {
+      if (error instanceof AgentCreationAccessError) {
+        return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
+      }
       if (error instanceof SessionMutationAuthorizationChangedError) {
         respond(false, undefined, error.error);
         return;

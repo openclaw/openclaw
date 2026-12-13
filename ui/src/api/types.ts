@@ -28,6 +28,7 @@ import type {
   SessionsListResultBase,
   SessionsPatchResultBase,
 } from "../../../src/shared/session-types.js";
+export type { AgentsCreateParams } from "@openclaw/gateway-protocol";
 export type {
   AgentIdentityResult,
   ArtifactsDownloadResult as ArtifactDownloadResult,

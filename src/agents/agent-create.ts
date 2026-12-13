@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
+import type { AgentsCreateParams } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { AgentsCreateParams } from "../../packages/gateway-protocol/src/schema/agents-create.js";
 import { applyAgentBindings, parseBindingSpecs } from "../commands/agents.bindings.js";
 import {
   applyAgentConfig,
@@ -41,9 +41,10 @@ import {
   migrateRetainedAgentStores,
   selectedRecoveryPaths,
 } from "./agent-create-retained-stores.js";
+import { creationAccess, AgentCreationAccessError } from "./agent-creation-access.js";
 import { claimCompletedAgentDeletion } from "./agent-lifecycle-registry.js";
 import { listAgentRoles, loadAgentRole } from "./agent-roles.js";
-import { readAgentConfigEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
+import { toAgentEntriesRecord } from "./agent-scope-config.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
@@ -140,44 +141,6 @@ type CreateAgentParams = {
   proactiveCadenceMs?: number;
   provenance?: { createdVia: AgentCreatedVia; creatorAgentId?: string };
 };
-
-function creationAccess(config: OpenClawConfig, preset: CreateAgentParams["accessPreset"]) {
-  if (!preset) {
-    return undefined;
-  }
-  if (preset === "restricted") {
-    return {
-      tools: { profile: "minimal", exec: { mode: "deny" } },
-      newSessionPermissionMode: "read-only",
-    } as const;
-  }
-  const main = readAgentConfigEntry(config, BOOTSTRAP_AGENT_ID);
-  if (!main) {
-    throw new Error("Cannot inherit access: no agent named main is configured.");
-  }
-  const tools = main.tools ?? {};
-  const listFields = ["allow", "alsoAllow", "deny"];
-  const hasOther = (policy: object | undefined, ...allowed: string[]) =>
-    Object.keys(policy ?? {}).some((key) => !allowed.includes(key));
-  if (
-    (main.sandbox && (main.sandbox.mode !== "off" || hasOther(main.sandbox, "mode"))) ||
-    hasOther(tools, ...listFields, "profile", "byProvider", "toolsBySender", "fs", "exec") ||
-    hasOther(tools.fs, "workspaceOnly") ||
-    hasOther(tools.exec, "mode", "security", "ask")
-  ) {
-    throw new Error(
-      "Main has additional tool or sandbox settings. Choose a restricted agent or configure this agent separately.",
-    );
-  }
-  const profile = tools.profile ?? config.tools?.profile;
-  const copied = structuredClone({ ...tools, ...(profile ? { profile } : {}) });
-  return {
-    ...(Object.keys(copied).length ? { tools: copied } : {}),
-    ...(main.newSessionPermissionMode
-      ? { newSessionPermissionMode: main.newSessionPermissionMode }
-      : {}),
-  };
-}
 
 class InvalidAgentBindingsError extends Error {}
 class UnfinishedRoleBootstrapError extends Error {}
@@ -460,6 +423,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const currentEntries = bootstrappingFirstAgent ? [] : listAgentEntries(currentConfig);
           const existingIndex = findAgentEntryIndex(currentEntries, agentId);
           const existingEntry = currentEntries[existingIndex];
+          if (existingEntry && params.accessPreset === "inherit-main") {
+            throw new AgentCreationAccessError("Access presets apply only to new agents.");
+          }
           if (existingIndex >= 0 && restoringRetained) {
             await migrateRetainedAgentStores({
               agentId,

@@ -370,7 +370,10 @@ export function createAgentCapability(gateway: AgentGateway) {
       try {
         // The UI can open a display-only chat immediately. Persistence still waits
         // for the new agent's own inference route to pass verification.
-        onStarted?.(agentId);
+        const deferStart = attempt.accessPreset === "inherit-main";
+        if (!deferStart) {
+          onStarted?.(agentId);
+        }
         const { createAgentInRoster, completeAgentCreation } = await retryControlUiImport(
           () => import("./creation-recovery.runtime.ts"),
         );
@@ -381,6 +384,9 @@ export function createAgentCapability(gateway: AgentGateway) {
           pending.isCurrent,
         );
         if (created) {
+          if (deferStart) {
+            onStarted?.(agentId);
+          }
           completeAgentCreation(state, pending, { id: created.agentId, name: created.name });
         }
         return created;

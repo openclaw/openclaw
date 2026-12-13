@@ -10,6 +10,7 @@ import {
   validateAgentIdInput,
   type CreateAgentSuccess,
 } from "../agents/agent-create.js";
+import { creationAccess } from "../agents/agent-creation-access.js";
 import { loadAgentRole } from "../agents/agent-roles.js";
 import {
   resolveAgentDir,
@@ -155,7 +156,7 @@ export async function agentsAddCommand(
       method: "agents.create",
       params: {
         name: nameInput,
-        ...(opts.accessPreset ? { accessPreset: opts.accessPreset } : {}),
+        ...(opts.accessPreset === "inherit-main" ? { accessPreset: opts.accessPreset } : {}),
         workspace: workspaceFlag,
         ...(opts.model ? { model: opts.model } : {}),
       },
@@ -315,6 +316,17 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       }
     }
 
+    const inheritMain =
+      !existingAgent &&
+      (opts.accessPreset === "inherit-main" ||
+        (!opts.accessPreset &&
+          (await prompter.confirm({
+            message: "Copy main’s portable working access instead of starting restricted?",
+            initialValue: false,
+          }))));
+    if (inheritMain) {
+      creationAccess(cfg, "inherit-main");
+    }
     const workspaceDefault = resolveAgentWorkspaceDir(cfg, agentId);
     const workspaceInput = await prompter.text({
       message: "Workspace directory",
@@ -580,13 +592,6 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       if (!stagedEntry) {
         throw new Error(`staged agent "${agentId}" is missing from config`);
       }
-      const inheritMain =
-        !opts.accessPreset &&
-        (await prompter.confirm({
-          message:
-            "Copy main’s saved tools and exec settings instead of starting restricted? (Approvals are not copied.)",
-          initialValue: false,
-        }));
       const created = await withPluginLifecycleLease({}, async () => {
         return await createAgent({
           entry: { ...stagedEntry, id: agentId },

@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import {
   agentConfig,
   expectRespondErrorContaining,
@@ -52,20 +53,97 @@ export function registerAgentCreateTests({
     });
 
     const create = (params: Record<string, unknown>) => call("agents.create", params);
-    it("rejects a synthetic caller selecting main's access before writing", async () => {
-      const respond = vi.fn();
-      await agentsHandlers["agents.create"]!({
-        params: { name: "Scout", accessPreset: "inherit-main" },
-        client: { internal: { syntheticClient: true } } as never,
-        context: createContext() as never,
-        req: { type: "req", id: "preset", method: "agents.create" },
-        respond,
-        isWebchatConnect: () => false,
-      });
-      expectRespondErrorContaining(respond, "direct operator");
-      expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
-      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-    });
+    it.each(["inherit-main", "restricted"])(
+      "rejects a synthetic caller selecting %s before writing",
+      async (accessPreset) => {
+        const respond = vi.fn();
+        await agentsHandlers["agents.create"]!({
+          params: { name: "Scout", accessPreset },
+          client: { internal: { syntheticClient: true } } as never,
+          context: createContext() as never,
+          req: { type: "req", id: "preset", method: "agents.create" },
+          respond,
+          isWebchatConnect: () => false,
+        });
+        expectRespondErrorContaining(respond, "direct operator");
+        expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
+        expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+      },
+    );
+    it.each(["admit", "missing", "unportable", "revoked", "policy changed"] as const)(
+      "checks direct operator inheritance: %s",
+      async (scenario) => {
+        let current = true;
+        const client = {
+          connId: "direct",
+          connect: { role: "operator", scopes: ["operator.admin"] },
+          internal: { authenticatedOperator: true },
+        };
+        const context = createContext() as never;
+        const guard = captureGatewayDeviceRevocation(context, {}, () => current);
+        const respond = vi.fn();
+        const source = {
+          profile: "full",
+          exec: { mode: scenario === "unportable" ? "full" : "ask" },
+        };
+        mocks.loadConfigReturn = { agents: { entries: { main: { tools: source } } } };
+        if (scenario === "revoked" || scenario === "policy changed") {
+          mocks.prepareAgentOnboarding.mockImplementationOnce(async () => {
+            current = scenario !== "revoked";
+            if (scenario === "policy changed") {
+              mocks.loadConfigReturn = {
+                agents: {
+                  entries: { main: { tools: { ...source, fs: { workspaceOnly: false } } } },
+                },
+              };
+            }
+
+            return {
+              expectedConfigHash: "test-hash",
+              assertCurrent: vi.fn(),
+              assertAuthorityCurrent: vi.fn(),
+            };
+          });
+        }
+        try {
+          await agentsHandlers["agents.create"]!({
+            params: {
+              name: "Scout",
+              accessPreset: "inherit-main",
+              onboarding: scenario !== "admit",
+            },
+            client: client as never,
+            context,
+            respond,
+            req: { type: "req", id: "preset", method: "agents.create" },
+            isWebchatConnect: () => false,
+            ...(scenario !== "missing" ? { hasCurrentClientAuthority: guard.isCurrent } : {}),
+          });
+          if (scenario === "admit") {
+            expectRespondOk(respond, { ok: true });
+            expect(mocks.loadConfigReturn).toMatchObject({
+              agents: { entries: { scout: { tools: source } } },
+            });
+          } else {
+            expectRespondErrorContaining(
+              respond,
+              scenario === "unportable"
+                ? "tools.exec.mode"
+                : scenario === "policy changed"
+                  ? "tools.fs.workspaceOnly"
+                  : "direct operator",
+            );
+            expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
+            expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+            if (scenario === "missing" || scenario === "unportable") {
+              expect(mocks.prepareAgentOnboarding).not.toHaveBeenCalled();
+            }
+          }
+        } finally {
+          guard.release();
+        }
+      },
+    );
     const previewRequest = { agentId: "bot-stable", name: "Preview Agent", onboarding: true };
     const completedOnboarding = { status: "completed", sessionKey: "agent:bot-stable:home" };
     const previewResult = {

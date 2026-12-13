@@ -89,6 +89,46 @@ suite.define(() => {
     });
   });
 
+  it("keeps a refused inheritance choice editable and retries restricted without sending a preset", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        assistantName: "Harbor",
+        methodResponses: { "config.get": { exists: true, valid: true, sourceConfig: {} } },
+      });
+      const dialog = await openCreationDialog(page);
+      const name = dialog.locator('input[name="name"]');
+      const access = dialog.getByRole("combobox");
+      const submit = dialog.locator('button[type="submit"]');
+      await name.fill("Contributor");
+      await access.selectOption("inherit-main");
+      await gateway.deferNext("agents.create");
+      await submit.click();
+      const first = await gateway.waitForRequest("agents.create");
+      expect(first.params).toMatchObject({ accessPreset: "inherit-main" });
+      const message =
+        "Cannot inherit main's working access: main.tools.fs.workspaceOnly is missing or not portable. Choose restricted or configure the new agent separately.";
+      await gateway.rejectDeferred("agents.create", { code: "INVALID_REQUEST", message });
+      await dialog.getByRole("alert").getByText(message, { exact: true }).waitFor();
+      expect(await name.inputValue()).toBe("Contributor");
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const artifacts = createControlUiE2eArtifactDir("agent-create-portability");
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [dialog], {
+          animations: "disabled",
+          elements: [dialog],
+        });
+        await writeFile(path.join(artifacts, "refused.png"), frame.elements[0]!.png);
+      }
+      await access.selectOption("restricted");
+      await gateway.deferNext("agents.create");
+      await submit.click();
+      await expect.poll(async () => (await gateway.getRequests("agents.create")).length).toBe(2);
+      const retry = (await gateway.getRequests("agents.create"))[1];
+      expect(retry?.params).not.toHaveProperty("accessPreset");
+      expect(retry?.params).toMatchObject({ name: "Contributor" });
+      await dialog.waitFor({ state: "hidden" });
+    });
+  });
+
   it("keeps its height as avatar tabs change and generates through the footer", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, {

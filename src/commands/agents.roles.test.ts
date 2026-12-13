@@ -289,14 +289,19 @@ it("rejects pending specialist deletion before publishing config or workspace", 
   await expect(fs.access(workspaceRoot)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-const fullTools = { profile: "full", deny: ["browser"], exec: { mode: "full" } };
+const fullTools = {
+  profile: "full",
+  deny: ["browser"],
+  fs: { workspaceOnly: true },
+  exec: { mode: "ask" },
+};
 const limitedTools = { profile: "minimal", exec: { mode: "deny" } };
 it.each([
   [undefined, limitedTools, "read-only"],
-  ["inherit-main", fullTools, "workspace"],
+  ["inherit-main", fullTools, "guarded"],
   ["restricted", limitedTools, "read-only"],
 ] as const)("sets new-agent access: %s", async (accessPreset, tools, mode) => {
-  const main = { workspace: root, tools: fullTools, newSessionPermissionMode: "workspace" };
+  const main = { workspace: root, tools: fullTools, newSessionPermissionMode: "guarded" };
   const agents = { entries: { main } };
   await fs.writeFile(configPath, JSON.stringify({ agents }));
   await agentsAddCommand({ name: "writer", role: "writer", nonInteractive: true, accessPreset });
@@ -305,4 +310,20 @@ it.each([
   expect(entries.writer!.tools).toEqual(tools);
   expect(entries.writer!.newSessionPermissionMode).toBe(mode);
   expect(entries.writer!.subagents).toEqual({ allowAgents: [] });
+});
+
+it("refuses noninteractive inherit-main for an existing agent without writing config", async () => {
+  const original = JSON.stringify({
+    agents: { entries: { main: {}, writer: { tools: { profile: "messaging" } } } },
+  });
+  await fs.writeFile(configPath, original);
+  await expect(
+    agentsAddCommand({
+      name: "writer",
+      role: "writer",
+      nonInteractive: true,
+      accessPreset: "inherit-main",
+    }),
+  ).rejects.toThrow("only to new agents");
+  expect(await fs.readFile(configPath, "utf8")).toBe(original);
 });

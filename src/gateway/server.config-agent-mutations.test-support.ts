@@ -18,16 +18,57 @@ export function registerAgentConfigMutationTests({
 }: {
   getCurrentConfigObject: () => Promise<ConfigState>;
   getConfigHash: () => Promise<string>;
-  rpc: (method: string, params: unknown) => Promise<RpcResult>;
+  rpc: (method: string, params: unknown, timeoutMs?: number) => Promise<RpcResult>;
   workspacePath: (name: string) => string;
   reloadBarrier: { hold: (() => Promise<void>) | undefined };
 }) {
-  const patch = (baseHash: string, config: unknown) =>
-    rpc("config.patch", { baseHash, raw: JSON.stringify(config) });
+  const patch = (baseHash: string, config: unknown, timeoutMs?: number) =>
+    rpc("config.patch", { baseHash, raw: JSON.stringify(config) }, timeoutMs);
   const expectOk = async (result: Promise<RpcResult>) => {
     const { ok, error } = await result;
     expect(ok, error?.message).toBe(true);
   };
+  it("refuses nonportable working access before onboarding and persists a portable policy", async () => {
+    const original = await getCurrentConfigObject();
+    const name = "access-worker";
+    const create = { name, workspace: workspacePath(name), accessPreset: "inherit-main" };
+    await expectOk(
+      patch(
+        original.hash,
+        {
+          tools: { profile: "coding" },
+          agents: { entries: { main: { tools: { profile: "full", exec: { mode: "full" } } } } },
+        },
+        60_000,
+      ),
+    );
+    const refused = await rpc("agents.create", { ...create, onboarding: true }, 60_000);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("tools.exec.mode") },
+    });
+    const rejected = JSON.parse(await fs.readFile(original.path, "utf8")).agents.entries;
+    expect(rejected).not.toHaveProperty(name);
+    const policy = {
+      profile: "full",
+      deny: ["browser"],
+      exec: { mode: "ask" },
+      fs: { workspaceOnly: true },
+    };
+    await expectOk(
+      patch(
+        await getConfigHash(),
+        {
+          agents: { entries: { main: { tools: policy, newSessionPermissionMode: "guarded" } } },
+        },
+        60_000,
+      ),
+    );
+    await expectOk(rpc("agents.create", create, 60_000));
+    const saved = JSON.parse(await fs.readFile(original.path, "utf8")).agents.entries[name];
+    expect(saved).toMatchObject({ tools: policy, newSessionPermissionMode: "guarded" });
+  }, 180_000);
+
   it("uses fresh revisions after agent create, update, and delete before reload applies", async () => {
     const workspace = workspacePath("revision-workspace");
     const skill = { name: "revision-guide", description: "Ready after acknowledgement" };

@@ -40,8 +40,10 @@ export function AgentCreateDialog(props: {
   context: ApplicationContext;
   onBrowseTemplates?: () => void;
   onCancel: () => void;
-  onCreate: (identity: AgentCreationIdentity) => void;
+  onCreate: (identity: AgentCreationIdentity) => void | Promise<boolean>;
 }) {
+  const [creationError, setCreationError] = createSignal("");
+  const [submitting, setSubmitting] = createSignal(false);
   const [name, setName] = createSignal("");
   const [avatar, setAvatar] = createSignal<string | null>(null);
   const [uploadBusy, setUploadBusy] = createOptimistic(false);
@@ -70,6 +72,7 @@ export function AgentCreateDialog(props: {
   const needsGeneration = () => pickerFooter().mode === "generate" && !pickerFooter().generated;
   const primaryDisabled = createMemo(
     () =>
+      submitting() ||
       pickerBusy() ||
       uploadBusy() ||
       (needsGeneration() ? !pickerFooter().canGenerate : !name().trim()),
@@ -105,8 +108,7 @@ export function AgentCreateDialog(props: {
   });
 
   let nameInput: HTMLInputElement | null = null;
-  let submitted = false;
-  function submit(form: HTMLFormElement) {
+  async function submit(form: HTMLFormElement) {
     if (needsGeneration()) {
       if (!pickerBusy() && !uploadBusy() && pickerFooter().canGenerate) {
         void pickerActions()?.generate();
@@ -114,16 +116,26 @@ export function AgentCreateDialog(props: {
       return;
     }
     const submittedName = name().trim();
-    if (submitted || !submittedName || pickerBusy() || uploadBusy()) {
+    if (submitting() || !submittedName || pickerBusy() || uploadBusy()) {
       return;
     }
-    submitted = true;
+    setCreationError("");
+    setSubmitting(true);
     const preset = new FormData(form).get("accessPreset");
-    props.onCreate({
-      name: submittedName,
-      avatar: avatar(),
-      ...(preset === "inherit-main" ? { accessPreset: preset } : {}),
-    });
+    try {
+      const created = await props.onCreate({
+        name: submittedName,
+        avatar: avatar(),
+        ...(preset === "inherit-main" ? { accessPreset: preset } : {}),
+      });
+      if (created && preset === "inherit-main" && form.isConnected) {
+        props.onCancel();
+      }
+    } catch (error) {
+      setCreationError(formatUiError(error));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -137,7 +149,7 @@ export function AgentCreateDialog(props: {
         class="oc-dialog agent-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
-          submit(event.currentTarget);
+          void submit(event.currentTarget);
         }}
       >
         <DialogHeader
@@ -193,6 +205,13 @@ export function AgentCreateDialog(props: {
               <option value="inherit-main">{t("agentChip.creationAccessMain")}</option>
             </select>
           </label>
+          <Show when={creationError()}>
+            {(message) => (
+              <InlineAlert tone="danger" role="alert">
+                {message()}
+              </InlineAlert>
+            )}
+          </Show>
           <AvatarPicker
             agentId={draftAgentId}
             avatar={avatar()}
