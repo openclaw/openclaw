@@ -280,8 +280,9 @@ function observeEmptyColdSelection(beforeMs: number, databaseOptions = fixture.o
   const protection = { statements: 0, rows: 0, textBytes: 0 };
   let windowReads = 0;
   const snapshot = snapshots.runSqliteReadSnapshotSync;
-  const observer = vi.spyOn(snapshots, "runSqliteReadSnapshotSync").mockImplementation(
-    (database, run, options) => {
+  const observer = vi
+    .spyOn(snapshots, "runSqliteReadSnapshotSync")
+    .mockImplementation((database, run, options) => {
       if (options?.operationLabel !== "cold transcript selection") {
         return snapshot(database, run, options);
       }
@@ -304,8 +305,7 @@ function observeEmptyColdSelection(beforeMs: number, databaseOptions = fixture.o
         protection.textBytes += reads.textBytes.protection;
         reads.restore();
       }
-    },
-  );
+    });
   try {
     const selected = selectColdWindowBatch(beforeMs, databaseOptions);
     if (!selected.found) {
@@ -329,14 +329,16 @@ it("skips logical-session protection on the next sweep after all old windows are
     externalizedTranscripts: 0,
   });
   const db = store.database();
-  const archived = db.prepare(`
+  const archived = db
+    .prepare(`
     SELECT window.session_id
     FROM session_windows AS window
     JOIN session_transcript_cold_archives AS cold ON cold.session_id = window.session_id
     JOIN transcript_events AS event ON event.session_id = window.session_id AND event.seq = 0
     WHERE window.updated_at < 100 AND window.transcript_updated_at < 100 AND cold.storage = 'file'
     ORDER BY window.session_id
-  `).all();
+  `)
+    .all();
   expect(archived.map((row) => row.session_id)).toEqual([historicalId, currentId].toSorted());
   // Leave physical work for the next pass without adding a transcript candidate.
   db.exec(`
@@ -372,13 +374,15 @@ it("skips logical-session protection when the only old window has no transcript 
   setTranscriptActivity(fixture.options, historicalId, beforeMs);
   const db = fixture.database();
   expect(readSessionColdTranscript(db, currentId)).toBeUndefined();
-  const old = db.prepare(`
+  const old = db
+    .prepare(`
     SELECT window.session_id, count(event.seq) AS events
     FROM session_windows AS window
     LEFT JOIN transcript_events AS event ON event.session_id = window.session_id
     WHERE window.updated_at < ? AND window.transcript_updated_at < ?
     GROUP BY window.session_id
-  `).all(beforeMs, beforeMs);
+  `)
+    .all(beforeMs, beforeMs);
   expect(old).toEqual([{ session_id: currentId, events: 0 }]);
   const { protection } = observeEmptyColdSelection(beforeMs);
   setTranscriptActivity(fixture.options, currentId, 1);
