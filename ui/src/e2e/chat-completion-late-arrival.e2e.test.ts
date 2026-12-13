@@ -20,7 +20,14 @@ suite.define(() => {
         historyMessages: [
           {
             role: "assistant",
-            content: [{ type: "text", text: "Already visible final reply" }],
+            content: [
+              { type: "text", text: "Already visible final reply" },
+              {
+                type: "image",
+                url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAL0lEQVR4nO3OIQEAAAgDMCISlhC0ghg3E/Or7bmkEhAQEBAQEBAQEBAQEBAQSAceBWosput3/0gAAAAASUVORK5CYII=",
+                alt: "Completion preview",
+              },
+            ],
             timestamp: Date.now() - 1_000,
             stopReason: "stop",
             __openclaw: { runId: completion.runId, idempotencyKey: "late-final" },
@@ -128,6 +135,28 @@ suite.define(() => {
       await send("covered", matching);
       await expect.poll(tags).toEqual(["covered", "other-profile", "unread"]);
       await page.keyboard.press("Escape");
+      await expect.poll(tags).toEqual(["other-profile", "unread"]);
+
+      await page
+        .getByRole("button", { name: "Open image Completion preview", exact: true })
+        .click();
+      const preview = page.getByRole("dialog", { name: "Image preview: Completion preview" });
+      await preview.waitFor({ state: "visible" });
+      const previewDelivery = page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            navigator.serviceWorker.addEventListener(
+              "message",
+              () => requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+              { once: true },
+            );
+          }),
+      );
+      await send("preview", matching);
+      await previewDelivery;
+      expect(await tags()).toEqual(["other-profile", "preview", "unread"]);
+      await page.getByRole("button", { name: "Close image preview", exact: true }).click();
+      await preview.waitFor({ state: "hidden" });
       await expect.poll(tags).toEqual(["other-profile", "unread"]);
 
       await page.goto(`${suite.server.baseUrl}settings/notifications`);
