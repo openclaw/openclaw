@@ -5,6 +5,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { runManagedCommand, terminateManagedChild } from "../lib/managed-child-process.mts";
 import {
   assertPublishedDriverResidentVerification,
@@ -92,8 +93,8 @@ const activateResident = async (env, verify) => {
   const closed = once(listener, "close");
   listener.close();
   await closed;
-  const ready = Promise.withResolvers();
   let child;
+  let gatewayFailure;
   let tail = "";
   const gatewayEnv = {
     ...env,
@@ -106,7 +107,7 @@ const activateResident = async (env, verify) => {
   };
   const gateway = runManagedCommand({
     bin: cli,
-    args: ["gateway", "run", "--bind", "loopback"],
+    args: ["gateway", "run", "--bind", "loopback", "--port", String(port)],
     cwd: servingPackageRoot,
     env: gatewayEnv,
     stdio: ["ignore", "pipe", "pipe"],
@@ -116,20 +117,36 @@ const activateResident = async (env, verify) => {
       child = process;
       const output = (chunk) => {
         tail = (tail + chunk.toString("utf8")).slice(-8192);
-        if (/\bgateway ready(?:\r?\n|$)/u.test(tail)) {
-          ready.resolve();
-        }
       };
       child.stdout.on("data", output);
       child.stderr.on("data", output);
     },
   });
   void gateway.then(
-    () => ready.reject(new Error("Resident Gateway exited before readiness")),
-    ready.reject,
+    () => {
+      gatewayFailure = new Error("Resident Gateway exited before readiness");
+    },
+    (error) => {
+      gatewayFailure = error;
+    },
   );
   try {
-    await ready.promise;
+    const deadline = Date.now() + 120_000;
+    let ready = false;
+    while (Date.now() < deadline && !gatewayFailure) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/readyz`, {
+          signal: AbortSignal.timeout(1000),
+        });
+        await response.body?.cancel();
+        if (response.ok) {
+          ready = true;
+          break;
+        }
+      } catch {}
+      await delay(250);
+    }
+    assert(ready, `Resident Gateway did not become ready: ${gatewayFailure ?? tail}`);
     const url = `ws://127.0.0.1:${port}`;
     const probe = cliJson(
       ["gateway", "probe", "--url", url, "--token", gatewayEnv.OPENCLAW_GATEWAY_TOKEN],
@@ -263,6 +280,7 @@ try {
   for (let generation = 1; generation <= 5; generation++) {
     set([["gateway.port", 19000 + generation]], execState.env);
   }
+  set([[selectedPath, other]], main.env);
   const update = await withPublishedDriverUpdate({
     fromVersion: baseline,
     toVersion: build.version,
@@ -309,10 +327,13 @@ try {
     "Old updater installed another build",
   );
   assert.deepEqual(bytes(operatorCopies), operatorsBefore);
+  assert.deepEqual(modelKey(json(main.config)), other, "Updater changed the live SecretRef");
+  set([[selectedPath, oldKey]], main.env);
+  set([["gateway.port", json(main.config).gateway.port + 1]], main.env);
   const before = [main.config, ...managed].map(json);
   assert.ok(
     before.slice(1).some((config) => typeof modelKey(config) === "object"),
-    "Updater discarded mixed recovery history",
+    "Candidate CLI did not preserve mixed recovery history",
   );
   const migration = path.join(root, "migrate-openai.json");
   writeJson(migration, plan([providerTarget("openai", selected)]));
