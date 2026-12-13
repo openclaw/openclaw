@@ -665,6 +665,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 // Callback-backed leaf owners already share the boot projection runtime.
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
+                modules.add("ui/src/pages/chat/components/chat-thread-width-preview.ts");
                 // Portal polling must not load optional session controls or a separate chunk.
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
                 // Opened person cards share labels with New Session, not its composer chunk.
