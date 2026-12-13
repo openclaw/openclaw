@@ -31,17 +31,29 @@ struct ChatMermaidBlockView: View {
     }
 
     var body: some View {
-        ChatContentBlock {
+        ChatContentBlock(label: self.blockLabel) {
+            #if os(iOS)
+            if self.rendered != nil {
+                Button { self.expand() } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: ChatCopyButton.controlSize, height: ChatCopyButton.controlSize)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Expand diagram")
+                .chatContentBlockAction()
+            } else if self.result == nil {
+                ProgressView().controlSize(.small)
+            }
+            #endif
             ChatCopyButton(text: self.source, label: "Copy diagram source", revealed: self.isHovered)
                 .chatContentBlockAction()
+            #if os(macOS)
             Menu {
-                #if os(macOS)
                 Button {
                     ChatPasteboard.copy(self.source)
                 } label: {
                     Text("Copy diagram source").font(OpenClawChatTypography.body)
                 }
-                #endif
                 Button {
                     self.showSource.toggle()
                 } label: {
@@ -69,13 +81,12 @@ struct ChatMermaidBlockView: View {
                     .frame(width: ChatCopyButton.controlSize, height: ChatCopyButton.controlSize)
             }
             .accessibilityLabel("Diagram options")
-            #if os(macOS)
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Diagram options")
-            #endif
             .chatContentBlockAction()
+            #endif
         } content: {
             if self.showSource {
                 self.sourceView
@@ -96,6 +107,26 @@ struct ChatMermaidBlockView: View {
                 .accessibilityLabel("Mermaid diagram")
                 .accessibilityHint("Expand diagram")
             } else {
+                #if os(iOS)
+                ChatCodeBlockBody(
+                    block: ChatCodeBlock(language: "mermaid", code: self.source, isComplete: true),
+                    bodyScale: self.bodyScale)
+                if self.result != nil {
+                    Divider()
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle")
+                        Text("Couldn’t render this diagram")
+                        if self.canRetry {
+                            Spacer()
+                            Button("Try again") { self.render(self.request, retry: true) }
+                        }
+                    }
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, ChatContentBlockMetrics.inset)
+                    .frame(minHeight: 44)
+                }
+                #else
                 VStack(alignment: .leading, spacing: 8) {
                     self.status
                         .font(OpenClawChatTypography.caption)
@@ -104,6 +135,7 @@ struct ChatMermaidBlockView: View {
                 }
                 .padding(.horizontal, ChatContentBlockMetrics.inset)
                 .padding(.bottom, ChatContentBlockMetrics.inset)
+                #endif
             }
         }
         .onGeometryChange(for: Int.self) { geometry in
@@ -122,8 +154,16 @@ struct ChatMermaidBlockView: View {
         #endif
     }
 
+    private var blockLabel: String? {
+        #if os(iOS)
+        self.rendered == nil ? "mermaid" : nil
+        #else
+        nil
+        #endif
+    }
+
     private func preview(_ selected: PreviewSelection) -> some View {
-        ChatMermaidPreviewView(svg: selected.svg, background: selected.background)
+        ChatMermaidPreviewView(svg: selected.svg, background: selected.background, source: self.source)
     }
 
     private func expand() {
@@ -219,15 +259,52 @@ struct ChatMermaidBlockView: View {
 private struct ChatMermaidPreviewView: View {
     let svg: String
     let background: String
+    let source: String
+    @State private var showsSource = false
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
 
     var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            Group {
+                if self.showsSource || self.failed {
+                    ScrollView {
+                        ChatCodeBlockBody(
+                            block: ChatCodeBlock(language: "mermaid", code: self.source, isComplete: true),
+                            bodyScale: 1)
+                            .padding(.top)
+                    }
+                } else {
+                    ChatMermaidSvgView(svg: self.svg, background: self.background, onFailure: { self.failed = true })
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ChatMermaidBlockView.surface)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close diagram preview", systemImage: "xmark") { self.dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ChatCopyButton(text: self.source, label: "Copy diagram source")
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    if !self.failed {
+                        Picker("Diagram view", selection: self.$showsSource) {
+                            Text("Diagram").tag(false)
+                            Text("Source").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(idealWidth: 220)
+                    }
+                }
+            }
+        }
+        #else
         VStack(spacing: 0) {
             HStack {
-                #if os(macOS)
                 Spacer()
-                #endif
                 Button {
                     self.dismiss()
                 } label: {
@@ -236,13 +313,7 @@ private struct ChatMermaidPreviewView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close diagram preview")
-                #if os(macOS)
                 .keyboardShortcut(.cancelAction)
-                #endif
-                // On iPhone the close sits at the leading edge, as in every sheet and the image viewer.
-                #if os(iOS)
-                Spacer()
-                #endif
             }
             if self.failed {
                 Text("Diagram preview unavailable")
@@ -253,7 +324,6 @@ private struct ChatMermaidPreviewView: View {
             }
         }
         .background(ChatMermaidBlockView.surface)
-        #if os(macOS)
         .frame(minWidth: 500, idealWidth: 900, minHeight: 350, idealHeight: 600)
         // Mac sheets default to a form width; fit both axes so Expand honors the ideal size.
         .presentationSizing(.fitted)
