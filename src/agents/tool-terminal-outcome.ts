@@ -13,6 +13,7 @@ import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-displ
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
+  isMissingCatalogTarget,
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
@@ -131,6 +132,9 @@ export function createToolTerminalObserver(
           : {}),
         ...(observation.meta ? { meta: observation.meta } : {}),
         ...observation.failure,
+        ...(isDispatch && isMissingCatalogTarget(observation.result)
+          ? { unknownTool: true as const }
+          : {}),
         ...(conflictMessage ? { error: conflictMessage } : {}),
         ...(conflicted
           ? {
