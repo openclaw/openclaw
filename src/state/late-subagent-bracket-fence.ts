@@ -2,10 +2,16 @@ import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-agent-runner/message-visibility.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
+import { findTranscriptEventMatchingInDatabase } from "../config/sessions/session-transcript-match-read.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { isDeliveryMirrorAssistantMessage } from "../sessions/transcript-visible-record.js";
+import { withOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+
+export const SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER =
+  "committed continuation delegate bracket requires custody";
 
 /**
  * Stack of staged bracket runId sets per agent.db connection so nested savepoint
@@ -62,12 +68,15 @@ function isSubagentRunCleanupCompletedInStateDb(
   const row: unknown = stateDb
     .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
     .get(runId);
-  if (!isRecord(row) || typeof row.payload_json !== "string") {
+  if (row === undefined) {
     return false;
+  }
+  if (!isRecord(row) || typeof row.payload_json !== "string") {
+    throw new Error(`Unreadable subagent_runs payload for run ${runId}`);
   }
   const parsed: unknown = JSON.parse(row.payload_json);
   if (!isRecord(parsed)) {
-    return false;
+    throw new Error(`Invalid subagent_runs payload_json for run ${runId}`);
   }
   return (
     typeof parsed.cleanupCompletedAt === "number" ||
@@ -131,6 +140,7 @@ export function stageLateSubagentBracketRunIdsForAgentDb(
 export function withLateSubagentBracketRunIdsStateFence<T>(
   rawRunIds: Iterable<string>,
   run: () => T,
+  onBeforeThrow?: () => void,
 ): T {
   const runIds = new Set<string>(rawRunIds);
   if (runIds.size === 0) {
@@ -140,6 +150,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
   try {
     stateHandle = openOpenClawStateDatabase();
   } catch (err) {
+    onBeforeThrow?.();
     const msg = String(err);
     defaultRuntime.log(`[warn] Failed to open state DB for subagent_runs check: ${msg}`);
     throw new Error(`Cannot verify subagent_runs cleanup state: ${msg}`, { cause: err });
@@ -150,6 +161,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
       try {
         completed = isSubagentRunCleanupCompletedInStateDb(db, runId);
       } catch (err) {
+        onBeforeThrow?.();
         const msg = String(err);
         defaultRuntime.log(
           `[warn] Failed to check subagent_runs cleanup state for ${runId}: ${msg}`,
@@ -160,6 +172,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
         );
       }
       if (completed) {
+        onBeforeThrow?.();
         defaultRuntime.log(
           `[warn] Refusing late continuation delegate bracket append to completed subagent run ${runId}`,
         );
@@ -198,7 +211,8 @@ export function withLateSubagentBracketStateFence<T>(events: readonly unknown[],
 /**
  * Wraps an OUTERMOST agent.db COMMIT/ROLLBACK with the shared state.db IMMEDIATE fence
  * when any raw continuation delegate bracket was staged during this outer transaction
- * (including across nested savepoints).
+ * (including across nested savepoints). On a fence refusal, rolls back agent.db BEFORE
+ * releasing state.db's write lock so cleanup cannot commit ahead of the agent ROLLBACK.
  */
 export function withStagedLateSubagentBracketCommitFence(
   agentDb: DatabaseSync | object,
@@ -219,5 +233,135 @@ export function withStagedLateSubagentBracketCommitFence(
     commit();
     return;
   }
-  withLateSubagentBracketRunIdsStateFence(staged, commit);
+  const rollbackAgentUnderFence = () => {
+    if (
+      "isOpen" in agentDb &&
+      "isTransaction" in agentDb &&
+      "exec" in agentDb &&
+      agentDb.isOpen &&
+      agentDb.isTransaction &&
+      typeof agentDb.exec === "function"
+    ) {
+      try {
+        agentDb.exec("ROLLBACK");
+      } catch {
+        // Outer transaction abort will clean up if rollback fails.
+      }
+    }
+  };
+  withLateSubagentBracketRunIdsStateFence(staged, commit, rollbackAgentUnderFence);
+}
+
+/**
+ * Called INSIDE state.db's BEGIN IMMEDIATE transaction before committing a subagent_runs
+ * row that publishes cleanupCompletedAt. Performs a deadlock-free WAL read on agent.db;
+ * if an eligible raw continuation delegate bracket was committed before this state.db lock,
+ * throws so cleanupCompletedAt is never published without custody.
+ */
+export function assertNoCommittedLateBracketBeforeCleanupPublish(
+  stateDb: Pick<DatabaseSync, "prepare">,
+  row: {
+    run_id: string;
+    child_session_key: string;
+    payload_json: string;
+  },
+): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.payload_json);
+  } catch {
+    return;
+  }
+  if (!isRecord(parsed)) {
+    return;
+  }
+  const target =
+    isRecord(parsed.parentCompletion) && parsed.parentCompletion.completionTarget === "parent"
+      ? parsed.parentCompletion
+      : parsed;
+  if (
+    typeof target.cleanupCompletedAt !== "number" ||
+    typeof target.continuationBracketResolvedAt === "number" ||
+    target.continuationElectionPending === true
+  ) {
+    return;
+  }
+  // Only guard transitions that NEWLY publish cleanupCompletedAt (not metadata updates
+  // like continuationLateBracketScanAt on an already-cleaned legacy/held row).
+  try {
+    const existing: unknown = stateDb
+      .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+      .get(row.run_id);
+    if (isRecord(existing) && typeof existing.payload_json === "string") {
+      const prev: unknown = JSON.parse(existing.payload_json);
+      if (isRecord(prev)) {
+        const prevTarget =
+          isRecord(prev.parentCompletion) && prev.parentCompletion.completionTarget === "parent"
+            ? prev.parentCompletion
+            : prev;
+        if (typeof prevTarget.cleanupCompletedAt === "number") {
+          return;
+        }
+      }
+    }
+  } catch {
+    // Fall through to authoritative check if existing row cannot be read.
+  }
+  const execution = isRecord(target.execution) ? target.execution : undefined;
+  const outcome = execution && isRecord(execution.outcome) ? execution.outcome : undefined;
+  if (outcome?.status !== "ok") {
+    return;
+  }
+  const transcriptTarget =
+    execution && isRecord(execution.transcriptTarget) ? execution.transcriptTarget : undefined;
+  const childIdentity = isRecord(target.childSessionIdentity)
+    ? target.childSessionIdentity
+    : undefined;
+  const agentId =
+    (typeof transcriptTarget?.agentId === "string" && transcriptTarget.agentId.trim()) ||
+    (typeof target.childAgentId === "string" && target.childAgentId.trim()) ||
+    parseAgentSessionKey(row.child_session_key)?.agentId;
+  if (!agentId) {
+    return;
+  }
+  const storePath =
+    typeof transcriptTarget?.storePath === "string" && transcriptTarget.storePath.trim()
+      ? transcriptTarget.storePath.trim()
+      : undefined;
+  const explicitSessionId =
+    (typeof transcriptTarget?.sessionId === "string" && transcriptTarget.sessionId.trim()) ||
+    (typeof childIdentity?.sessionId === "string" && childIdentity.sessionId.trim()) ||
+    undefined;
+  const read = withOpenClawAgentDatabaseReadOnly(
+    (database) => {
+      let sessionId = explicitSessionId;
+      if (!sessionId) {
+        const entryRow: unknown = database.db
+          .prepare("SELECT session_id FROM session_entries WHERE session_key = ? LIMIT 1")
+          .get(row.child_session_key);
+        if (isRecord(entryRow) && typeof entryRow.session_id === "string") {
+          sessionId = entryRow.session_id;
+        }
+      }
+      if (!sessionId) {
+        return false;
+      }
+      const found = findTranscriptEventMatchingInDatabase(database, {
+        target: {
+          agentId,
+          sessionKey: row.child_session_key,
+          sessionId,
+          databaseAgentId: agentId,
+        },
+        match: { kind: "earliest-raw-bracket", runId: row.run_id },
+      });
+      return Boolean(found?.event);
+    },
+    { agentId, ...(storePath ? { storePath } : {}) },
+  );
+  if (read.found && read.value) {
+    throw new Error(
+      `Cannot publish subagent cleanupCompletedAt: ${SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER} for run ${row.run_id}`,
+    );
+  }
 }

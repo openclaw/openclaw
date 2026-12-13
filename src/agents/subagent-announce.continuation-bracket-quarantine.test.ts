@@ -5063,6 +5063,63 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       } finally {
         sharedStateDb.exec("ALTER TABLE subagent_runs_r30_hidden RENAME TO subagent_runs");
       }
+
+      // Round 31 (4a): Existing subagent_runs row with JSON 'null' MUST refuse (never count as not cleaned).
+      const origNullPayload = (
+        sharedStateDb
+          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .get(deferredRun.runId) as { payload_json: string }
+      ).payload_json;
+      sharedStateDb
+        .prepare("UPDATE subagent_runs SET payload_json = 'null' WHERE run_id = ?")
+        .run(deferredRun.runId);
+      try {
+        expect(() =>
+          withLateSubagentBracketRunIdsStateFence([deferredRun.runId], () => "should-not-run"),
+        ).toThrow(/Invalid subagent_runs payload_json/);
+      } finally {
+        sharedStateDb
+          .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+          .run(origNullPayload, deferredRun.runId);
+      }
+
+      // Round 31 (4b): Pre-COMMIT fence refusal rolls back agent.db BEFORE releasing state.db
+      // and leaves the agent.db handle open & usable (no double-rollback / handle discard).
+      const reusableDb = openOpenClawAgentDatabase({
+        agentId: nestedRun.childAgentId,
+        storePath: nestedStorePath,
+      });
+      expect(reusableDb.db.isOpen).toBe(true);
+      expect(reusableDb.db.isTransaction).toBe(false);
+      await closeOpenClawAgentDatabasesForTestAsync();
+
+      // Round 31 (2): Atomic check inside writeSubagentRunValuesInDatabase refuses publishing
+      // cleanupCompletedAt when a raw delegate bracket is already committed in agent.db.
+      const atomicRun = await spawnRun();
+      const atomicEndedAt = await markRunEnd();
+      await writeRealRunTranscript(atomicRun, atomicEndedAt, [
+        "Committed bracket [[CONTINUE_DELEGATE: QR-R31-ATOMIC-PUBLISH-GUARD]]",
+      ]);
+      const { assertNoCommittedLateBracketBeforeCleanupPublish } =
+        await import("../state/late-subagent-bracket-fence.js");
+      const atomicRow = getSubagentRunByRunId(atomicRun.runId)!;
+      expect(() =>
+        assertNoCommittedLateBracketBeforeCleanupPublish(sharedStateDb, {
+          run_id: atomicRun.runId,
+          child_session_key: atomicRun.childSessionKey,
+          payload_json: JSON.stringify({
+            ...atomicRow,
+            execution: {
+              ...atomicRow.execution,
+              status: "terminal",
+              endedAt: atomicEndedAt,
+              outcome: { status: "ok" },
+            },
+            cleanupHandled: true,
+            cleanupCompletedAt: atomicEndedAt + 1,
+          }),
+        }),
+      ).toThrow(/committed continuation delegate bracket requires custody/);
     },
   );
 

@@ -1,6 +1,7 @@
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER } from "../../../state/late-subagent-bracket-fence.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -475,7 +476,17 @@ async function finishSubagentCleanup(
     context.isCleanupOwnerCurrent(entry);
   const sweepNeedsCustody = async (target: SubagentRunRecord): Promise<boolean> => {
     try {
-      const raw = await readSubagentRunAnnounceResult(target, () =>
+      // Ensure inspectRawReply always reads the authoritative raw transcript even when
+      // preview fields (terminalReply/resultText/fallbackResultText) are absent.
+      const probeTarget: SubagentRunRecord = {
+        ...target,
+        completion: {
+          required: target.expectsCompletionMessage === true,
+          ...target.completion,
+          terminalReply: target.completion?.terminalReply ?? { disposition: "empty" },
+        },
+      };
+      const raw = await readSubagentRunAnnounceResult(probeTarget, () =>
         getCurrentSubagentRunOwner(context.options.runs, target),
       );
       if (raw.authoritativeSourceUnavailable || !raw.continuationParts?.length) {
@@ -491,10 +502,7 @@ async function finishSubagentCleanup(
   const shouldSweepTarget = (target: SubagentRunRecord): boolean =>
     args.durableBracketDecision !== true &&
     target.execution.outcome?.status === "ok" &&
-    target.continuationBracketResolvedAt === undefined &&
-    (target.completion?.terminalReply !== undefined ||
-      typeof target.completion?.resultText === "string" ||
-      typeof target.completion?.fallbackResultText === "string");
+    target.continuationBracketResolvedAt === undefined;
   const hadSweepTarget = shouldSweepTarget(entry);
   const reopenIncompleteForCustody = async (): Promise<void> => {
     entry = await commitSubagentLifecycleMutation(context, {
@@ -536,16 +544,29 @@ async function finishSubagentCleanup(
   }
   // Hook loading is best-effort; durable delivery and cleanup must already
   // be terminal before plugin code can fail or stall.
-  await context.completeCleanupBookkeeping({
-    runId: entry.runId,
-    entry,
-    cleanup,
-    completedAt: args.completedAt ?? Date.now(),
-    skipRequesterSettleWake: args.skipRequesterSettleWake,
-    stateContext,
-    isCurrent: cleanupOwnerCurrent,
-    finalizeDelivery: args.finalizeDelivery,
-  });
+  try {
+    await context.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup,
+      completedAt: args.completedAt ?? Date.now(),
+      skipRequesterSettleWake: args.skipRequesterSettleWake,
+      stateContext,
+      isCurrent: cleanupOwnerCurrent,
+      finalizeDelivery: args.finalizeDelivery,
+    });
+  } catch (err) {
+    if (String(err).includes(SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER)) {
+      // A writer committed a raw delegate bracket between the pre-commit sweep and
+      // state.db's BEGIN IMMEDIATE lock; writeSubagentRunValuesInDatabase rolled back
+      // cleanupCompletedAt so completion was never published. Reopen for custody.
+      if (cleanupOwnerCurrent()) {
+        await reopenIncompleteForCustody();
+      }
+      return;
+    }
+    throw err;
+  }
   entry = getCurrentSubagentRunOwner(context.options.runs, entry) ?? entry;
   // Post-commit sweep (covers a writer that won the state.db fence between the pre-commit
   // sweep and completeCleanupBookkeeping; never skips memory-compacted resident rows).

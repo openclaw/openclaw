@@ -4,6 +4,7 @@ import type { EngineConnection } from "../../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../../infra/sqlite-schema-facts.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { recordSessionStateEventsInDatabase } from "../../../sessions/session-state-events.kernel.js";
+import { assertNoCommittedLateBracketBeforeCleanupPublish } from "../../../state/late-subagent-bracket-fence.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
 import { ensureColumn, readTableColumns } from "../../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
@@ -38,6 +39,9 @@ export function writeSubagentRunValuesInDatabase(
   if (values.length > 0 && !hasParentStoreColumns(db)) {
     ensureColumn(db, "subagent_runs", "requester_store_path TEXT");
     ensureColumn(db, "subagent_runs", "controller_store_path TEXT");
+  }
+  for (const row of values) {
+    assertNoCommittedLateBracketBeforeCleanupPublish(db, row);
   }
   for (let offset = 0; offset < values.length; offset += MAX_SUBAGENT_UPSERT_ROWS) {
     executeSqliteQuerySync(
