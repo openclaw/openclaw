@@ -2,7 +2,7 @@
 
 import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../../../test/helpers/promise.js";
 import {
   PANEL_HOSTED_TABS_CHANGE_EVENT,
   type PanelHostedTab,
@@ -234,6 +234,24 @@ it.each([false, true])("closes pages before the empty panel (native=%s)", async 
   expect(panel.closeHostedTab).toHaveBeenCalledOnce();
   expect(region.callbacks!.closeSlot).toHaveBeenCalledExactlyOnceWith("browser");
 });
+
+it.each(["header", "native"] as const)(
+  "keeps the panel open after a failed %s close",
+  async (source) => {
+    const { shell, region, panel, changed } = await mount({ tabs: [firstTab] });
+    region.presentation = "desktop";
+    closeSlots(region);
+    panel.closeHostedTab.mockImplementation(async () => {
+      await changed([]);
+      return false;
+    });
+    await region.updateComplete;
+    closeFocused(shell, source);
+    await panel.closeHostedTab.mock.results[0]!.value;
+    await nextEventLoopTurn();
+    expect(region.callbacks!.closeSlot).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   { presentation: "desktop", sessionChanged: false, source: "native" },

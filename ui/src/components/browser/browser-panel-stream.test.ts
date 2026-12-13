@@ -302,16 +302,25 @@ describe("Browser panel streaming", () => {
     expect(createdUrls).toEqual(["blob:frame-0"]);
   });
 
-  it("reconciles the tab list when the streamed page closes", async () => {
+  it("keeps a close failure when the streamed page disappears before the reply", async () => {
+    const closing = createDeferred();
     let closed = false;
-    const { controller } = setup(async (envelope) =>
-      envelope.path === "/tabs" && closed ? { running: true, tabs: [] } : undefined,
-    );
+    const { controller } = setup(async (envelope) => {
+      if (envelope.path === "/tabs/tab-a") {
+        return closing.promise;
+      }
+      return envelope.path === "/tabs" && closed ? { running: true, tabs: [] } : undefined;
+    });
     const socket = await start(controller);
+    const pending = controller.closeTab("tab-a");
     closed = true;
     socket.disconnect(4004, "target_closed");
     await flush();
     expect(controller).toMatchObject({ activeTargetId: null, view: null });
+    closing.reject(new Error("Could not confirm close"));
+    const result = await pending;
+    expect(controller.errorText).toContain("Could not confirm close");
+    expect(result).toBe(false);
   });
 
   it("remembers unsupported streaming until the route or client changes", async () => {

@@ -36,7 +36,7 @@ export type PanelHostedTabsElement = HTMLElement & {
   readonly activeHostedTabId: string | null;
   readonly hostedActions?: HTMLElement;
   selectHostedTab(id: string, event?: MouseEvent | KeyboardEvent): void;
-  closeHostedTab(id: string): Promise<void>;
+  closeHostedTab(id: string): Promise<boolean | void>;
 };
 
 export function readPanelHostedTabs(

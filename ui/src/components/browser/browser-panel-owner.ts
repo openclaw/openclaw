@@ -48,6 +48,7 @@ export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
   let errorFromAction = false;
+  let pendingAction: (() => boolean) | undefined;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
   const panel = {
@@ -229,7 +230,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
         if (panel.activeTargetId !== null && !selected) {
-          invalidateViewOperations();
+          invalidateViewOperations({ passive: true });
           invocation.epoch = operations.epoch;
           panel.setState("view", null);
           panel.exitCaptureModes();
@@ -268,6 +269,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       try {
         if (!passive) {
           panel.setState("errorText", null);
+          pendingAction = current;
         }
         await action(client);
         if (current() && refreshView) {
@@ -275,18 +277,26 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         return current();
       } catch (error) {
-        if (!current()) {
+        const ownsView = current();
+        if (
+          !ownsView &&
+          (pendingAction !== current || !operations.isLive(operations.epoch, client))
+        ) {
           return false;
         }
-        if (isBrowserEvaluateDisabledError(error)) {
+        if (ownsView && isBrowserEvaluateDisabledError(error)) {
           panel.setState("evaluateUnavailable", true);
         }
         panel.reportError(error);
         errorFromAction = !passive;
-        if (!operations.hasPendingCapture) {
+        if (ownsView && !operations.hasPendingCapture) {
           panel.setState("loading", false);
         }
         return false;
+      } finally {
+        if (pendingAction === current) {
+          pendingAction = undefined;
+        }
       }
     },
 
@@ -330,6 +340,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const invocation = operations.beginMutation(client);
+      pendingAction = undefined;
       panel.setState("loading", true);
       panel.setState("errorText", null);
       panel.setState("pendingNewTab", false);
@@ -512,17 +523,18 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async closeTab(targetId: string): Promise<void> {
+    async closeTab(targetId: string): Promise<boolean> {
       if (host.fixedTab) {
-        return;
+        return false;
       }
       if (native.tabs.some((tab) => tab.id === targetId)) {
-        await native.send({ type: "close", tabId: targetId });
-        return;
+        return native.send({ type: "close", tabId: targetId });
       }
+      let closed = false;
       await panel.runAction(async (client) => {
         const epoch = operations.epoch;
         await closeBrowserTab(client, targetId);
+        closed = true;
         operations.forgetNavigation(client, targetId);
         if (!operations.isLive(epoch, client)) {
           if (operations.isLive(operations.epoch, client)) {
@@ -562,6 +574,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
       }, false);
       await host.updateComplete;
+      return closed;
     },
 
     toggleControl(): void {
@@ -710,7 +723,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
 
-  function invalidateViewOperations(): void {
+  function invalidateViewOperations({ passive = false } = {}): void {
+    if (!passive) {
+      pendingAction = undefined;
+    }
     download.cancel();
     stream.close();
     operations.invalidate();
