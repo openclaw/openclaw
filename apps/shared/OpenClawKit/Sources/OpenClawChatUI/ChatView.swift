@@ -661,6 +661,7 @@ extension OpenClawChatView {
             // displayed rows if they still belong to this reader and timeline revision.
             let stillDisplayed = snapshot == self.readerHistorySnapshot && revision == self.viewModel.timelineRevision
             self.handleTimelineChange(rows: stillDisplayed ? transcript.rows : self.transcriptPresentation.rows)
+            self.scroll.readingPosition.timelineDidChange()
         }
         #else
         .onChange(of: self.viewModel.timelineRevision) { _, _ in
