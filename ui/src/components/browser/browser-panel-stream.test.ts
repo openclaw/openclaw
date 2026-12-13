@@ -333,6 +333,25 @@ describe("Browser panel streaming", () => {
     expect(calls("/start")).toHaveLength(0);
   });
 
+  it("accepts an overlapping refresh after the first fails for the same close", async () => {
+    const success = createDeferred<unknown>();
+    let attempts = 0;
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs" && ++attempts === 2) {
+        return success.promise;
+      }
+      throw new Error("Browser unavailable");
+    });
+    await controller.closeTab("tab-a");
+    const first = controller.retryEmptyError();
+    const second = controller.retryEmptyError();
+    await first;
+    expect(controller.closeRecovery?.offerStart).toBe(true);
+    success.resolve({ running: true, tabs: [] });
+    await second;
+    expect(controller.errorText).toBeNull();
+  });
+
   it("ignores a tab list requested before a failed close", async () => {
     const list = createDeferred<unknown>();
     const { controller } = setup(async ({ path }) => {

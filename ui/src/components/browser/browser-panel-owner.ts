@@ -191,8 +191,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       await panel.refreshAll();
-      if (recovery && panel.closeRecovery === recovery) {
-        panel.setState("errorRetry", { offerStart: true });
+      if (recovery && panel.closeRecovery === recovery && !recovery.offerStart) {
+        recovery.offerStart = true;
+        notify();
       }
     },
 
