@@ -177,7 +177,6 @@ describe("config doc baseline integration", () => {
       });
       expect(current.changed).toBe(false);
 
-      // Corrupt the hash file to simulate drift
       await fs.writeFile(
         path.join(tempRoot, "docs/.generated/config-baseline.sha256"),
         "0000000000000000000000000000000000000000000000000000000000000000  config-baseline.json\n",

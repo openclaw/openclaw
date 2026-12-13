@@ -14,8 +14,6 @@ const swapField = Buffer.from("\nVmSwap:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
 
-// Reuse the buffer API where available; Node 26.8+'s native one-shot reader is
-// faster and exposes only the final file size to V8. Leave Bun's reader intact.
 const nodeVersion = parseNodeReleaseVersion(process.versions.node);
 const reuseReadBuffer =
   !process.versions.bun &&
@@ -27,12 +25,10 @@ const readKernelFile: (file: string) => Promise<Buffer> = reuseReadBuffer
   ? readSmallKernelFile
   : nativeReadFile;
 
-// procfs reports size zero: readFile allocates 64 KiB even for empty children.
 function readSmallKernelFile(file: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     readFileCallback(file, { buffer: Buffer.allocUnsafe(4096) }, (error, content) => {
       if (hasErrnoCode(error, "ERR_INVALID_ARG_VALUE")) {
-        // A large thread child list must remain complete; Node already closed it.
         nativeReadFile(file).then(resolve, reject);
       } else if (error) {
         reject(error);
@@ -44,7 +40,6 @@ function readSmallKernelFile(file: string): Promise<Buffer> {
 }
 
 function readStatusNumber(buffer: Buffer, field: Buffer): number {
-  // status starts with Name, so these fields always follow a newline.
   const start = buffer.indexOf(field);
   if (start < 0) {
     return 0;
@@ -74,7 +69,6 @@ function constrainToCgroupAncestors(capacity: HostExecMemoryBudget): void {
   }
 }
 
-/** Reserve physical RAM for the host and Gateway; swap is a separate, finite allowance. */
 function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   if (process.platform !== "linux") {
     return undefined;
@@ -87,24 +81,18 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   try {
     capacity.swapBytes =
       Number(/^SwapTotal:\s+(\d+)/mu.exec(readFileSync("/proc/meminfo", "utf8"))?.[1] ?? 0) * 1024;
-  } catch {
-    // Without swap facts, do not promise additional capacity.
-  }
+  } catch {}
   constrainToCgroupAncestors(capacity);
   const total = capacity.memoryBytes;
   const gatewayRss = process.memoryUsage.rss();
   const hostReserve = Math.max(256 * 1024 ** 2, total / 8);
   const gatewayReserve = Math.max(total / 8, gatewayRss * 1.5);
-  // Extra growth reserves must not make a formerly fitting command unusable on
-  // a small host. This floor is shared by all commands, rather than multiplied.
   const singleCommandAllowance = Math.min(total / 4, (total - gatewayRss) / 2);
   const memoryBytes = Math.max(
     1,
     Math.floor(Math.max(total - hostReserve - gatewayReserve, singleCommandAllowance)),
   );
   return {
-    // Whole MiB survive cgroup page rounding, avoiding repeated memory.high
-    // writes (and writer-side reclaim on older kernels) for an unchanged budget.
     memoryBytes:
       memoryBytes < 1024 ** 2 ? memoryBytes : Math.floor(memoryBytes / 1024 ** 2) * 1024 ** 2,
     swapBytes: Math.floor(Math.min(capacity.swapBytes, total / 4)),
@@ -144,10 +132,6 @@ const owner = resolveGlobalSingleton(
   }),
 );
 
-/**
- * Resolve when each exec starts, so the Gateway reserve follows its current RSS
- * rather than a startup peak. The sampler checks the latest resolved budget.
- */
 export function getHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   return (owner.budget = resolveHostExecMemoryBudget());
 }
@@ -157,7 +141,6 @@ function formatLimit(observed: HostExecMemoryUsage, budget: HostExecMemoryBudget
   return `Command killed because the shared host exec memory budget was exceeded (RAM ${mib(observed.memoryBytes)}/${mib(budget.memoryBytes)} MiB; swap ${mib(observed.swapBytes)}/${mib(budget.swapBytes)} MiB). Reduce concurrent work or input size. Check completed side effects before retrying; commands are never automatically replayed.`;
 }
 
-/** Share parsed facts within a tick, without retaining procfs buffers or thread directories. */
 function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Promise<T> {
   const reads = new Map<number, Promise<T>>();
   return (pid) => {
@@ -179,9 +162,7 @@ async function readMemory(pid: number): Promise<HostExecMemoryUsage> {
         swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
       };
     }
-  } catch {
-    // Old kernels and non-dumpable processes keep the full resident charge.
-  }
+  } catch {}
   const status = await readKernelFile(`/proc/${pid}/status`);
   return {
     memoryBytes: readStatusNumber(status, rssField) * 1024,
@@ -189,7 +170,6 @@ async function readMemory(pid: number): Promise<HostExecMemoryUsage> {
   };
 }
 
-/** Durable units retain descendants even after their MainPID exits. */
 export async function readCgroupMemoryUsage(directory: string): Promise<HostExecMemoryUsage> {
   const [memory, swap] = await Promise.all([
     readKernelFile(`${directory}/memory.current`),
@@ -259,7 +239,6 @@ async function readChildren(pid: number): Promise<number[]> {
   });
 }
 
-/** Follow every thread's children, including native-worker subprocesses. */
 async function readTreeMemory(
   rootPid: number,
   stopped: () => boolean,
@@ -300,8 +279,6 @@ function updatePidCharge(
   const pidWatches = owner.pidWatches.get(pid);
   let memoryBytes = 0;
   let swapBytes = 0;
-  // Retained roots can have sampled this PID at different times. Sum the
-  // change to the two maxima, considering only the watches that overlap here.
   if (pidWatches) {
     for (const peer of pidWatches) {
       if (peer !== watch) {
@@ -387,8 +364,6 @@ function assess() {
         : total.swapBytes > budget.swapBytes
           ? "swapBytes"
           : undefined;
-    // Retain the victim's charge until its native cleanup owner unregisters it.
-    // One cancellation in flight avoids killing peers before that cleanup settles.
     if (!dimension) {
       return;
     }
@@ -408,8 +383,6 @@ function assess() {
       const selected = victim;
       selected.cancelling = true;
       void selected.limit(total, budget).catch(() => {
-        // A failed manager request did not settle native cleanup. Retain the
-        // charge and retry on the next ordinary sample instead of blocking peers.
         selected.cancelling = false;
         process.emitWarning(
           "Host exec memory cancellation failed; shared memory protection is degraded",
@@ -442,12 +415,10 @@ function sample() {
     watch.due = Infinity;
     void watch.sample(census).catch(() => {});
   }
-  // Pending trees settle independently; one stalled read cannot block peers.
   owner.sampling = false;
   schedule();
 }
 
-/** One installation owner accounts ordinary trees and disjoint durable cgroups. */
 export function watchHostExecMemory(
   params: (
     | { pid: number; readUsage?: never }

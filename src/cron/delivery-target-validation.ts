@@ -1,5 +1,3 @@
-// Validation helpers for cron delivery targets before jobs enter runtime dispatch.
-/** Returns whether a delivery plan names a concrete channel, recipient, thread, or account. */
 export function hasExplicitCronDeliveryTarget(plan: {
   target?: "owner";
   channel?: string;

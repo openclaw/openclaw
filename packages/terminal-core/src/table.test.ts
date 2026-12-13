@@ -104,8 +104,6 @@ describe("renderTable", () => {
   it.each(["rows", "wrapped lines", "soft-wrap suffix"])(
     "renders large %s with the CLI process stack",
     (shape) => {
-      // Worker threads have a larger stack than the CLI process. Neither many
-      // rows nor one heavily wrapped cell may depend on V8's argument-count limit.
       const result = spawnSync(
         process.execPath,
         [...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(tableStackEntrypoint)), shape],
@@ -136,7 +134,6 @@ describe("renderTable", () => {
   it("does not reopen a leading OSC-8 link onto wrapped suffix lines (BEL ST)", () => {
     const out = renderValue(`${linkOpen}OpenClaw${linkClose} after`, 20);
     expect(out.replaceAll(linkOpen, "").replaceAll(linkClose, "")).not.toContain("\x1b");
-    // Reopening here would leak an unclosed hyperlink past the cell border.
     const lines = linesOf(out);
     const afterLines = lines.filter((line) => line.includes("after"));
     expect(afterLines.length).toBeGreaterThan(0);

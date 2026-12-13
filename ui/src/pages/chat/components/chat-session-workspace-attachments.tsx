@@ -2,12 +2,13 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, refresh, Show, useContext } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
+import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { MessageAttachmentAction } from "./chat-message-attachments-solid.tsx";
-import { MessageImageAction } from "./chat-message-images-solid.tsx";
+import { MessageImageAction } from "./chat-message-image-action.tsx";
 import type { MessageMediaAction } from "./chat-message-media-actions.ts";
 import {
   observeChatMediaResourceSubscriber,
@@ -156,6 +157,8 @@ function TranscriptAttachmentsContent(props: WorkspaceTranscriptAttachmentsProps
   );
 }
 
+const GLYPH_BUTTON = "oc-icon-button oc-icon-button--36 oc-icon-button--row-glyph";
+
 export function TranscriptAttachmentRow(props: {
   entry: TranscriptAttachmentEntry;
   presentation: "desktop" | "mobile";
@@ -168,6 +171,8 @@ export function TranscriptAttachmentRow(props: {
     const mobile = () => props.presentation === "mobile";
     const grid = () => !mobile() && props.view === "grid";
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
+    // Phone rows keep their height: a failure shows a tappable mark and Retry icon.
+    const compact = mobile;
     // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
     const captioned = () =>
       props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
@@ -195,7 +200,8 @@ export function TranscriptAttachmentRow(props: {
           {
             "workspace-desktop__item--actions": !mobile() && Boolean(props.entry.onShowMessage),
             "chat-image-frame": grid() && Boolean(props.entry.onShowMessage),
-            row: mobile() && Boolean(props.entry.onShowMessage),
+            // Phone status and Retry share the row's line, so a failure never changes its height.
+            row: mobile(),
           },
         ]}
       >
@@ -316,7 +322,17 @@ export function TranscriptAttachmentRow(props: {
           </button>
         </Show>
         <Show when={childProps.action().reason}>
-          {(reason) => <span role="status">{reason()}</span>}
+          {(reason) => (
+            <span role="status">
+              <Show when={compact()} fallback={reason()}>
+                <openclaw-tooltip prop:content={reason()} prop:openOnClick>
+                  <button type="button" class={GLYPH_BUTTON} aria-label={reason()}>
+                    <Icon name="circleAlert" />
+                  </button>
+                </openclaw-tooltip>
+              </Show>
+            </span>
+          )}
         </Show>
         <Show when={childProps.action().onFindWorkspaceFile}>
           <button
@@ -335,10 +351,13 @@ export function TranscriptAttachmentRow(props: {
         <Show when={childProps.action().onRetry}>
           <button
             type="button"
+            class={compact() ? GLYPH_BUTTON : undefined}
             aria-label={t("chat.attachments.retryFor", { action: t("common.retry"), name: name() })}
             onClick={() => childProps.action().onRetry?.()}
           >
-            {t("common.retry")}
+            <Show when={compact()} fallback={t("common.retry")}>
+              <Icon name="refresh" />
+            </Show>
           </button>
         </Show>
       </div>

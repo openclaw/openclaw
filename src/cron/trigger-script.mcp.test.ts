@@ -16,7 +16,6 @@ beforeEach(bindSessionMcpRuntimeTestScheduler);
 afterEach(disposeAllSessionMcpRuntimes);
 afterEach(() => vi.restoreAllMocks());
 
-// Reports serving PIDs; optional socket + ignored SIGTERM/EOF expose forced retirement.
 const SOURCES_SERVER = `
 import fs from "node:fs";
 import net from "node:net";
@@ -54,7 +53,6 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
     mcp: {
       servers: {
         sources: command([serverPath, startLog, ...serverArgs]),
-        // Safe server names may themselves contain the `__` separator.
         team__sources: command([serverPath, startLog]),
         broken: command(["-e", "process.exit(3)"]),
       },
@@ -99,7 +97,6 @@ it.each([
   });
   const state = "state" in result ? (result.state as { pid: number }) : undefined;
   expect(() => process.kill(state?.pid ?? 0, 0)).toThrow();
-  // A cold catalog is listed by a short-lived server; the call starts the session's own.
   expect(fixture.starts()).toBe(2);
   if (server === "sources") {
     await expect(
@@ -132,7 +129,6 @@ it.for([
 });
 
 it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", async (outcome) => {
-  // Forced shutdown takes 3 s; a finished evaluation waits at most the 1 s cleanup grace.
   const dispose = mcpClientLifecycle.disposeMcpClient;
   vi.spyOn(mcpClientLifecycle, "disposeMcpClient").mockImplementation((session) =>
     dispose(session, 3_000),
@@ -149,7 +145,6 @@ it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", a
     toolsAllow: ["sources__*"],
     abortSignal: controller.signal,
   });
-  // The server holds this socket until it is killed, so its close proves retirement.
   const socket = await connected.promise;
   const closed = once(socket, "close");
   if (outcome === "aborted") {

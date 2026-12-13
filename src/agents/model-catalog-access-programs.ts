@@ -21,7 +21,6 @@ export function resolveOperatorCompatibleCyberAccessProgram(
   );
 }
 
-/** Missing metadata is unknown. Neither model presence nor auth type grants a program. */
 export function resolveModelCatalogAccessPrograms(params: {
   snapshot: ModelCatalogSnapshot;
   entry: Pick<ModelCatalogEntry, "provider" | "id">;
@@ -31,8 +30,6 @@ export function resolveModelCatalogAccessPrograms(params: {
 }): CyberAccessProgram[] | undefined {
   const { snapshot, entry, evaluation, runtimeId } = params;
   const provider = normalizeProviderId(entry.provider);
-  // Another provider's failed refresh says nothing about this account. A failure without a
-  // provider scope (or a bare flag) still counts for every provider: stale rows never grant.
   const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
     ?.length
     ? snapshot.refreshFailures
@@ -94,7 +91,6 @@ export function resolveModelCatalogAccessPrograms(params: {
   return observation ? [...observation.cyber] : undefined;
 }
 
-/** Only OpenAI's official Responses routes and the Codex runtime send an Access program. */
 export function consumesCyberAccessPrograms(params: {
   provider: string;
   runtimeId: string;
@@ -129,7 +125,6 @@ export function resolveModelCyberAccessProgramDefault(params: {
   modelId: string;
   runtimeId: string;
   route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
-  /** The selected account's programs for this model, route, and runtime; undefined when unknown. */
   advertised?: readonly CyberAccessProgram[];
   permitted?: readonly CyberAccessProgram[];
 }): CyberAccessProgram | undefined {
@@ -151,14 +146,8 @@ export function resolveModelCyberAccessProgramDefault(params: {
     : undefined;
 }
 
-// OpenAI models, including the Codex provider ids its plugin owns.
 const OPENAI_ACCESS_PROGRAM_PROVIDERS = new Set(["openai", "openai-codex", "codex", "codex-cli"]);
 
-/**
- * Daybreak is an OpenAI program. A saved session choice survives model changes so it
- * applies again on an OpenAI model, but any other provider runs that turn as Standard.
- * OpenAI routes keep their explicit entitlement and runtime errors.
- */
 export function resolveCyberAccessProgramForProvider(
   program: CyberAccessProgram | undefined,
   provider: string,
@@ -173,7 +162,6 @@ export function resolveCyberAccessProgramForProvider(
 const CYBER_ACCESS_PROGRAM_NOTICE_LIMIT = 1_000;
 const claimedCyberAccessProgramNotices = new Set<string>();
 
-/** One notice per scope, program, and model per process; a restart may repeat it once. */
 function claimCyberAccessProgramNotice(key: string): boolean {
   if (claimedCyberAccessProgramNotices.has(key)) {
     return false;
@@ -185,7 +173,6 @@ function claimCyberAccessProgramNotice(key: string): boolean {
   return true;
 }
 
-/** Applies a turn's Access to its provider and reports a non-OpenAI downgrade once per scope. */
 export function resolveTurnCyberAccessProgram(params: {
   program: CyberAccessProgram | undefined;
   provider: string;
@@ -211,7 +198,6 @@ export function resolveTurnCyberAccessProgram(params: {
   return program;
 }
 
-/** The application baseline and configured inheritance do not grant Daybreak entitlement. */
 export function projectModelCatalogAccessPrograms(
   params: Parameters<typeof resolveModelCatalogAccessPrograms>[0] & {
     config: OpenClawConfig;

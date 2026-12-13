@@ -13,7 +13,6 @@ import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "./future-version-gua
 import { resolveStateDir } from "./paths.js";
 import type { OpenClawConfig } from "./types.js";
 
-/** Maximum bytes to read from the state-directory .env file. */
 const MAX_STATE_DIR_DOTENV_BYTES = 1024 * 1024;
 const log = createSubsystemLogger("config/dotenv");
 
@@ -37,14 +36,8 @@ function unwrapMatchingLiteralQuotes(value: string): string {
   return value;
 }
 
-/** Returns true when a dotenv value is only a shell reference, not an expanded secret. */
 export function isUnresolvedShellReference(value: string): boolean {
   const candidate = unwrapMatchingLiteralQuotes(value.trim());
-  // Match only values whose entire content is a shell variable reference:
-  //   $VAR_NAME          (simple reference, OpenClaw env-var style)
-  //   ${VAR_NAME}        (brace-form reference)
-  //   $(command)         (command substitution)
-  // A real credential that merely contains a $ (e.g. "abc$2!", "$100") is NOT matched.
   return (
     /^\$[A-Z_][A-Z0-9_]*$/.test(candidate) ||
     /^\$\{[A-Z_][A-Z0-9_]*[^}]*\}$/.test(candidate) ||
@@ -53,7 +46,6 @@ export function isUnresolvedShellReference(value: string): boolean {
 }
 
 type ParsedStateDirDotEnv = {
-  /** Keys whose values are persisted to the managed service environment. */
   entries: Record<string, string>;
   /**
    * Keys that were dropped because their entire value was an unresolved shell
@@ -78,11 +70,6 @@ function parseStateDirDotEnvContent(content: string | Buffer): ParsedStateDirDot
     if (isBlockedServiceEnvVar(key)) {
       continue;
     }
-    // Skip values whose entire content is an unresolved shell variable reference
-    // ($VAR, ${VAR}, or $(cmd)). dotenv does not expand them, so persisting them
-    // into a single-quoted LaunchAgent/systemd env file would store the literal
-    // reference string rather than the intended credential value.
-    // Values that merely contain $ (e.g. a password like "abc$2!") are kept.
     if (isUnresolvedShellReference(value)) {
       skippedShellReferenceKeys.push(key);
       continue;
@@ -101,8 +88,6 @@ function parseStateDirDotEnvContent(content: string | Buffer): ParsedStateDirDot
 export function readStateDirDotEnvFromStateDir(stateDir: string): ParsedStateDirDotEnv {
   const dotEnvPath = path.join(stateDir, ".env");
   try {
-    // Resolve symlinks so a .env file that points to a regular file keeps
-    // working while the bounded read still rejects oversized targets.
     const resolved = fs.realpathSync(dotEnvPath);
     const { buffer } = readRegularFileSync({
       filePath: resolved,
@@ -110,9 +95,6 @@ export function readStateDirDotEnvFromStateDir(stateDir: string): ParsedStateDir
     });
     return parseStateDirDotEnvContent(buffer);
   } catch (err) {
-    // Surface oversized files so operators know a configured .env was
-    // skipped — unlike parse or permission errors which mean the file is
-    // genuinely unusable.
     if (err instanceof Error && err.message.startsWith("File exceeds")) {
       log.warn(
         `skipping oversized state-directory .env file (max ${MAX_STATE_DIR_DOTENV_BYTES} bytes): ${dotEnvPath}`,
@@ -122,14 +104,12 @@ export function readStateDirDotEnvFromStateDir(stateDir: string): ParsedStateDir
   }
 }
 
-/** Split view of durable gateway service env sources before precedence is applied. */
 type DurableServiceEnvVarSources = {
   stateDirDotEnvEnvironment: Record<string, string>;
   configEnvironment: Record<string, string>;
   durableEnvironment: Record<string, string>;
 };
 
-/** Collects durable service env vars from state-dir `.env` and config, preserving each source. */
 export function collectDurableServiceEnvVarSources(params: {
   env: Record<string, string | undefined>;
   config?: OpenClawConfig;
@@ -148,14 +128,6 @@ export function collectDurableServiceEnvVarSources(params: {
   };
 }
 
-/**
- * Durable service env sources survive beyond the invoking shell and are safe to
- * persist into owner-only gateway service environment sources.
- *
- * Precedence:
- * 1. state-dir `.env` file vars
- * 2. config service env vars
- */
 export function collectDurableServiceEnvVars(params: {
   env: Record<string, string | undefined>;
   config?: OpenClawConfig;

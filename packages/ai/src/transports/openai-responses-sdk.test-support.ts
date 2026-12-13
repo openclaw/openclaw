@@ -24,7 +24,6 @@ export function createResponsesSdkMock(
   hooks: {
     onConstruct?: (options: ClientOptions) => void;
     onCreate?: (provider: "openai" | "azure", signal?: AbortSignal) => void;
-    // Preserve suites that consume the queue only when withResponse is awaited.
     dequeueOnResponse?: boolean;
     unexpectedRequest?: string;
   } = {},

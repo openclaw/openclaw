@@ -23,12 +23,10 @@ export type ConfigJsonSchemaObject = Record<string, unknown> & {
   oneOf?: ConfigJsonSchemaObject[];
 };
 
-/** Narrow unknown JSON-schema fragments to non-array objects. */
 export function asSchemaObject(value: unknown): ConfigJsonSchemaObject | null {
   return asNullableRecord(value);
 }
 
-/** Return whether a schema node exposes nested fields through properties, items, or unions. */
 export function schemaHasChildren(schema: ConfigJsonSchemaObject): boolean {
   if (schema.properties && Object.keys(schema.properties).length > 0) {
     return true;
@@ -47,7 +45,6 @@ export function schemaHasChildren(schema: ConfigJsonSchemaObject): boolean {
   return Boolean(schema.items && typeof schema.items === "object");
 }
 
-/** Count wildcard substitutions for a matching hint prefix. */
 export function countMatchingHintWildcards(
   hintParts: readonly string[],
   targetParts: readonly string[],
@@ -69,7 +66,6 @@ export function countMatchingHintWildcards(
   return wildcardCount;
 }
 
-/** Find the most specific wildcard UI hint that matches a concrete config path. */
 export function findWildcardHintMatch<T>(params: {
   uiHints: Record<string, T>;
   path: string;
@@ -101,8 +97,6 @@ export function findWildcardHintMatch<T>(params: {
     if (wildcardCount === undefined) {
       continue;
     }
-    // The deepest hint lets an explicit child override an inherited sensitive parent;
-    // choosing the parent instead could either leak the child or over-redact it.
     if (
       !bestMatch ||
       hintParts.length > bestMatch.partCount ||

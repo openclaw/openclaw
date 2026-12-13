@@ -1,4 +1,3 @@
-// Wire-client contract types shared by GatewayProtocolClient and its adapters.
 import type { ErrorShape, EventFrame, HelloOk } from "@openclaw/gateway-protocol";
 import type { GatewayClientMode, GatewayClientName } from "@openclaw/gateway-protocol/client-info";
 import type { GatewayProtocolRequestTiming } from "./pending-request.js";
@@ -143,7 +142,6 @@ export type GatewayProtocolClientOptions<TPlan> = {
         timeoutMessage?: (elapsedMs: number) => string;
       };
   reconnect: { initialMs: number; multiplier: number; maxMs: number };
-  /** Fixed budget for connect preparation and hello, independent of the challenge wait. */
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
   nowMs?: () => number;

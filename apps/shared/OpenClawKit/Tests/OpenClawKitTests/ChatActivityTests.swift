@@ -376,6 +376,16 @@ struct ChatActivityTests {
         #expect(ChatMessageVisibleText.visibleText(in: user(quoted)) == quoted)
     }
 
+    @Test func `a literal context marker keeps blank lines in displayed and copied code`() {
+        let markdown = "~~~swift\nlet marker = \"<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\"\n\n\nprint(marker)\n~~~"
+        let message = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: markdown)],
+            timestamp: 1)
+        #expect(ChatMessageVisibleText.displayText(in: message, includeThinking: false) == markdown)
+        #expect(ChatMessageVisibleText.copyText(in: message) == markdown)
+    }
+
     @Test func `truncated internal context stays out of chat message text`() {
         func user(_ text: String) -> OpenClawChatMessage {
             OpenClawChatMessage(role: "user", content: [.init(type: "text", text: text)], timestamp: 1)
