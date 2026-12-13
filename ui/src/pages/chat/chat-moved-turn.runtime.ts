@@ -5,6 +5,7 @@ import {
   readChatThreadMessageIdentity,
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
+import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
@@ -57,6 +58,15 @@ export function observeMovedTurn(
   let messages: unknown[] = [];
   let opening: Promise<unknown> | undefined;
   let toolMessages: Record<string, unknown>[] = [];
+  let usage: ToolStreamHost["chatRunUsageById"];
+  const refreshCost = () => {
+    if (currentPane()) {
+      sessionContextReportsForGateway(context.gateway).invalidateMovedUsage(
+        { sessionKey, sessionId, runId: movedRunId },
+        agentId,
+      );
+    }
+  };
   const publish = () => {
     if (!currentPane()) {
       return;
@@ -83,6 +93,13 @@ export function observeMovedTurn(
     chatStreamSegments: [],
     toolStreamById: new Map(),
     toolStreamOrder: [],
+    get chatRunUsageById() {
+      return usage;
+    },
+    set chatRunUsageById(next) {
+      usage = next;
+      refreshCost();
+    },
     get chatToolMessages() {
       return toolMessages;
     },
@@ -213,6 +230,7 @@ export function observeMovedTurn(
         if (stopEvents) {
           messages = messages.filter(startsTurn).slice(0, 1);
           stop();
+          refreshCost();
         }
         if (!messages.length) {
           void load(false);

@@ -583,6 +583,8 @@ export const SessionsBranchesSwitchResultSchema = closedObject({});
 
 /** Usage report query across one session, one agent, or all agent sessions. */
 export const SessionsUsageParamsSchema = closedObject({
+  /** Limit one source session’s usage to the workflow handed to a conversation copy. */
+  throughMovedRunId: Type.Optional(NonEmptyString),
   /** Specific session key to analyze; if omitted returns sessions for the effective agent. */
   key: Type.Optional(NonEmptyString),
   /** Agent scope for list-style usage queries. */

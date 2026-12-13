@@ -586,7 +586,8 @@ metadata:
   chat's name, group and pin at the top level of the sidebar, the original chat is
   snoozed for a week, and the turn's result comes back to the copy when it ends.
   If you return to the original chat after the workflow finishes, later replies
-  stay in that chat. Each chat reports its own usage.
+  and their costs stay in that chat. The copy counts the original chat's usage
+  through the end of the workflow.
   The option is not offered on the main chat or on chats connected to or started
   from a channel, which keep delivering to the original chat. Skills that
   only change how the agent behaves or replies should not set it; a missing
