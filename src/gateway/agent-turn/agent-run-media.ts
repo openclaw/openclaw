@@ -91,7 +91,6 @@ export function dispatchAgentRunWithMedia(
   return dispatchAgentRunFromGateway(dispatch);
 }
 
-/** The authenticated sender and route that media reads are authorized as. */
 export function resolveAgentRunMediaRequesterContext(
   options: Pick<
     AgentCommandGatewayIngressOpts,
@@ -120,7 +119,6 @@ type AgentRunMediaCustodyParams = Parameters<
   incognito: boolean;
 };
 
-/** Own a Gateway run's assistant media: commentary attachments and the visible final. */
 export async function createAgentRunMediaCustody(params: AgentRunMediaCustodyParams) {
   const { createAssistantCommentaryMediaCustody } =
     await import("../server-methods/chat-send-commentary-media.js");

@@ -35,15 +35,30 @@ const managedRecords = vi.hoisted(() => ({
         attach: AttachManagedMedia,
       ) => ReturnType<AttachManagedMedia>)
     | undefined,
+  databaseReplaced: false,
+  resizeWarning: false,
 }));
 // mock-isolation: command-owner stand-in that writes the consult's final transcript message, then
 // settles terminal delivery and runs the real command cleanup; Talk runtime wiring, media custody and transcript storage stay real.
 vi.mock("../../agents/agent-command.js", () => ({ agentCommandFromGatewayIngress: model.run }));
-// mock-isolation: fault injection for the managed-record write; the real attach runs otherwise.
+// mock-isolation: fault injection for the managed-record write, plus the resize warning block the
+// real preparer appends after an image it had to shrink; the real attach and preparation run otherwise.
 vi.mock("../managed-image-attachments.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../managed-image-attachments.js")>();
   return {
     ...actual,
+    createManagedOutgoingMediaBlocks: async (
+      params: Parameters<typeof actual.createManagedOutgoingMediaBlocks>[0],
+    ) => {
+      const blocks = await actual.createManagedOutgoingMediaBlocks(params);
+      return managedRecords.resizeWarning
+        ? blocks.flatMap((block) =>
+            block.type === "image"
+              ? [block, { type: "text", text: "[Image warning] wide.png was resized." }]
+              : [block],
+          )
+        : blocks;
+    },
     attachManagedOutgoingMediaToMessage: (
       params: Parameters<typeof actual.attachManagedOutgoingMediaToMessage>[0],
     ) =>
@@ -52,10 +67,28 @@ vi.mock("../managed-image-attachments.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: fault injection for a transcript database file replaced during settlement.
+vi.mock("../../infra/sqlite-worker-identity.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/sqlite-worker-identity.js")>();
+  return {
+    ...actual,
+    assertExistingDatabaseIdentity: (
+      ...args: Parameters<typeof actual.assertExistingDatabaseIdentity>
+    ) => {
+      if (managedRecords.databaseReplaced) {
+        throw new Error("SQLite database file identity changed before existing-only open");
+      }
+      actual.assertExistingDatabaseIdentity(...args);
+    },
+  };
+});
+
 afterEach(() => {
   testing.resetSessionControllerForTest();
   model.run.mockReset();
   managedRecords.fail = undefined;
+  managedRecords.databaseReplaced = false;
+  managedRecords.resizeWarning = false;
 });
 
 async function runMediaOnlyTalkConsult(
@@ -426,6 +459,44 @@ it("reports a partial chat media delivery when the same image is sent twice and 
       "attachment_error",
     ]);
     expect(chatMediaDelivery).toBe("partial");
+  }));
+
+it("reports a complete chat media delivery when a delivered image carries a resize warning", () =>
+  withOpenClawTestState({ label: "talk-consult-media-resized" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "wide.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    managedRecords.resizeWarning = true;
+
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }],
+    );
+
+    expect(managedImages).toHaveLength(1);
+    expect(displayContent).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: "image" })]),
+    );
+    expect(chatMediaDelivery).toBe("complete");
+  }));
+
+it("fails the Talk consult when the transcript database is replaced while an ownership failure is withdrawn", () =>
+  withOpenClawTestState({ label: "talk-consult-media-withdraw-db-replaced" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    managedRecords.fail = (): never => {
+      managedRecords.databaseReplaced = true;
+      throw new Error("managed media record write failed");
+    };
+
+    await expect(
+      runMediaOnlyTalkConsult(state, [{ path: imagePath }], { caption: "Here is the chart." }),
+    ).rejects.toMatchObject({
+      errors: expect.arrayContaining([
+        expect.objectContaining({ name: "SessionTranscriptWriterClaimReboundError" }),
+      ]),
+    });
   }));
 
 it("reports a partial chat media delivery when one current-input image cannot be prepared", () =>

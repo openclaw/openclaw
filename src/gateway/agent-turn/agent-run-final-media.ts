@@ -149,7 +149,15 @@ export async function finalizeAgentRunMedia(
           release,
           assertCurrent: () => {
             assertCurrent();
-            assertExistingDatabaseIdentity(source.path, databaseIdentity, source.databaseBirthtime);
+            try {
+              assertExistingDatabaseIdentity(
+                source.path,
+                databaseIdentity,
+                source.databaseBirthtime,
+              );
+            } catch {
+              throw new SessionTranscriptWriterClaimReboundError();
+            }
             if (
               !active ||
               !predicate?.isCurrent() ||
@@ -211,13 +219,14 @@ export async function finalizeAgentRunMedia(
             return [];
           }
           const blocks = mediaByInput[index] ?? [];
-          const delivered = blocks.filter(
+          const media = blocks.filter((block) => block.type !== "text");
+          const delivered = media.filter(
             (block) => isManagedMediaBlock(block) && !withheld?.has(block),
           ).length;
           return [
             {
               delivered,
-              complete: delivered === blocks.length && delivered >= entry.parts.mediaUrls.length,
+              complete: delivered === media.length && delivered >= entry.parts.mediaUrls.length,
             },
           ];
         });
