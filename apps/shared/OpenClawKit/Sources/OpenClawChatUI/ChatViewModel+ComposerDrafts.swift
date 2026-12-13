@@ -8,12 +8,13 @@ extension OpenClawChatViewModel {
     static let composerDraftSaveDelay: Duration = .milliseconds(300)
 
     struct ComposerDraftSync {
-        var loadingKey: String?
+        var loading: (key: String, consumedThrough: UInt64?)?
         var load: Task<Void, Never>?
         var saveTimer: Task<Void, Never>?
         /// A send captured before its draft loaded owns that text until it settles.
         var send: Task<Void, Never>?
         var replacementComposer: (@MainActor () -> OpenClawChatViewModel?)?
+        var pendingText: (revision: UInt64, text: String, isWriting: Bool)?
         var savedRevision: UInt64?
         /// Switch-away saves still in flight or failed; their text stays in `draftsBySession`.
         var unsavedDraftRevisions: [String: UInt64] = [:]
@@ -68,7 +69,7 @@ extension OpenClawChatViewModel {
     func syncComposerDraftKey() {
         guard self.composerDraftStore != nil, !self.isTransportDetached,
               let key = self.durableComposerDraftKey,
-              key != self.composerDraftKey, key != self.composerDraftSync.loadingKey
+              key != self.composerDraftKey, key != self.composerDraftSync.loading?.key
         else { return }
         if self.composerDraftKey != nil {
             // An unsaved attachment keeps the current draft until it is stored or removed.
@@ -91,6 +92,7 @@ extension OpenClawChatViewModel {
         }
         self.composerDraftSync.saveTimer?.cancel()
         self.cancelComposerDraftLoad()
+        self.composerDraftSync.pendingText = nil
         self.composerDraftSync.savedRevision = nil
         self.composerDraftAttachmentPositions = [:]
         self.composerDraftSync.insertingAttachmentIDs = []
@@ -103,7 +105,7 @@ extension OpenClawChatViewModel {
     func cancelComposerDraftLoad() {
         self.composerDraftSync.load?.cancel()
         self.composerDraftSync.load = nil
-        self.composerDraftSync.loadingKey = nil
+        self.composerDraftSync.loading = nil
     }
 
     /// Saves now instead of after the typing pause, e.g. when iOS backgrounds
@@ -126,16 +128,23 @@ extension OpenClawChatViewModel {
         else { return nil }
         let revision = self.composerRevisionsBySession[key, default: 0]
         guard self.composerDraftSync.savedRevision != revision else { return nil }
-        // The draft beneath recall mode, never a recalled history entry.
-        let text = (self.inputHistoriesBySession[key] ?? ChatInputHistory())
-            .draftForSessionSwitch(currentDraft: self.input)
+        let text: String
+        if let pending = self.composerDraftSync.pendingText, pending.revision == revision {
+            text = pending.text
+            if pending.isWriting { return (key, text, revision) }
+        } else {
+            text = (self.inputHistoriesBySession[key] ?? ChatInputHistory())
+                .draftForSessionSwitch(currentDraft: self.input)
+        }
+        self.composerDraftSync.pendingText = (revision, text, true)
         self.chainComposerDraftWrite { [weak self] in
-            guard await store.saveComposerDraftText(key: key, text: text, revision: revision), let self
-            else { return }
-            if self.composerDraftKey == key {
-                self.composerDraftSync.savedRevision = revision
+            let saved = await store.saveComposerDraftText(key: key, text: text, revision: revision)
+            guard let self else { return }
+            if self.composerDraftKey == key, self.composerDraftSync.pendingText?.revision == revision {
+                self.composerDraftSync.pendingText = saved ? nil : (revision, text, false)
+                if saved { self.composerDraftSync.savedRevision = revision }
             }
-            if self.composerDraftSync.unsavedDraftRevisions[key] == revision {
+            if saved, self.composerDraftSync.unsavedDraftRevisions[key] == revision {
                 self.composerDraftSync.unsavedDraftRevisions[key] = nil
                 self.draftsBySession.removeValue(forKey: key)
             }
@@ -164,7 +173,7 @@ extension OpenClawChatViewModel {
     /// An attachment send pins the session, so the positions stay this draft's.
     func composerDraftConsumption(
         key: String,
-        revision: UInt64,
+        revision: UInt64?,
         attachments: [OpenClawPendingAttachment]) async -> OpenClawChatComposerDraftConsumption?
     {
         guard self.composerDraftKey == key else { return nil }
@@ -187,7 +196,7 @@ extension OpenClawChatViewModel {
             }
             return
         }
-        if stored, self.composerDraftSync.loadingKey == key { await self.composerDraftSync.load?.value }
+        if stored, self.composerDraftSync.loading?.key == key { await self.composerDraftSync.load?.value }
         guard !self.isTransportDetached, (self.inputHistoriesBySession[key]?.lastEditRevision ?? 0) <= revision
         else { return }
         let draftRevision = self.composerRevisionsBySession[key, default: revision]
@@ -222,10 +231,32 @@ extension OpenClawChatViewModel {
 
     /// The enqueue transaction already removed the attachments it consumed.
     func noteComposerDraftConsumed(_ consumption: OpenClawChatComposerDraftConsumption) {
-        guard self.composerDraftKey == consumption.draftKey else { return }
+        let key = consumption.draftKey
+        if let revision = consumption.revision {
+            self.retireQueuedDraftText(key: key, revision: revision)
+        }
+        guard self.composerDraftKey == key else { return }
         let consumed = Set(consumption.attachmentPositions)
         self.composerDraftAttachmentPositions = self.composerDraftAttachmentPositions
             .filter { !consumed.contains($0.value) }
+    }
+
+    private func retireQueuedDraftText(key: String, revision: UInt64) {
+        if self.composerDraftSync.unsavedDraftRevisions[key] == revision {
+            self.composerDraftSync.unsavedDraftRevisions[key] = nil
+            self.draftsBySession[key] = nil
+        }
+        if self.composerDraftSync.loading?.key == key {
+            self.composerDraftSync.loading?.consumedThrough = revision
+        }
+        if self.composerDraftSync.replacesStoredDraftKey == key, self.visibleComposerKey == key,
+           self.composerRevisionsBySession[key] == revision, !self.isTransportDetached
+        {
+            self.input = ""
+        }
+        if self.composerDraftKey == key, self.composerDraftSync.pendingText?.revision == revision {
+            self.composerDraftSync.pendingText = nil
+        }
     }
 
     /// Edit and restore: moves an outbox row into the draft for `key`, inside
@@ -402,20 +433,22 @@ extension OpenClawChatViewModel {
 
     private func loadComposerDraft(key: String) {
         guard let store = self.composerDraftStore else { return }
-        self.composerDraftSync.loadingKey = key
+        self.composerDraftSync.loading = (key, nil)
         // Reads after every draft write already started, including a replaced model's.
         let writes = self.composerDraftWrites
         self.composerDraftSync.load = Task { [weak self] in
             await writes?.value
             let draft = await store.loadComposerDraft(key: key)
             let previews = await Self.composerPreviews(for: draft?.attachments.map(\.attachment) ?? [])
-            // Unbound sends never write the store, so the read stays current.
-            let send = self?.composerDraftSync.send
-            await send?.value
-            guard let self, !Task.isCancelled, self.composerDraftSync.loadingKey == key else { return }
-            self.composerDraftSync.loadingKey = nil
+            await self?.composerDraftSync.send?.value
+            guard let self, !Task.isCancelled, let loading = self.composerDraftSync.loading,
+                  loading.key == key else { return }
+            self.composerDraftSync.loading = nil
             // Unreadable storage keeps edits in memory rather than saving over a draft never read.
-            guard let draft else { return }
+            guard var draft else { return }
+            if let revision = loading.consumedThrough, draft.revision <= revision {
+                draft = .init(text: "", revision: draft.revision, attachments: draft.attachments)
+            }
             self.applyLoadedComposerDraft(draft, key: key, previews: previews)
         }
     }

@@ -56,21 +56,13 @@ before changing property transport, content custody, connection, or context.
 - Native events use camelCase (`onClick`); dashed custom events keep their dash (`onSession-change`). Use a ref factory when native listener options are needed.
 - Custom tags with properties need typings: augment `@solidjs/web`'s `JSX.IntrinsicElements` in a `.d.ts` (see `ui/src/types/solid-elements.d.ts`). Keep that file a module with a side-effect `import "@solidjs/web";`. Lint forbids `export {}`, and without a module marker `declare module` silently becomes an ambient declaration instead of an augmentation. Inside the augmented `namespace JSX`, refer to `HTMLAttributes` unqualified.
 - Native ARIA attributes are typed enumerations: `aria-pressed={on() ? "true" : "false"}`.
-- Nonkeyed `Show` preserves its branch across truthy values and passes an accessor; keyed `Show` remounts on identity change and passes a raw value. Neither accepts falsy identities. Calling a branch accessor after its branch unmounted throws. See [list and branch lifetimes](idioms.md#key-lists-by-the-lifetime-you-intend).
+- Choose `Show` identity and child arguments by [list and branch lifetime](idioms.md#key-lists-by-the-lifetime-you-intend). Calling a branch accessor after unmount throws.
 - Use `class={["base", { active: active() }]}` for reactive classes and `style={{ … }}` for styles.
 - Every new non-`const` type assertion needs a `// SAFETY: <invariant>` comment (assertion-safety ratchet). Prefer a real type.
 
 ## Lifecycle and DOM ownership
 
-Default to `onSettled` for component setup and return its cleanup. Reactive primitives
-are the preferred home for synchronous subscriptions, as in `projectSource` in
-`lib/reactive/projection.ts`. Ref, registry, and admitted-resource lifetimes may
-need `onCleanup` registered synchronously because descendants or the current
-owner can retire before settlement. For example, `createMenuControls().ref()`
-in `components/solid/menu.tsx` registers cleanup in the owned factory so embedded
-controls leave the registry when their owner retires. Preserve that ordering;
-do not defer it merely to remove `onCleanup`. Ref callbacks themselves are
-unowned: capture nodes there, and register cleanup in the owned setup phase.
+Return setup cleanup from `onSettled` by default. Register `onCleanup` synchronously for subscriptions (`projectSource` in `lib/reactive/projection.ts`), refs, registries, or admitted resources that can retire before settlement. In `components/solid/menu.tsx`, `createMenuControls().ref()` registers removal in the owned factory. The unowned callback only captures the node.
 
 Keep xterm, noVNC, markdown reconcilers, and canvas DOM islands as ref-owned native
 nodes: Solid owns the host and cleanup, while the island owns its descendants.

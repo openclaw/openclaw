@@ -702,6 +702,10 @@ async function withoutInternalHarnessAuthority(
     attempt: params,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
+    nativeTools:
+      harness.executionEnvironment === "host-only"
+        ? harness.conversationToolPolicyNativeTools
+        : undefined,
     pluginId:
       ownerPluginId ??
       (() => {

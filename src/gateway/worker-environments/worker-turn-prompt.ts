@@ -230,6 +230,7 @@ export async function prepareWorkerTurnPrompt(params: {
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
     runAbortSignal: turn.abortSignal,
+    projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
     applyPromptBuildToolsAllow: (toolsAllow) => {
       const names = params.toolRuntime.applyPromptToolsAllow(toolsAllow);

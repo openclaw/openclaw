@@ -5,15 +5,11 @@ description: "Inspect ClawSweeper reports, request reviews, diagnose queue or di
 
 # ClawSweeper
 
-ClawSweeper reviews issues and pull requests across OpenClaw repositories.
-Its canonical source is [openclaw/clawsweeper](https://github.com/openclaw/clawsweeper).
-Resolve the actual local checkout instead of assuming its path.
+Locate the [openclaw/clawsweeper](https://github.com/openclaw/clawsweeper) checkout.
 
 ## Start
 
-Inspect `git status --short --branch` in the ClawSweeper checkout. Status and
-report requests stay read-only: use current reports and live read APIs when
-freshness matters, without pulling or building just to inspect them.
+Inspect `git status --short --branch` in the ClawSweeper checkout. For status or reports, read existing reports and bounded live APIs only. Do not pull, build or comment. Use `pnpm run audit` only for a requested full audit.
 
 For authorized implementation or execution, update a clean task-owned checkout
 and build only when the selected command needs it. Preserve unrelated edits
@@ -48,14 +44,10 @@ records/<repo-slug>/closed/<number>.md
 
 The Worker store owns current records. Verify freshness before relying on a
 local copy. Lead with counts, concrete findings, and report links.
-Do not post unsolicited GitHub comments from report-reading work.
 
 PR reports include `reviewFindings` with priority, confidence, repository-relative
 file, and line range. Public comments show short findings and collapsed review
 details. Read the durable result rather than inferring coverage from labels.
-
-For a simple status request, read existing reports and bounded live workflow
-state. Use `pnpm run audit` only for a requested full audit.
 
 Reconciliation is a separate authorized mutation: bare `pnpm run reconcile`
 moves/deletes report and work-plan files. Inspect its dry-run only when that
@@ -92,9 +84,7 @@ Start an authorized comment-routing task with its dry-run:
 pnpm run repair:comment-router -- --repo openclaw/openclaw --lookback-minutes 180
 ```
 
-The command defaults to dry-run. Scheduled routing stays dry unless
-`CLAWSWEEPER_COMMENT_ROUTER_EXECUTE=1`. Use `--execute` only for an authorized
-routing task. Do not toggle or reset gates as generic cleanup.
+Scheduled routing also defaults to dry-run unless `CLAWSWEEPER_COMMENT_ROUTER_EXECUTE=1`. Only authorized routing may use `--execute`. Never reset gates as cleanup.
 
 ## Retired Commands And Protected State
 

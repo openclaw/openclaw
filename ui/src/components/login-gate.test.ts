@@ -54,6 +54,7 @@ describe("login gate failure recovery", () => {
     );
     expect(pair).toBeDefined();
     pair!.click();
+    await import("./login-gate-browser-pair.tsx");
     await element.updateComplete;
     await vi.waitFor(() => expect(element.textContent).toContain("Get a code"));
   });
