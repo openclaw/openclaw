@@ -1006,9 +1006,23 @@ it("limits personal reminder reads and removal to the originating human in one t
         expectDenied(await call("cron.run", { id: createdId }, "alice"), "failure alerts");
         expect(racedEnqueue).toHaveBeenCalledOnce();
         racedEnqueue.mockRestore();
+        const legacySource = {
+          version: 1 as const,
+          kind: "channel" as const,
+          agentId: "main",
+          sessionKey,
+          sourceRunId: "legacy-reminder-source",
+          snapshot: {
+            reference: { version: 1 as const, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
+            profileId: "alice",
+            scopes: ["operator.write"],
+          },
+        };
         const legacy = await cron.add(
           {
             ...jobInput,
+            enabled: true,
+            schedule: { kind: "at", at: "2030-01-01T00:00:00.000Z" },
             sessionTarget: "current",
             sessionKey,
             owner: { sessionKey, agentId: "main", accountId: "default" },
@@ -1022,22 +1036,86 @@ it("limits personal reminder reads and removal to the originating human in one t
           },
           {
             createdActor: { type: "human", source: "profile", id: "alice" },
+            operatorSource: legacySource,
+            sourceConversation: { sessionKey, sessionId: sessionKey },
             scheduledToolPolicy: createAccountCronScheduledToolPolicy({
               ownerSessionKey: sessionKey,
               ownerAccountId: "default",
             }),
           },
         );
+        expect(legacy.enabled).toBe(true);
         expect(legacy.failureAlert).toBeUndefined();
+        expect(legacy.operatorSource?.source).toEqual(legacySource);
         const enqueue = vi.spyOn(cron, "enqueueRun");
         expectDenied(await call("cron.run", { id: legacy.id }, "alice"), "failure alerts");
         expect(enqueue).not.toHaveBeenCalled();
         enqueue.mockRestore();
+        const beforePause = structuredClone(expectDefined(cron.getJob(legacy.id), "legacy job"));
         expectDenied(
-          await call("cron.update", { id: legacy.id, patch: { enabled: false } }, "alice"),
+          await call("cron.update", { id: legacy.id, patch: { enabled: false } }, "bob"),
+          "Automation not found",
+        );
+        for (const unsafe of [
+          { enabled: false, failureAlert: null },
+          {
+            enabled: false,
+            delivery: { mode: "announce", channel: "telegram", to: "other-group" },
+          },
+          { enabled: false, payload: { kind: "agentTurn", message: "changed" } },
+        ]) {
+          expect((await call("cron.update", { id: legacy.id, patch: unsafe }, "alice"))[0]).toBe(
+            false,
+          );
+          expect(cron.getJob(legacy.id)?.enabled).toBe(true);
+        }
+        expect(
+          (
+            await call(
+              "cron.update",
+              {
+                id: legacy.id,
+                expectedConfigRevision: "stale-revision",
+                patch: { enabled: false },
+              },
+              "alice",
+            )
+          )[0],
+        ).toBe(false);
+        expect(cron.getJob(legacy.id)?.enabled).toBe(true);
+        const paused = await call(
+          "cron.update",
+          { id: legacy.id, patch: { enabled: false } },
+          "alice",
+        );
+        expect(paused[0], paused[2]?.message).toBe(true);
+        const afterPause = expectDefined(await cron.readJob(legacy.id), "paused legacy job");
+        expect(afterPause.enabled).toBe(false);
+        for (const field of [
+          "owner",
+          "ownerProfileId",
+          "createdActor",
+          "delivery",
+          "failureAlert",
+          "operatorSource",
+          "sourceConversation",
+          "scheduledToolPolicy",
+          "runtimeAuthority",
+          "toolsAllowProvenance",
+          "agentId",
+          "sessionKey",
+          "sessionTarget",
+          "schedule",
+          "payload",
+          "trigger",
+        ] as const) {
+          expect(afterPause[field], field).toEqual(beforePause[field]);
+        }
+        expectDenied(
+          await call("cron.update", { id: legacy.id, patch: { enabled: true } }, "alice"),
           "Caller automations require",
         );
-        expect(cron.getJob(legacy.id)?.failureAlert).toBeUndefined();
+        expect(cron.getJob(legacy.id)?.enabled).toBe(false);
         await cron.remove(legacy.id);
         const recurring = await call(
           "cron.add",

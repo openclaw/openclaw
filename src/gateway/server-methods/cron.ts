@@ -188,6 +188,15 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    const sameRoutePersonalPause =
+      callerScope?.personalReminder === true &&
+      patch.enabled === false &&
+      Object.keys(patch).length === 1 &&
+      cronJobMatchesCallerScope({
+        job: currentJob,
+        callerScope,
+        defaultAgentId: context.cron.getDefaultAgentId(),
+      });
     // Released clients choose a reminder's account with a model-only agent-turn patch. A system
     // event uses its main session's model and account, so that patch only removes an older pin.
     const accountOnly =
@@ -214,11 +223,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = false;
+    let keepExecutionSource = sameRoutePersonalPause;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
-      (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
+      (personalEdit || accountOnly || sameRoutePersonalPause
+        ? resolveCronJobConfigRevision(currentJob)
+        : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(
@@ -391,7 +402,14 @@ export const cronHandlers: GatewayRequestHandlers = {
             );
           }
         }
-      } else {
+      } else if (
+        !sameRoutePersonalPause ||
+        !cronJobMatchesCallerScope({
+          job: jobToUpdate,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+        })
+      ) {
         assertCallerAutomationJobAllowed(nextJob, callerScope);
       }
       await assertHumanCronTargetAccess(
@@ -457,9 +475,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      capture =
+        currentJob.requiresOperatorSource || sameRoutePersonalPause
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
