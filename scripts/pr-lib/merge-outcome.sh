@@ -528,8 +528,33 @@ merge_outcome_fork_refusal_guidance() {
   return 1
 }
 
+merge_outcome_verify_fork_intent() {
+  local record="$1" pr="$2" attempt="$3" proof="$4" version=1 head resources reader=retention
+  [ -n "$proof" ] || version=2
+  [ "$MERGE_OUTCOME_REF" = "refs/openclaw/pr-merge-outcomes/$pr" ] &&
+    head=$(jq -er --argjson pr "$pr" --arg attempt "$attempt" --argjson version "$version" --argjson entry "$MERGE_ENTRY_OBSERVATION" '
+      select($entry.isCrossRepository == true and .pr == $pr and .head == $entry.headRefOid and
+        .version == $version and .phase == "intent" and .accepted == false and .attempt == $attempt and
+        (if .version == 2 then .method == "squash" and .route == "immediate" and .previous == null
+         else (.route | IN("immediate","auto","queue")) end)) | .head' <<< "$record") || {
+      merge_outcome_stop "fork proof does not match the admitted merge intent"; return 1;
+    }
+  if [ "$version" = 1 ]; then
+    merge_outcome_default_fork_proof "$pr" "$head" "$proof" >/dev/null
+  else
+    resources=$(jq -ce .retention <<< "$record") || return 1
+    if jq -e '(.transport // "graphql") == "graphql"' <<< "$record" >/dev/null; then reader=retention-sync; fi
+    merge_retention_verify "$pr" "$resources" "$head" "$reader"
+  fi
+}
+
 merge_outcome_write() {
-  local record="$1" blob tree next parent entries capture
+  local fork_pr="" fork_attempt="" fork_proof=""
+  if [ "$1" = fork-intent ]; then
+    fork_pr="$2" fork_attempt="$3" fork_proof="$4"
+    shift 4
+  fi
+  local record="$1" blob tree next parent entries capture expected_oid
   shift
   if [ -n "${MERGE_OUTCOME_RECORD:-}" ] && [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
     printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$record" | merge_retention_transition >/dev/null || {
@@ -728,8 +753,13 @@ merge_outcome_write() {
     jq -e '.phase == "intent"' <<< "$record" >/dev/null; then
     merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" "git:$next" .local || return 1
   fi
+  expected_oid="$MERGE_OUTCOME_OID"
+  [ -n "$expected_oid" ] || expected_oid=$(pr_operation_lock_zero_oid) || return 1
+  if [ -n "$fork_pr" ]; then
+    merge_outcome_verify_fork_intent "$record" "$fork_pr" "$fork_attempt" "$fork_proof" || return 1
+  fi
   if pr_git symbolic-ref -q "$MERGE_OUTCOME_REF" >/dev/null 2>&1 ||
-    ! pr_git update-ref --no-deref "$MERGE_OUTCOME_REF" "$next" "${MERGE_OUTCOME_OID:-$(pr_operation_lock_zero_oid)}"; then
+    ! pr_git update-ref --no-deref "$MERGE_OUTCOME_REF" "$next" "$expected_oid"; then
     merge_outcome_stop "outcome owner changed; preserved successor, no dispatch or completion action"
     return 1
   fi

@@ -354,7 +354,7 @@ export function createMergeOutcomeFixtureHarness() {
         html_url: "https://github.com/fork/repo",
         fork: true,
       } as Record<string, unknown>,
-      grantForkPushAtIntent: false,
+      forkMetadataAtCandidate: null as Record<string, unknown> | null,
       forkMetadataAtIntent: null as Record<string, unknown> | null,
       retentionForkPooledPermissions: { push: true, admin: true, maintain: true },
       retentionAutoDelete: false as boolean | undefined,
@@ -561,9 +561,6 @@ else if(args[0]==="repo") out(args.includes("--jq")?s.repo.nameWithOwner:s.repo)
 else if(args[0]==="api"&&args.includes("rate_limit")) out({resources:{graphql:{remaining:0,limit:5000,reset:1900000000},core:{remaining:4999,limit:5000,reset:1900000000}}});
 else if(args[0]==="api"&&args.includes("repos/fork/repo")) {
   const writer=route==="direct"&&args.includes("--include");
-  if(writer&&s.grantForkPushAtIntent&&git(["for-each-ref","--format=%(refname)","refs/openclaw/pr-merge-outcomes/123"])) {
-    s.retentionForkRepository.permissions.push=true;
-  }
   const meta=writer?s.retentionForkRepository:{...s.retentionForkRepository,permissions:s.retentionForkPooledPermissions};
   out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(meta):meta);
 }
@@ -1034,6 +1031,16 @@ pr_git() {
     [ "$(command jq -r .priorCi.revokeAdminOnMainFetch "$FIXTURE_STATE")" = true ]; then
     command git "$@" || return
     command node -e 'const fs=require("node:fs");const path=process.env.FIXTURE_STATE;const state=JSON.parse(fs.readFileSync(path,"utf8"));state.priorCi.membership="member";state.priorCi.revokeAdminOnMainFetch=false;state.priorCi.adminRevokedDuringMainFetch=true;fs.writeFileSync(path,JSON.stringify(state));'
+    return
+  fi
+  if [ "\${3:-}" = commit-tree ] && command jq -e '.forkMetadataAtCandidate != null' "$FIXTURE_STATE" >/dev/null; then
+    local candidate
+    candidate=$(command git "$@") || return
+    if ! command git show-ref --verify --quiet refs/openclaw/pr-merge-outcomes/123 &&
+      command git show "$candidate:outcome.json" 2>/dev/null | command jq -e '.phase == "intent" and .accepted == false' >/dev/null; then
+      command jq '.retentionSourceRepository += .forkMetadataAtCandidate | .retentionForkRepository += .forkMetadataAtCandidate | .forkMetadataAtCandidate = null' "$FIXTURE_STATE" > "$FIXTURE_STATE.next" && mv "$FIXTURE_STATE.next" "$FIXTURE_STATE" || return 1
+    fi
+    printf '%s\\n' "$candidate"
     return
   fi
   if [ "$1" = update-ref ] && [ "\${3-}" = refs/openclaw/pr-merge-outcomes/123 ]; then

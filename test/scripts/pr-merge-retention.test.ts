@@ -347,20 +347,52 @@ describePosix("native merge resource retention", () => {
     expect(sourceDeletes(f)).toEqual([]);
   });
 
-  it("does not dispatch after the merge writer gains push access at intent", () => {
+  it("refuses a writer grant on the unpublished candidate and allows fresh explicit retention", () => {
     const f = fixture();
     const fork = f.fork();
     f.bindWorkflow();
     f.traceGit();
-    configureMerge(f, {
-      retentionForkRepository: { ...f.state().retentionForkRepository, permissions: noPush },
-      grantForkPushAtIntent: true,
-    });
+    const { retentionForkRepository, retentionSourceRepository, operator } = f.state();
+    const readOnly = { ...retentionForkRepository, permissions: noPush };
+    const writable = { permissions: { ...noPush, push: true } };
+    configureMerge(f, { retentionForkRepository: readOnly, forkMetadataAtCandidate: writable });
     expectExit(f.retain(), 1);
-    expect(f.record()).toMatchObject({ version: 2, phase: "intent", accepted: false });
-    expect(f.state()).toMatchObject({ posts: 0, mutations: 0 });
-    expect(f.git(["--git-dir=" + fork, "rev-parse", "refs/heads/topic"])).toBe(f.head);
-    expect(sourceDeletes(f)).toEqual([]);
+    expect(f.state()).toMatchObject({
+      forkMetadataAtCandidate: null,
+      retentionForkRepository: writable,
+      posts: 0,
+      mutations: 0,
+      pr: { state: "OPEN", mergeCommit: null },
+    });
+    expect(f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/main"])).toBe(f.base);
+    expect(f.captures()).toEqual([]);
+    expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+    const bindingRef = "refs/openclaw/pr-workflow-bindings/123";
+    const binding = f.git(["rev-parse", bindingRef]);
+    const expectResources = () => {
+      expect(f.git(["-C", f.worktree, "rev-parse", "HEAD"])).toBe(f.head);
+      expect(f.git(["rev-parse", "refs/heads/pr-123-prep"])).toBe(f.head);
+      expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+      for (const remote of [fork, f.remote]) {
+        expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+      }
+      expect(sourceDeletes(f)).toEqual([]);
+    };
+    expectResources();
+
+    configureMerge(f, { retentionForkRepository: readOnly, retentionSourceRepository });
+    expectExit(f.retain());
+    const landed = f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/main"]);
+    expect(f.git(["rev-parse", landed + "^"])).toBe(f.base);
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      head: f.head,
+      landed,
+      retention: { remote: { protection: { kind: "fork-writer-no-push", writer: operator } } },
+    });
+    expect(f.state()).toMatchObject({ posts: 1, mutations: 1 });
+    expectResources();
   });
 
   it("refuses a default fork with unknown deletion policy before recording intent", () => {

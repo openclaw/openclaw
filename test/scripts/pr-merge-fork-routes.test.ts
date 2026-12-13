@@ -100,22 +100,63 @@ describePosix("default fork landing", () => {
   it.each([
     { fault: "repository binding", change: { id: 333, node_id: "R_replacedFork" } },
     { fault: "deletion policy", change: { delete_branch_on_merge: true } },
-  ])("stops before dispatch when the admitted $fault changes at intent", ({ change }) => {
+  ])(
+    "refuses $fault drift on the unpublished candidate and allows a fresh landing",
+    ({ change }) => {
+      const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+      f.bindWorkflow();
+      const { retentionForkRepository, retentionSourceRepository } = f.state();
+      configureMerge(f, { forkMetadataAtCandidate: change, retentionProtected: true });
+      expectExit(f.run(), 1);
+      expect(f.state()).toMatchObject({
+        forkMetadataAtCandidate: null,
+        retentionForkRepository: change,
+        mutations: 0,
+        posts: 0,
+        pr: { state: "OPEN", mergeCommit: null },
+      });
+      expect(f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/main"])).toBe(f.base);
+      expect(f.captures()).toEqual([]);
+      expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+      assertNoDeletion();
+
+      configureMerge(f, { retentionForkRepository, retentionSourceRepository });
+      expectExit(f.run());
+      const landed = f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/main"]);
+      expect(f.git(["rev-parse", landed + "^"])).toBe(f.base);
+      expect(f.record()).toMatchObject({ version: 1, phase: "complete", head: f.head, landed });
+      expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+      expect(existsSync(f.worktree)).toBe(false);
+      expect(
+        f.git([
+          "for-each-ref",
+          "--format=%(refname)",
+          "refs/heads/pr-123",
+          "refs/heads/pr-123-prep",
+          "refs/openclaw/pr-workflow-bindings/123",
+        ]),
+      ).toBe("");
+      assertNoDeletion();
+    },
+  );
+
+  it("does not retry a published fork intent after a crash even when no capture exists", () => {
     const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
-    configureMerge(f, { forkMetadataAtIntent: change, retentionProtected: true });
-    expectExit(f.run(), 1);
+    configureMerge(f, { crash: "intent" });
+    expect(f.run().status).not.toBe(0);
+    const published = f.git(["rev-parse", outcomeRef]);
     expect(f.record()).toMatchObject({
       version: 1,
       phase: "intent",
       accepted: false,
       head: f.head,
     });
-    expect(f.state()).toMatchObject({
-      forkMetadataAtIntent: null,
-      retentionForkRepository: change,
-      mutations: 0,
-      posts: 0,
-    });
+    expect(f.captures()).toEqual([]);
+    f.recover();
+    configureMerge(f, { crash: "" });
+    expect(expectExit(f.run(), 1).output).toContain("prior dispatch unresolved");
+    expect(f.git(["rev-parse", outcomeRef])).toBe(published);
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
     assertNoDeletion();
   });
 

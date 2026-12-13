@@ -1149,15 +1149,18 @@ merge_run() {
     recovery_actor=$(pr_gh_writer_login "$MERGE_REPO_HOST") || return 1
     [ -n "$recovery_actor" ] || { merge_outcome_stop "cannot identify the operator recovery actor"; return 1; }
   fi
+  local cross_repository
+  cross_repository=$(jq -er '.isCrossRepository | booleans | tostring' <<< "$MERGE_ENTRY_OBSERVATION") || {
+    merge_outcome_stop "cannot verify ownership of the acquired PR head"; return 1;
+  }
   if [ "$retain_resources" != true ]; then
-    case "$(jq -c .isCrossRepository <<< "$MERGE_ENTRY_OBSERVATION")" in
-      false)
-        merge_outcome_same_repository_ref "$pr" "$PREP_HEAD_SHA" >/dev/null || {
-          merge_outcome_stop "cannot verify the acquired same-repository PR head"; return 1;
-        } ;;
-      true) default_fork_proof=$(merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA") || return 1 ;;
-      *) merge_outcome_stop "cannot verify ownership of the acquired PR head"; return 1 ;;
-    esac
+    if [ "$cross_repository" = true ]; then
+      default_fork_proof=$(merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA") || return 1
+    else
+      merge_outcome_same_repository_ref "$pr" "$PREP_HEAD_SHA" >/dev/null || {
+        merge_outcome_stop "cannot verify the acquired same-repository PR head"; return 1;
+      }
+    fi
   fi
   if [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] && [ -n "$default_fork_proof" ]; then
     fork_source=$(jq -ce '{repository,ref}' <<< "$default_fork_proof") || return 1
@@ -1479,21 +1482,22 @@ merge_run() {
     merge_outcome_stop "no remaining authority round for fork admin dispatch; stopped before intent"
     return 1
   fi
-  if [ -n "$default_fork_proof" ] && [ "$route" != admin ]; then
-    merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA" "$default_fork_proof" >/dev/null || return 1
+  local intent_write=("$intent")
+  if [ "$cross_repository" = true ] && [ "$route" != admin ]; then
+    intent_write=(fork-intent "$pr" "$attempt" "$default_fork_proof" "$intent")
   fi
   mark_pr_operation_side_effects_started
-  MERGE_ADMISSION_ACTIVE=false
   if [ -n "$legacy_directory" ]; then
-    merge_outcome_write "$intent" "${legacy_captures[@]}" || return 1
+    merge_outcome_write "${intent_write[@]}" "${legacy_captures[@]}" || return 1
   else
-    merge_outcome_write "$intent" ${recovery_captures[@]+"${recovery_captures[@]}"} || return 1
+    merge_outcome_write "${intent_write[@]}" ${recovery_captures[@]+"${recovery_captures[@]}"} || return 1
   fi
+  MERGE_ADMISSION_ACTIVE=false
   local merge_output=".local/merge-output.$attempt.log"
-  if [ "$retain_resources" = true ]; then
+  if [ "$retain_resources" = true ] && [ "$cross_repository" = false ]; then
     merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
-  elif [ -n "$default_fork_proof" ]; then
-    if [ "$route" = admin ] && [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then
+  elif [ "$route" = admin ] && [ -n "$default_fork_proof" ]; then
+    if [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then
       echo "Admin authority deadline expired after intent; no merge dispatched." >&2
       [ -z "$fork_source" ] || merge_outcome_record_fork_refusal deadline
       return 1
@@ -1502,15 +1506,13 @@ merge_run() {
       [ -z "$fork_source" ] || merge_outcome_record_fork_refusal fork-protection
       return 1
     fi
-    if [ "$route" = admin ]; then
-      [ "$(pr_merge_now)" -lt "$authority_deadline" ] &&
-        requalify_fork_prior_ci_dispatch "$pr" "$PREP_HEAD_SHA" &&
-        [ "$(pr_merge_now)" -lt "$authority_deadline" ] || {
-          echo "Fork admin authority no longer matches its admitted snapshot or deadline; intent retained without dispatch." >&2
-          [ -z "$fork_source" ] || merge_outcome_record_fork_refusal admin-authority
-          return 1
-        }
-    fi
+    [ "$(pr_merge_now)" -lt "$authority_deadline" ] &&
+      requalify_fork_prior_ci_dispatch "$pr" "$PREP_HEAD_SHA" &&
+      [ "$(pr_merge_now)" -lt "$authority_deadline" ] || {
+        echo "Fork admin authority no longer matches its admitted snapshot or deadline; intent retained without dispatch." >&2
+        [ -z "$fork_source" ] || merge_outcome_record_fork_refusal admin-authority
+        return 1
+      }
   fi
   # Both success and failure are reconciled. A killed process leaves intent for
   # the next invocation; an OPEN read can never authorize another dispatch. Each
