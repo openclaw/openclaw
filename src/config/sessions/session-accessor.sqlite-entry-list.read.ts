@@ -29,7 +29,6 @@ import {
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import {
-  admitCanonicalSqliteSessionRead,
   canonicalSessionKeyMigrationRequiredError,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
@@ -88,19 +87,16 @@ export function listSqliteSessionEntriesFromDatabase(
   } = {},
 ): SessionEntrySummary[] {
   captureListingSource(database, scope);
-  if (scope.captureInvalidSessionKeys) {
-    scope.captureInvalidSessionKeys(admitCanonicalSqliteSessionRead(database).invalidSessionKeys);
-  }
+  const onInvalidSessionKeys = (keys: readonly string[]) => scope.captureInvalidSessionKeys?.(keys);
   const deferParticipants =
     options.deferParticipants || scope.includeParticipants === false ? true : undefined;
   if (scope.sessionKeys && !scope.cronRetention && !scope.expiredCronRuns) {
     const sessionKeys = scope.sessionKeys;
     return runSqliteReadOperationSync(database.db, () => {
-      const entries = readSelectedSessionEntriesInDatabase(
-        database,
-        sessionKeys,
-        scope.projection === "list" ? {} : { fullEntryKeys: sessionKeys },
-      );
+      const entries = readSelectedSessionEntriesInDatabase(database, sessionKeys, {
+        ...(scope.projection === "list" ? {} : { fullEntryKeys: sessionKeys }),
+        onInvalidSessionKeys,
+      });
       if (deferParticipants) {
         return entries;
       }
@@ -153,7 +149,9 @@ export function listSqliteSessionEntriesFromDatabase(
             keys.push(row.session_key);
           }
         }
-        const entries = readSelectedSessionEntriesInDatabase(database, keys);
+        const entries = readSelectedSessionEntriesInDatabase(database, keys, {
+          onInvalidSessionKeys,
+        });
         let oldestUpdatedAt: number | null = null;
         let selected = entries.filter(({ sessionKey, entry }) => {
           if (
@@ -211,6 +209,7 @@ export function listSqliteSessionEntriesFromDatabase(
     projection,
     deferParticipants,
   });
+  onInvalidSessionKeys(snapshot.invalidSessionKeys ?? []);
   const cloneEntries = projection === "list" && scope.clone !== false && !deferParticipants;
   return Array.from(iterateSessionEntriesForListing(snapshot, cloneEntries));
 }

@@ -29,6 +29,7 @@ export function readSelectedSessionEntriesInDatabase(
     label?: string;
     sessionIdOrKey?: string;
     transcriptSessionIds?: readonly string[];
+    onInvalidSessionKeys?: (keys: readonly string[]) => void;
   } = {},
 ): SessionEntrySummary[] {
   return readWithCanonicalSessionReaderContinuation(database, options.continuation, () => {
@@ -39,6 +40,7 @@ export function readSelectedSessionEntriesInDatabase(
       options.sessionIdOrKey !== undefined ||
       options.transcriptSessionIds !== undefined;
     const admission = hasSelector ? admitCanonicalSqliteSessionRead(database) : undefined;
+    options.onInvalidSessionKeys?.(admission?.invalidSessionKeys ?? []);
     const invalidSessionKeys = admission ? new Set(admission.invalidSessionKeys) : undefined;
     const requestedKeys =
       sessionKeys.length > 0
@@ -142,9 +144,7 @@ export function readSelectedSessionEntriesInDatabase(
       // The SQL selector decides membership before JSON decoding: a quarantined row that
       // this request selected must report repair, while unrelated rows stay omitted.
       const selectedBySql =
-        keys.has(row.session_key) ||
-        row.transcript_selected !== 0 ||
-        row.selection_selected !== 0;
+        keys.has(row.session_key) || row.transcript_selected !== 0 || row.selection_selected !== 0;
       if (invalidSessionKeys?.has(row.session_key)) {
         if (!selectedBySql) {
           continue;

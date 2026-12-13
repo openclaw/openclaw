@@ -1,6 +1,7 @@
 import path from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, StatementSync, type SQLInputValue } from "node:sqlite";
 import { afterAll, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type { SqlConnection } from "../../infra/sql-connection.js";
 import { invalidateOpenClawAgentCanonicalValidation } from "../../state/openclaw-agent-db-validation-cache.js";
@@ -27,6 +28,7 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
+  assertCanonicalSqliteSessionKeysCurrent,
   markCanonicalSessionValidationPending,
   setCanonicalSqliteSessionMainKey,
 } from "./session-canonical-key.js";
@@ -209,6 +211,11 @@ it("reads parseable uncertified rows while keeping canonical readiness pending",
   const database = open(scope);
   markCanonicalSessionValidationPending(database, [scope.sessionKey]);
   updateRow(database.db, scope.sessionKey, "entry_valid = 0");
+  // Stable persisted shape: parseable bytes with entry_valid = 0 stay readable after
+  // upgrade, but write admission still requires Doctor certification.
+  expect(() => assertCanonicalSqliteSessionKeysCurrent(database)).toThrow(
+    /invalid persisted session row requires repair/,
+  );
   closeOpenClawAgentDatabasesForTest();
 
   expect(list(scope).map(({ sessionKey }) => sessionKey)).toEqual([scope.sessionKey]);
@@ -216,6 +223,36 @@ it("reads parseable uncertified rows while keeping canonical readiness pending",
     sessionId: "cold-key",
     label: "uncertified",
   });
+});
+
+it("reuses one listing admission for quarantine diagnostics", () => {
+  const scope = createScope({ label: "uncertified" });
+  const database = open(scope);
+  markCanonicalSessionValidationPending(database, [scope.sessionKey]);
+  updateRow(database.db, scope.sessionKey, "entry_valid = 0");
+  closeOpenClawAgentDatabasesForTest();
+
+  const scans: string[] = [];
+  const observation = observeSqliteReadSql(StatementSync.prototype, (sql) => {
+    if (/from "session_nodes"/i.test(sql) && /retained_window/i.test(sql)) {
+      scans.push(sql);
+    }
+  });
+  try {
+    const captured: string[][] = [];
+    expect(
+      listSessionEntriesReadOnly({
+        ...scope,
+        projection: "list",
+        captureInvalidSessionKeys: (keys) => captured.push([...keys]),
+      }).map(({ sessionKey }) => sessionKey),
+    ).toEqual([scope.sessionKey]);
+    // The callback reports from the listing admission rather than triggering its own scan.
+    expect(captured).toEqual([[]]);
+    expect(scans).toHaveLength(1);
+  } finally {
+    observation.restore();
+  }
 });
 
 it("preserves a literal main key after the main alias changes with a warm reader", () => {

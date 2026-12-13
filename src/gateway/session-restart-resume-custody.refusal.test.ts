@@ -8,8 +8,10 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { markCanonicalSessionValidationPending } from "../config/sessions/session-canonical-key.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -245,6 +247,39 @@ it("notifies for an old row whose result was captured recently", () =>
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
     expect(await notices(chat)).toHaveLength(1);
     expect(warnings.some((line) => line.includes("older than 7 days"))).toBe(false);
+  }));
+
+it("keeps restart discovery incomplete when a damaged row is quarantined", () =>
+  withState(async () => {
+    const chat = openChat("discover-damaged");
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: chat.sessionKey },
+      { ...chat, resumeAfterRestart: {} },
+    );
+    const broken = "agent:main:zzzz-broken-discovery";
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: broken },
+      { sessionId: "broken", updatedAt: 1 },
+    );
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
+      .run(broken);
+    markCanonicalSessionValidationPending(database, [broken]);
+
+    const restart = {
+      context: createContext(),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    };
+    const stores = await prepareRestartStores(restart, [target()]);
+
+    // A descriptive listing may omit the damaged row, but recovery must not read that
+    // partial inventory as complete: the omitted session could hold saved recovery work.
+    expect(stores).toBeUndefined();
+    const warnings = restart.log.warn.mock.calls.map(([line]) => String(line));
+    expect(warnings).toContainEqual(expect.stringContaining("restart recovery is incomplete"));
+    expect(warnings).toContainEqual(expect.stringContaining("openclaw doctor --fix"));
   }));
 
 it.for([

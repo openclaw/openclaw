@@ -208,6 +208,73 @@ describe("exact SQLite session reads", () => {
     },
   );
 
+  it("keeps quarantined rows out of worker page sizing before they decode", () => {
+    const scope = fixture();
+    const broken = "agent:main:aaa-broken-oversized";
+    const healthy = "agent:main:zzz-healthy-page";
+    for (const sessionKey of [broken, healthy]) {
+      putEntry({ ...scope, sessionKey }, sessionEntry(sessionKey));
+    }
+    const database = openDatabase(scope);
+    const storePath = database.path;
+    // Invalid JSON larger than the 8 MiB worker row budget: charging it as a readable
+    // payload would fail the page before the quarantine omission branch can run.
+    const oversizedInvalidJson = `{"sessionId":"${broken}","blob":"${"x".repeat(8 * 1024 * 1024)}"`;
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = ?, entry_valid = 0 WHERE session_key = ?")
+      .run(oversizedInvalidJson, broken);
+    markCanonicalSessionValidationPending(database, [broken]);
+    closeOpenClawAgentDatabasesForTest();
+
+    const page = readSessionEntryList({
+      kind: "session-entry-list",
+      database: { agentId: "main", path: storePath },
+      scope: { ...scope, projection: "list" },
+    });
+    expect(page.entries.map(({ sessionKey }) => sessionKey)).toEqual([healthy]);
+    expect(page.invalidSessionKeys).toEqual([broken]);
+  });
+
+  it("reports quarantine diagnostics only within each worker page window", () => {
+    const scope = fixture();
+    const broken = "agent:main:zzz-broken-page";
+    for (let index = 0; index < 130; index += 1) {
+      const sessionKey = `agent:main:page-${String(index).padStart(3, "0")}`;
+      putEntry({ ...scope, sessionKey }, sessionEntry(sessionKey));
+    }
+    putEntry({ ...scope, sessionKey: broken }, sessionEntry(broken));
+    const database = openDatabase(scope);
+    const storePath = database.path;
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
+      .run(broken);
+    markCanonicalSessionValidationPending(database, [broken]);
+    closeOpenClawAgentDatabasesForTest();
+
+    const readPage = (afterSessionKey?: string) =>
+      readSessionEntryList({
+        kind: "session-entry-list",
+        database: { agentId: "main", path: storePath },
+        scope: {
+          ...scope,
+          projection: "list",
+          ...(afterSessionKey === undefined ? {} : { afterSessionKey }),
+        },
+      });
+    const first = readPage();
+    expect(first.entries).toHaveLength(128);
+    expect(first.nextSessionKey).toBe("agent:main:page-127");
+    // The damaged key sorts after this page's cursor window, so the first page must not
+    // transfer the store-wide quarantine inventory.
+    expect(first.invalidSessionKeys).toBeUndefined();
+    const second = readPage(first.nextSessionKey);
+    expect(second.entries.map(({ sessionKey }) => sessionKey)).toEqual([
+      "agent:main:page-128",
+      "agent:main:page-129",
+    ]);
+    expect(second.invalidSessionKeys).toEqual([broken]);
+  });
+
   it("quarantines a malformed sibling row instead of refusing the whole agent store", () => {
     const scope = fixture();
     const healthy = "agent:main:healthy";
@@ -225,7 +292,14 @@ describe("exact SQLite session reads", () => {
 
     // Healthy sibling reads and inventories stay available.
     expect(readEntry({ ...scope, sessionKey: healthy })?.entry.sessionId).toBe(healthy);
-    expect(listEntries(scope).map(({ sessionKey }) => sessionKey)).toEqual([healthy]);
+    const captured: string[][] = [];
+    expect(
+      listEntries({
+        ...scope,
+        captureInvalidSessionKeys: (keys) => captured.push([...keys]),
+      }).map(({ sessionKey }) => sessionKey),
+    ).toEqual([healthy]);
+    expect(captured).toEqual([[broken]]);
     expect(readSessionEntryCache(openDatabase(scope), { cache: false }).entries.has(broken)).toBe(
       false,
     );

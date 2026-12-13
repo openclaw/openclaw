@@ -39,7 +39,6 @@ import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accesso
 import {
   admitCanonicalSqliteSessionRead,
   canonicalSessionInvalidSiblingError,
-  canonicalSessionKeyMigrationRequiredError,
   hasCanonicalSessionValidationProjection,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
@@ -239,9 +238,13 @@ function readSessionEntryPage(
         ).rows.map((row) => row.session_key),
       )
     : undefined;
+  // A quarantined row is advanced over for pagination, but it must not be charged or
+  // fetched as a readable payload: an oversized malformed row could otherwise fail the
+  // page before the omission branch runs.
   const payloadKeys = identities.filter(
     ({ session_key: key }) =>
-      selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key)),
+      !invalidSessionKeys.has(key) &&
+      (selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key))),
   );
   const payload = selectSessionEntryRows(
     database,
@@ -308,14 +311,6 @@ function readSessionEntryPage(
       database.db,
       payload.where("session_key", "in", sqliteStringSet(accepted)).orderBy("session_key"),
     ).rows) {
-      if (invalidSessionKeys.has(row.session_key)) {
-        if (exact?.has(row.session_key)) {
-          throw canonicalSessionKeyMigrationRequiredError(
-            `invalid persisted session row requires repair for ${row.session_key}`,
-          );
-        }
-        continue;
-      }
       const withSnapshots = rowProjection === "full" || fullSet.has(row.session_key);
       const entry = parseSessionEntryJson(row, "list", withSnapshots);
       if (!entry) {
@@ -362,6 +357,12 @@ function readSessionEntryPage(
       summary.entry = projected.get(summary.sessionKey)!;
     }
   }
+  // Diagnostics stay inside the page contract: report only quarantined keys this page's
+  // cursor window passed, and let the listing owner merge pages. Repeating the store-wide
+  // inventory on every page would transfer the same unbudgeted set for large stores.
+  const pageInvalidSessionKeys = identities
+    .map(({ session_key }) => session_key)
+    .filter((key) => invalidSessionKeys.has(key));
   return {
     entries,
     nextSessionKey: deferred
@@ -371,7 +372,7 @@ function readSessionEntryPage(
         : undefined,
     ...(promptCacheSince === undefined ? {} : { promptCacheKeys }),
     ...(expiredCronRuns ? { nextCronRunUpdatedAt } : {}),
-    ...(invalidSessionKeys.size > 0 ? { invalidSessionKeys: [...invalidSessionKeys] } : {}),
+    ...(pageInvalidSessionKeys.length > 0 ? { invalidSessionKeys: pageInvalidSessionKeys } : {}),
   };
 }
 

@@ -248,13 +248,20 @@ export function readSessionEntryCache(
     const skipKeys = admission.invalidSessionKeys.length
       ? new Set(admission.invalidSessionKeys)
       : undefined;
+    // The listing owner gets diagnostics from this same admission instead of scanning again.
+    const withDiagnostics = (snapshot: SessionEntryCacheSnapshot): SessionEntryCacheSnapshot =>
+      admission.invalidSessionKeys.length > 0
+        ? { ...snapshot, invalidSessionKeys: admission.invalidSessionKeys }
+        : { entries: snapshot.entries, keys: snapshot.keys };
     if (!validityToken) {
-      return loadSessionEntrySnapshot(
-        database,
-        projection,
-        admission.metadata,
-        options.deferParticipants,
-        skipKeys,
+      return withDiagnostics(
+        loadSessionEntrySnapshot(
+          database,
+          projection,
+          admission.metadata,
+          options.deferParticipants,
+          skipKeys,
+        ),
       );
     }
     const cached = sessionEntryCaches.get(database.db);
@@ -267,7 +274,7 @@ export function readSessionEntryCache(
       !cachedHasQuarantinedRow &&
       cacheValidityTokensEqual(cached.validityToken, validityToken)
     ) {
-      return cached;
+      return withDiagnostics(cached);
     }
     const loaded = loadSessionEntrySnapshot(
       database,
@@ -279,9 +286,9 @@ export function readSessionEntryCache(
     for (const entry of loaded.entries.values()) {
       freezeJsonSnapshot(entry);
     }
-    const next = { ...loaded, validityToken };
+    const next = { entries: loaded.entries, keys: loaded.keys, validityToken };
     sessionEntryCaches.set(database.db, next);
-    return next;
+    return withDiagnostics(next);
   });
 }
 

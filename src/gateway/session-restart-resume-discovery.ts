@@ -94,11 +94,13 @@ async function prepareRestartStore(
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
   }
   const orphanedKeys = new Set(orphaned.map(({ sessionKey }) => sessionKey));
+  let invalidRestartSessionKeys: readonly string[] = [];
   let selected: Pick<PreparedRestartStore, "entries" | "outOfScope">;
   try {
     selected = await retryAsync(
       async () => {
         const outOfScope = new Set(isRestartResumeEntryOutOfScope({}) ? orphanedKeys : []);
+        invalidRestartSessionKeys = [];
         const entries = await readSessionEntrySummariesInWorker({
           ...target,
           restartRecovery: {
@@ -130,6 +132,9 @@ async function prepareRestartStore(
               return false;
             },
           },
+          captureInvalidSessionKeys: (keys) => {
+            invalidRestartSessionKeys = [...keys];
+          },
         });
         return { entries, outOfScope };
       },
@@ -150,6 +155,19 @@ async function prepareRestartStore(
     signal.throwIfAborted();
     log.warn(
       `Agent ${target.agentId} restart recovery could not read its sessions after retries: ${String(error)}. Resume markers remain saved for the next restart.`,
+    );
+    return undefined;
+  }
+  if (invalidRestartSessionKeys.length > 0) {
+    const shown = invalidRestartSessionKeys.slice(0, 10).join(", ");
+    const extra =
+      invalidRestartSessionKeys.length > 10
+        ? ` and ${invalidRestartSessionKeys.length - 10} more`
+        : "";
+    // A descriptive listing may omit damaged rows, but restart recovery must not read a
+    // partial inventory as complete: the omitted session could own saved recovery work.
+    log.warn(
+      `Agent ${target.agentId} restart recovery is incomplete: invalid session rows need repair (${shown}${extra}); run openclaw doctor --fix, then restart to resume saved recovery.`,
     );
     return undefined;
   }
