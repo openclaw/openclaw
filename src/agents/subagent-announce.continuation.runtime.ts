@@ -266,7 +266,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   if (!continuationEnabled) {
     return {
       findings: params.findings,
-      skipAnnounceDelivery: Boolean(params.skipAnnounceDelivery),
+      skipAnnounceDelivery: params.skipAnnounceDelivery,
       continuationEnabled,
       isContinuationChainDelegate: accounting.isContinuationChainDelegate,
       ownerAgentId: childOwnerAgentId,
