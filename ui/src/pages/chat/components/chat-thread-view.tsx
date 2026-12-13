@@ -519,7 +519,10 @@ function ChatThreadContent(
         onTouchEnd={(event) => input.props.onHistoryIntent?.(event)}
         onTouchCancel={(event) => input.props.onHistoryIntent?.(event)}
         onClick={(event) => {
-          handleMarkdownCodeBlockClick(event);
+          handleMarkdownCodeBlockClick(
+            event,
+            event.isTrusted ? current().session.messageElements.codeBlocks.remember : undefined,
+          );
           handleMarkdownTableInteraction(event);
           const navigation = shouldHandleNavigationClick(event);
           if (

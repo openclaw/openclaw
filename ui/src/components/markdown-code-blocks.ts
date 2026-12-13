@@ -77,12 +77,15 @@ export function readMarkdownCodeBlockCopyText(button: HTMLElement): string {
  * in the same markup, so one entry point keeps a host from wiring part of it and
  * leaving the rest of the block inert.
  */
-export function handleMarkdownCodeBlockClick(event: Event): void {
+export function handleMarkdownCodeBlockClick(
+  event: Event,
+  remember?: (wrapper: HTMLElement, choice: MarkdownCodeChoice) => void,
+): void {
   const target = event.target;
   if (!(target instanceof Element)) {
     return;
   }
-  handleCodeBlockDisclosure(target);
+  handleCodeBlockDisclosure(target, remember);
   const button = target.closest<HTMLElement>(".code-block-copy");
   if (!button) {
     return;
@@ -116,6 +119,7 @@ export function revealMarkdownCodeBlockMatches(viewports: ReadonlySet<Element | 
       const otherView = raw ? viewport.previousElementSibling : viewport.nextElementSibling;
       if (wrapper.classList.contains("is-json-raw") !== raw && !viewports.has(otherView)) {
         setMarkdownJsonMode(wrapper, raw);
+        updateCodeBlockWidthOverflow(wrapper);
       }
     }
     const expand = viewport.nextElementSibling;
@@ -128,7 +132,28 @@ export function revealMarkdownCodeBlockMatches(viewports: ReadonlySet<Element | 
   }
 }
 
-function handleCodeBlockDisclosure(target: Element): void {
+export type MarkdownCodeChoice = { expanded?: boolean; raw?: boolean; wrapped?: boolean };
+
+export function restoreMarkdownCodeChoice(wrapper: HTMLElement, choice: MarkdownCodeChoice): void {
+  if (choice.expanded) {
+    wrapper.classList.add("is-expanded");
+    wrapper.querySelector(".code-block-expand")?.setAttribute("aria-expanded", "true");
+  }
+  if (choice.raw !== undefined) {
+    setMarkdownJsonMode(wrapper, choice.raw);
+  }
+  if (choice.wrapped !== undefined) {
+    const button = wrapper.querySelector<HTMLButtonElement>(".code-block-wrap");
+    if (button) {
+      setMarkdownWrap(wrapper, button, choice.wrapped);
+    }
+  }
+}
+
+function handleCodeBlockDisclosure(
+  target: Element,
+  remember?: (wrapper: HTMLElement, choice: MarkdownCodeChoice) => void,
+): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {
     return;
@@ -136,8 +161,8 @@ function handleCodeBlockDisclosure(target: Element): void {
   const expandButton = target.closest<HTMLButtonElement>(".code-block-expand");
   if (expandButton) {
     const transferFocus = expandButton.matches(":focus-visible");
-    wrapper.classList.add("is-expanded");
-    expandButton.setAttribute("aria-expanded", "true");
+    restoreMarkdownCodeChoice(wrapper, { expanded: true });
+    remember?.(wrapper, { expanded: true });
     // Revealing hides this one-way control. Keep keyboard readers on the code
     // without moving pointer focus or scrolling the transcript to the block's start.
     if (transferFocus) {
@@ -152,18 +177,31 @@ function handleCodeBlockDisclosure(target: Element): void {
   }
   const jsonMode = target.closest<HTMLButtonElement>(".code-block-json-mode");
   if (jsonMode) {
-    setMarkdownJsonMode(wrapper, jsonMode.dataset.jsonMode === "raw");
+    const raw = jsonMode.dataset.jsonMode === "raw";
+    setMarkdownJsonMode(wrapper, raw);
+    updateCodeBlockWidthOverflow(wrapper);
+    remember?.(wrapper, { raw });
   }
   const wrapButton = target.closest<HTMLButtonElement>(".code-block-wrap");
   if (!wrapButton) {
     return;
   }
-  const wrapped = wrapper.classList.toggle("is-wrapped");
+  const wrapped = !wrapper.classList.contains("is-wrapped");
+  setMarkdownWrap(wrapper, wrapButton, wrapped);
+  updateCodeBlockWidthOverflow(wrapper);
+  remember?.(wrapper, { wrapped });
+}
+
+function setMarkdownWrap(
+  wrapper: HTMLElement,
+  wrapButton: HTMLButtonElement,
+  wrapped: boolean,
+): void {
+  wrapper.classList.toggle("is-wrapped", wrapped);
   const label = t(wrapped ? "chat.codeBlock.disableWrap" : "chat.codeBlock.enableWrap");
   wrapButton.setAttribute("aria-pressed", String(wrapped));
   wrapButton.setAttribute("aria-label", label);
   wrapButton.title = label;
-  updateCodeBlockWidthOverflow(wrapper);
 }
 
 function setMarkdownJsonMode(wrapper: HTMLElement, raw: boolean): void {
@@ -171,7 +209,6 @@ function setMarkdownJsonMode(wrapper: HTMLElement, raw: boolean): void {
   for (const button of wrapper.querySelectorAll<HTMLElement>(".code-block-json-mode")) {
     button.setAttribute("aria-pressed", String((button.dataset.jsonMode === "raw") === raw));
   }
-  updateCodeBlockWidthOverflow(wrapper);
 }
 
 function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {

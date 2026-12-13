@@ -1,4 +1,5 @@
 import { createContext } from "solid-js";
+import { ChatCodeBlockChoices } from "./chat-code-block-choices.ts";
 
 type MessageElementRef = (element?: Element) => void;
 
@@ -7,9 +8,11 @@ export function createTranscriptMessageElements(
   entryRefFor: (key: string) => MessageElementRef | undefined,
 ) {
   const mounted = new Map<string, HTMLElement>();
+  const codeBlocks = new ChatCodeBlockChoices();
   let changed: ((previous: HTMLElement | undefined) => void) | undefined;
   let prepareLayout: (() => (() => void) | undefined) | undefined;
   return {
+    codeBlocks,
     prepareInitialLayout: () => prepareLayout?.(),
     get elements(): ReadonlyMap<string, HTMLElement> {
       return mounted;
@@ -48,6 +51,7 @@ export function createTranscriptMessageElements(
     },
     dispose(): void {
       mounted.clear();
+      codeBlocks.clear();
       changed = undefined;
       prepareLayout = undefined;
     },

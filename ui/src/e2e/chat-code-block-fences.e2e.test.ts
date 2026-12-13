@@ -345,7 +345,11 @@ suite.define(() => {
                 ["user", "Return the deployment receipt.", "user-fence-short"],
                 ["assistant", shortFence, "assistant-fence-short"],
                 ["user", "Show the launch command.", "user-fence-wide"],
-                ["assistant", wideFence, "assistant-fence-wide"],
+                [
+                  "assistant",
+                  `${wideFence}\n\n\`\`\`ts\n${"go();\n".repeat(12)}\`\`\``,
+                  "assistant-fence-wide",
+                ],
               ] as const
             ).map(([role, text, id], index) =>
               chatMessage(role, text, {
@@ -372,7 +376,7 @@ suite.define(() => {
 
         // The wrap control only appears once a line measurably overflows, and it
         // reverses; the transcript itself must never grow a horizontal scrollbar.
-        const wideWrapper = wideBubble.locator(".code-block-wrapper");
+        const wideWrapper = wideBubble.locator(".code-block-wrapper").first();
         await polledAttribute(wideWrapper, "class").toContain("has-horizontal-overflow");
         const wrapButton = wideWrapper.locator(".code-block-wrap");
         expect(await wrapButton.isVisible()).toBe(true);
@@ -403,16 +407,25 @@ suite.define(() => {
         await shortBubble.scrollIntoViewIfNeeded();
         await expect.poll(() => shortWrap.isVisible()).toBe(false);
 
-        // Virtualization must restore working controls in an otherwise quiet transcript.
+        await wrapButton.click();
+        const expand = wideBubble.locator(".code-block-expand");
+        await expand.click();
+        const previous = await wideWrapper.elementHandle();
         const thread = page.locator(".chat-thread");
         // Focused rows stay mounted offscreen; move focus out of the wrap control first.
         await page.locator(".agent-chat__composer-combobox textarea").click();
         await thread.hover();
         await page.mouse.wheel(0, -100_000);
         await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
-        await expect.poll(() => wideBubble.isVisible()).toBe(false);
+        await page.waitForFunction((node) => !node.isConnected, previous);
+        await expect.poll(() => shortBubble.count()).toBe(0);
         await page.mouse.wheel(0, 100_000);
         await wideBubble.waitFor({ state: "visible" });
+        expect(await expand.getAttribute("aria-expanded")).toBe("true");
+        expect(await wrapButton.getAttribute("aria-pressed")).toBe("true");
+        expect(await shortBubble.locator("pre code").isVisible()).toBe(true);
+        await wrapButton.click();
+        await polledAttribute(wideWrapper, "class").not.toContain("is-wrapped");
         await expect.poll(() => wideWrapper.locator(".code-block-wrap").isVisible()).toBe(true);
         expect(await shortWrapper.locator(".code-block-wrap").isVisible()).toBe(false);
       });

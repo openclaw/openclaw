@@ -42,6 +42,7 @@ import {
 } from "./chat-message-text-preparation.ts";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
+import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 
 export type { AssistantMessageDisclosure } from "./chat-message-text-preparation.ts";
 
@@ -425,9 +426,16 @@ export function MarkdownText(
     }
   };
   let element!: HTMLDivElement;
+  const codeBlocks = useContext(TranscriptMessageElementsContext)?.codeBlocks;
   const hydrate = createMemo(() => {
     const fetcher = props.fetchLinkFavicon;
-    return () => hydrateLinkFavicons(element, fetcher);
+    const content = props.content;
+    return () => {
+      if (typeof content !== "string" && "messageKey" in content) {
+        codeBlocks?.restore(content.messageKey, element);
+      }
+      hydrateLinkFavicons(element, fetcher);
+    };
   });
   return (
     <div
