@@ -5,12 +5,11 @@ import { isControlUiChatLocalePreloadAsset } from "./control-ui-locales.ts";
 // Bound installed sidecar bytes without changing the existing startup asset floor.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
   const asset = file.toLowerCase();
-  if (boot || asset.endsWith(".css")) {
+  if (boot || asset === "sw.js" || asset.endsWith(".css")) {
     return true;
   }
   if (
     !asset.endsWith(".js") ||
-    asset === "sw.js" ||
     asset.startsWith("assets/plugins/") ||
     isControlUiChatLocalePreloadAsset(file)
   ) {

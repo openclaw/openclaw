@@ -394,8 +394,8 @@ it("limits deferred JavaScript sidecars while retaining the service worker, plug
   await expectEncodings("assets/deferred.js", "x".repeat(128 * 1024 - 1));
   await expectEncodings("assets/deferred.js", "é".repeat(64 * 1024), ["br", "gz"]);
   await expectEncodings("assets/locale-namespace-fr-activity-AbCd1234.js", "x".repeat(16 * 1024));
+  await expectEncodings("sw.js", "x".repeat(1024), ["br", "gz"]);
   for (const file of [
-    "sw.js",
     "assets/plugins/settings/entry.js",
     "assets/fr-AbCd1234.js",
     "assets/zh-CN-AbCd1234.js",
