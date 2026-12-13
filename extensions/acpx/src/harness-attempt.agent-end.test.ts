@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import type { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
-import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
@@ -2153,13 +2153,36 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
-  const missed = (messages: Array<Record<string, unknown>>) => {
+  const missed = (messages: Array<Record<string, unknown>>, occupiedTokens?: number) => {
+    const lastRequestId = "synced-user:acp:prev";
+    const synced = occupiedTokens
+      ? [
+          {
+            type: "message",
+            id: "synced-answer",
+            parentId: "synced-user",
+            message: {
+              role: "assistant",
+              idempotencyKey: `${lastRequestId}:acp:assistant`,
+              content: [],
+              usage: {
+                contextUsage: {
+                  state: "available",
+                  promptTokens: occupiedTokens,
+                  totalTokens: occupiedTokens,
+                },
+              },
+            },
+          },
+        ]
+      : [];
     const entries = [
       {
         type: "message",
         id: "synced-user",
         message: { role: "user", content: "first turn", timestamp: 1 },
       },
+      ...synced,
       ...messages.map((message, index) =>
         message.type === "compaction"
           ? { ...message, parentId: index ? `missed-${index - 1}` : "synced-user" }
@@ -2183,10 +2206,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     });
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     return Object.assign(makeRuntime(), {
-      getStatus: vi.fn(async () => ({
-        lastRequestId: "synced-user:acp:prev",
-        availableCommands: [],
-      })),
+      getStatus: vi.fn(async () => ({ lastRequestId, availableCommands: [] })),
     });
   };
   const sent = () => {
@@ -2286,7 +2306,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
 
   it.each([
     ["the model allowance", undefined, 120_000, 128_000],
-    ["the agent's prompt text limit", 40_000, 1, 10_000],
+    ["the agent's prompt text limit", 40_000, 1_024, 10_000],
+    ["the host's own allowance once the limit leaves no usable room", 2_000, undefined, undefined],
   ])("asks the host to fit a fresh seed to %s", async (_case, limit, atLeast, atMost) => {
     const tokenBudgets: Array<number | undefined> = [];
     const input = makeInput({ contextTokenBudget: 128_000 });
@@ -2300,8 +2321,53 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);
     expect(tokenBudgets).toHaveLength(1);
+    if (atLeast === undefined || atMost === undefined) {
+      expect(tokenBudgets[0]).toBeUndefined();
+      expect(sent().endsWith("Current turn:\nhello")).toBe(true);
+      return;
+    }
     expect(tokenBudgets[0]).toBeGreaterThanOrEqual(atLeast);
     expect(tokenBudgets[0]).toBeLessThanOrEqual(atMost);
     expect(sent()).toContain("Seeded history");
+  });
+
+  it("leaves room for what the native session already holds", async () => {
+    const runtime = missed(largeMissedHistory, 12_000);
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(estimateTokens({ role: "user", content: text, timestamp: 0 })).toBeLessThanOrEqual(
+      4_000,
+    );
+    expect(text).toContain("NEWEST-TURN");
+  });
+
+  it("fits token-heavy text to the model's token estimate", async () => {
+    const runtime = missed([
+      { role: "user", content: `${"中文内容".repeat(15_000)} CJK-NEWEST`, timestamp: 10 },
+    ]);
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(estimateTokens({ role: "user", content: text, timestamp: 0 })).toBeLessThanOrEqual(
+      16_000,
+    );
+    expect(text).toContain("CJK-NEWEST");
+    expect(text).not.toMatch(brokenText);
+  });
+
+  it("keeps the attachment notice inside the prompt text limit", async () => {
+    const runtime = missed([
+      { role: "user", content: `ATTACHED ${"a".repeat(120_000)}`, timestamp: 10 },
+      { role: "user", content: `${"b".repeat(120_000)} NEWEST-TURN`, timestamp: 11 },
+    ]);
+    const input = makeInput({ contextTokenBudget: 1_000_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ text: "F".repeat(50_000), images: [] }),
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", 40_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
+    expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
+    expect(text).toContain("NEWEST-TURN");
   });
 });

@@ -94,6 +94,7 @@ const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
+const MIN_SEED_TOKENS = 1_024;
 
 function isSummaryMessage(message: AgentMessage) {
   return message.role === "compactionSummary" || message.role === "branchSummary";
@@ -585,26 +586,43 @@ export async function runAcpHarnessAttempt(params: {
       ? `Conversation instructions:\n${built.developerInstructions}`
       : undefined;
     const currentTurn = `Current turn:\n${built.prompt}`;
-    const images = [...(input.images ?? [])];
-    const contextBytes =
-      (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4;
+    const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
+    const inputImages = input.images ?? [];
+    const contextTokens =
+      input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS;
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
-    const historyRoom = Math.max(
+    const mediaOmittedNotice = "[Earlier attachment contents omitted to fit the model context]";
+    const noticeBytes = input.hostCapabilities.prepareContextMedia
+      ? Buffer.byteLength(mediaOmittedNotice) + separatorBytes
+      : 0;
+    const estimateText = (text: string) =>
+      estimateTokens({ role: "user", content: text, timestamp: 0 });
+    const historyBytes = Math.max(
       0,
       Math.min(
-        contextBytes - images.length * IMAGE_BLOCK_TOKENS * 4,
+        (contextTokens - inputImages.length * IMAGE_BLOCK_TOKENS) * 4,
         params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
       ) -
-        Buffer.byteLength([instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)) -
+        Buffer.byteLength(fixedText) -
         separatorBytes -
-        Buffer.byteLength(CONTEXT_HEADER),
+        Buffer.byteLength(CONTEXT_HEADER) -
+        noticeBytes,
     );
+    const historyTokens = (occupiedTokens: number) =>
+      Math.max(
+        0,
+        contextTokens -
+          occupiedTokens -
+          inputImages.length * IMAGE_BLOCK_TOKENS -
+          estimateText(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}${mediaOmittedNotice}`),
+      );
+    const seedTokens = Math.min(Math.floor(historyBytes / 4), historyTokens(0));
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
         ? await input.hostCapabilities.prepareBoundedSeed({
             assertCurrent: assertActive,
             signal,
-            tokenBudget: Math.max(1, Math.floor(historyRoom / 4)),
+            ...(seedTokens >= MIN_SEED_TOKENS ? { tokenBudget: seedTokens } : {}),
           })
         : buildReplayMessages(entries, previousIndex, admission?.entryId)
     ).filter(
@@ -612,78 +630,95 @@ export async function runAcpHarnessAttempt(params: {
         !admission?.idempotencyKey ||
         Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
     );
-    const replay = previous.length ? boundReplayContext(previous, historyRoom) : undefined;
-    const promptParts = [
-      instructions,
-      replay === undefined ? undefined : `${CONTEXT_HEADER}${replay}`,
-      currentTurn,
-    ].filter((part) => part !== undefined);
-    if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
-      const omitted = "[Earlier attachment contents omitted to fit the model context]";
-      const mediaHeader = "Earlier attachment context:\n";
-      const historyIndex = promptParts.length - 1;
-      let remaining = Math.max(
-        0,
-        contextBytes -
-          Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
-          images.length * IMAGE_BLOCK_TOKENS * 4 -
-          omitted.length -
-          separatorBytes,
-      );
-      let textRoom = Math.max(
-        0,
-        historyRoom - (replay ? Buffer.byteLength(replay) : 0) - omitted.length - separatorBytes,
-      );
-      let mediaOmitted = false;
-      for (const message of previous.toReversed()) {
-        const media = await input.hostCapabilities.prepareContextMedia({
-          message,
-          maxChars: Math.max(
-            1,
-            Math.min(remaining, textRoom) - mediaHeader.length - separatorBytes,
-          ),
-        });
-        let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
-        let textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
-        if (textSize > textRoom) {
-          mediaText = undefined;
-          textSize = 0;
-          mediaOmitted = true;
-        }
-        const imageSize = media.images.reduce(
-          (sum, image) =>
-            sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
-          0,
-        );
-        if (textSize + imageSize > remaining) {
-          mediaOmitted = true;
-          continue;
-        }
-        remaining -= textSize + imageSize;
-        textRoom -= textSize;
-        promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
-        images.unshift(...media.images);
-      }
-      if (mediaOmitted) {
-        promptParts.splice(historyIndex, 0, omitted);
-      }
-    }
-    assertActive();
-    const promptText = promptParts.join(PART_SEPARATOR);
     const previousAssistant = entries[previousAssistantIndex];
     const measured =
       previousAssistant?.type === "message" && previousAssistant.message.role === "assistant"
         ? previousAssistant.message.usage?.contextUsage
         : undefined;
+    const sameNativeContext =
+      Boolean(lastRequestId) && lastRequestId === prepared.status.lastRequestId;
+    const assemblePrompt = async (occupiedTokens: number) => {
+      const tokenRoom = historyTokens(occupiedTokens);
+      let byteRoom = Math.min(historyBytes, tokenRoom * 4);
+      let replay = previous.length ? boundReplayContext(previous, byteRoom) : undefined;
+      for (let attempt = 0; replay !== undefined && attempt < 4; attempt += 1) {
+        const replayTokens = estimateText(replay);
+        if (replayTokens <= tokenRoom) {
+          break;
+        }
+        byteRoom = Math.floor((byteRoom * tokenRoom) / replayTokens) - 1;
+        replay = byteRoom > 0 ? boundReplayContext(previous, byteRoom) : undefined;
+      }
+      if (replay !== undefined && estimateText(replay) > tokenRoom) {
+        replay = undefined;
+      }
+      const parts = [
+        instructions,
+        replay === undefined ? undefined : `${CONTEXT_HEADER}${replay}`,
+        currentTurn,
+      ].filter((part) => part !== undefined);
+      const images = [...inputImages];
+      if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
+        const mediaHeader = "Earlier attachment context:\n";
+        const historyIndex = parts.length - 1;
+        let remaining = Math.max(
+          0,
+          (contextTokens - occupiedTokens) * 4 -
+            Buffer.byteLength(parts.join(PART_SEPARATOR)) -
+            images.length * IMAGE_BLOCK_TOKENS * 4 -
+            noticeBytes,
+        );
+        let textRoom = Math.max(
+          0,
+          Math.min(byteRoom, historyBytes) - (replay ? Buffer.byteLength(replay) : 0),
+        );
+        let mediaOmitted = false;
+        for (const message of previous.toReversed()) {
+          const media = await input.hostCapabilities.prepareContextMedia({
+            message,
+            maxChars: Math.max(
+              1,
+              Math.min(remaining, textRoom) - mediaHeader.length - separatorBytes,
+            ),
+          });
+          let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
+          let textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
+          if (textSize > textRoom) {
+            mediaText = undefined;
+            textSize = 0;
+            mediaOmitted = true;
+          }
+          const imageSize = media.images.reduce(
+            (sum, image) =>
+              sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+            0,
+          );
+          if (textSize + imageSize > remaining) {
+            mediaOmitted = true;
+            continue;
+          }
+          remaining -= textSize + imageSize;
+          textRoom -= textSize;
+          parts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
+          images.unshift(...media.images);
+        }
+        if (mediaOmitted) {
+          parts.splice(historyIndex, 0, mediaOmittedNotice);
+        }
+      }
+      assertActive();
+      return { promptText: parts.join(PART_SEPARATOR), images };
+    };
+    let { promptText, images } = await assemblePrompt(
+      sameNativeContext && measured?.state === "available" ? measured.promptTokens : 0,
+    );
     if (
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
-      lastRequestId === prepared.status.lastRequestId &&
+      sameNativeContext &&
       input.contextTokenBudget &&
       measured?.state === "available" &&
       shouldCompact(
-        measured.promptTokens +
-          estimateTokens({ role: "user", content: promptText, timestamp: 0 }) +
-          images.length * IMAGE_BLOCK_TOKENS,
+        measured.promptTokens + estimateText(promptText) + images.length * IMAGE_BLOCK_TOKENS,
         input.contextTokenBudget,
         {
           enabled: input.config?.agents?.defaults?.compaction?.enabled !== false,
@@ -713,6 +748,8 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       if (compactFailure) {
         params.logger?.warn(`${params.label} budget compaction: ${compactFailure}`);
+      } else {
+        ({ promptText, images } = await assemblePrompt(0));
       }
     }
     const requestApproval: AcpPermissionHandler = async (request, context) => {
