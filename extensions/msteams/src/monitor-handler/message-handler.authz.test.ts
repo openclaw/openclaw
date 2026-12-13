@@ -614,6 +614,16 @@ describe("msteams message authorization and supplemental context", () => {
     );
   });
 
+  it("applies thread corrections with rolling history disabled", async () => {
+    graph.fetchThreadReplies.mockResolvedValue([threadMessage("alice-reply", "Thursday")]);
+    const { handler } = setup({ ...threadConfig(), historyLimit: 0 });
+    await handler(threadActivity());
+    const update = threadActivity();
+    Object.assign(update.activity, { type: "messageUpdate", id: "alice-reply", text: "Friday" });
+    await handler(update);
+    expectThreadContext([{ message_id: "alice-reply", sender: "Alice", body: "Friday" }]);
+  });
+
   it("allows thread context by opted-in display name when its sender ID is missing", async () => {
     graph.fetchChannelMessage.mockResolvedValue(
       threadMessage(parentId, "Allowlisted by display name", { displayName: "Alice" }),

@@ -734,11 +734,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const { activity } = context;
     if (activity.type === "messageUpdate") {
       const eventType = activity.channelData?.eventType;
-      if (
-        historyLimit <= 0 ||
-        !activity.id ||
-        (eventType !== undefined && eventType !== "editMessage")
-      ) {
+      if (!activity.id || (eventType !== undefined && eventType !== "editMessage")) {
         return;
       }
     } else if (historyLimit > 0) {
