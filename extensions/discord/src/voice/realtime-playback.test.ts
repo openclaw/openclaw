@@ -146,7 +146,10 @@ defineDiscordVoiceTests(
         suppress: false,
       });
       const { bridgeParams, entry } = await createJoinedAgentProxyFixture({
-        cfg: { commands: { ownerAllowFrom: ["user:u-owner"] } },
+        cfg: {
+          plugins: { enabled: false },
+          commands: { ownerAllowFrom: ["user:u-owner"] },
+        },
       });
       beginSpeakerTurn(entry, { realAdmission: true });
 

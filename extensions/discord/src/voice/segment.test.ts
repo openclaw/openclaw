@@ -48,7 +48,11 @@ defineDiscordVoiceTests((h) => {
 
   async function createBatchFixture() {
     const discordConfig = h.makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["333"] });
-    let cfg: OpenClawConfig = { channels: { discord: discordConfig } };
+    // Exercise live admission and mocked speech, not installed media providers.
+    let cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      channels: { discord: discordConfig },
+    };
     const client = h.createClientWithMember("333", "Guest", "4321");
     const manager = new h.managerModule.DiscordVoiceManager({
       scheduler: createTestPluginServiceScheduler(),
@@ -72,7 +76,7 @@ defineDiscordVoiceTests((h) => {
       entry: h.getSessionEntry(manager),
       player: h.getLastAudioPlayer(),
       revokePolicy() {
-        cfg = { channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
+        cfg = { ...cfg, channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
       },
     };
   }

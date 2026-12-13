@@ -26,7 +26,7 @@ defineDiscordVoiceTests((h) => {
     botUserId?: string,
   ) => {
     h.configureVoiceStateGateway(client, states);
-    const manager = h.createManager(undefined, client, {}, "default", botUserId);
+    const manager = h.createManager(undefined, client, undefined, "default", botUserId);
     await manager.join({ guildId: "g1", channelId: "1001" });
     await vi.waitFor(() => expect(h.enqueueSystemEventMock).toHaveBeenCalledOnce());
     return manager;

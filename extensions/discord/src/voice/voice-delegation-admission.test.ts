@@ -48,7 +48,11 @@ defineDiscordVoiceTests(
             guilds: { g1: { channels: { "1001": { roles: ["role:voice-role"] } } } },
           },
         );
-        let cfg: OpenClawConfig = { channels: { discord: discordConfig } };
+        // Provider and speech are mocked; keep live policy reads independent of discovery.
+        let cfg: OpenClawConfig = {
+          plugins: { enabled: false },
+          channels: { discord: discordConfig },
+        };
         const readPolicy = createDiscordLivePolicyReader({
           cfg,
           accountId: "default",
@@ -107,7 +111,7 @@ defineDiscordVoiceTests(
           await vi.waitFor(() => expect(client.fetchMember).toHaveBeenCalledWith("g1", "444"));
           expect(agentCommandMock).not.toHaveBeenCalled();
           if (revocation === "policy") {
-            cfg = { channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
+            cfg = { ...cfg, channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
           } else if (revocation === "role") {
             speakerHasRole = false;
           }
@@ -168,7 +172,10 @@ defineDiscordVoiceTests(
           },
         },
       );
-      const manager = createManager(config, client, { channels: { discord: config } });
+      const manager = createManager(config, client, {
+        plugins: { enabled: false },
+        channels: { discord: config },
+      });
       expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({ ok: true });
       const entry = getSessionEntry(manager);
       const beginUtterance = async () => {
